@@ -2,14 +2,18 @@
 //! file's bytes as base64 or base64url, the one write through a temporary
 //! name, and the one loop that makes a new name in a directory.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use rustix::fs::OFlags;
 
 /// Whether `file` is something that may be run: a regular file with a bit for
 /// someone to execute it. The same test `clean`'s `which` and the dispatcher's
@@ -81,7 +85,18 @@ pub fn read_regular(path: &Path, bound: u64) -> Result<(Vec<u8>, Metadata), Read
     if !before.file_type().is_file() {
         return Err(ReadError::NotRegular);
     }
-    let f = File::open(path).map_err(ReadError::Io)?;
+    read_seen(path, &before, bound)
+}
+
+/// `read_regular` once the file is looked at: `path` is opened, and read when it
+/// is the file that `before` is of.
+fn read_seen(path: &Path, before: &Metadata, bound: u64) -> Result<(Vec<u8>, Metadata), ReadError> {
+    let f = match open_plain(path) {
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+            return Err(ReadError::Replaced)
+        }
+        opened => opened.map_err(ReadError::Io)?,
+    };
     let m = f.metadata().map_err(ReadError::Io)?;
     if m.dev() != before.dev() || m.ino() != before.ino() || !m.is_file() {
         return Err(ReadError::Replaced);
@@ -97,6 +112,66 @@ pub fn read_regular(path: &Path, bound: u64) -> Result<(Vec<u8>, Metadata), Read
         return Err(ReadError::TooLarge);
     }
     Ok((bytes, m))
+}
+
+/// `path` open for reading, itself and not what a link there names, and with no
+/// wait for a writer where it is a pipe.
+fn open_plain(path: &Path) -> io::Result<File> {
+    open_flags(path, OFlags::NOFOLLOW | OFlags::NONBLOCK)
+}
+
+fn open_flags(path: &Path, flags: OFlags) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+}
+
+/// `name` in the directory held open by `dir`, reached through the handle.
+pub fn held(dir: &File, name: &OsStr) -> PathBuf {
+    Path::new(&format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
+}
+
+/// The directory `<base>/<rel>`, with no part of `rel` a link. None when a part
+/// is not there, is not a directory or is a link.
+pub fn open_below(base: &Path, rel: &Path) -> Option<File> {
+    folder_below(base, rel, false).ok()
+}
+
+/// `open_below`, which makes the directories that are not there when it is to
+/// `make` them. An error names the part that is no directory.
+fn folder_below(base: &Path, rel: &Path, make: bool) -> io::Result<File> {
+    let mut dir = open_flags(base, OFlags::DIRECTORY)?;
+    for part in rel.components() {
+        let Component::Normal(name) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let at = held(&dir, name);
+        let own = || open_flags(&at, OFlags::DIRECTORY | OFlags::NOFOLLOW);
+        dir = match own() {
+            Err(e) if make && e.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&at).and_then(|()| own())
+            }
+            opened => opened,
+        }
+        .map_err(|e| match fs::symlink_metadata(&at) {
+            Ok(m) if !m.is_dir() => {
+                let what = if m.is_symlink() { "a link" } else { "a file" };
+                io::Error::other(format!("{} is {what} and no folder", rel.display()))
+            }
+            _ => e,
+        })?;
+    }
+    Ok(dir)
+}
+
+/// `write_atomic` of `<base>/<rel>`, and of nothing outside `base`: the
+/// directories of `rel` are made where they are not there, one that is a link
+/// is an error, and a link at the file's own name is replaced.
+pub fn write_below(base: &Path, rel: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    let name = rel.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = folder_below(base, rel.parent().unwrap_or(Path::new("")), true)?;
+    write_atomic(&held(&dir, name), bytes, mode, &Temp::Unique)
 }
 
 /// How `write_atomic` names the file in progress. Every form asks for the
@@ -525,5 +600,93 @@ mod tests {
             read_regular(&p, READ_BOUND),
             Err(ReadError::TooLarge)
         ));
+    }
+
+    /// `<dir>/base` to write into and `<dir>/other` beside it, which has one
+    /// file that no write into the first may touch.
+    fn beside(name: &str) -> (crate::testdir::TestDir, PathBuf, PathBuf) {
+        let d = crate::testdir::TestDir::new(name);
+        let (base, other) = (d.join("base"), d.join("other"));
+        fs::create_dir(&base).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("f"), "as it was").unwrap();
+        (d, base, other)
+    }
+
+    #[test]
+    fn a_write_below_a_folder_makes_what_is_missing_and_replaces_the_file() {
+        let (_d, base, _) = beside("below");
+        for text in ["one", "two"] {
+            write_below(&base, Path::new("a/b/f"), text.as_bytes(), 0o755).unwrap();
+            assert_eq!(fs::read_to_string(base.join("a/b/f")).unwrap(), text);
+        }
+        let mode = fs::metadata(base.join("a/b/f")).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o755);
+        assert_eq!(fs::read_dir(base.join("a/b")).unwrap().count(), 1);
+        assert!(write_below(&base, Path::new("../f"), b"x", 0o644).is_err());
+    }
+
+    #[test]
+    fn a_write_below_a_folder_stays_below_it() {
+        let (_d, base, other) = beside("below-links");
+        let link = |to: &Path, at: &str| std::os::unix::fs::symlink(to, base.join(at)).unwrap();
+        // The folder is a link: refused, and it says so.
+        link(&other, "a");
+        let said = write_below(&base, Path::new("a/f"), b"new", 0o644).unwrap_err();
+        assert_eq!(said.to_string(), "a is a link and no folder");
+        // The file is a link: the name becomes a file of its own.
+        fs::create_dir(base.join("b")).unwrap();
+        link(&other.join("f"), "b/f");
+        write_below(&base, Path::new("b/f"), b"new", 0o644).unwrap();
+        assert!(fs::symlink_metadata(base.join("b/f")).unwrap().is_file());
+        assert_eq!(fs::read_to_string(other.join("f")).unwrap(), "as it was");
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+    }
+
+    // Harm: a file that nobody looked at is read in its place, or the read
+    // waits for ever.
+    #[test]
+    fn a_file_put_in_the_place_of_the_one_looked_at_is_not_read() {
+        let (_d, base, _) = beside("seen");
+        let (at, aside) = (base.join("f"), base.join("aside"));
+        fs::write(&at, "looked at").unwrap();
+        let seen = fs::symlink_metadata(&at).unwrap();
+        assert_eq!(read_seen(&at, &seen, 99).unwrap().0, b"looked at");
+        fs::rename(&at, &aside).unwrap();
+        for what in ["another file", "a link", "a pipe"] {
+            match what {
+                "another file" => fs::write(&at, "another").unwrap(),
+                // A link to the very file: only the open can tell.
+                "a link" => std::os::unix::fs::symlink(&aside, &at).unwrap(),
+                _ => {
+                    let made = Command::new("mkfifo").arg(&at).status().unwrap();
+                    assert!(made.success());
+                }
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (path, seen) = (at.clone(), seen.clone());
+            std::thread::spawn(move || tx.send(read_seen(&path, &seen, 99).map(|r| r.0)));
+            let read = rx.recv_timeout(std::time::Duration::from_secs(20));
+            let read = read.unwrap_or_else(|_| panic!("{what}: the read waits"));
+            assert!(matches!(read, Err(ReadError::Replaced)), "{what}: {read:?}");
+            fs::remove_file(&at).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_plain_open_waits_for_no_writer_and_follows_no_link() {
+        let (d, base, other) = beside("plain-open");
+        let pipe = base.join("p");
+        assert!(Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(open_plain(&pipe).is_ok()));
+        let opened = rx.recv_timeout(std::time::Duration::from_secs(20));
+        assert!(opened.is_ok(), "the open waits for a writer");
+        std::os::unix::fs::symlink(other.join("f"), d.join("l")).unwrap();
+        assert!(open_plain(&d.join("l")).is_err());
     }
 }

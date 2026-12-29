@@ -19,6 +19,38 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.3.2 (2026-12-29)
+
+The second patch of tehas 2.3, a security fix: a planning turn and `tehas init-product` write only into their own checkout, and `tehas export` copies only the file it looked at. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.2.
+
+### Changes
+
+- A planning turn writes the issue's text and your answer only into its own checkout, as `.tehas/brief.md` and `.tehas/answer.md`. Where one of these is a symbolic link in the branch, the link is replaced by a plain file. Where `.tehas` itself is a link, the turn does not start and says so in its log. Before, a turn wrote through such a link with the rights of the factory's user, and what stood there was lost: the text went to the file that the link named, or, for a link at `.tehas`, to `brief.md` and `answer.md` in the folder that it named. A link comes into a branch only by a commit that was merged or pushed to it. A cycle can make such a commit.
+- `tehas init-product` writes the files it proposes only into its own checkout. Where `.pi` is a link it stops and says so. Before, it wrote through that link. A link at one of the files counts as the file, now as before, and is left as it is.
+- `tehas export` reads a transcript from the file it looked at. Before, a cycle that ran while an earlier cycle of the same issue was exported could, with luck, have another file of the host copied into the export. What tehas knows as a secret was masked in it.
+- v2.2.3 and v2.0.0 have all three faults too. Only the newest release line gets security fixes, which is 2.3 now. 2.2 gets none any more, although v2.3.0 and v2.3.1 promised them until 2.4.0 (`SECURITY.md`).
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.2`, then `sudo industry factory upgrade <project> --tag v2.3.2`. Industry v2.3.1 refuses to move a factory to v2.3.2 and changes nothing. A factory without an industry: `tehas update`. No step of root is needed from v2.3.1 or v2.3.0. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.2`.
+
+**Then look whether a branch holds such a link, or ever did.** In a full clone, not a shallow one, of each product that a factory works on, with `main` for the branch it works on:
+
+```
+git fetch origin
+git log --full-history -m --format='commit %h %an %ad %s' --raw origin/main -- :/.tehas :/.pi | awk '/^commit /{c=$0} /^:[0-9]+ 120000 /{print c; print}'
+```
+
+It usually prints nothing, and then nothing more is to do. Otherwise each pair of lines is a commit that has such a link, and the link, with its path at the end. A merge can stand there beside the commit that it brought in. `git show <commit>:<path>` prints where the link points; a path with a space wants quotes. If you did not put it there, take it out where it is still there. Then look at that place on the factory's host, and for a link at `.tehas` or `.pi` itself at the files in the folder it names, and tell us in private, as `SECURITY.md` says. If the host kept a key or a login there, make it anew.
+
+**Until you can update,** `tehas pause --reason "until v2.3.2"`, run as the factory's user, starts no planning turn, no answer to a planning question and no cycle. What runs already finishes. An update leaves the pause as it is, and `tehas resume` ends it. Run neither `tehas init-product` nor `tehas plan` by hand until then. Merge no pull request that adds a symbolic link at `.tehas` or `.pi`, or in one of them.
+
+### Known issues
+
+The known issues on the page of v2.3.1 stand.
+
 ## v2.3.1 (2026-12-28)
 
 The first patch of tehas 2.3. `tehas:finish` refuses a stopped cycle's workspace while a running container still has it, and one whose `.git` holds a link outside its hooks or names another repository to take objects from. A plugin's code is read by a process of its own, a damaged copy of a plugin is fetched anew, and the comment of a cycle that stopped names the file with what its driver said. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.1.
