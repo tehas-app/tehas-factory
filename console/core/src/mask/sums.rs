@@ -3,8 +3,10 @@
 //! bytes stand in the text, as the host's mask hides it.
 //!
 //! The line the host gives is the salt, then one word per value:
-//! `<bytes>:<filter>:<sum>`, and `<bytes>:<filter>:<sum>:line` for a line of
-//! a value of several lines, which only the mask of a log's lines hides. The
+//! `<bytes>:<filter>:<sum>`, `<bytes>:<filter>:<sum>:line` for a line of a
+//! value of several lines, which only the mask of a log's lines hides, and
+//! `<bytes>:<filter>:<sum>:form` for a value of several lines with other line
+//! ends or as JSON writes it, which is searched for apart from the values. The
 //! sum is SHA-256 of the salt and the value. The filter is 16 bits of a
 //! rolling hash of the value, so the text is read once per length and only a
 //! window that passes the filter is summed.
@@ -14,13 +16,13 @@ use std::collections::HashSet;
 
 const SALT_BYTES: usize = 16;
 // More values than a host has settings and model keys. Each value is one,
-// and so is each line of a value of several lines. line writes every value,
-// and parse refuses a line of more, so the program it is given to does not
-// start.
-const MOST_SUMS: usize = 512;
+// and so is each line of a value of several lines; its other forms are in the
+// line only while they fit. line writes every value, and parse refuses a line
+// of more, so the program it is given to does not start.
+pub(super) const MOST_SUMS: usize = 512;
 // The kernel's bound on one environment string (MAX_ARG_STRLEN): no setting
 // is longer.
-const LONGEST_VALUE: usize = 131_072;
+pub(super) const LONGEST_VALUE: usize = 131_072;
 
 pub struct Sums {
     salt: Vec<u8>,
@@ -35,6 +37,16 @@ struct Length {
     sums: HashSet<[u8; 32]>,
     // The sums of the lines of values of several lines.
     lines: HashSet<[u8; 32]>,
+    // The sums of the other forms of the values.
+    forms: HashSet<[u8; 32]>,
+}
+
+// What is looked for: the values, the values and their lines, or their forms.
+#[derive(Clone, Copy)]
+enum Of {
+    Whole,
+    Lines,
+    Forms,
 }
 
 impl Length {
@@ -42,8 +54,20 @@ impl Length {
         self.filter[usize::from(fp >> 6)] & (1 << (fp & 63)) != 0
     }
 
-    fn holds(&self, s: &[u8; 32], lines: bool) -> bool {
-        self.sums.contains(s) || (lines && self.lines.contains(s))
+    fn holds(&self, s: &[u8; 32], of: Of) -> bool {
+        match of {
+            Of::Whole => self.sums.contains(s),
+            Of::Lines => self.sums.contains(s) || self.lines.contains(s),
+            Of::Forms => self.forms.contains(s),
+        }
+    }
+
+    fn has(&self, of: Of) -> bool {
+        match of {
+            Of::Whole => !self.sums.is_empty(),
+            Of::Lines => !self.sums.is_empty() || !self.lines.is_empty(),
+            Of::Forms => !self.forms.is_empty(),
+        }
     }
 }
 
@@ -89,13 +113,20 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 /// The line of the values for a program that must not hold them. Every value
 /// is written: a value over the longest, or more values than the most, make
 /// a line that parse refuses, and a program refused its line does not start.
+#[cfg(test)]
 pub fn line(values: &[String], lines: &[String], salt: &[u8]) -> String {
+    line_with(values, lines, &[], salt)
+}
+
+/// The same with the other forms of the values, which count alike.
+pub fn line_with(values: &[String], lines: &[String], forms: &[String], salt: &[u8]) -> String {
     let base = base_of(salt);
     let mut words = vec![hex(salt)];
     let marked = values
         .iter()
         .map(|v| (v, ""))
-        .chain(lines.iter().map(|v| (v, LINE_MARK)));
+        .chain(lines.iter().map(|v| (v, LINE_MARK)))
+        .chain(forms.iter().map(|v| (v, FORM_MARK)));
     for (v, mark) in marked.filter(|(v, _)| !v.is_empty()) {
         let b = v.as_bytes();
         words.push(format!(
@@ -111,6 +142,9 @@ pub fn line(values: &[String], lines: &[String], salt: &[u8]) -> String {
 // The end of the word of a line of a value of several lines, which only the
 // mask of a log's lines hides.
 const LINE_MARK: &str = ":line";
+// The end of the word of another form of a value, which is searched for apart
+// from the values.
+const FORM_MARK: &str = ":form";
 
 /// The line read back. It names what is wrong and never echoes a word.
 pub fn parse(line: &str) -> Result<Sums, String> {
@@ -126,7 +160,7 @@ pub fn parse(line: &str) -> Result<Sums, String> {
         if i == MOST_SUMS {
             return Err(format!("more than {MOST_SUMS} values"));
         }
-        let bad = || format!("value {} is not <bytes>:<filter>:<sum>[:line]", i + 1);
+        let bad = || format!("value {} is not <bytes>:<filter>:<sum>[:line|:form]", i + 1);
         let mut parts = word.split(':');
         let (Some(n), Some(fp), Some(s), mark, None) = (
             parts.next(),
@@ -137,9 +171,10 @@ pub fn parse(line: &str) -> Result<Sums, String> {
         ) else {
             return Err(bad());
         };
-        let line = match mark {
-            None => false,
-            Some(m) if m == &LINE_MARK[1..] => true,
+        let of = match mark {
+            None => Of::Whole,
+            Some(m) if m == &LINE_MARK[1..] => Of::Lines,
+            Some(m) if m == &FORM_MARK[1..] => Of::Forms,
             Some(_) => return Err(bad()),
         };
         let bytes = n
@@ -160,17 +195,18 @@ pub fn parse(line: &str) -> Result<Sums, String> {
                     filter: Box::new([0; 1024]),
                     sums: HashSet::new(),
                     lines: HashSet::new(),
+                    forms: HashSet::new(),
                 });
                 lengths.len() - 1
             }
         };
         let l = &mut lengths[at];
         l.filter[usize::from(fp >> 6)] |= 1 << (fp & 63);
-        if line {
-            l.lines.insert(s);
-        } else {
-            l.sums.insert(s);
-        }
+        match of {
+            Of::Whole => l.sums.insert(s),
+            Of::Lines => l.lines.insert(s),
+            Of::Forms => l.forms.insert(s),
+        };
     }
     lengths.sort_by_key(|l| std::cmp::Reverse(l.bytes));
     Ok(Sums {
@@ -181,9 +217,15 @@ pub fn parse(line: &str) -> Result<Sums, String> {
 }
 
 impl Sums {
-    /// The bytes of the longest value.
+    /// The bytes of the longest value, in any form.
     pub fn longest(&self) -> usize {
         self.lengths.iter().map(|l| l.bytes).max().unwrap_or(0)
+    }
+
+    /// The bytes of the longest value as it was given.
+    pub fn longest_given(&self) -> usize {
+        let given = self.lengths.iter().filter(|l| l.has(Of::Lines));
+        given.map(|l| l.bytes).max().unwrap_or(0)
     }
 
     /// The byte windows of the text whose sums it was given: every window
@@ -196,20 +238,23 @@ impl Sums {
     /// lines of values of several lines among the windows too, as the mask
     /// of a log's lines does.
     pub fn spans(&self, text: &str, lines: bool) -> Vec<std::ops::Range<usize>> {
+        self.of(text, if lines { Of::Lines } else { Of::Whole })
+    }
+
+    /// The same for the other forms of the values, and nothing else.
+    pub fn form_spans(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        self.of(text, Of::Forms)
+    }
+
+    fn of(&self, text: &str, of: Of) -> Vec<std::ops::Range<usize>> {
         let mut spans = Vec::new();
-        for l in &self.lengths {
-            self.windows(l, text, lines, &mut spans);
+        for l in self.lengths.iter().filter(|l| l.has(of)) {
+            self.windows(l, text, of, &mut spans);
         }
         spans
     }
 
-    fn windows(
-        &self,
-        l: &Length,
-        text: &str,
-        lines: bool,
-        spans: &mut Vec<std::ops::Range<usize>>,
-    ) {
+    fn windows(&self, l: &Length, text: &str, of: Of, spans: &mut Vec<std::ops::Range<usize>>) {
         let b = text.as_bytes();
         let n = l.bytes;
         if b.len() < n {
@@ -225,7 +270,7 @@ impl Sums {
             if l.may_hold(filter(h))
                 && text.is_char_boundary(i)
                 && text.is_char_boundary(i + n)
-                && l.holds(&sum(&self.salt, &b[i..i + n]), lines)
+                && l.holds(&sum(&self.salt, &b[i..i + n]), of)
             {
                 spans.push(i..i + n);
             }
@@ -352,7 +397,7 @@ mod tests {
             format!("131073:{}", word.split_once(':').unwrap().1),
         ] {
             let said = parse(&format!("{salt} {bad}")).map(|_| ()).unwrap_err();
-            assert_eq!(said, "value 1 is not <bytes>:<filter>:<sum>[:line]");
+            assert_eq!(said, "value 1 is not <bytes>:<filter>:<sum>[:line|:form]");
         }
         let many = vec![word; 513].join(" ");
         assert!(parse(&format!("{salt} {many}")).is_err());
@@ -389,7 +434,7 @@ mod tests {
         assert_eq!(given.split(' ').count(), 2);
         assert_eq!(
             parse(&given).map(|_| ()).unwrap_err(),
-            "value 1 is not <bytes>:<filter>:<sum>[:line]"
+            "value 1 is not <bytes>:<filter>:<sum>[:line|:form]"
         );
     }
 }
