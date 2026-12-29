@@ -49,10 +49,13 @@ const WHO: [&str; 6] = [
     "init.defaultBranch=main",
 ];
 
-/// The git of a case, with nothing to read.
+/// The git of a case, with nothing to read and none of the machine's settings:
+/// a filter that they name, git-lfs in the sandbox image, would run on its files.
 fn git_command() -> Command {
     let mut git = Command::new("git");
     git.args(WHO).stdin(Stdio::null());
+    git.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
     git
 }
 
