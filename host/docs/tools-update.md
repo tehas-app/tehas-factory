@@ -164,7 +164,8 @@ from `release:1.1` on, while 2.4 refuses every line before `release:2.2`. A
 `release:2.2`, `release:2` or `release:3` may go in again; without a line the
 host follows the pin of the release.
 
-**The way back to 2.3.** `tehas update --to` the 2.3 release you came from
+**The way back to 2.3.** The server of the read interface goes off first: see
+[going back from 2.4 to a 2.3](/operating#backups-and-restore). `tehas update --to` the 2.3 release you came from
 goes back, and the host runs classic again. Take the lean lines out of
 `instance.env` first: on 2.3 a leftover `TEHAS_LEAN=on` or `TEHAS_DRIVER=lean`
 stops every command with 78, because lean was still being built there. Take

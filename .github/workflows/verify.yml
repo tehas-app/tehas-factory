@@ -171,16 +171,8 @@ jobs:
           # Keep native artifacts separate when a runner is reprovisioned with
           # a different host target or Rust release.
           toolchain=$(rustc -vV | awk '$1 == "host:" || $1 == "release:" {printf "%s-", $2}')
-          dir=$HOME/.cache/tehas-target/$RUNNER_NAME/$toolchain
-          # Nothing else prunes the kept build and it only grows. A full disk
-          # fails every job on the runner, so past 40 GiB it starts again
-          # from empty: one cold build instead of a dead runner.
-          size=$(du -s --block-size=1G "$dir" 2>/dev/null | cut -f1)
-          if [ "${size:-0}" -gt 40 ]; then
-            echo "the kept build is ${size} GiB, over 40: removed, this run builds from empty"
-            rm -rf "$dir"
-          fi
-          mkdir -p "$dir"
+          kept=$HOME/.cache/tehas-target/${RUNNER_NAME:?}
+          dir=$kept/$toolchain
           # A killed job leaves its mktemp directories in /tmp. Only this
           # user's go, and only those older than any job's time limit, so no
           # running job loses one. A failed removal does not fail the gate.
@@ -188,6 +180,22 @@ jobs:
           find /tmp -maxdepth 1 -name 'tmp.*' -user "$(id -un)" -mmin +180 -exec rm -rf {} + ||
             echo "::warning title=temp dirs left::some of this user's old temp directories in /tmp could not be removed"
           echo "removed $old leftover temp directories of $(id -un) from /tmp"
+          # Nothing else prunes the kept build and it only grows. A whole run
+          # from empty was measured at 20.8 GB, so with less than 22 GiB free
+          # it starts again from empty. A run can take more: the step after a
+          # red says when the disk is full.
+          need=22
+          free() { mkdir -p "$dir" && echo $(($(df --output=avail -k "$dir" | tail -n 1) / 1048576)); }
+          room=$(free)
+          if [ "$room" -lt "$need" ]; then
+            echo "$room GiB free, under $need: the kept build is removed, this run builds from empty"
+            rm -rf "$kept"
+            room=$(free)
+          fi
+          if [ "$room" -lt "$need" ]; then
+            echo "::error title=the runner has no room::runner $RUNNER_NAME has $room GiB free for the build and a run needs $need. No test ran: this failure is the runner's, not the change's."
+            exit 1
+          fi
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: the type checker the kit passes
         run: |
@@ -346,6 +354,19 @@ jobs:
           cp "$dir/dist/wasm/adapter.wasm" "$stage/adapter.wasm"
           cp "$dir/dist/routes.json" "$dir/dist/operations.json" "$stage/dist/"
           bash scripts/pinworld-laws.sh "$stage"
+      - name: whether the runner's disk was full
+        # A full disk turns steps red that the change has nothing to do with.
+        # The build stays after a red, so a disk that it filled is full still.
+        if: failure()
+        run: |
+          room=$(($(df --output=avail -k "${CARGO_TARGET_DIR:-$HOME}" | tail -n 1) / 1024))
+          if [ "$room" -lt 2048 ]; then
+            echo "::error title=the runner's disk is full::runner $RUNNER_NAME has $room MiB free where it builds. This failure can be the runner's, not the change's."
+          elif grep -rqs 'No space left on device' "$RUNNER_TEMP/verify-logs"; then
+            echo "::error title=a step found no room::a log of this run on runner $RUNNER_NAME says: No space left on device. This failure can be the runner's, not the change's."
+          else
+            echo "$room MiB free"
+          fi
       - name: the full log of a red gate, kept as an artifact
         # A red check prints only the tail of each task; the script keeps the
         # whole lines of every task in one log and names its file on its last

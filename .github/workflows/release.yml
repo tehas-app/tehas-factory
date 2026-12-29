@@ -982,41 +982,62 @@ jobs:
               { [ "${got##*$'\n'}" = 404 ] && echo gone; return; }
             jq -er 'select(.type == "file") | .sha | select(test("^[0-9a-f]{40}$"))' <<<"${got%$'\n'*}"
           }
-          # Prints "green" and the page of a run that counts, or "other" and the
+          # The runs of a list that may count, by title, branch and event.
+          mine='select((.display_title == $full or .display_title == $bare) and (.head_branch == "main" or .head_branch == $line) and .event == "workflow_dispatch")'
+          stands() { # ID: the state, the conclusion, the commit and the page of that run, which it asks for by its number; fails when it cannot be read or is another run than the list said
+            local got
+            [[ $1 =~ ^[0-9]+$ ]] || return 1
+            got=$(github -f --retry 3 --max-time 20 -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/actions/runs/$1") || return 1
+            jq -er --arg id "$1" --arg full "$full" --arg bare "$bare" --arg line "$line" \
+              'select((.id | tostring) == $id) | '"$mine"' | select(.status | type == "string") | "\(.status) \(.conclusion | if . == null or . == "" then "none" else . end) \(.head_sha) \(.html_url)"' <<<"$got"
+          }
+          # Prints "green" and the page of a run that counts, or "going" and the
+          # page of one that would and has not ended, or "other" and the
           # blobs of one that does not for its file and of the commit, or "gone"
           # and the page of one whose commit is not there any more, or "none"
           # when the tagged commit has no such file, or nothing.
-          # Fails when it finds none that counts and a list or a file was not read.
+          # Fails when it finds none that counts and a list, a run or a file was
+          # not read. The list only says which runs there are, and is asked with no
+          # filter: GitHub brings a filtered one up to date minutes after a run
+          # has ended. How a run stands, the run itself says.
           look() {
-            local at blob gone='' got mine other='' own page=0 n=1 run unread=''
+            local at blob end going='' gone='' got ids is other='' own page=0 n=1 run state unread=''
             own=$(gatefile "$GITHUB_SHA") || return 1
             [ "$own" != gone ] || { echo none; return; }
             while [ "$n" != 0 ]; do
               page=$((page + 1))
               got=$(github -f --retry 3 --max-time 20 -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/$REPO/actions/workflows/release-gate.yml/runs?event=workflow_dispatch&status=success&per_page=100&page=$page") || return 1
+                "https://api.github.com/repos/$REPO/actions/workflows/release-gate.yml/runs?per_page=100&page=$page") || return 1
               jq -e '(.workflow_runs | type) == "array"' <<<"$got" >/dev/null || return 1
-              mine=$(jq -r --arg full "$full" --arg bare "$bare" --arg line "$line" \
-                '.workflow_runs[] | select((.display_title == $full or .display_title == $bare) and (.head_branch == "main" or .head_branch == $line) and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success") | "\(.head_sha) \(.html_url)"' <<<"$got") || return 1
-              while read -r at run; do
-                [ -n "$at" ] || continue
+              ids=$(jq -r --arg full "$full" --arg bare "$bare" --arg line "$line" ".workflow_runs[] | $mine | .id" <<<"$got") || return 1
+              while read -r run; do
+                [ -n "$run" ] || continue
+                if ! is=$(stands "$run"); then
+                  unread=yes
+                  continue
+                fi
+                read -r state end at run <<<"$is"
+                [ "$state" != completed ] || [ "$end" = success ] || continue
                 if ! [[ $at =~ ^[0-9a-f]{40}$ ]] || ! blob=$(gatefile "$at"); then
                   unread=yes
-                elif [ "$blob" = "$own" ]; then
+                elif [ "$blob" = "$own" ] && [ "$state" = completed ]; then
                   echo "green $run"
                   return
+                elif [ "$blob" = "$own" ]; then
+                  going="going $run"
                 elif [ "$blob" = gone ]; then
                   gone="gone $run"
                 else
                   other="other $blob $own"
                 fi
-              done <<<"$mine"
+              done <<<"$ids"
               n=$(jq '.workflow_runs | length' <<<"$got") || return 1
             done
             [ -z "$unread" ] || return 1
-            echo "${other:-$gone}"
+            echo "${going:-${other:-$gone}}"
           }
-          # The list may lag behind a run that has just ended: five looks.
+          # GitHub's answers may lag behind a run that has just ended: five looks.
           for try in 1 2 3 4 5; do
             [ "$try" = 1 ] || sleep 20
             known=yes
@@ -1030,6 +1051,8 @@ jobs:
             echo "not known whether the release gate is green on $GITHUB_SHA: its runs or their release-gate.yml cannot be read; nothing was built. Run this job again" >&2
           elif [ "$found" = none ]; then
             echo "$GITHUB_SHA has no release-gate.yml, and no run of the gate can count for it; nothing was built. Tag a commit that has one as the next version" >&2
+          elif [[ $found == "going "* ]]; then
+            echo "$TAG has no green run of the release gate on $GITHUB_SHA that counts for it yet: ${found#going } has not ended; nothing was built. Run this job again when it is green" >&2
           elif [[ $found == "gone "* ]]; then
             echo "$TAG has no green run of the release gate on $GITHUB_SHA that counts for it: the commit that ${found#gone } was started on is gone from GitHub, or has no release-gate.yml; nothing was built. Start a new run of the gate on the tagged commit, from $from" >&2
           elif [ -n "$found" ]; then

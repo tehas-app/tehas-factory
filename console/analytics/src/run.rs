@@ -703,8 +703,11 @@ fn read_entry(run: &mut Run, e: &ResultIssue) {
         let to = text(&s.ended_at).and_then(|t| iso_ms(&t));
         run.steps.push(Step::timed(name, round, from, to));
     }
-    if let Some(last) = run.steps.last() {
-        run.last_step = Some(last.step.clone());
+    // The same step the cycle signed its park with.
+    let names: Vec<&str> = run.steps.iter().map(|s| s.step.as_str()).collect();
+    let last = tehas_core::outcome::stopped_at(&names).to_string();
+    if !last.is_empty() {
+        run.last_step = Some(last);
     }
 }
 
