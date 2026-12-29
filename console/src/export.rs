@@ -13,8 +13,10 @@ use crate::store;
 use serde_json::Value;
 use std::env;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use tehas_core::file::{read_regular, ReadError};
 use tehas_core::home::Home;
 use tehas_core::verb::{Plans, Verb};
 use tehas_core::{mask, models};
@@ -349,15 +351,17 @@ fn put(dir: &Path, name: &str, bytes: &[u8]) -> bool {
 /// One file into <dir>/<name>. A file that is not there, is a link or is over
 /// 32 MiB is no error and is not copied.
 fn copy_in(from: &Path, dir: &Path, name: &str) -> bool {
-    let Ok(meta) = fs::symlink_metadata(from) else {
-        return true;
-    };
-    if !meta.file_type().is_file() || meta.len() > BIGGEST {
-        return true;
-    }
-    match fs::read(from) {
-        Ok(bytes) => put(dir, name, &masked(bytes)),
-        Err(_) => false,
+    put_read(read_regular(from, BIGGEST), dir, name)
+}
+
+/// What was read of a file into <dir>/<name>, and whether the export is whole
+/// with it: a file that changed under the read is missing from it.
+fn put_read(read: Result<(Vec<u8>, fs::Metadata), ReadError>, dir: &Path, name: &str) -> bool {
+    match read {
+        Ok((bytes, _)) => put(dir, name, &masked(bytes)),
+        Err(ReadError::NotRegular | ReadError::TooLarge) => true,
+        Err(ReadError::Io(e)) => e.kind() == ErrorKind::NotFound,
+        Err(ReadError::Replaced) => false,
     }
 }
 
@@ -769,5 +773,59 @@ mod tests {
         assert_eq!(raw(&Value::from("plan")), "plan");
         assert_eq!(raw(&Value::from(12)), "12");
         assert_eq!(raw(&Value::Null), "null");
+    }
+
+    // Harm: an export that lacks a file passes as whole.
+    #[test]
+    fn a_file_that_changed_under_the_read_makes_the_export_fail() {
+        let d = scratch("whole");
+        let out = d.join("out");
+        assert!(!put_read(Err(ReadError::Replaced), &out, "f"));
+        let denied = std::io::Error::from(ErrorKind::PermissionDenied);
+        assert!(!put_read(Err(ReadError::Io(denied)), &out, "f"));
+        // A link that stands there, a file over the bound and none are left out.
+        fs::write(d.join("plain"), "x").unwrap();
+        std::os::unix::fs::symlink(d.join("plain"), d.join("link")).unwrap();
+        let big = fs::File::create(d.join("big")).unwrap();
+        big.set_len(BIGGEST + 1).unwrap();
+        assert!(copy_in(&d.join("plain"), &out, "plain"));
+        assert_eq!(fs::read_to_string(out.join("plain")).unwrap(), "x");
+        for name in ["link", "big", "none"] {
+            assert!(copy_in(&d.join(name), &out, name), "{name}");
+            assert!(!out.join(name).exists(), "{name}");
+        }
+    }
+
+    /// A transcript whose name another process gives to a link and back, over
+    /// and over: what is copied is the transcript, or nothing.
+    #[test]
+    fn a_copy_is_of_the_file_that_was_looked_at() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = scratch("same-file");
+        let (runs, out) = (d.join("runs"), d.join("out"));
+        fs::create_dir(&runs).unwrap();
+        fs::write(d.join("other"), "another file").unwrap();
+        let name = runs.join("t.jsonl");
+        fs::write(&name, "transcript").unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    std::os::unix::fs::symlink(d.join("other"), runs.join("a")).unwrap();
+                    fs::rename(runs.join("a"), &name).unwrap();
+                    fs::write(runs.join("b"), "transcript").unwrap();
+                    fs::rename(runs.join("b"), &name).unwrap();
+                }
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let mut others = 0;
+            while std::time::Instant::now() < until && others == 0 {
+                copy_in(&name, &out, "t.jsonl");
+                let copied = fs::read_to_string(out.join("t.jsonl")).unwrap_or_default();
+                others += u32::from(copied.contains("another"));
+            }
+            done.store(true, Ordering::Relaxed);
+            assert_eq!(others, 0, "another file was copied");
+        });
     }
 }
