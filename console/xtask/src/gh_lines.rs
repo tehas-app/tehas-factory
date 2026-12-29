@@ -48,8 +48,8 @@ const GH: &str = "gh";
 const TABLE: &str = "api/forge/subset.toml";
 const SOURCE: &str = "extension/src";
 
-/// Lines that no row has and that a person has read, by why no row is needed:
-/// each with its file. `{}` is a hole.
+/// Lines that no row is found for and that a person has read, by why none is
+/// needed or which it is: each with its file. `{}` is a hole.
 const LEFT_OUT: &[(&str, &[(&str, &str)])] = &[
     (
         "told to a person",
@@ -104,6 +104,10 @@ const LEFT_OUT: &[(&str, &[(&str, &str)])] = &[
     (
         "a line of pr-create, with its body alone",
         &[("work-driver-prompts-late.ts", "pr create --body-file {}")],
+    ),
+    (
+        "the rows api-branch and api-branch-rules: the place builds the whole path elsewhere",
+        &[("lean/ci-deps.ts", "api {}")],
     ),
     (
         "taught to a planner without --json: tehas-forge refuses it as typed",

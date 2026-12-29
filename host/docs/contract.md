@@ -74,9 +74,10 @@ would serve the container less: the socket is not served, the image has no
 switch for it or a `gh` of its own before it, the upstream does not know the
 scope words below, or the App lacks a permission the calls are lent. The start's
 log and `tehas status` say which. The variable chooses a program and takes no
-right away: the container still holds its token, for git and for `gh pr ready`,
-which tehas-forge does not serve and the plugin's `gh` sends for a cycle. That
-line is not in the journal and is none of the cycle's 50 writes. tehas-forge
+right away: the container still holds its token, for git and for `gh pr ready`
+and the two reads of what a branch requires, which tehas-forge does not serve and
+the plugin's `gh` sends for a cycle ([their forms](/tools-adapter#tehas-forge)).
+None of the three is in the journal or counts among the cycle's 50 writes. tehas-forge
 itself holds no token. A dev session keeps the plugin's `gh` through 2.3; that
 changes in 2.4.
 
@@ -3627,8 +3628,9 @@ The update's plugins step asks each signing repository the release names for the
 
 ### gh in the container of a cycle or a planning turn
 
-With `TEHAS_GH=forge`, where `gh` is tehas-forge. A cycle's `gh pr ready N` has
-the statuses of the plugin's `gh`, and 1 where nothing was sent.
+With `TEHAS_GH=forge`, where `gh` is tehas-forge. A cycle's `gh pr ready N` and its
+two reads of what a branch requires have the statuses of the plugin's `gh`, and 1
+where nothing was sent.
 
 | Status | When |
 | --- | --- |
