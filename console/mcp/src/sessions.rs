@@ -15,6 +15,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use tehas_core::queue_lists::{AWAITING, COMPLETED, QUEUED, RUNNING, STOPPED};
+use tehas_ports::events::FaultClass;
 use tehas_ports::{Actor, BlueprintNo, Caller, ChangeNo, Cite, CodeHost, Ref, Scope};
 
 // The words an answer may give for an outcome or a kind, and the words the
@@ -71,11 +72,11 @@ const fn contract<const N: usize>(
 
 /// The scalar fields of a session, `concurrent` last. A summary and an attempt
 /// answer a subset of them, named below.
-const FIELDS: [(&str, &str, &str); 39] = contract(tehas_core::snapshot::RUN_FIELDS);
+const FIELDS: [(&str, &str, &str); 41] = contract(tehas_core::snapshot::RUN_FIELDS);
 /// What a summary of a session answers: a subset of `FIELDS`. A name here
 /// that is not a field of the contract would answer nothing for it, so the
 /// tests check these names against the contract.
-pub const SUMMARY: [&str; 17] = [
+pub const SUMMARY: [&str; 19] = [
     "id",
     "kind",
     "issue",
@@ -88,6 +89,8 @@ pub const SUMMARY: [&str; 17] = [
     "failedStep",
     "failureKind",
     "failureCause",
+    "faultClass",
+    "retry",
     "parkReason",
     "tehasVersion",
     "rukasVersion",
@@ -105,8 +108,10 @@ fn field(f: (&str, &str, &str)) -> (String, Value) {
 /// list names the list, so an answer is checked against the words too.
 fn object_of(fields: &[(&str, &str, &str)]) -> Value {
     let mut props: Map<String, Value> = fields.iter().map(|f| field(*f)).collect();
+    let faults = FaultClass::ALL.map(FaultClass::as_str);
     for (key, words) in [
         ("outcome", &OUTCOMES[..]),
+        ("faultClass", &faults[..]),
         ("kind", &KINDS[..]),
         ("how", &HOWS[..]),
     ] {

@@ -69,11 +69,12 @@ fn home_with_a_run(name: &str) -> (TestDir, String) {
                 park_reason, review_held, failure_kind, failure_cause, provider_outage,
                 endpoint, pr, tehas_version, tehas_commit, rukas_version, rukas_commit,
                 image, input, output, cache_read, cache_write, turns, dispatches,
-                runner_ms, oom_kills, forks_refused, concurrent, result_schema)
+                runner_ms, oom_kills, forks_refused, concurrent, result_schema,
+                fault_class, retry)
              VALUES ('{id}', 'work', 7, 2, 'approved', {started}, {started} + 600, 600,
                 5, 'failed', 'failed', 3, 'review', 'review', 'time', 'loop', 1,
                 'model', 'the model said no', 0, 'main', 8, 'v0.7.31', 'c1', 'v0.14.0',
-                'c2', 'sha256:ab', 1, 2, 3, 4, 9, 6, 700, 0, 1, 2, 4)"
+                'c2', 'sha256:ab', 1, 2, 3, 4, 9, 6, 700, 0, 1, 2, 4, 'model', 0)"
         ),
         [],
     )
@@ -139,6 +140,11 @@ fn the_mcp_reader_copies_every_field_the_sessions_writer_emits() {
     // One value is pinned: the run's change number, so `change` reads the
     // `pr` column it names and no other integer column.
     assert_eq!(session["change"], json!(8));
+    // `retry` is a flag to a reader, and 1 or 0 in the table.
+    assert_eq!(
+        (&session["faultClass"], &session["retry"]),
+        (&json!("model"), &json!(false))
+    );
     for (fields, rows) in [
         (
             tehas_core::snapshot::STEP_FIELDS.as_slice(),
