@@ -231,7 +231,12 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
     let bound = if sandbox { verify_bound()? } else { 0 };
 
     let mut run = Run::default();
-    let head = "refs/remotes/origin/HEAD";
+    let branch = tehas_core::settings::branch().ok();
+    let head = format!(
+        "refs/remotes/origin/{}",
+        branch.as_deref().unwrap_or("HEAD")
+    );
+    let head = head.as_str();
     let mut known = false;
     if !Path::new(&repo).join(".git").is_dir() {
         run.fail("origin", format!("no product checkout at {repo}"));
@@ -241,16 +246,20 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
             None => run.pass("origin", &format!("{repo} is a clone of {name}")),
             Some(words) => run.fail("origin", words),
         }
-        known = quiet(git(&repo).args(["symbolic-ref", "-q", head]));
-        if known {
-            let short = read(git(&repo).args(["symbolic-ref", "-q", "--short", head]));
-            let short = short.unwrap_or_default();
-            run.pass("default", &format!("origin/HEAD is {short}"));
-        } else {
-            run.fail(
+        // The commit's own tree, which has no path.
+        known = branch.is_some() && in_commit(&repo, head, "");
+        match branch.as_deref() {
+            Some(name) if known => {
+                run.pass("default", &format!("cycles start from origin/{name}"));
+            }
+            Some(name) => run.fail(
+                "default",
+                format!("no origin/{name} in {repo}, where cycles start: fetch it there, or correct TEHAS_BRANCH"),
+            ),
+            None => run.fail(
                 "default",
                 format!("origin/HEAD is not set: run git -C {repo} remote set-head origin --auto"),
-            );
+            ),
         }
     }
 
@@ -631,13 +640,14 @@ fn in_sandbox(
         return Err(1);
     }
     let dir = Scratch::new(home, name, "check-product").ok_or(1u8)?;
-    let branch =
-        read(git(repo).args(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]))
-            .unwrap_or_default();
-    let branch = branch.strip_prefix("origin/").unwrap_or(&branch);
-    // A cycle's gate runs on its work branch, ahead of the default branch. An
-    // empty commit puts the clone there too, so a gate that diffs against
-    // origin/main compares a proper ancestor and finds no change.
+    let branch = tehas_core::settings::branch().map_err(|line| {
+        complain(&line);
+        78u8
+    })?;
+    let branch = branch.as_str();
+    // A cycle's gate runs on its work branch, ahead of the branch it started
+    // from. An empty commit puts the clone there too, so a gate that diffs
+    // against that branch compares a proper ancestor and finds no change.
     let path = format!("{}/clone", dir.0);
     let path = path.as_str();
     let worktree = format!("{}/tree", dir.0);

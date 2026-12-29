@@ -308,13 +308,14 @@ tehas check-product --sandbox   # and run the product's gates in the image
 ```
 
 Checks the product checkout against the [contract](/new-project#what-the-product-repository-must-provide),
-on the commit origin's default branch points at, since a cycle reads only what
-is committed there. One line per check, `ok` or `FAIL`:
+on the commit that cycles start from, the tip of `TEHAS_BRANCH` as the checkout
+last fetched it, or of the default branch where that is not set, since a cycle
+reads only what is committed there. One line per check, `ok` or `FAIL`:
 
 | Check     | Passes when                                                                                     |
 | --------- | ----------------------------------------------------------------------------------------------- |
 | `origin`  | `TEHAS_WORK_REPO` is a clone of `TEHAS_REPO`                                                    |
-| `default` | `origin/HEAD` is set, so the default branch is known without the network                        |
+| `default` | The branch that cycles start from is in the checkout: `TEHAS_BRANCH`, or the default branch, which `origin/HEAD` names |
 | `agents`  | `AGENTS.md` is there                                                                            |
 | `gate`    | `.pi/verify-cmd` has a line that is not empty or a comment                                      |
 | `model`   | `.pi/settings.json`, when the product has one, names a model the instance's `models.json` lists |

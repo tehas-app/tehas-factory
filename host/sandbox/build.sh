@@ -270,7 +270,7 @@ case "$rc" in
     ;;
   *) echo "sandbox: $base gave no --capabilities answer (exit $rc)" >&2; exit 1 ;;
 esac
-if ! unsupported=$("$cycle" caps unsupported "--timeout --json" "" <<<"$caps"); then
+if ! unsupported=$("$cycle" caps unsupported "--timeout --json --base" "" <<<"$caps"); then
   echo "sandbox: the --capabilities answer of $base is not a JSON object" >&2
   exit 1
 fi
