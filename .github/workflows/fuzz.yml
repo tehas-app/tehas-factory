@@ -68,6 +68,10 @@ jobs:
     strategy:
       # A target that crashes tonight still gets the others their run.
       fail-fast: false
+      # GitHub runs a fixed number of hosted machines for us at once, and a
+      # release waits in the same queue. 24 targets of about 45 minutes, 8 at a
+      # time, end within two and a half hours.
+      max-parallel: 8
       matrix:
         target: ${{ fromJSON(needs.targets.outputs.matrix) }}
     # A clean GitHub-hosted runner, gone after the job: the fuzzed inputs
