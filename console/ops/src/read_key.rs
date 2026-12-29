@@ -359,7 +359,7 @@ fn locked(folder: &ReadFolder) -> Result<Locked<'_>, Stop> {
     folder.lock(LOCK_WAIT).map_err(|e| match e {
         LockError::Busy => Stop(
             exit::read::BUSY,
-            "another command holds the lock of the folder, so this one wrote nothing. Try again, and end that command if it does not end by itself".into(),
+            "another command holds the lock of the folder. Try again, and end that command if it does not end by itself".into(),
         ),
         LockError::Io(e) => Stop(
             exit::FAILED,
@@ -747,9 +747,10 @@ struct Removed {
 /// is true of the keys, and for every key it takes that list away.
 fn remove(folder: &ReadFolder, now: i64, id: Option<&str>) -> Result<Removed, Stop> {
     let mut aside = None;
-    let done = take_out(folder, now, id, &mut aside).map_err(|e| match e {
-        Failed::Told(stop) => stop,
-        Failed::Untold(Stop(rc, why)) => Stop(rc, format!("{}: {why}", became(folder, now, id))),
+    let done = take_out(folder, now, id, &mut aside).map_err(|failed| {
+        let words = became(folder, now, id, &failed);
+        let Stop(rc, why) = failed.stop;
+        Stop(rc, format!("{words}: {why}"))
     });
     // After the keys: words that cannot be written must leave none standing.
     if let Some(path) = aside {
@@ -761,38 +762,74 @@ fn remove(folder: &ReadFolder, now: i64, id: Option<&str>) -> Result<Removed, St
     done
 }
 
-/// Why [`take_out`] stopped.
-enum Failed {
-    /// The words say what became of the keys.
-    Told(Stop),
-    /// They say the cause alone.
-    Untold(Stop),
+/// Why [`take_out`] stopped, and what it knows that the list does not show.
+struct Failed {
+    stop: Stop,
+    /// The list is as it should be, and it owes the log its lines.
+    is_owed: bool,
+    /// What is left to do where no list is found: the words of [`shut`].
+    if_gone: Option<String>,
 }
 
-/// Whether the key `id`, or any with None, still opens something, by the list
-/// as a request finds it.
-fn still_opens_one(folder: &ReadFolder, now: i64, id: Option<&str>) -> bool {
-    let Ok(Some(store)) = read_keys::load(folder) else {
-        return false;
+impl From<Stop> for Failed {
+    fn from(stop: Stop) -> Failed {
+        Failed {
+            stop,
+            is_owed: false,
+            if_gone: None,
+        }
+    }
+}
+
+/// The list as a request finds it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    /// There is none.
+    Gone,
+    /// The key opens something, or any does where every key was to go.
+    Opens,
+    /// There is one, and it does not.
+    Shut,
+}
+
+fn seen(folder: &ReadFolder, now: i64, id: Option<&str>) -> Seen {
+    let store = match read_keys::load(folder) {
+        Ok(Some(store)) => store,
+        Ok(None) => return Seen::Gone,
+        Err(Unreadable) => return Seen::Shut,
     };
     let mut keys = store.items.iter().filter_map(Item::key);
-    !store.closed && keys.any(|k| !k.has_ended(now) && id.is_none_or(|id| k.id == id))
+    if !store.closed && keys.any(|k| !k.has_ended(now) && id.is_none_or(|id| k.id == id)) {
+        Seen::Opens
+    } else {
+        Seen::Shut
+    }
 }
 
-/// What is true of the keys after a removal that was stopped, as it is found
-/// and not as it was meant. When every key was to go the list is taken away
-/// here, also where no lock can be had and where no key opens at the moment: a
-/// list that stays opens its keys again when a mode or a clock is mended.
-fn became(folder: &ReadFolder, now: i64, id: Option<&str>) -> String {
-    let is_away = id.is_none() && folder.remove_keys().is_ok();
-    let opens = still_opens_one(folder, now, id);
+/// What is true of the keys after a removal that was stopped: the one place that
+/// says it, by one last look at the list, and not by what was found or meant
+/// before. When every key was to go the list is taken away here, also where no
+/// lock can be had and where no key opens at the moment: a list that stays opens
+/// its keys again when a mode or a clock is mended. Only one that was written and
+/// opens nothing stays, for the lines that it owes.
+fn became(folder: &ReadFolder, now: i64, id: Option<&str>, failed: &Failed) -> String {
+    let goes = id.is_none() && (!failed.is_owed || seen(folder, now, id) == Seen::Opens);
+    let is_away = goes && folder.remove_keys().is_ok();
+    let mut found = seen(folder, now, id);
+    // A list that is away is gone also where its folder is refused to a reader.
+    if is_away && read_keys::load(folder).is_err() {
+        found = Seen::Gone;
+    }
     let again = "Make room or mend what is wrong, and run the command again";
-    match (id, opens) {
-        (None, true) => format!("a key still opens what it did, and the list of keys could not be taken away. {again}"),
-        (None, false) if is_away => format!("every key is shut now. But the log may have no line that they are taken out, so an old list that is put back can open them. {again}"),
-        (None, false) => format!("no key opens anything as things are, but the list of keys could not be taken away, and what it has opens again when that is mended. {again} at once"),
-        (Some(_), true) => format!("the key still opens what it did. {again}. To shut every key at once: {}", CLOSED.step),
-        (Some(id), false) => format!("the key {id} opens nothing as things are, but the command could not do its work. {again}"),
+    match (id, found, &failed.if_gone) {
+        (None, Seen::Opens, _) => format!("a key still opens what it did: the list of keys could not be taken away, or came back. {again}"),
+        (Some(_), Seen::Opens, _) => format!("the key still opens what it did. {again}. To shut every key at once: {}", CLOSED.step),
+        (_, Seen::Shut, _) if failed.is_owed && !goes => "the keys are taken out, but their lines are not in the log, so an old list that is put back can open them. Mend that and run the command again".into(),
+        (None, Seen::Gone, _) if goes && !is_away => format!("every key is shut now: there is no list. But whether another command is about to write one could not be seen. {again} at once"),
+        (_, Seen::Gone, Some(words)) => words.clone(),
+        (None, Seen::Gone, _) => format!("every key is shut now. But the log may have no line that they are taken out, so an old list that is put back can open them. {again}"),
+        (None, Seen::Shut, _) => format!("no key opens anything as things are, but the list of keys could not be taken away, and what it has opens again when that is mended. {again} at once"),
+        (Some(id), _, _) => format!("the key {id} opens nothing as things are, but the command could not do its work. {again}"),
     }
 }
 
@@ -803,27 +840,31 @@ fn take_out(
     id: Option<&str>,
     aside: &mut Option<PathBuf>,
 ) -> Result<Removed, Failed> {
-    let locked = locked(folder).map_err(Failed::Untold)?;
-    // Whether no list stands there: then no key opens, whatever else fails.
-    let mut no_list = false;
-    let (mut store, unreadable_list) = match read_keys::load(folder) {
-        Ok(store) => {
-            no_list = store.is_none();
-            (store.unwrap_or_default(), false)
+    let locked = locked(folder)?;
+    let (found, unreadable_list) = match read_keys::load(folder) {
+        Ok(store) => (store, false),
+        Err(Unreadable) if id.is_none() => (None, true),
+        Err(Unreadable) => {
+            let why = format!(
+                "{} cannot be read; {} puts an empty list in its place",
+                at_keys(folder),
+                CLOSED.step
+            );
+            return Err(Stop(exit::FAILED, why).into());
         }
-        Err(Unreadable) if id.is_none() => (Store::default(), true),
-        Err(Unreadable) => return Err(Failed::Told(unreadable(folder))),
     };
+    let had_none = found.is_none() && !unreadable_list;
+    let mut store = found.unwrap_or_default();
     let all = id.is_none();
     let mut log = Log::read(folder);
     let mut anew = false;
     if let (true, Err(fault)) = (all, &log) {
         let fault = log_fault(folder, Some(fault));
         let path = locked.put_aside(LogFile::Keys, now).map_err(|e| {
-            Failed::Untold(Stop(
+            Stop(
                 exit::FAILED,
                 format!("{fault}. It could not be put aside safely: {e}"),
-            ))
+            )
         })?;
         *aside = Some(path);
         (log, anew) = (Ok(Log::default()), true);
@@ -847,7 +888,7 @@ fn take_out(
                 .collect();
             // A key that the list does not know at all is taken out here and now.
             let is_known = |id: &str| store.removed.contains(id) || store.owed.contains(id);
-            if unreadable_list || (all && no_list) || id.is_some_and(|id| !is_known(id)) {
+            if unreadable_list || (all && had_none) || id.is_some_and(|id| !is_known(id)) {
                 removed.extend(owed.iter().map(Line::label));
             }
             let new = out.iter().filter(|i| !log.is_removed(i));
@@ -874,47 +915,58 @@ fn take_out(
     // A person who takes every key out has looked.
     let opens = all && written.is_ok() && std::mem::take(&mut store.closed);
     let compared = compare(&mut store, log.as_ref().ok());
-    if !out.is_empty() || unreadable_list || opens || compared.is_changed() {
-        // Every key goes by the removal that no other writer undoes, and the list
-        // without a key comes after it. Where that removal did not come to its
-        // end, nothing is done, whatever else could be written.
-        if all {
-            locked
-                .remove_keys()
-                .map_err(|e| Failed::Untold(untaken(&at_keys(folder), &e)))?;
-            store.before = Before::None;
-        }
+    let is_due = !out.is_empty() || unreadable_list || opens || compared.is_changed();
+    if all {
+        // Every key goes by the removal that no other writer undoes, whatever was
+        // found: a command may have a list ready that is not in its place yet. The
+        // list without a key comes after it. Where that removal did not come to
+        // its end, nothing is done, whatever else could be written.
+        locked
+            .remove_keys()
+            .map_err(|e| untaken(&at_keys(folder), &e))?;
+        store.before = Before::None;
+    }
+    // Where there was no list and none is due, none is made: a folder with a
+    // list and no time is one that came back from an older day.
+    if is_due || (all && !had_none) {
         let mut saved = read_keys::save(&locked, &mut store);
         // To take a file away needs no room, and no list is no key. An old list
         // opens nothing either, beside a log that has not its keys.
-        no_list = saved.is_err() && (no_list || (all && locked.remove_keys().is_ok()));
-        if let (true, Ok(log)) = (no_list, &mut log) {
+        let is_gone = saved.is_err()
+            && (!all || locked.remove_keys().is_ok())
+            && matches!(read_keys::load(folder), Ok(None));
+        if let (true, Ok(log)) = (is_gone, &mut log) {
             if written.is_err() {
                 written = write_lines(&locked, log, &lines);
                 store.closed &= written.is_err();
                 log.teach(&mut store);
             }
             saved = read_keys::save(&locked, &mut store);
-            no_list = saved.is_err();
         }
-        // With no list and no lines the lines are what a person must know of.
-        if let Some(e) = saved.err().filter(|_| !no_list || written.is_ok()) {
-            let Stop(rc, why) = unwritten(&at_keys(folder), &e);
-            if !no_list {
-                return Err(Failed::Untold(Stop(rc, why)));
-            }
-            let still = shut(id, log.as_ref().ok(), true);
-            return Err(Failed::Told(Stop(rc, format!("{still}: {why}"))));
+        if let Err(e) = saved {
+            let left = shut(id, log.as_ref().ok(), written.is_ok());
+            // With no list and no lines the lines are what a person must know of.
+            let stop = match written {
+                Err(stop) if is_gone => stop,
+                _ => unwritten(&at_keys(folder), &e),
+            };
+            return Err(Failed {
+                stop,
+                is_owed: false,
+                if_gone: Some(left),
+            });
         }
+    } else if !all {
+        // Nothing is to be written, and that the key is out is said all the same.
+        locked
+            .confirm_keys(&store.before)
+            .map_err(|e| unwritten(&at_keys(folder), &e))?;
     }
     tell_put_back(folder, compared.put_back);
-    written.map_err(|Stop(rc, why)| {
-        let done = if no_list {
-            shut(id, log.as_ref().ok(), false)
-        } else {
-            "the keys are taken out, but their lines are not in the log, so an old list that is put back can open them. Mend that and run the command again".into()
-        };
-        Failed::Told(Stop(rc, format!("{done}: {why}")))
+    written.map_err(|stop| Failed {
+        stop,
+        is_owed: true,
+        if_gone: Some(shut(id, log.as_ref().ok(), false)),
     })?;
     Ok(Removed {
         api: 1,

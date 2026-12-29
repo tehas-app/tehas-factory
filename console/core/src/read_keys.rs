@@ -984,6 +984,42 @@ mod tests {
         assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
     }
 
+    /// The harm: a command with an old lock, which had looked at the list before
+    /// this one changed it, put its own over it after this one had said that it
+    /// was done. Its new file is there before the rename here, and its rename
+    /// comes before the last look or after it.
+    #[test]
+    fn a_list_that_was_written_is_not_undone_by_one_made_ready_before() {
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt;
+        for is_early in [false, true] {
+            let d = TestDir::new("keys-undone");
+            let f = ReadFolder::of(&Home::new(d.path()));
+            let (item, header) = key(1, &Right::ALL);
+            store(&f, [item]);
+            let list = f.path(ReadFile::Keys);
+            let old = std::fs::read(&list).unwrap();
+            let ready = f.dir().join("keys.json.5.new");
+            let (late, at) = (ready.clone(), list.clone());
+            crate::file::in_progress::watch(move |path| {
+                if path != at {
+                    std::fs::write(&late, &old).unwrap();
+                    std::fs::set_permissions(&late, Permissions::from_mode(0o600)).unwrap();
+                } else if is_early {
+                    std::fs::rename(&late, path).unwrap();
+                }
+            });
+            let locked = f.lock(Duration::ZERO).unwrap();
+            let mut store = load(&f).unwrap().unwrap();
+            store.items.clear();
+            let saved = save(&locked, &mut store);
+            crate::file::in_progress::watch(|_| {});
+            assert_eq!(saved.is_err(), is_early);
+            assert!(std::fs::rename(&ready, &list).is_err());
+            assert_eq!(check(&f, Some(&header), T).is_ok(), is_early);
+        }
+    }
+
     /// Two commands that both think that they have the lock, as one can whose
     /// folder was swapped: the later one writes nothing over the other's list.
     #[test]

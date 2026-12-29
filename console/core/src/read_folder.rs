@@ -406,26 +406,31 @@ impl Locked<'_> {
     /// Each new file has a name of its own, so no command renames another's.
     ///
     /// The order is the rule, and not to be tidied away: first the new file, then
-    /// the look at the list, then the rename.
+    /// the look at the list, then the rename, and [`Locked::confirm_keys`] last.
     pub fn replace_keys(&self, bytes: &[u8], before: &Before) -> io::Result<()> {
         let path = self.folder.path(ReadFile::Keys);
         // What a cut write left goes with the next.
         self.folder.sweep_new_keys()?;
         write_atomic_if(&path, bytes, FILE_MODE, &Temp::Unique, || {
-            let is_same = match before {
-                Before::Any => true,
-                Before::None => matches!(
-                    fs::symlink_metadata(&path),
-                    Err(e) if e.kind() == ErrorKind::NotFound
-                ),
-                Before::Bytes(sum) => fs::read(&path).is_ok_and(|found| sum_of(&found) == *sum),
-            };
-            if is_same {
-                return Ok(());
-            }
-            refused("the list of keys was taken away or changed meanwhile")
+            stands(&path, before)
         })?;
-        self.sync()
+        self.sync()?;
+        self.confirm_keys(&Before::Bytes(sum_of(bytes)))
+    }
+
+    /// Whether the list is the one that `before` says, and no other command can
+    /// put one in its place that it had made ready before. What is told of the
+    /// keys as done is told after this alone.
+    ///
+    /// A command that looked at the list before this one changed it has its new
+    /// file there by now: the sweep takes that, and its rename finds nothing. Or
+    /// it has renamed already, and the look finds its list.
+    pub fn confirm_keys(&self, before: &Before) -> io::Result<()> {
+        let path = self.folder.path(ReadFile::Keys);
+        #[cfg(test)]
+        crate::file::in_progress::look(&path);
+        self.folder.sweep_new_keys()?;
+        stands(&path, before)
     }
 
     /// Put one file of `read/` in the place of another, by one rename.
@@ -528,6 +533,22 @@ impl Locked<'_> {
     fn sync(&self) -> io::Result<()> {
         File::open(&self.folder.dir)?.sync_all()
     }
+}
+
+/// An error unless the list at `path` is the one that `before` says.
+fn stands(path: &Path, before: &Before) -> io::Result<()> {
+    let is_same = match before {
+        Before::Any => true,
+        Before::None => matches!(
+            fs::symlink_metadata(path),
+            Err(e) if e.kind() == ErrorKind::NotFound
+        ),
+        Before::Bytes(sum) => fs::read(path).is_ok_and(|found| sum_of(&found) == *sum),
+    };
+    if is_same {
+        return Ok(());
+    }
+    refused("the list of keys was taken away or changed meanwhile")
 }
 
 /// What `alive` holds: the time as tehas writes it, and a line break.
