@@ -2219,51 +2219,76 @@ changes, and `released: cycles may start again` once when it ends.
 
 ### The gate's bound and the cycles at once
 
-`TEHAS_VERIFY_TIMEOUT` bounds one run of the product's gate, the whole gate
-on the combined tree included (pi-rukas's `PI_ENSEMBLE_VERIFY_SUITE_TIMEOUT_MS`,
-which tehas sets from it). How long a run takes depends on how many cycles
-share the host. Each container's quota
-is the host's CPUs less one, but busy gates share those CPUs about equally:
-with `TEHAS_MAX_CYCLES` cycles running their gates at once, each gets
-about the host's CPUs less one over that count. Three numbers have to agree:
+How long a check may take, and what a person can set for it:
 
-- the gate's wall time on this host, measured with that many cycles running;
-- `TEHAS_VERIFY_TIMEOUT`, at or above that time with a margin;
-- `TEHAS_MAX_CYCLES`, no higher than keeps the gate inside the bound.
+| The check | Its bound | What sets it | When it is cut |
+| --- | --- | --- | --- |
+| The gate after the build: `verify.fast`, `verify.roster` and `verify.full` of `.pi/work.json` | 30 minutes for each run of a command | `verify.tierMinutes` in `.pi/work.json`, from pi-rukas 3.0.1. An older one ignores it | The gate's answer is `unknown`. Nothing certifies the change, so the pull request stays a draft and the run is handed back before the last check |
+| The last check, lean's `ci` step: it waits for the checks of the pull request, then runs `verify.full` once more | 30 minutes for the wait, as long again for the run, and once more at the base when it is red | `budgets.ci.minutes` in `.pi/work.json` | The run is handed back |
+| `tehas check-product --sandbox`, before any cycle: the gates in one container | 1800 seconds for all of them together | `TEHAS_VERIFY_TIMEOUT` in `instance.env` | `FAIL sandbox`, with `did not end within <n>s` and, for a command of `.pi/work.json`, its name |
+| The whole cycle | 21600 seconds | `TEHAS_WORK_TIMEOUT`. [More than 21600 gives no more time](/host#time-limits). Near its end a check gets less than its own bound | The run is handed back |
+| Silence: no new line in any log of the cycle | 3600 seconds | `TEHAS_WORK_STALL`. Keep it above `TEHAS_VERIFY_TIMEOUT` and above the longest silence below: lean writes nothing while a check runs or while it waits for one | The cycle is stopped as `stalled` |
 
-A bound below the gate's time under load parks cycles with
-`verify-timeout:<step>` for code that was never judged. On 26 Oct 2026 three
-cycles shared a quota of 15 CPUs with a bound of 30 minutes: the load average
-was about 21, the whole gate ran 26 and 47 minutes, neither run gave a verdict
-on the code, and each of the two cycles spent more than 2 hours to park.
+**A check of more than 30 minutes needs four settings, not one.** With the first alone the
+cycle ends one step later:
 
-The host records each run of the gate in `~/tehas/state/analytics.db` (see
-[Analytics](/analytics#run-gate-runs)). The longest runs, by the number of
-other cycles running when the cycle started:
+1. `verify.tierMinutes`, above the longest single run, with a margin.
+2. `budgets.ci.minutes`, as much: the last check runs `verify.full` once more.
+3. `TEHAS_WORK_STALL`, in seconds, above the longest silence, or tehas stops a healthy cycle as
+   `stalled`. There are two. In the gate: the roster runs at the change and can run at its base, then
+   come `verify.fast` and `verify.full`, and a red one runs again and once at the base. In the last
+   check: up to three times `budgets.ci.minutes`. The defaults make 60 minutes there without a red one,
+   which is the whole 3600 seconds. When you raise `budgets.ci.minutes`, for whatever reason, raise
+   this too. The simplest is 21600, as much as the cycle has: then only the bounds of the checks and the
+   cycle's own limit end one that hangs.
+4. `TEHAS_WORK_TIMEOUT`, so that the build, the gate and the review all fit, 21600 at most. Of that
+   setting 31 minutes are kept: 8 before the deadline, 15 for the review and 8 for the handoff. When the
+   gate after the build starts, **all its runs together** get half of the rest, and one run of the
+   roster half of that.
+
+Reckon it before you set them. With 21600 seconds and a gate that starts 90 minutes into the cycle,
+all runs together have 119 minutes and one run of the roster has 59. A roster of 45 minutes, at the change
+and at its base, a `verify.fast` of 5 and a `verify.full` of 45 make 140, and are cut, though
+each is far below its own bound. A red gate can also bring one more round of work and the whole gate
+once more.
+
+When the roster's run was green and was the same command as `verify.full`, or ran the whole tree
+with the same runner, the gate after the build does not run `verify.full` as well.
+
+**See it beforehand.** `tehas check-product --sandbox` runs `verify.fast`, `verify.full` and
+`.pi/smoke-cmd` in the sandbox image, one after the other, and `TEHAS_VERIFY_TIMEOUT` bounds the three together: keep it
+above their sum, and below `TEHAS_WORK_STALL`. Run the check with `time` in front while as many cycles run as
+you allow. It does not run the roster: run the command of `verify.roster` by hand, with a folder for
+`{dir}` and a file for `{report}`, and take its time twice. When one of them comes near 30 minutes, set the
+four above, or better do one of these:
+
+- Make it faster: a test runner that uses all CPUs, or a tool that the image lacks, added in
+  [the sandbox image](/new-project#5-the-sandbox-image).
+- Give `verify.full` the part that a change must pass, and leave the rest to the checks of the
+  pull request. Lean waits for those as long as `budgets.ci.minutes` says.
+- Lower `TEHAS_MAX_CYCLES`. How long a run takes depends on how many cycles share the
+  host: a container's quota is the host's CPUs less one, and busy gates share those CPUs
+  about equally, so with fewer cycles each gate gets more.
+
+**A big suite can fill `/tmp`.** In a cycle's container `/tmp` is in memory, half of the container's
+limit. Test programs that write much there and run as many at once as there are CPUs can fill it, and
+then tests are red for no fault of the change: `No space left on device` in the words of a red test is the
+sign. Let the gate run fewer at once. For Rust, this line in the instance's `sandbox.Dockerfile` does it for
+`cargo test`; `cargo nextest` does not read it, and wants `NEXTEST_TEST_THREADS`:
 
 ```
-sqlite3 ~/tehas/state/analytics.db "SELECT r.concurrent, g.tier, count(*), max(g.ms) / 60000 AS max_minutes FROM run_gate_runs g JOIN runs r ON r.id = g.run_id GROUP BY 1, 2"
+ENV RUST_TEST_THREADS=4
 ```
 
-When `max_minutes` at the cycles you run is near the bound or above it, do
-one of two things, and write the number in `instance.env` with the
-measurement beside it:
+The checks take longer with it, so take their time again and reckon as above.
 
-- Raise `TEHAS_VERIFY_TIMEOUT` to the longest run plus a margin. Keep
-  `TEHAS_WORK_STALL` above it, which the settings check enforces, and leave
-  `TEHAS_WORK_TIMEOUT` room for the gate runs of every step.
-- Or lower `TEHAS_MAX_CYCLES` until the gate fits the bound. Fewer
-  cycles run, and each gate gets a bigger share.
+**See that the settings took effect.** A green `tehas check-product` does not show it: that check reads
+no minutes from `.pi/work.json` and does not ask for the version of pi-rukas. Look at two things: that `checks.harness` of
+[the health file](/tools-health#tehasbot-health) names pi-rukas 3.0.1 or later, for `tehas update` moves it with
+the sandbox image; and that `.pi/work.json` with the new minutes is merged into the branch that cycles
+start from, for lean reads it there and nowhere else.
 
 What this repository's own gate takes is measured on [The host](/host#the-gate-under-load).
-
-A step can take more than one bound today. The pi-rukas the factory pins was
-seen to start the whole gate on the combined tree after the fast gate had
-already been stopped at the bound, so one step spent two bounds, and its
-`gate-hang` report said `hung in no named test` while it listed the processes
-still alive. Both are for pi-rukas to change: on a bound kill, go to the
-handoff with what it has, and name the test file still running. Until then,
-size `TEHAS_WORK_TIMEOUT` for two bounds a step.
 
 ## Kinds as issue types
 

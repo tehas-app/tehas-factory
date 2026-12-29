@@ -5,7 +5,9 @@ use common::SESSIONS_SHAPE;
 
 use flate2::read::GzDecoder;
 use mcp::keys::{parse_keys, Setting};
-use mcp::logs::{acquire, base64, masked, search, MATCHES_MAX, PLAIN_MAX, SEARCH_BYTES_MAX};
+use mcp::logs::{
+    acquire, base64, masked, search, Searched, MATCHES_MAX, PLAIN_MAX, SEARCH_BYTES_MAX,
+};
 use mcp::rpc::{handle, Request};
 use mcp::tools::{call, Dirs, Output, ToolError};
 use serde_json::{json, Value};
@@ -250,7 +252,7 @@ impl Search {
             .filter_map(|r| mcp::snapshot::Session::from_line(r.to_string().as_bytes()))
             .collect();
         match search(&self.dirs, &rows, text, files, limit, byte_cap).map_err(ToolError::from) {
-            Ok((found, next)) => {
+            Ok(Searched { found, next, whole }) => {
                 let found: Vec<Value> = found
                     .iter()
                     .map(|f| {
@@ -262,7 +264,7 @@ impl Search {
                         })
                     })
                     .collect();
-                let mut o = json!({"matches": found});
+                let mut o = json!({"matches": found, "whole": whole});
                 if let Some(n) = next {
                     o["next"] = json!({"id": n.id, "file": n.word, "offset": n.offset});
                 }
@@ -1550,6 +1552,179 @@ fn a_search_spans_the_sessions_it_is_given() {
     let on = env.rest(&r, "hit", &stopped["next"]);
     assert_eq!(on["matches"].as_array().unwrap().len(), 1, "{on}");
     assert_eq!(on["matches"][0]["id"], id_of(&b), "{on}");
+}
+
+// Harm: a search that ran out of bytes reads as one that found nothing.
+#[test]
+fn a_search_is_whole_only_when_it_read_all_the_logs() {
+    let _t = turn();
+    let (a, b) = (
+        record("work", 7, &[("transcript", &transcript(7))]),
+        record("work", 8, &[("transcript", &transcript(8))]),
+    );
+    let long = format!("{}\nneedle\n", "x".repeat(300));
+    let env = Search::new(
+        "whole",
+        &[a, b],
+        &[
+            (&transcript(7), long.as_bytes()),
+            (&transcript(8), b"needle\nneedle\n"),
+        ],
+    );
+    let r = env.records();
+    let of = |issue: u64| {
+        let r = r.iter().filter(|r| r["issue"] == issue);
+        r.cloned().collect::<Vec<Value>>()
+    };
+    // How many matches, whether it is whole, and whether it can be read on.
+    let says = |out: &Value| {
+        let matches = out["matches"].as_array().unwrap().len();
+        (matches, out["whole"].clone(), out.get("next").is_some())
+    };
+    let most = SEARCH_BYTES_MAX;
+    let all = env.found(&r, "needle", None, MATCHES_MAX, most);
+    assert_eq!(says(&all), (3, json!(true), false), "{all}");
+    let none = env.found(&r, "absent", None, MATCHES_MAX, most);
+    assert_eq!(says(&none), (0, json!(true), false), "{none}");
+    let at_limit = env.found(&of(8), "needle", None, 1, most);
+    assert_eq!(says(&at_limit), (1, json!(false), true), "{at_limit}");
+    let spent = env.found(&of(8), "needle", None, MATCHES_MAX, 7);
+    assert_eq!(says(&spent), (1, json!(false), true), "{spent}");
+    // The cap pays for the line before the place that it reads on from.
+    let next = env.found(&of(7), "xxx", None, 1, most)["next"].clone();
+    let nothing = env.rest_of(&of(7), "needle", &next, 100);
+    assert_eq!(says(&nothing), (0, json!(false), false), "{nothing}");
+}
+
+// Harm: the tool says that all was read though the search stopped, or though it
+// passed over a log that the record lists in a way nobody can read.
+#[test]
+fn the_answer_of_the_tool_is_whole_only_when_nothing_was_left() {
+    let _t = turn();
+    let runs = [
+        record("work", 7, &[("transcript", &transcript(7))]),
+        record("work", 8, &[("transcript", &transcript(8))]),
+    ];
+    // Over the 8 MiB of one call, and no line of it matches.
+    let long = format!("{}\n", "x".repeat(1023)).repeat(9 << 10);
+    let env = Search::new(
+        "whole-served",
+        &runs,
+        &[
+            (&transcript(7), b"needle\nneedle\n"),
+            (&transcript(8), long.as_bytes()),
+        ],
+    );
+    for (ask, whole, next) in [
+        (json!({"issue": 7, "text": "needle"}), true, false),
+        (
+            json!({"issue": 7, "text": "needle", "limit": 1}),
+            false,
+            true,
+        ),
+        (json!({"issue": 8, "text": "needle"}), false, false),
+    ] {
+        let out = env.asked(ask.clone()).unwrap();
+        assert_eq!(out["whole"], whole, "{ask}: {out}");
+        assert_eq!(out.get("next").is_some(), next, "{ask}: {out}");
+    }
+
+    // The search goes line by line, so it would find no such text, though it is there.
+    for text in ["needle\nneedle", "needle\n"] {
+        let why = env.asked(json!({"issue": 7, "text": text})).unwrap_err();
+        assert!(why.to_string().contains("line break"), "{text:?}: {why}");
+    }
+
+    let listed = json!({"word": "transcript", "name": transcript(7), "bytes": 1});
+    for (name, logs, whole) in [
+        ("good", Some(json!([listed])), true),
+        ("none", Some(json!([])), true),
+        ("missing", None, false),
+        ("no-list", Some(json!({"transcript": listed})), false),
+        ("no-object", Some(json!([listed, "err"])), false),
+        (
+            "no-word",
+            Some(json!([listed, {"name": "x", "bytes": 1}])),
+            false,
+        ),
+        (
+            "unknown",
+            Some(json!([listed, {"word": "extra", "name": "x"}])),
+            false,
+        ),
+        // A word of the other kind of session.
+        (
+            "progress",
+            Some(json!([listed, {"word": "progress", "name": "x"}])),
+            false,
+        ),
+    ] {
+        let mut run = record("work", 7, &[]);
+        match logs {
+            Some(logs) => run["logs"] = logs,
+            None => drop(run.as_object_mut().unwrap().remove("logs")),
+        }
+        let id = id_of(&run);
+        let env = Search::new(
+            &format!("whole-{name}"),
+            &[run],
+            &[(&transcript(7), b"needle\n")],
+        );
+        for ask in [
+            json!({"issue": 7, "text": "needle"}),
+            json!({"ids": [id], "text": "needle"}),
+        ] {
+            let out = env.asked(ask.clone()).unwrap();
+            assert_eq!(out["whole"], whole, "{name} {ask}: {out}");
+        }
+    }
+}
+
+// Harm: a run of the issue is passed over, for its record cannot be read, and the
+// answer says that all its logs were searched.
+#[test]
+fn a_search_is_not_whole_past_a_record_that_may_be_of_the_issue() {
+    let _t = turn();
+    let good = record("work", 7, &[("transcript", &transcript(7))]);
+    let odd = |issue: Value| {
+        let mut odd = record("work", 9, &[]);
+        odd.as_object_mut().unwrap().remove("started");
+        odd["issue"] = issue;
+        odd
+    };
+    let timed = |issue: Value| {
+        let mut odd = record("work", 9, &[]);
+        odd["issue"] = issue;
+        odd
+    };
+    for (name, more, whole) in [
+        ("whole-good", None, true),
+        ("whole-other", Some(odd(json!(9))), true),
+        ("whole-same", Some(odd(json!(7))), false),
+        ("whole-unknown", Some(odd(json!("seven"))), false),
+        ("whole-no-object", Some(json!("no record")), false),
+        // One with a time of its own says as little when its issue cannot be read.
+        ("whole-timed-other", Some(timed(json!(9))), true),
+        ("whole-timed-word", Some(timed(json!("7"))), false),
+        ("whole-timed-fraction", Some(timed(json!(7.0))), false),
+        ("whole-timed-null", Some(timed(Value::Null)), false),
+        ("whole-timed-list", Some(timed(json!([7]))), false),
+    ] {
+        let mut records = vec![good.clone()];
+        records.extend(more);
+        let env = Search::new(name, &records, &[(&transcript(7), b"needle\n")]);
+        let out = env.asked(json!({"issue": 7, "text": "needle"})).unwrap();
+        assert_eq!(out["matches"].as_array().unwrap().len(), 1, "{name}");
+        assert_eq!(out["whole"], whole, "{name}: {out}");
+        let id = out["matches"][0]["id"].clone();
+        let named = env.asked(json!({"ids": [id], "text": "needle"})).unwrap();
+        assert_eq!(named["whole"], true, "{name}: {named}");
+    }
+    // A record of another issue behind it takes nothing back.
+    let records = [good, odd(json!(7)), odd(json!(9)), timed(json!(9))];
+    let env = Search::new("whole-two", &records, &[(&transcript(7), b"needle\n")]);
+    let out = env.asked(json!({"issue": 7, "text": "needle"})).unwrap();
+    assert_eq!(out["whole"], false, "{out}");
 }
 
 #[test]

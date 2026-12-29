@@ -39,12 +39,29 @@
     "tehas-upstream-error"
   ],
   "install": "./install.sh [--check [--tests] | --lab-build]",
+  "installer": [
+    "--from <word>",
+    "--help",
+    "--no-bootstrap",
+    "--repo <word>",
+    "--upstream <word>",
+    "--upstream-cert <word>",
+    "--upstream-cert-key <word>",
+    "--upstream-spki <word>",
+    "--version <word>",
+    "-h",
+    "<user>"
+  ],
   "key": "RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12",
   "labels": [
     "name",
     "colour",
     "description",
     "port word"
+  ],
+  "log": [
+    "<time> skip #<n>:",
+    "<time> wait #<n>:"
   ],
   "markers": [
     "<!-- tehas:question kind={kind} issue={issue} turn={turn} -->",
@@ -66,7 +83,13 @@
     "drop in <unit>.d/zzzz-tehas.conf",
     "package tehas-<tag>-linux-x86_64.tar.gz",
     "variables TEHAS_MANAGER_NAME and TEHAS_MANAGER_VERSION",
-    "program /usr/local/bin/tehas-git-credential"
+    "program /usr/local/bin/tehas-git-credential",
+    "beside a package <file>.sha256",
+    "beside a package <file>.minisig, signed as tehas <tag> <file>",
+    "group tehas-<id>",
+    "the one line of /etc/tehas/instances/<id> is the instance directory",
+    "tehas.slice MemoryMax=75%",
+    "tehas status, exit 3: health file, the dispatcher has not run"
   ],
   "package": [
     "AGENTS.md",
@@ -113,7 +136,12 @@
   "places": [
     "/etc/tehas/instances/<id>",
     "<instance>/instance.env",
+    "<instance>/models.json",
+    "<workspace>/.pi/lean-state/<n>.json",
+    "<workspace>/.pi/work-state/<n>.json",
+    "~/.config/tehas/adapter-app.pem",
     "~/.config/tehas/env",
+    "~/.config/tehas/github-app.pem",
     "~/.config/tehas/instance-dir",
     "~/tehas/bin/tehas and tehasbot",
     "~/tehas/current",
@@ -121,6 +149,10 @@
     "~/tehas/edge/router.compose.yaml",
     "~/tehas/env.sh",
     "~/tehas/live/health.json",
+    "~/tehas/logs/dispatch.log",
+    "~/tehas/logs/refresh.log",
+    "~/tehas/logs/work-<n>-<time>.jsonl",
+    "~/tehas/logs/work-<n>-<time>.jsonl.err",
     "~/tehas/platform",
     "~/tehas/state/analytics.db",
     "~/tehas/state/backup",
@@ -128,6 +160,27 @@
     "~/tehas/versions/<tag>/VERSION",
     "~/tehas/work/<product>",
     "~/tehas/work/<product>-<n>"
+  ],
+  "requests": [
+    "DELETE /v2/<class>/<host>/<path>",
+    "GET /v2/<class>/<host>/<path>",
+    "GET /v2/app",
+    "HEAD /v2/<class>/<host>/<path>",
+    "PATCH /v2/<class>/<host>/<path>",
+    "POST /v2/<class>/<host>/<path>",
+    "POST /v2/mint/<scope>",
+    "POST /v2/signin/exchange",
+    "PUT /v2/<class>/<host>/<path>",
+    "class adapter",
+    "class none",
+    "class person",
+    "scope agent",
+    "scope cycle-issues",
+    "scope cycle-lend",
+    "scope files",
+    "scope full",
+    "scope read",
+    "scope session"
   ],
   "required": [
     "TEHAS_REPO",

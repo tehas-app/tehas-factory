@@ -25,6 +25,7 @@ use tehas_core::hold::{Held, Report, Why, HELD_ACCOUNT, HELD_PARKED, HELD_TEXT_M
 use tehas_core::hold_reads::HoldAsk;
 use tehas_core::kinds::Kind;
 use tehas_core::label_pins::{BLOCKED_BY, BLOCKED_MARKER};
+use tehas_core::log_line;
 use tehas_core::session_credit::HeldBy;
 
 mod action;
@@ -911,8 +912,10 @@ impl<'a> Poll<'a> {
     }
 
     fn log(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        debug_assert!(log_line::is_formed(&line), "{line}");
         self.d.plan.push(PlanStep::Say(self.d.log.len()));
-        self.d.log.push(line.into());
+        self.d.log.push(line);
     }
 
     /// The issue waits: its text as the site holds it could not be read.
@@ -920,7 +923,7 @@ impl<'a> Poll<'a> {
     fn text_waits(&mut self, n: u64, line: Option<String>) {
         if !self.text_unread.contains(&n) {
             self.text_unread.push(n);
-            self.log(line.unwrap_or_else(|| format!("wait #{n}: its text could not be read")));
+            self.log(line.unwrap_or_else(|| log_line::wait(n, "its text could not be read")));
         }
     }
 
@@ -1072,7 +1075,7 @@ impl<'a> Poll<'a> {
             .known
             .iter()
             .filter_map(|(n, k)| match k {
-                known::Known::Unread(why) => Some(format!("skip #{n}: it could not be read this poll ({why}): nothing of it is started, stopped, removed, finished or written to")),
+                known::Known::Unread(why) => Some(log_line::skip(n, format!("it could not be read this poll ({why}): nothing of it is started, stopped, removed, finished or written to"))),
                 _ => None,
             })
             .collect();
@@ -1120,9 +1123,8 @@ impl<'a> Poll<'a> {
             return false;
         }
         if self.dry {
-            self.log(format!(
-                "skip #{n}: read-only, and this host started it before: remove state/read-only/{n}.json to start it again"
-            ));
+            self.log(log_line::skip(n, format!("read-only, and this host started it before: remove state/read-only/{n}.json to start it again"
+            )));
         }
         true
     }
@@ -1648,9 +1650,8 @@ impl<'a> Poll<'a> {
                 Ok(()) => Some(at),
                 Err(ended) => {
                     let why = ended_words(n, &(n, ended));
-                    self.log(format!(
-                        "skip #{n}: the host approved it at {at}, but {why}, and `tehas start {n} --clear` takes the host's back"
-                    ));
+                    self.log(log_line::skip(n, format!("the host approved it at {at}, but {why}, and `tehas start {n} --clear` takes the host's back"
+                    )));
                     None
                 }
             },
@@ -1659,9 +1660,8 @@ impl<'a> Poll<'a> {
                 None
             }
             HostText::Changed => {
-                self.log(format!(
-                    "skip #{n}: its title or text changed since the host approved it at {at}; run `tehas start {n}` again to approve it"
-                ));
+                self.log(log_line::skip(n, format!("its title or text changed since the host approved it at {at}; run `tehas start {n}` again to approve it"
+                )));
                 None
             }
         }
@@ -2166,9 +2166,11 @@ impl<'a> Poll<'a> {
 impl<'a> Poll<'a> {
     /// deny_label: the label came from an account outside the list.
     fn deny(&mut self, verb: &str, n: u64, label: &str, who: &str) {
-        self.log(format!(
-            "{verb} #{n}: {label} was applied by '{}', not an allowed account",
-            or_unknown(who)
+        let who = or_unknown(who);
+        self.log(log_line::held(
+            verb,
+            n,
+            format!("{label} was applied by '{who}', not an allowed account"),
         ));
     }
 
@@ -2281,7 +2283,7 @@ impl<'a> Poll<'a> {
                 Ok(Choice::Wait)
             }
             Some(Err(())) => {
-                self.log(format!("wait #{n}: its approval could not be read"));
+                self.log(log_line::wait(n, "its approval could not be read"));
                 Ok(Choice::Wait)
             }
             // No start on record to follow: this one is the first.
@@ -2356,9 +2358,12 @@ impl<'a> Poll<'a> {
             if account_refusal(why, &who) {
                 return Ok(Some(stranger(or_unknown(&who).to_string(), false, label)));
             }
-            self.log(format!(
-                "wait #{n}: {}, so {label} chooses no driver this poll",
-                refusal_words(why)
+            self.log(log_line::wait(
+                n,
+                format!(
+                    "{}, so {label} chooses no driver this poll",
+                    refusal_words(why)
+                ),
             ));
             return Ok(Some(Choice::Wait));
         }
@@ -2378,10 +2383,9 @@ impl<'a> Poll<'a> {
     /// nothing: the start waits rather than run a driver nobody chose.
     fn default_driver(&mut self, n: u64) -> Choice {
         let Raw::Text(body) = self.text(n).raw else {
-            let line = format!(
-                "wait #{n}: its text could not be read, and TEHAS_DRIVER=lean chooses the driver by its {} block",
+            let line = log_line::wait(n, format!("its text could not be read, and TEHAS_DRIVER=lean chooses the driver by its {} block",
                 text::SPEC_INFO
-            );
+            ));
             self.text_waits(n, Some(line));
             return Choice::Wait;
         };
@@ -2447,7 +2451,7 @@ impl<'a> Poll<'a> {
             return Ok(true);
         }
         let why = text::no_spec_said(ask);
-        self.log(format!("skip #{n}: {why}"));
+        self.log(log_line::skip(n, &why));
         self.refuse_start(
             n,
             ask,
@@ -2479,7 +2483,7 @@ impl<'a> Poll<'a> {
                 None
             }
             Some(Err(())) => {
-                self.log(format!("wait #{n}: its approval could not be read"));
+                self.log(log_line::wait(n, "its approval could not be read"));
                 None
             }
             Some(Ok(record)) => Some(record.is_some_and(|r| r.names_lean)),
@@ -2506,19 +2510,20 @@ impl<'a> Poll<'a> {
     /// lean_deny: the log line of a choice of driver that does not count.
     fn lean_deny(&mut self, n: u64, s: &Stranger) {
         if s.building {
-            self.log(format!("skip #{n}: {LEAN} asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"));
+            self.log(log_line::skip(n, format!("{LEAN} asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off")));
         } else if s.both {
-            self.log(format!("skip #{n}: it carries both {LEAN} and {CLASSIC}; {CLASSIC} has been refused since 2.4, so nothing starts until it comes off"));
+            self.log(log_line::skip(n, format!("it carries both {LEAN} and {CLASSIC}; {CLASSIC} has been refused since 2.4, so nothing starts until it comes off")));
         } else if s.record_classic {
-            self.log(format!("skip #{n}: the approval on record names driver {classic}, which has been refused since 2.4; nothing starts until the approval is raised again", classic = tehas_core::driver::CLASSIC_WORD));
+            self.log(log_line::skip(n, format!("the approval on record names driver {classic}, which has been refused since 2.4; nothing starts until the approval is raised again", classic = tehas_core::driver::CLASSIC_WORD)));
         } else if s.unknown_record {
-            self.log(format!("skip #{n}: the approval on record names a driver this tehas does not know; nothing starts until the approval is raised again"));
+            self.log(log_line::skip(n, "the approval on record names a driver this tehas does not know; nothing starts until the approval is raised again"));
         } else if s.classic {
-            self.log(format!("skip #{n}: {CLASSIC} asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off"));
+            self.log(log_line::skip(n, format!("{CLASSIC} asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off")));
         } else if s.off {
             let (who, label) = (&s.who, s.label);
-            self.log(format!(
-                "skip #{n}: {label} was taken off by '{who}', not an allowed account"
+            self.log(log_line::skip(
+                n,
+                format!("{label} was taken off by '{who}', not an allowed account"),
             ));
         } else {
             self.deny("skip", n, s.label, &s.who);
@@ -2568,8 +2573,9 @@ impl<'a> Poll<'a> {
     /// The line of an issue that waits, for who changed its text is not
     /// known, and what a person does then.
     fn unjudged(&mut self, n: u64, when: &str, out: &str) {
-        self.log(format!(
-            "skip #{n}: its text was changed by '{UNKNOWN_ACTOR}' {when}; {out}"
+        self.log(log_line::skip(
+            n,
+            format!("its text was changed by '{UNKNOWN_ACTOR}' {when}; {out}"),
         ));
     }
 
@@ -2607,8 +2613,9 @@ impl<'a> Poll<'a> {
             }
         };
         if let Some(stale) = stale {
-            self.log(format!(
-                "skip #{n}: its text was changed by '{stale}' after {what}; {again} to approve it"
+            self.log(log_line::skip(
+                n,
+                format!("its text was changed by '{stale}' after {what}; {again} to approve it"),
             ));
             self.uncounted_change(n, "an edit", &stale, &format!("; or {again}"));
             return Ok(Since::Changed);
@@ -2666,9 +2673,12 @@ impl<'a> Poll<'a> {
     fn approval(&mut self, n: u64, label: &str) -> Step<Result<(String, String), Option<String>>> {
         let ev = self.events(n)?;
         if let LabelState::Unlabeled { actor, .. } = label_state(&ev, label) {
-            self.log(format!(
-                "skip #{n}: {label} was taken off by '{}' since it was applied",
-                or_unknown(&actor)
+            self.log(log_line::skip(
+                n,
+                format!(
+                    "{label} was taken off by '{}' since it was applied",
+                    or_unknown(&actor)
+                ),
             ));
             return Ok(Err(None));
         }
@@ -2677,9 +2687,9 @@ impl<'a> Poll<'a> {
             Credit::Not(why) => {
                 let who = self.refused_by(n, label, &ev);
                 if !account_refusal(why, &who) {
-                    self.log(format!(
-                        "skip #{n}: {label} grants nothing: {}",
-                        refusal_words(why)
+                    self.log(log_line::skip(
+                        n,
+                        format!("{label} grants nothing: {}", refusal_words(why)),
                     ));
                     if why == Refused::Transferred {
                         self.moved_off(n, label);
@@ -2818,8 +2828,9 @@ impl<'a> Poll<'a> {
     }
 
     fn plan_refused(&mut self, n: u64, why: &str) -> Planned {
-        self.log(format!(
-            "skip #{n}: tehas:ready from the bot starts nothing: {why}"
+        self.log(log_line::skip(
+            n,
+            format!("tehas:ready from the bot starts nothing: {why}"),
         ));
         self.plan_taken_off(n, why)
     }
@@ -2899,8 +2910,9 @@ impl<'a> Poll<'a> {
         } else {
             format!("{open} blockers are open")
         };
-        self.log(format!(
-            "wait #{n}: a blocked-by link holds it: {count}{unseen}"
+        self.log(log_line::wait(
+            n,
+            format!("a blocked-by link holds it: {count}{unseen}"),
         ));
         false
     }
@@ -2958,7 +2970,7 @@ impl<'a> Poll<'a> {
         if why.is_empty() {
             return Ok(true);
         }
-        self.log(format!("wait #{n}: tehas:blocked holds it: {why}"));
+        self.log(log_line::wait(n, format!("tehas:blocked holds it: {why}")));
         Ok(false)
     }
 
@@ -3024,15 +3036,17 @@ impl<'a> Poll<'a> {
             "open" => Ok(true),
             "pr" => {
                 self.work_refused.push(n);
-                self.log(format!(
-                    "skip #{n}: it is a pull request, not an issue the factory works on"
+                self.log(log_line::skip(
+                    n,
+                    "it is a pull request, not an issue the factory works on",
                 ));
                 Ok(false)
             }
             "closed" => {
                 self.work_refused.push(n);
-                self.log(format!(
-                    "skip #{n}: it is closed, and a closed issue is never taken"
+                self.log(log_line::skip(
+                    n,
+                    "it is closed, and a closed issue is never taken",
                 ));
                 Ok(false)
             }
@@ -3086,8 +3100,9 @@ impl<'a> Poll<'a> {
     /// retry tick of a park has its own hold in `holds_on_pr_tick`, which
     /// takes the box off instead of a label and keeps the wording the same.
     fn holds_on_pr(&mut self, n: u64, ask: &str, url: &str) {
-        self.log(format!(
-            "skip #{n}: pull request {url} is open and closes it"
+        self.log(log_line::skip(
+            n,
+            format!("pull request {url} is open and closes it"),
         ));
         if !self.dry && ask != HOST {
             self.act(Action::Label(
@@ -3139,8 +3154,9 @@ impl<'a> Poll<'a> {
         };
         let hidden = sum.map_or(0, |s| s.unseen);
         let unseen = self.waits_unseen(n, hidden);
-        self.log(format!(
-            "skip #{n}: it is an epic with {open} {word} open, and an epic is never started{unseen}"
+        self.log(log_line::skip(
+            n,
+            format!("it is an epic with {open} {word} open, and an epic is never started{unseen}"),
         ));
         // A host start has no label of its own: a label that is only named
         // `host` stays on and is not talked about.
@@ -3564,23 +3580,26 @@ impl<'a> Poll<'a> {
     /// A read of the epic that failed takes nothing off and starts nothing:
     /// the issue keeps the millwright's label, and the next poll asks again.
     fn epic_waits(&mut self, n: u64, label: &str, epic: u64) {
-        self.log(format!(
-            "skip #{n}: {label} from the millwright waits: its epic #{epic} could not be read this poll"
+        self.log(log_line::skip(
+            n,
+            format!(
+                "{label} from the millwright waits: its epic #{epic} could not be read this poll"
+            ),
         ));
     }
 
     /// An epic that its history has ready, without the label: nothing says how
     /// it came off, so nothing begins, and nothing is taken off either.
     fn epic_off(&mut self, n: u64, label: &str, epic: u64) {
-        self.log(format!(
-            "skip #{n}: {label} from the millwright waits: its epic #{epic} does not carry `{READY}`, and its history does not say who took it off; `{READY}` put on #{epic} or #{n} again by an allowed account starts it"
-        ));
+        self.log(log_line::skip(n, format!("{label} from the millwright waits: its epic #{epic} does not carry `{READY}`, and its history does not say who took it off; `{READY}` put on #{epic} or #{n} again by an allowed account starts it"
+        )));
     }
 
     /// The same for the issue's own label: nothing says that it was taken off.
     fn part_waits(&mut self, n: u64, label: &str, why: &str) {
-        self.log(format!(
-            "skip #{n}: {label} from the millwright waits: {why}"
+        self.log(log_line::skip(
+            n,
+            format!("{label} from the millwright waits: {why}"),
         ));
     }
 
@@ -3594,9 +3613,7 @@ impl<'a> Poll<'a> {
         match self.s.issues.get(&n).map(|i| &i.approval) {
             Some(Some(Ok(None))) => {}
             Some(Some(Err(()))) => {
-                self.log(format!(
-                    "skip #{n}: tehas:ready from the millwright waits: its approvals on the state store could not be read"
-                ));
+                self.log(log_line::skip(n, "tehas:ready from the millwright waits: its approvals on the state store could not be read"));
                 return Ok(Some(None));
             }
             None | Some(None) => {
@@ -3669,7 +3686,7 @@ impl<'a> Poll<'a> {
         if files <= max {
             return Ok(true);
         }
-        self.log(format!("skip #{n}: its body names {files} files, more than TEHAS_SIZE_MAX_FILES ({max}), and one cycle does not make that many changes"));
+        self.log(log_line::skip(n, format!("its body names {files} files, more than TEHAS_SIZE_MAX_FILES ({max}), and one cycle does not make that many changes")));
         if ask == HOST || !has(labels, ask) {
             return Ok(false);
         }
@@ -3793,9 +3810,9 @@ impl<'a> Poll<'a> {
         let park = match park {
             Ok(p) => p,
             Err(e) if e.rc == 1 => {
-                self.log(format!(
-                    "skip #{n}: its park on record could not be read ({})",
-                    e.word
+                self.log(log_line::skip(
+                    n,
+                    format!("its park on record could not be read ({})", e.word),
                 ));
                 return Ok(true);
             }
@@ -4080,8 +4097,9 @@ impl<'a> Poll<'a> {
     /// The millwright's tehas:ready comes off, and the issue says why. `epic`
     /// is the approved epic whose approval does not cover the issue's text.
     fn millwright_refused(&mut self, n: u64, why: &str, epic: Option<u64>) {
-        self.log(format!(
-            "skip #{n}: tehas:ready from the millwright starts nothing: {why}"
+        self.log(log_line::skip(
+            n,
+            format!("tehas:ready from the millwright starts nothing: {why}"),
         ));
         if self.dry {
             self.log(format!("would take tehas:ready off #{n}"));
@@ -4184,7 +4202,7 @@ impl<'a> Poll<'a> {
             if kind == 'x' && only {
                 self.cand_seen.push(n);
                 if !self.running(n) {
-                    self.log(format!("wait #{n}: {NOT_IN_ORDER}"));
+                    self.log(log_line::wait(n, NOT_IN_ORDER));
                 }
                 continue;
             }
@@ -4241,8 +4259,9 @@ impl<'a> Poll<'a> {
     fn lane_full(&mut self, n: u64, picked: i64) {
         let slots = self.c.refresh_slots;
         let taken = slots - self.lane_free() + picked;
-        self.log(format!(
-            "wait #{n}: the refresh lane is full ({taken} of {slots})"
+        self.log(log_line::wait(
+            n,
+            format!("the refresh lane is full ({taken} of {slots})"),
         ));
     }
 
@@ -4253,13 +4272,14 @@ impl<'a> Poll<'a> {
     /// to.
     fn start_of(&mut self, n: u64, labels: &[String]) -> Step<Option<Start>> {
         if self.plan_open(n) || has(labels, "tehas:planning") {
-            self.log(format!(
-                "skip #{n}: a planning session is open on it; end it first"
+            self.log(log_line::skip(
+                n,
+                "a planning session is open on it; end it first",
             ));
             return Ok(None);
         }
         if self.running(n) {
-            self.log(format!("wait #{n}: its cycle is still running"));
+            self.log(log_line::wait(n, "its cycle is still running"));
             return Ok(None);
         }
         if self.read_only_ran(n) || self.refine_holds(n, labels) {
@@ -4267,9 +4287,7 @@ impl<'a> Poll<'a> {
         }
         let (ask, host) = match self.ask(n, labels) {
             Ask::Unknown => {
-                self.log(format!(
-                    "skip #{n}: its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"
-                ));
+                self.log(log_line::skip(n, "its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"));
                 return Ok(None);
             }
             Ask::Host(h) => (HOST, Some(h)),
@@ -4460,7 +4478,7 @@ impl<'a> Poll<'a> {
                     &format!("a comment by {who} holds it since the plan was asked for"),
                 );
             }
-            _ => self.log(format!("skip #{n}: {}", ended_words(n, &ended))),
+            _ => self.log(log_line::skip(n, ended_words(n, &ended))),
         }
         false
     }
