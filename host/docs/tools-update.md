@@ -82,7 +82,10 @@ nothing is installed: `tehas update` and `tehas update --check` exit 78 and
 the host stays as it was, drained if it was drained. Edit the lines, then run
 the update again. From a release, `--check` reads the release's own console;
 from the checkout, `--check` reads the console an earlier build left, so a
-real run, which builds first, is what names the rows there.
+real run, which builds first, is what names the rows there. In a checkout moved to
+2.4 while the console is still one of 2.3, `install.sh --check` ends with 1 and
+`no package tehas-read in the workspace`, and lists no differences: that console does
+not know a package with two programs. A real run of `install.sh` is not affected.
 
 The installed version loads the settings too, before it takes the lock. When
 that load stops on such a row, it also lists every one of them, the rows of
@@ -1034,7 +1037,7 @@ production host.
    mkdir -p ~/.config/environment.d
    echo 'TEHAS_TEST_FEATURES=work-orders' > ~/.config/environment.d/tehas-lab.conf
    systemctl --user daemon-reload
-   systemctl --user restart tehas-mcp.service   # the long-running units that are active
+   systemctl --user try-restart tehas-mcp.service tehas-read.service   # the long-running units that are active
    ```
 
    Names are separated by spaces. A word that is no building feature is

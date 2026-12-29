@@ -221,3 +221,25 @@ pub fn described(s: &Value, at: &str) {
         described(&s["items"], &format!("{at}[]"));
     }
 }
+
+/// The paths an outputSchema names, in the shape of [`key_paths`]. An object
+/// with additionalProperties is a map: its keys come out as `*`.
+pub fn schema_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
+    if let Some(props) = s["properties"].as_object() {
+        for (k, v) in props {
+            let p = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
+            out.insert(p.clone());
+            schema_paths(v, &p, out);
+        }
+    }
+    if s["additionalProperties"].is_object() {
+        out.insert(format!("{prefix}.*"));
+    }
+    if s["type"] == "array" {
+        schema_paths(&s["items"], &format!("{prefix}[]"), out);
+    }
+}

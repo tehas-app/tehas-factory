@@ -39,6 +39,7 @@ tehasbot github-writes         # refused with exit 1: the operator adapter makes
 tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
+tehasbot read serve           # the read interface's server, still being built; what tehas-read.service runs
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs
 ```
 
@@ -48,6 +49,8 @@ as a cycle ends), the previews' `tehas-preview.timer` and
 by a person), `tehas-mcp.service` (installed, and enabled by a person; it runs
 `tehasbot mcp serve` only while `TEHAS_MCP=1`, and
 [The MCP server](/mcp-server) is how it is switched on),
+`tehas-read.service` (installed, and enabled by a person; it runs
+[`tehasbot read serve`](#tehasbot-read-serve) only while `TEHAS_READ_SERVER` is on),
 the gate of the plugins' views, `tehas-plugin-gate.service`, which runs
 `tehasbot plugin-gate`
 ([the plugins' gate](/tools-control#the-gate-of-the-views)), installed only while
@@ -434,3 +437,68 @@ call.
 | 65   | The number is not work the factory takes: a pull request, a closed issue, or an answer the adapter could not give after three tries. Nothing was changed and no container started. The cycle still claimed its place, so a poll that started it does not report a failed start |
 | 70   | The state store did not take the cycle's end after five tries. The cycle reported what it could and its record stays open, which the issue's next start replaces. The `ERROR:` line names every argument of the `cycle-end` it tried |
 | 78   | The instance settings are invalid                    |
+
+## tehasbot read serve
+
+The server of the read interface, which is still being built
+([what it leaves visible](/contract#read-interface)): a release that builds it
+refuses `TEHAS_READ_SERVER=on` in every command. `tehas-read.service` runs the
+command. Two steps switch it on: `TEHAS_READ_SERVER=on` in `~/.config/tehas/env`, and
+`systemctl --user enable --now tehas-read.service`.
+
+While the setting is off or unset, the command removes a container left running,
+starts nothing and exits 0, so the unit stays stopped. When
+`TEHAS_PLUGIN_GATE_ADDR` names port 8083, the plugins' gate keeps that port: the
+command ends with 78 and names both settings. Give the gate another port.
+
+It needs no key, and makes its first certificate ([tehas read-cert](/tools-control#tehas-read-cert)) itself:
+without one the server refuses every request.
+
+It starts two parts of `~/tehas/libexec/tehas-read` and stays while both run. One
+is on the host. It has port 8083 on `TEHAS_HOST_ADDR` (the loopback address without
+it) and copies bytes. The other answers, in a container `tehas-read` that has no
+network. The two meet at one socket in `~/tehas/run/read-front`. When one part ends,
+the other is ended too, and the command ends.
+
+The answers have no links yet: where a tool of the MCP server gives the address of an
+issue or a pull request on the code host, the answer here leaves it out.
+
+The container runs as the tehas user, with a read-only root, no capabilities,
+`no-new-privileges`, 256 MB of memory, 128 processes, and at most two processors and
+half of the host's. The unit, which holds the part on the host, has 256 MB and half a
+processor. The container is given, all read only, `~/tehas/live`, `~/tehas/mcp`,
+`~/tehas/logs`, `~/tehas/read`, its program and the folder of that socket. The host's
+names to mask are arguments. The salted sums of its secret values are in
+`TEHAS_MCP_MASK`, not the values. It is given nothing else.
+
+At each start the command says how many secret values and names the server hides. It
+does not start when one of [the files the mask reads](/host#what-the-mask-reads) is
+there and cannot be read, or when one of the four folders holds a socket or a named
+pipe, which a read-only mount does not close. It names the file.
+
+Before the port opens it looks at the state of the interface:
+
+- It waits until the system calls its clock synchronised (`timedatectl`). The port is
+  shut that long.
+- The time in `~/tehas/read/alive` must fit the clock. After a stop of more than an hour
+  a person says [`tehas read confirm`](/tools-control#tehas-read-cert) first, and after a
+  restore the steps there come before that.
+- The keys must be ones that `keys.log` vouches for. `tehas read-key list` says what is
+  wrong with them and what to do.
+- When there is no certificate it makes the first one and prints its pin. One that is
+  there and cannot be used stays as it is, and the port stays shut.
+
+While it runs it looks again, at once and then each minute, at all of this but the
+certificate, and writes the time. It also looks whether the four folders are still the
+ones that the container was given: with another in the place of one, the server would go
+on with the old one, and a key taken out would still read. When two looks, two seconds
+apart, are bad, it closes the port and ends with 78. When only the clock is not
+synchronised any more, or a folder is another one, it ends with 1, and a new start waits
+for the clock and looks at the new folder. One bad look closes nothing.
+
+| Exit | Meaning |
+| ---- | ------- |
+| 0    | `TEHAS_READ_SERVER` is off |
+| 1    | One of the two parts ended, the clock is not synchronised any more, a folder of the container was changed for another, another command holds the lock of `~/tehas/read` too long, or something that a new start can mend: Docker does not answer, or the program is not installed |
+| 64   | Another word than `serve` |
+| 78   | A new start does not mend it: a setting, the plugins' gate on port 8083, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, a state, keys or a certificate that keep the port shut, or a 78 of either part |

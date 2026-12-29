@@ -59,6 +59,7 @@ use tehas_core::hold;
 use tehas_core::home::{Home, Live, State};
 use tehas_core::queue_lists;
 use tehas_core::time;
+use tehas_core::unread::{self, Field, Unread};
 use tehas_core::verb::{Plans, Verb};
 
 /// A queue snapshot older than this is not news.
@@ -103,6 +104,9 @@ const POLL_BUDGET: &str = "cpu=5,wall=30,writes=0";
 
 #[derive(Default)]
 struct Given {
+    /// The views were not published before this report: `live/running.json`
+    /// is of an earlier run.
+    old_views: bool,
     sessions: Option<String>,
     units: Option<String>,
     backup: Option<String>,
@@ -397,7 +401,7 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
     let sessions = ask(Step::PlanShow, Verb::PlanShow(Plans::Open))?
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".to_string());
-    ask(Step::Publish, Verb::Publish { health: None })?;
+    let views = ask(Step::Publish, Verb::Publish { health: None })?;
     // The whole answer of the read of the newest copy, which is what
     // `--backup` of `report` was given by the shell.
     let backup = ask(Step::Backup, Verb::BackupShow)?.map(|v| v.to_string());
@@ -418,6 +422,7 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
     let units = failed_units_of(systemctl);
     let mcp = liveness(home, &settings.on, &settings.addr, settings.port, MCP_BOUND);
     Ok(Given {
+        old_views: views.is_none(),
         sessions: Some(sessions),
         units,
         backup,
@@ -925,6 +930,22 @@ mod run_tests {
         }
     }
 
+    // Harm: a view of an earlier run is told as this one's, and the cycle that
+    // began since does not run.
+    #[test]
+    fn a_view_that_was_not_published_is_not_said_to_be_read() {
+        let mut s = Store::new("old-view");
+        s.queue();
+        assert_eq!(s.run(), 0);
+        assert_eq!(s.health()["checks"].get("unknown"), None);
+        s.refuses_publish(Publish::Views, 1, "store: busy #0: the read is held");
+        assert_eq!(s.run(), 0);
+        let checks = &s.health()["checks"];
+        assert_eq!(checks["cycles"], serde_json::json!([]));
+        assert_eq!(checks["unknown"], serde_json::json!(["cycles"]));
+        assert_eq!(s.health()["status"], "warn");
+    }
+
     #[test]
     fn a_backup_or_a_poll_read_that_refused_is_no_check_and_no_warning() {
         let mut s = Store::new("refused");
@@ -1148,6 +1169,13 @@ fn poll_file(path: &Path) -> J {
     }
 }
 
+/// Whether something is at `path`. It is asked before the one read of the
+/// file, so that a null of that read is a file that could not be read and not
+/// one that was never written.
+fn is_there(path: &Path) -> bool {
+    !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
 /// A file that is there and not empty, as one JSON value, or null.
 fn snapshot(path: &Path) -> J {
     poll_file(path)
@@ -1238,8 +1266,13 @@ fn platform(live: &Path) -> J {
 /// and under `detail` what is pi-rukas's own: what the host follows and the
 /// commit it names, the clone's commit and the instance layer against
 /// sandbox.Dockerfile. Null on a host with no pi-rukas.
-fn harness(live: &Path) -> J {
-    match read(&live.join(Live::Rukas.name())) {
+///
+/// Beside it whether it was read: an image or a followed commit that did not
+/// answer makes `behind` false, which nobody found.
+fn harness(live: &Path) -> (J, bool) {
+    let file = live.join(Live::Rukas.name());
+    let is_there = is_there(&file);
+    let check = match read(&file) {
         Some(r @ J::Obj(_)) if matches!(r.get("behind"), J::Bool(_)) => obj(vec![
             ("name", J::str("pi-rukas")),
             ("version", r.get("imageVersion").clone()),
@@ -1263,7 +1296,16 @@ fn harness(live: &Path) -> J {
             ),
         ]),
         _ => J::Null,
-    }
+    };
+    let detail = check.get("detail");
+    let is_read = match &check {
+        J::Null => !is_there,
+        _ => {
+            detail.get("follow").is_null()
+                || !(check.get("image").is_null() || detail.get("target").is_null())
+        }
+    };
+    (check, is_read)
 }
 
 /// `{version}` of the program that manages this factory, with the `name`
@@ -1438,12 +1480,18 @@ fn host_message_line(list: &[host_message::Message]) -> Option<String> {
 
 /// The slice as the last poll left it, when that poll is young enough. The
 /// keys are tehas-core's: the dispatcher writes the file through `hold::Report`,
-/// so a key named here is a key that type declares.
-fn slice(live: &Path, now: i64) -> J {
-    let d = poll_file(&live.join(Live::Dispatch.name()));
-    let young = age_of(d.get(hold::KEY_TIME), now).is_some_and(|a| a < POLL_MAX_AGE);
-    if !matches!(d, J::Obj(_)) || d.get(hold::KEY_WHY).as_str().is_none() || !young {
-        return J::Null;
+/// so a key named here is a key that type declares. Beside it whether the file
+/// was read, as an old one and none are.
+fn slice(live: &Path, now: i64) -> (J, bool) {
+    let file = live.join(Live::Dispatch.name());
+    let is_there = is_there(&file);
+    let d = poll_file(&file);
+    let age = age_of(d.get(hold::KEY_TIME), now);
+    let Some(age) = age.filter(|_| d.get(hold::KEY_WHY).as_str().is_some()) else {
+        return (J::Null, !is_there);
+    };
+    if age >= POLL_MAX_AGE {
+        return (J::Null, true);
     }
     let mut f = get_fields(
         &d,
@@ -1475,7 +1523,7 @@ fn slice(live: &Path, now: i64) -> J {
     if !held.is_empty() {
         f.push((hold::KEY_HELD.to_string(), J::Arr(held)));
     }
-    J::Obj(f)
+    (J::Obj(f), true)
 }
 
 /// The ready issues the poll held one by one, each as `hold::Held` writes it.
@@ -1535,12 +1583,18 @@ fn all_held(slice: &J, queue: &J) -> Option<String> {
     ))
 }
 
-/// The demand as the last poll left it, when that poll is young enough.
-fn demand(live: &Path, now: i64) -> J {
-    let d = snapshot(&live.join(Live::Demand.name()));
-    let young = age_of(d.get("time"), now).is_some_and(|a| a < POLL_MAX_AGE);
-    if !matches!(d, J::Obj(_)) || !matches!(d.get("waiting"), J::Num(_)) || !young {
-        return J::Null;
+/// The demand as the last poll left it, when that poll is young enough. Beside
+/// it whether the file was read, as an old one and none are.
+fn demand(live: &Path, now: i64) -> (J, bool) {
+    let file = live.join(Live::Demand.name());
+    let is_there = is_there(&file);
+    let d = snapshot(&file);
+    let age = age_of(d.get("time"), now);
+    let Some(age) = age.filter(|_| matches!(d.get("waiting"), J::Num(_))) else {
+        return (J::Null, !is_there);
+    };
+    if age >= POLL_MAX_AGE {
+        return (J::Null, true);
     }
     let mut f = get_fields(&d, &["time", "waiting"]);
     if let J::Str(_) = d.get("oldest") {
@@ -1552,7 +1606,7 @@ fn demand(live: &Path, now: i64) -> J {
     if let Some(alone) = label_alone(d.get("labelAlone")) {
         f.push(("labelAlone".to_string(), alone));
     }
-    J::Obj(f)
+    (J::Obj(f), true)
 }
 
 /// The most issue numbers `labelAlone` carries, as the dispatcher bounds it.
@@ -1966,6 +2020,56 @@ fn order(home: &Path) -> J {
     J::parse(&r.json()).unwrap_or_else(|| obj(vec![("state", J::Str("unreadable".to_string()))]))
 }
 
+/// The view the store publishes (`live/running.json`).
+struct View {
+    running: J,
+    last: J,
+    /// Whether it says which cycles run. If not, `running` holds what could
+    /// be read of it, and an empty one is not none.
+    is_read: bool,
+}
+
+impl View {
+    fn of(live: &Path) -> View {
+        let view = snapshot(&live.join(Live::Running.name()));
+        let has_issue = |c: &J| matches!(c.get("issue"), J::Num(n) if n.parse::<u64>().is_ok());
+        // The view tehas work writes, or the one object an earlier version wrote.
+        let (running, last, is_read) = match &view {
+            J::Obj(o) if o.iter().any(|(k, _)| k == "cycles") => {
+                let cycles = view.get("cycles");
+                (
+                    cycles.or(&J::Arr(vec![])).clone(),
+                    view.get("last").clone(),
+                    matches!(cycles, J::Arr(rows) if rows.iter().all(has_issue)),
+                )
+            }
+            J::Obj(_) if view.get("running").is_true() => {
+                (J::Arr(vec![view.clone()]), J::Null, has_issue(&view))
+            }
+            J::Obj(_) if has_issue(&view) => (J::Arr(vec![]), view.clone(), true),
+            _ => (J::Arr(vec![]), J::Null, false),
+        };
+        View {
+            running,
+            last,
+            is_read,
+        }
+    }
+}
+
+/// Whether the queue snapshot has the four lists that are counted, and the
+/// time they were read.
+fn is_counted(queue: &J, at: &J) -> bool {
+    let lists = [
+        queue_lists::QUEUED,
+        queue_lists::RUNNING,
+        queue_lists::AWAITING,
+        queue_lists::STOPPED,
+    ];
+    at.as_str().and_then(time::from_iso_jq).is_some()
+        && lists.iter().all(|k| matches!(queue.get(k), J::Arr(_)))
+}
+
 fn report(home: &Path, g: &Given, now: i64) -> J {
     let live = Home::new(home).live_dir();
     let endings = match read(&live.join(Live::Endings.name())) {
@@ -1973,18 +2077,24 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         _ => J::Arr(vec![]),
     };
     let queue = snapshot(&live.join(Live::Status.name()));
-    let view = snapshot(&live.join(Live::Running.name()));
+    let View {
+        running,
+        last,
+        is_read: is_view_read,
+    } = View::of(&live);
+    let is_view_read = is_view_read && !g.old_views;
     let disk = disk(&live, now);
     let platform = platform(&live);
-    let harness = harness(&live);
-    let slice = slice(&live, now);
-    let demand = demand(&live, now);
+    let (harness, is_harness_read) = harness(&live);
+    let (slice, is_poll_read) = slice(&live, now);
+    let (demand, is_demand_read) = demand(&live, now);
     let epics = epics(&live, now);
     let sessions = g.sessions.as_deref().and_then(J::parse).unwrap_or(J::Null);
     let plans = plans(home, &sessions);
     let limit = limit(home, now);
     let order = order(home);
     let manager_check = manager(g.manager.as_deref(), g.manager_name.as_deref());
+    let is_manager_read = manager_check.is_some();
     let (test_check, test_line) = test_features(g.test_features.as_ref()).unzip();
     // The host's own record of a sandbox that cannot push: what the poll holds
     // starts on, and what a person has to fix.
@@ -2040,16 +2150,6 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         _ => J::Null,
     };
 
-    // The view tehas work writes, or the one object an earlier version wrote.
-    let (running, last) = match &view {
-        J::Obj(o) if o.iter().any(|(k, _)| k == "cycles") => (
-            view.get("cycles").or(&J::Arr(vec![])).clone(),
-            view.get("last").clone(),
-        ),
-        J::Obj(_) if view.get("running").is_true() => (J::Arr(vec![view.clone()]), J::Null),
-        J::Obj(_) => (J::Arr(vec![]), view.clone()),
-        _ => (J::Arr(vec![]), J::Null),
-    };
     let zero = J::num(0.0);
     let started_since = running.items().iter().any(|c| {
         // A cycle of no known start is running now.
@@ -2109,6 +2209,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     };
     let queue_age = (!queue.is_null())
         .then(|| now - queue_at.as_str().and_then(time::from_iso_jq).unwrap_or(0));
+    let is_queue_read = is_counted(&queue, queue_at);
     let github = adapter_fails::recent(home, now);
     let github_out = github.outage();
     let no_start = !slice.is_null()
@@ -2144,6 +2245,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let status = if queue.is_null() || failed || (push_line.is_some() && !paused) {
         "fail"
     } else if old_queue
+        || !is_view_read
         || message_line.is_some()
         || messages_unreadable
         || paused
@@ -2170,7 +2272,9 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         "pass"
     };
 
+    let mut is_output_read = true;
     let output = if queue.is_null() {
+        is_output_read = false;
         "No queue snapshot yet: the dispatcher has not written one.".to_string()
     } else if let Some(line) = push_line.filter(|_| !paused) {
         // A sandbox that cannot push is the host's own fault and the wider thing
@@ -2178,6 +2282,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         // pause is the operator's deliberate word and stands above it.
         format!("The sandbox cannot push: {line}. The install of the adapter's app needs Contents write on the product repository.")
     } else if failed {
+        is_output_read = is_view_read;
         format!(
             "The last cycle failed: #{} ended as {}.",
             last.get("issue").text(),
@@ -2188,6 +2293,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     } else if github.unknown_query {
         "Industry does not know a question of this release: update industry first.".to_string()
     } else if old_queue {
+        is_output_read = is_queue_read;
         format!(
             "The queue snapshot is {} old: {}.",
             ago(&J::num(queue_age.unwrap_or(0) as f64)),
@@ -2316,19 +2422,25 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         )
     } else if let Some(line) = test_line {
         line
-    } else if let Some(line) = refused_line {
-        line
-    } else if !running.is_empty() {
-        let issues: Vec<String> = running
-            .items()
-            .iter()
-            .map(|c| format!("#{}", c.get("issue").text()))
-            .collect();
-        format!("Working on {}.", issues.join(", "))
-    } else if let Some(line) = held_line {
-        line
+    } else if !is_view_read {
+        "Which cycles run could not be read, so one may be running: live/running.json is missing or broken, or the state store was busy. The next run looks again.".to_string()
     } else {
-        "Idle, taking work.".to_string()
+        // What is left to say rests on the last poll.
+        is_output_read = is_poll_read;
+        if let Some(line) = refused_line {
+            line
+        } else if !running.is_empty() {
+            let issues: Vec<String> = running
+                .items()
+                .iter()
+                .map(|c| format!("#{}", c.get("issue").text()))
+                .collect();
+            format!("Working on {}.", issues.join(", "))
+        } else if let Some(line) = held_line {
+            line
+        } else {
+            "Idle, taking work.".to_string()
+        }
     };
 
     let count = |k: &str| J::num(queue.get(k).len() as f64);
@@ -2454,6 +2566,27 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     if let Some(installed) = g.adapter {
         checks.push(("adapter", adapter_check(installed, &github)));
     }
+    let is_managed = [&g.manager, &g.manager_name]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.is_empty());
+    let unread: Unread = [
+        (Field::Output, is_output_read),
+        (Field::Queue, is_queue_read),
+        (Field::Cycles, is_view_read),
+        (Field::Demand, is_demand_read),
+        (Field::Harness, is_harness_read),
+        (Field::Manager, is_manager_read || !is_managed),
+    ]
+    .into_iter()
+    .filter_map(|(field, is_read)| (!is_read).then_some(field))
+    .collect();
+    // Only when there is one: the health file of a factory that read all it
+    // says is as it was.
+    if !unread.is_empty() {
+        let names = serde_json::to_string(&unread).expect("names serialise");
+        checks.push((unread::KEY, J::parse(&names).expect("a list of names")));
+    }
     // TEHAS_READ_ONLY (#608): said only when on, so a health file of any
     // other instance is as it was.
     if tehas_core::read_only::on() {
@@ -2477,7 +2610,7 @@ mod tests {
 
     struct Home(TestDir);
 
-    /// A home with a fresh queue snapshot and nothing else.
+    /// A home with a fresh queue snapshot, no cycle and nothing else.
     fn home(name: &str) -> Home {
         let dir = TestDir::new(&format!("health-{name}"));
         let h = Home(dir);
@@ -2487,6 +2620,7 @@ mod tests {
             Live::Status,
             r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":[1,2],"running":[3],"awaiting":[],"stopped":[]}"#,
         );
+        h.write(Live::Running, r#"{"cycles":[],"last":null}"#);
         h
     }
 
@@ -2647,6 +2781,130 @@ mod tests {
         }
         fs::remove_file(h.at().live(Live::Epics)).unwrap();
         assert_eq!(h.report(&Given::default()).get("status").text(), "pass");
+    }
+
+    // Harm: whoever reads the file takes what nobody could read for none.
+    #[test]
+    fn a_source_that_was_not_read_is_named_beside_what_stands_for_it() {
+        let h = home("unread");
+        let none = r#"{"cycles":[],"last":null}"#;
+        h.write(Live::Running, none);
+        let names = |h: &Home, g: &Given| h.report(g).at(&["checks", "unknown"]).dump();
+        let is_whole = |h: &Home| {
+            let r = h.report(&Given::default());
+            assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
+            assert_eq!(names(h, &Given::default()), "null");
+        };
+        is_whole(&h);
+        let t = "2026-10-17T14:00:00Z";
+        let cases = |file: Live, want: &str, broken: &[&str], whole: &[&str]| {
+            let was = fs::read_to_string(h.at().live(file)).ok();
+            for text in broken {
+                h.write(file, text);
+                assert_eq!(names(&h, &Given::default()), want, "{text}");
+                if file == Live::Running {
+                    let (status, output) = said(&h.report(&Given::default()));
+                    assert_eq!(status, "warn", "{text}");
+                    assert!(output.contains("could not be read"), "{output}");
+                }
+            }
+            for text in whole {
+                h.write(file, text);
+                assert_eq!(names(&h, &Given::default()), "null", "{text}");
+            }
+            fs::remove_file(h.at().live(file)).unwrap();
+            let is_none = names(&h, &Given::default()) == "null";
+            if let Some(was) = was {
+                h.write(file, &was);
+            }
+            is_whole(&h);
+            is_none
+        };
+        let odd = ["", "{\"cycles\": [", "5", "[7]", "null", "{}"];
+        let with = |more: &[&'static str]| [odd.as_slice(), more].concat();
+        let is_none = cases(
+            Live::Running,
+            r#"["cycles"]"#,
+            &with(&[
+                r#"{"cycles":null}"#,
+                r#"{"cycles":5}"#,
+                r#"{"cycles":{}}"#,
+                r#"{"cycles":[7]}"#,
+                r#"{"cycles":[{"running":true}]}"#,
+                r#"{"running":true}"#,
+            ]),
+            &[
+                r#"{"cycles":[{"issue":8,"running":true,"startedAt":300}],"last":null}"#,
+                r#"{"issue":8,"running":true,"startedAt":300}"#,
+                r#"{"issue":8,"running":false,"status":"merged"}"#,
+            ],
+        );
+        assert!(!is_none, "every run publishes the view first");
+        let is_none = cases(Live::Status, r#"["output","queue"]"#, &odd, &[]);
+        assert!(!is_none);
+        // A first read of the queue that failed has no lists to keep.
+        cases(
+            Live::Status,
+            r#"["queue"]"#,
+            &[
+                r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":5,"running":[],"awaiting":[],"stopped":[]}"#,
+                r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":[],"running":[],"awaiting":[]}"#,
+            ],
+            &[],
+        );
+        cases(
+            Live::Status,
+            r#"["output","queue"]"#,
+            &[r#"{"generatedAt":"2026-10-17T14:00:10Z","stale":["queue"]}"#],
+            &[],
+        );
+        let demand = |time: &str| format!(r#"{{"time":"{time}","waiting":3}}"#);
+        let is_none = cases(
+            Live::Demand,
+            r#"["demand"]"#,
+            &with(&[
+                r#"{"waiting":3}"#,
+                r#"{"time":"2026-10-17T14:00:00Z","waiting":"3"}"#,
+            ]),
+            &[&demand(t), &demand("2026-10-17T13:00:00Z")],
+        );
+        assert!(is_none, "the last poll wrote nothing");
+        let poll = |time: &str| format!(r#"{{"time":"{time}","why":"","hold":""}}"#);
+        let is_none = cases(
+            Live::Dispatch,
+            r#"["output"]"#,
+            &with(&[r#"{"why":""}"#, r#"{"time":"2026-10-17T14:00:00Z"}"#]),
+            &[&poll(t), &poll("2026-10-17T13:00:00Z")],
+        );
+        assert!(is_none, "no poll got that far");
+        let is_none = cases(
+            Live::Rukas,
+            r#"["harness"]"#,
+            &with(&[
+                r#"{"follow":"release","target":null,"imageName":"a","image":"b","behind":false}"#,
+                r#"{"follow":"release","target":"b","imageName":null,"image":null,"behind":false}"#,
+            ]),
+            &[
+                r#"{"follow":"release","target":"b","imageName":"a","image":"b","behind":false}"#,
+                r#"{"follow":null,"target":null,"imageName":null,"image":null,"behind":false}"#,
+            ],
+        );
+        assert!(is_none, "a host with no harness");
+        let managed = |version: &str, name: &str| {
+            let given = |v: &str| (v != "-").then(|| v.to_string());
+            let g = Given {
+                manager: given(version),
+                manager_name: given(name),
+                ..Given::default()
+            };
+            names(&h, &g)
+        };
+        for (version, name) in [("v0.9", "-"), ("v0.9", "industry"), ("-", "industry")] {
+            assert_eq!(managed(version, name), r#"["manager"]"#);
+        }
+        for (version, name) in [("-", "-"), ("", ""), ("v0.9.0", "-"), ("v0.9.0", "a")] {
+            assert_eq!(managed(version, name), "null");
+        }
     }
 
     #[test]
@@ -3643,6 +3901,7 @@ mod tests {
             Live::Status,
             r#"{"generatedAt":"2026-10-17T13:59:30Z","queued":[],"running":[],"awaiting":[],"stopped":[]}"#,
         );
+        h.write(Live::Running, r#"{"cycles":[],"last":null}"#);
         let r = report(
             &h.0,
             &Given {

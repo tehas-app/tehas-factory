@@ -665,3 +665,59 @@ fn the_life_is_whole_days_within_bounds_and_a_pin_is_a_whole_pin() {
         assert!(p(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn the_start_makes_the_first_certificate_once_with_its_time() {
+    let d = TestDir::new("cert-first");
+    let f = folder(&d);
+    let pin = first(&f, NOW).unwrap().unwrap();
+    assert_eq!(show(&f, NOW).pins(), [Some(&*pin), None]);
+    assert_eq!(f.written(), Written::At(NOW));
+    let bytes = file(&f, ReadFile::Current);
+    assert_eq!(first(&f, NOW + 80 * DAY), Ok(None));
+    assert_eq!(file(&f, ReadFile::Current), bytes);
+}
+
+/// The harm: the readers are locked out without a word.
+#[test]
+fn the_start_replaces_no_certificate_that_it_cannot_use() {
+    let d = TestDir::new("cert-first-not");
+    let f = folder(&d);
+    made(&f, NOW);
+    let good = file(&f, ReadFile::Current);
+    let shut = |words: &str| {
+        let before = f.read(ReadFile::Next, FILE_BOUND).unwrap();
+        let (rc, why) = first(&f, NOW).unwrap_err();
+        assert_eq!(rc, 78, "{why}");
+        assert!(why.contains(words), "{why}");
+        assert_eq!(f.read(ReadFile::Next, FILE_BOUND).unwrap(), before);
+    };
+    put(&f, ReadFile::Current, &good[..good.len() / 2]);
+    shut("Put it back, or make a new one");
+    assert_eq!(file(&f, ReadFile::Current), &good[..good.len() / 2]);
+
+    // One that others can open.
+    put(&f, ReadFile::Current, &good);
+    let path = f.path(ReadFile::Current);
+    let open = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+    fs::set_permissions(&path, open).unwrap();
+    shut("could not read");
+    assert_eq!(fs::read(&path).unwrap(), good);
+
+    // One that waits, with the served one gone.
+    fs::remove_file(&path).unwrap();
+    put(&f, ReadFile::Next, &good);
+    shut("a certificate waits");
+    put(&f, ReadFile::Next, b"x");
+    shut("next.pem is no private key");
+    assert!(!path.exists());
+}
+
+/// The harm: the unit ends with a status that its page does not have.
+#[test]
+fn a_lock_that_is_held_ends_the_start_with_1() {
+    let d = TestDir::new("cert-first-busy");
+    let f = folder(&d);
+    let _held = lock(&f).unwrap();
+    assert_eq!(first(&f, NOW).unwrap_err().0, 1);
+}

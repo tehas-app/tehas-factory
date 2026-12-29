@@ -1,7 +1,7 @@
 // The session tools over a snapshot written by the tests.
 
 use crate::common;
-use common::{key_paths, paths, schema_of, SESSIONS_SHAPE};
+use common::{key_paths, paths, schema_of, schema_paths, SESSIONS_SHAPE};
 
 use common::{fake_links, seen, seen_links};
 use mcp::sessions::{find, Linker};
@@ -451,28 +451,6 @@ fn links_are_the_code_hosts_and_none_without_a_repo_or_an_item() {
         assert!(b.get("prUrl").is_none(), "{name}");
         let one = env.call("factory_session", json!({"id": s["id"]})).unwrap();
         assert_eq!(one["session"].get("prUrl").is_some(), linked, "{name}");
-    }
-}
-
-// The paths an outputSchema names. An object with additionalProperties is a
-// map: its keys come out as `*`.
-fn schema_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
-    if let Some(props) = s["properties"].as_object() {
-        for (k, v) in props {
-            let p = if prefix.is_empty() {
-                k.clone()
-            } else {
-                format!("{prefix}.{k}")
-            };
-            out.insert(p.clone());
-            schema_paths(v, &p, out);
-        }
-    }
-    if s["additionalProperties"].is_object() {
-        out.insert(format!("{prefix}.*"));
-    }
-    if s["type"] == "array" {
-        schema_paths(&s["items"], &format!("{prefix}[]"), out);
     }
 }
 

@@ -26,6 +26,8 @@ use tehas_core::mask;
 use tehas_core::models;
 use tehas_core::settings;
 
+/// The program that runs the containers of both servers.
+pub(crate) const DOCKER: &str = "docker";
 const NAME: &str = "tehas-mcp";
 /// The port the container publishes on TEHAS_HOST_ADDR.
 pub const PORT: u16 = 8082;
@@ -41,7 +43,7 @@ fn setting(name: &str) -> String {
 
 /// A command's standard output as `$(...)` keeps it, with its standard error
 /// left to the caller. None when it could not start or did not succeed.
-fn stdout_of(command: &mut Command) -> Option<String> {
+pub(crate) fn stdout_of(command: &mut Command) -> Option<String> {
     let out = command.output().ok()?;
     out.status.success().then(|| {
         String::from_utf8_lossy(&out.stdout)
@@ -128,7 +130,7 @@ fn network() -> Result<(), String> {
 
 /// Made here, so Docker does not make it as root. The snapshot in it is
 /// private: it holds what the agents saw.
-fn snapshot_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn snapshot_dir(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir)
         .and_then(|()| fs::set_permissions(dir, fs::Permissions::from_mode(0o700)))
         .map_err(|e| format!("could not make {}: {e}", dir.display()))
@@ -175,7 +177,7 @@ fn adapter_folder(home: &str) -> Option<String> {
 }
 
 fn remove_container() {
-    let _ = Command::new("docker")
+    let _ = Command::new(DOCKER)
         .args(["rm", "-f", NAME])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -312,6 +314,37 @@ fn run_args(run: &Run) -> Vec<String> {
     args
 }
 
+/// The digest of the image a server runs in, as install.sh wrote it.
+pub(crate) fn image(home: &str) -> Result<String, String> {
+    let versions = fs::read(format!("{home}/versions.env")).unwrap_or_default();
+    tehas_core::egress::caddy_digest(&String::from_utf8_lossy(&versions))
+        .map(str::to_string)
+        .ok_or(format!(
+            "no CADDY_DIGEST in {home}/versions.env: run install.sh"
+        ))
+}
+
+/// What a server's mask is told of this host: its private names, and the sums
+/// of its secret values with a fresh salt.
+pub(crate) fn masked() -> Result<(Vec<String>, String), String> {
+    let mut salt = [0u8; 16];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut salt))
+        .map_err(|e| format!("could not read /dev/urandom: {e}"))?;
+    // Standard error stays the command's, as git's complaint about a broken
+    // configuration says more than an empty name.
+    let email = stdout_of(
+        Command::new("git")
+            .args(["config", "--global", "user.email"])
+            .stderr(Stdio::inherit()),
+    )
+    .unwrap_or_default();
+    Ok((
+        mask::host_names(&models::host_path(), &email),
+        mask::sums_line(&salt),
+    ))
+}
+
 fn prepare(home: &str) -> Result<Run, (u8, String)> {
     let fail = |line: String| (1, line);
     check_keys(
@@ -323,18 +356,9 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
     if !tehas_core::file::runnable(Path::new(&bin)) {
         return Err(fail(format!("no {bin}: run install.sh")));
     }
-    let versions = fs::read(format!("{home}/versions.env")).unwrap_or_default();
-    let versions = String::from_utf8_lossy(&versions);
-    let digest = tehas_core::egress::caddy_digest(&versions)
-        .ok_or(fail(format!(
-            "no CADDY_DIGEST in {home}/versions.env: run install.sh"
-        )))?
-        .to_string();
+    let digest = image(home).map_err(fail)?;
     let version = version(&fs::read(format!("{home}/docs/version.txt")).unwrap_or_default());
-    let mut salt = [0u8; 16];
-    File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut salt))
-        .map_err(|e| fail(format!("could not read /dev/urandom: {e}")))?;
+    let (private, sums) = masked().map_err(fail)?;
     network().map_err(fail)?;
     snapshot_dir(&Path::new(home).join("mcp")).map_err(fail)?;
     // The server says whether the path is a whole clone; a path that is no
@@ -347,14 +371,6 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
         // Made here, so Docker never makes it as root.
         snapshot_dir(&Home::new(home).socket_dir(Socket::McpFetch)).map_err(fail)?;
     }
-    // Standard error stays the command's, as git's complaint about a broken
-    // configuration says more than an empty name.
-    let email = stdout_of(
-        Command::new("git")
-            .args(["config", "--global", "user.email"])
-            .stderr(Stdio::inherit()),
-    )
-    .unwrap_or_default();
     let id = |flag: &str| stdout_of(Command::new("id").arg(flag)).unwrap_or_default();
     let addr = setting("TEHAS_HOST_ADDR");
     Ok(Run {
@@ -367,8 +383,8 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
         user: format!("{}:{}", id("-u"), id("-g")),
         digest,
         version,
-        private: mask::host_names(&models::host_path(), &email),
-        sums: mask::sums_line(&salt),
+        private,
+        sums,
         checkout,
         adapter: adapter_folder(home),
     })

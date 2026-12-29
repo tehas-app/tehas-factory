@@ -146,6 +146,12 @@ const LINE_MARK: &str = ":line";
 // from the values.
 const FORM_MARK: &str = ":form";
 
+/// How many whole values the line has, beside the lines of values of several.
+pub fn values_in(line: &str) -> usize {
+    let words = line.split(' ').skip(1);
+    words.filter(|word| !word.ends_with(LINE_MARK)).count()
+}
+
 /// The line read back. It names what is wrong and never echoes a word.
 pub fn parse(line: &str) -> Result<Sums, String> {
     let mut words = line.split(' ');
@@ -288,7 +294,7 @@ impl Sums {
 
 #[cfg(test)]
 mod tests {
-    use super::{hex, line, parse};
+    use super::{hex, line, parse, values_in};
 
     // The sums' hide the mask builds from the spans, so these laws pin the
     // text the production sums' hide writes.
@@ -380,6 +386,14 @@ mod tests {
         let given = line(&[], &[], &SALT);
         assert_eq!(given.len(), 32);
         assert_eq!(parse(&given).unwrap().hide("text", false), "text");
+    }
+
+    /// The harm: a start that hides nothing reads as one that hides something.
+    #[test]
+    fn the_values_of_a_line_are_counted_without_the_salt_and_the_marked_ones() {
+        assert_eq!(values_in(&line(&[], &[], &SALT)), 0);
+        let (two, one) = (values(&["Zq9xLm2Pw8RtYb4K", "Hq7vNc3Xs9Jd2Wr5"]), 1);
+        assert_eq!(values_in(&line(&two, &two[..one], &SALT)), 2);
     }
 
     #[test]

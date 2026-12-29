@@ -1040,6 +1040,7 @@ cases!(with_no_instance_env {
     tehasbot_health_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot health";
     tehasbot_status_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot status";
     tehasbot_mcp_serve_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot mcp serve";
+    tehasbot_read_serve_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot read serve";
     tehasbot_dispatch_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot dispatch";
     tehasbot_preview_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot preview";
     tehasbot_refresh_pr_50_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot refresh --pr 50";
@@ -1065,6 +1066,7 @@ cases!(with_a_setting_no_rule_allows {
     tehasbot_health_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot health";
     tehasbot_status_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot status";
     tehasbot_mcp_serve_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot mcp serve";
+    tehasbot_read_serve_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot read serve";
     tehasbot_dispatch_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot dispatch";
     tehasbot_preview_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot preview";
     tehasbot_refresh_pr_50_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot refresh --pr 50";
@@ -1090,6 +1092,7 @@ cases!(with_an_instance_file_that_ends_its_shell {
     tehasbot_health_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot health";
     tehasbot_status_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot status";
     tehasbot_mcp_serve_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot mcp serve";
+    tehasbot_read_serve_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot read serve";
     tehasbot_dispatch_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot dispatch";
     tehasbot_preview_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot preview";
     tehasbot_refresh_pr_50_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot refresh --pr 50";

@@ -10,19 +10,19 @@ installed_checkout
 
 # The attachment checker takes the library too, as its manifest says.
 for shared in src/mask.rs src/time.rs Cargo.toml; do
-  t_case "a change to the library the eight share builds all eight ($shared)"
+  t_case "a change to the library the nine share builds all nine ($shared)"
   echo "# changed" >>"$part/console/core/$shared"
   rm -f "$T/calls/cargo"
   t_run "$part/install.sh --check"
   t_eq "$t_rc" 1
-  for prog in console analytics tehas-mcp store attach tehas-dispatch tehas-cycle tehas-forge; do
+  for prog in console analytics tehas-mcp tehas-read store attach tehas-dispatch tehas-cycle tehas-forge; do
     t_contains "$t_out" "differs: $th/libexec/$prog"
   done
   t_run "$part/install.sh"
   t_eq "$t_rc" 0
-  t_eq "$(t_calls cargo | wc -l)" 8
-  for prog in console analytics tehas-mcp store attach tehas-dispatch tehas-cycle tehas-forge; do
-    t_contains "$(t_calls cargo)" "-p $prog"
+  t_eq "$(t_calls cargo | wc -l)" 9
+  for prog in console analytics tehas-mcp tehas-read store attach tehas-dispatch tehas-cycle tehas-forge; do
+    t_contains "$(t_calls cargo)" "-p ${prog/#tehas-read/tehas-mcp --bin tehas-read}"
   done
 done
 
