@@ -818,7 +818,7 @@ mod tests {
                 Some(text) => {
                     let _ = c.write_all(text.as_bytes());
                 }
-                None => std::thread::sleep(Duration::from_secs(2)),
+                None => std::thread::sleep(Duration::from_secs(120)),
             }
         });
         port
@@ -902,7 +902,8 @@ mod tests {
                 "POST /mcp on 127.0.0.1:{port}: no answer within 1 s"
             ))
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // Its own second and not the server's two minutes.
+        assert!(started.elapsed() < Duration::from_secs(60));
     }
 
     #[test]
