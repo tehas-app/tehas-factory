@@ -168,9 +168,11 @@ host follows the pin of the release.
 goes back, and the host runs classic again. Take the lean lines out of
 `instance.env` first: on 2.3 a leftover `TEHAS_LEAN=on` or `TEHAS_DRIVER=lean`
 stops every command with 78, because lean was still being built there. Take
-`tehas:lean` off the issues that carry it. An approval given on 2.4 names lean,
-which 2.3 does not start: apply `tehas:ready` to such an issue again after you
-are back.
+`tehas:lean` off the issues that carry it. Take `tehas:refine` off too, before
+the units start: 2.3 opens a planning session for it, and there it holds no
+start, so take `tehas:ready` or `tehas:blocked` off as well where you want no
+cycle. An approval given on 2.4 names lean, which 2.3 does not start: apply
+`tehas:ready` to such an issue again after you are back.
 
 ### Before updating to 2.0: check the settings
 
