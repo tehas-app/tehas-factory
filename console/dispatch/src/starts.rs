@@ -2,14 +2,15 @@
 //! (tehas_core::starts) names each reason by one, beside the poll's own line.
 //! A line no arm knows is `other`, with its text: the poll still held it.
 
+use tehas_core::log_line;
 use tehas_core::starts::code;
 
 /// The issue's own line of the poll, without its `wait #n: ` and the like,
 /// when `line` is one.
 pub fn of_issue(line: &str, n: u64) -> Option<&str> {
-    ["wait", "skip", "hold", "clear"]
+    [log_line::WAIT, log_line::SKIP, "hold", "clear"]
         .iter()
-        .find_map(|w| line.strip_prefix(&format!("{w} #{n}: ")))
+        .find_map(|w| line.strip_prefix(&log_line::held(w, n, "")))
 }
 
 /// The code of a line `of_issue` gave. The first arm that matches wins, so

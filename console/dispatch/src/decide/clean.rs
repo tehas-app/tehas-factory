@@ -15,6 +15,7 @@ use regex::Regex;
 use serde_json::json;
 use tehas_core::accounts::account;
 use tehas_core::events::{label_actor, label_state, Events, LabelState};
+use tehas_core::log_line;
 use tehas_core::units;
 
 pub(super) const RUNNING: &str = "tehas:running";
@@ -345,8 +346,9 @@ impl Poll<'_> {
                 ));
             };
             if !has(&labels, RUNNING) {
-                self.log(format!(
-                    "skip #{n}: tehas:running is gone from it since the list was read"
+                self.log(log_line::skip(
+                    n,
+                    "tehas:running is gone from it since the list was read",
                 ));
                 continue;
             }
@@ -369,9 +371,7 @@ impl Poll<'_> {
                 continue;
             };
             let Ok(ended) = self.ended(n) else {
-                self.log(format!(
-                    "skip #{n}: how its cycle ended could not be read from the store, so the next poll parks it"
-                ));
+                self.log(log_line::skip(n, "how its cycle ended could not be read from the store, so the next poll parks it"));
                 continue;
             };
             // The issue is read again just before the park: a cycle that

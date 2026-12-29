@@ -52,6 +52,7 @@ pub mod ledger;
 pub mod limit;
 pub mod links;
 pub mod lock;
+pub mod log_line;
 mod loose;
 pub mod mask;
 pub mod models;
