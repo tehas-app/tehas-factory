@@ -123,7 +123,7 @@ struct Setup {
 fn setup(vars: &[(&str, &str)], models: &[String]) -> Setup {
     let vars = || vars.iter().map(|(n, v)| (n.to_string(), v.to_string()));
     let held = secret_list(vars(), models);
-    let line = sums::line(&held.whole, &held.lines, &[6; 16]);
+    let line = sums::line_with(&held.whole, &held.lines, &held.forms, &[6; 16]);
     Setup {
         masks: secret_masks(vars(), models),
         sums: sums::parse(&line).expect("the values are taken"),
@@ -397,8 +397,9 @@ fn the_whole_text_masks_hold_no_line_of_a_value_of_its_own() {
 fn each_line_held_counts_as_one_value_of_the_sums() {
     let value = "Zq9xLm2Pw8RtYb4K7Hd3\nWn3Hd7Fs1Gc5Jv8T2Lx9\nTk9Bv4Rz1Gf6Uj3Ae5Qp";
     let line = super::sums_line_of(&[value.to_string()], &[2; 16]);
-    // The salt, the value whole, and each of its three lines.
-    assert_eq!(line.split(' ').count(), 5);
+    // The salt, the value whole and as JSON writes it with either line end,
+    // and each of its three lines.
+    assert_eq!(line.split(' ').count(), 7);
     assert!(sums::parse(&line).is_ok());
     let many: Vec<String> = (0..600).map(|n| format!("Lq{n:08}Hx{n:08}")).collect();
     let line = super::sums_line_of(&[many.join("\n")], &[2; 16]);

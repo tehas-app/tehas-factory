@@ -1031,6 +1031,14 @@ for entry in "${due[@]}"; do
     from=$target/${triple:+$triple/}release/$prog
     [ "$prog" != store ] || gate_store=$from
   fi
+  if [ "$prog" = tehas-mcp ]; then
+    # Before the console, which writes the line of sums this server reads at
+    # its start: a server reads the line of an older console, and one that
+    # starts between the two copies must not be the older of them.
+    program_puts=("$from|$TEHAS_HOME/libexec/$prog|755" ${program_puts[@]+"${program_puts[@]}"})
+    program_stamps=("$stamp" ${program_stamps[@]+"${program_stamps[@]}"})
+    continue
+  fi
   program_puts+=("$from|$TEHAS_HOME/libexec/$prog|755")
   program_stamps+=("$stamp")
 done

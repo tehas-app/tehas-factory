@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::{cut_shows_no_more, shows_no_more};
 
 const DAY: i64 = 86_400;
 
@@ -1227,8 +1228,31 @@ fn law_texts() -> Vec<String> {
     out
 }
 
-/// A cause shows nothing that masking its joined line alone hides: the masks
-/// that read the text as it came only add to that one.
+/// What the masks of a cause write for a hidden part, beside stars, and what a
+/// later mask leaves of it.
+const NAMES: [&str; 10] = [
+    "[***]",
+    "[private key]",
+    "[private address]",
+    "[private name]",
+    "[jwt]",
+    "[host]",
+    "[address]",
+    " key]",
+    " address]",
+    " name]",
+];
+
+/// A line as the masks of a cause alone leave it.
+fn masks_alone(line: &str) -> String {
+    let mut line = tehas_core::mask::MaskedLine::of(line);
+    run::in_one_line(&mut line);
+    line.text().to_string()
+}
+
+/// A cause shows nothing that the masks hide in its whole line, also where it is
+/// cut. What is hidden makes a line shorter, so words from behind the cut may
+/// move into it: the whole line shows those too.
 #[test]
 fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
     // The mask reads the environment once for a process: this law has one of
@@ -1256,18 +1280,36 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
             .collect()
     };
     let mut broken = Vec::new();
-    for text in law_texts() {
+    let mut cut = 0;
+    let short = law_texts();
+    // Of each few one that is longer than a cause.
+    let long: Vec<String> = short.chunks(6).map(|few| few.join(" ")).collect();
+    for text in short.iter().chain(&long) {
         let line: String = text
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
-        let (new, old) = (run::cause(&text), run::in_one_line(&line));
+        let (new, old) = (run::cause(text), masks_alone(&line));
         // Each word stands in the old line as often, alone or inside another.
         let more = |w: &&String| new.matches(w.as_str()).count() > old.matches(w.as_str()).count();
         if let Some(w) = words(&new).iter().find(more) {
             broken.push(format!("{w} of {text:?}\n  new {new:?}\n  old {old:?}"));
         }
+        // And it shows none of them at another place.
+        let read = |s: &str| s.replace(tehas_core::mask::is_format, "");
+        let (line, new, old) = (read(&line), read(&new), read(&old));
+        let is_cut = new.chars().count() == 200;
+        cut += usize::from(is_cut);
+        let holds = if is_cut {
+            cut_shows_no_more
+        } else {
+            shows_no_more
+        };
+        if !holds(&line, &new, &old, &NAMES) {
+            broken.push(format!("{text:?}\n  new {new:?}\n  old {old:?}"));
+        }
     }
+    assert!(cut > 1000, "only {cut} texts were cut");
     assert!(
         broken.is_empty(),
         "{} texts, the first:\n{}",

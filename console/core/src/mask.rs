@@ -28,13 +28,15 @@ use std::cmp::Reverse;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
+use trace::Trace;
 
 mod read;
 mod sums;
+mod trace;
 mod whole;
 
 pub use read::mask_stream;
-pub use whole::{one_line, one_line_by, text, word, WITHHELD};
+pub use whole::{one_line, one_line_by, text, word, MaskedLine, WITHHELD};
 
 #[cfg(test)]
 mod block_tests;
@@ -42,6 +44,10 @@ mod block_tests;
 mod cut_tests;
 #[cfg(test)]
 mod kept_tests;
+#[cfg(test)]
+mod line_end_tests;
+#[cfg(test)]
+mod place_tests;
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a pattern of the mask is not a regular expression")
@@ -81,13 +87,9 @@ static TAILNET_NAME: LazyLock<Regex> =
 /// and a connection error names the address it failed to reach. An address
 /// counts only when it does not continue a longer number, so a version such
 /// as 1.10.2.3 is left alone: a match that took a neighbour into one of its
-/// groups is written back as it was.
-fn private_address(found: &Captures) -> String {
-    if found.iter().skip(1).any(|group| group.is_some()) {
-        found[0].to_string()
-    } else {
-        "[private address]".to_string()
-    }
+/// groups is none.
+fn private_address(found: &Captures) -> bool {
+    found.iter().skip(1).all(|group| group.is_none())
 }
 
 /// The format characters of Unicode (category Cf): invisible, and inside a
@@ -121,50 +123,91 @@ fn mask_line(s: &str) -> String {
 
 fn mask_by(values: &Values, sums: Option<&sums::Sums>, s: &str, lines: bool) -> String {
     let s = without_format(s);
+    masked(values, sums, &s, lines).unwrap_or_else(|| UNBUILT.to_string())
+}
+
+// None when the values could not be built.
+fn masked(values: &Values, sums: Option<&sums::Sums>, s: &str, lines: bool) -> Option<String> {
+    let (out, forms) = traced(values, sums, s, lines)?;
+    Some(out.hiding(s, forms))
+}
+
+// The text as the passes leave it, and apart from it where the forms of the
+// values stand in the text as it came. None when the values could not be built.
+fn traced(
+    values: &Values,
+    sums: Option<&sums::Sums>,
+    s: &str,
+    lines: bool,
+) -> Option<(Trace, Vec<std::ops::Range<usize>>)> {
     // The key block rule first, on the text as it came; the rest on the
     // text between the blocks. Values and sums run on the guarded text,
     // and shapes and names run on each piece between the restored markers,
-    // so no pass of one can reach across a marker of the other.
-    let s = outside_blocks(&s, &mut |piece| {
-        let piece = values.hide(piece)?;
-        match sums {
-            Some(sums) => Some(hide_sums(sums, &piece, lines)),
-            None => Some(piece),
-        }
-    });
-    s.as_deref()
-        .map(shapes_between_markers)
-        .unwrap_or_else(|| UNBUILT.to_string())
+    // so no pass of one can reach across a marker of the other. The forms of
+    // the values are found in the text as it came and hidden beside all that
+    // these passes hide, so none of them reads a text a form has changed.
+    let mut out = Trace::of("", 0);
+    let mut forms = Vec::new();
+    let mut piece = |r: std::ops::Range<usize>, out: &mut Trace| -> Option<()> {
+        let mut piece = Trace::of(&s[r.clone()], r.start);
+        let markers = guard(&mut piece);
+        let found = form_spans(values, sums, piece.text(), lines);
+        forms.extend(found.iter().map(|r| piece.raw(r)));
+        hide_in_turn(values, sums, &mut piece, lines)?;
+        restore(&mut piece, &markers);
+        out.push(&piece);
+        Some(())
+    };
+    let mut from = 0;
+    for (start, keep, end) in key_blocks(s) {
+        piece(from..start, &mut out)?;
+        out.push(&Trace::of(&s[start..keep], start));
+        out.push_cut("***", keep..end, false);
+        from = end;
+    }
+    piece(from..s.len(), &mut out)?;
+    Some((shapes_between_markers(&out), forms))
 }
 
-// The text with every window `spans` gives written as `stars` of what stood
-// there. Spans that start inside an earlier one are left out: a pass does
-// not hide the tail of what is hidden.
-fn hide_spans(s: &str, spans: impl IntoIterator<Item = std::ops::Range<usize>>) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut kept = 0;
-    for span in spans {
-        if span.start < kept || span.end <= kept {
-            continue;
-        }
-        out.push_str(&s[kept..span.start]);
-        out.push_str(&stars(&s[span.start..span.end]));
-        kept = span.end;
+// The values as they were given and then the sums of them, each pass on the
+// text the one before it wrote. None when the values could not be built.
+fn hide_in_turn(
+    values: &Values,
+    sums: Option<&sums::Sums>,
+    text: &mut Trace,
+    lines: bool,
+) -> Option<()> {
+    let Values::Steps(steps) = values else {
+        return None;
+    };
+    for step in steps.iter().filter(|step| !step.is_form()) {
+        text.replace(&stars(text.text(), step.spans(text.text())));
     }
-    out.push_str(&s[kept..]);
+    if let Some(sums) = sums {
+        let found = in_order(sums.spans(text.text(), lines));
+        text.replace(&stars(text.text(), found));
+    }
+    Some(())
+}
+
+// The spans in order, those that overlap as one. Two that touch stay two.
+fn apart(mut spans: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
+    spans.sort_by_key(|span| span.start);
+    let mut out: Vec<std::ops::Range<usize>> = Vec::with_capacity(spans.len());
+    for span in spans {
+        match out.last_mut() {
+            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
+            _ => out.push(span),
+        }
+    }
     out
 }
 
-// The sums' hide of a text: the windows the rolling hash matched, written
-// as `***` with the marker gaps kept, built from the spans `Sums::spans`
-// gives. The spans arrive by length, the longest first. A hide walks the
-// text once and takes its windows in their place order, so they are sorted
-// by start, the longer first where two start as one, and windows that
-// overlap or touch are merged into one window of their union while the
-// next start stands at or before the end of the run open: no window is
+// The windows of the sums in the order a hide takes them: sorted by start, and
+// windows that overlap or touch merged into one window of their union, while
+// the next start stands at or before the end of the run open. No window is
 // dropped, and nothing of any value whose window was given stands.
-fn hide_sums(sums: &sums::Sums, s: &str, lines: bool) -> String {
-    let mut spans = sums.spans(s, lines);
+fn in_order(mut spans: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
     spans.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let mut union: Vec<std::ops::Range<usize>> = Vec::with_capacity(spans.len());
     for span in spans {
@@ -173,38 +216,63 @@ fn hide_sums(sums: &sums::Sums, s: &str, lines: bool) -> String {
             _ => union.push(span),
         }
     }
-    hide_spans(s, union)
+    union
 }
 
-fn shapes(s: &str) -> String {
+fn shapes(text: &mut Trace) {
     // The shapes of a token are the store's check's own: one list.
-    let s = crate::secret::hide(s);
-    let s = URL_PASSWORD.replace_all(&s, "${1}***@");
-    let s = SECRET_ASSIGNMENT.replace_all(&s, "${1}***");
-    let s = KEYED_SECRET.replace_all(&s, "${1}***");
-    let s = BEARER.replace_all(&s, "${1}***");
-    let s = PRIVATE_IPV4.replace_all(&s, private_address);
-    let s = PRIVATE_IPV6.replace_all(&s, private_address);
-    let s = TAILNET_NAME.replace_all(&s, "[private name]");
-    hide(PRIVATE.get().and_then(Option::as_ref), &s)
+    let hidden = crate::secret::hide(text.text());
+    if hidden != text.text() {
+        let tokens = crate::secret::tokens(text.text().as_bytes());
+        let edits: Vec<_> = tokens
+            .iter()
+            .map(|(_, keep, end)| (*keep..*end, "***"))
+            .collect();
+        let whole = 0..text.text().len();
+        let mut by_token = text.part(whole.clone());
+        by_token.replace(&edits);
+        if by_token.text() == hidden {
+            *text = by_token;
+        } else {
+            // Not read token by token: the text is what the store's check wrote.
+            text.replace(&[(whole, hidden)]);
+        }
+    }
+    hide_behind(text, &URL_PASSWORD, "@");
+    hide_behind(text, &SECRET_ASSIGNMENT, "");
+    hide_behind(text, &KEYED_SECRET, "");
+    hide_behind(text, &BEARER, "");
+    for pattern in [&PRIVATE_IPV4, &PRIVATE_IPV6] {
+        let found = pattern.captures_iter(text.text()).filter(private_address);
+        let edits = found.map(|c| (c.get_match().range(), "[private address]"));
+        let edits: Vec<_> = edits.collect();
+        text.replace(&edits);
+    }
+    hide_names(text, &TAILNET_NAME);
+    if let Some(names) = PRIVATE.get().and_then(Option::as_ref) {
+        hide_names(text, names);
+    }
 }
 
-/// Each key block of `s` hidden as the key block rule hides it, its header
-/// and `***`, and `hide` given each piece of text between the blocks. A
-/// header the mask hid, with its stars, and a footer are kept as they are
-/// written and given to no `hide`, so a second mask leaves them as the
-/// first wrote them. None when `hide` answers none.
-fn outside_blocks(s: &str, hide: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
-    let mut out = String::with_capacity(s.len());
-    let mut from = 0;
-    for (start, keep, end) in key_blocks(s) {
-        out.push_str(&outside_markers(&s[from..start], hide)?);
-        out.push_str(&s[start..keep]);
-        out.push_str("***");
-        from = end;
-    }
-    out.push_str(&outside_markers(&s[from..], hide)?);
-    Some(out)
+fn hide_names(text: &mut Trace, names: &Regex) {
+    let found = names.find_iter(text.text());
+    let edits: Vec<_> = found.map(|m| (m.range(), "[private name]")).collect();
+    text.replace(&edits);
+}
+
+// Each match of `pattern` hidden behind its first group, which it starts with,
+// up to `end`, which it ends with.
+fn hide_behind(text: &mut Trace, pattern: &Regex, end: &str) {
+    let edits: Vec<_> = pattern
+        .captures_iter(text.text())
+        .map(|c| {
+            (
+                c.get(1).expect("the group stands").end()..c.get_match().end() - end.len(),
+                "***",
+            )
+        })
+        .collect();
+    text.replace(&edits);
 }
 
 // The character the mask writes where it holds a key's marker back from the
@@ -212,39 +280,71 @@ fn outside_blocks(s: &str, hide: &mut dyn FnMut(&str) -> Option<String>) -> Opti
 // so nothing of theirs matches the gap and no pass crosses a marker.
 const MARKER_GAP: char = '\u{2063}';
 
-// `hide` given the text between the markers `s` keeps, each of them held
-// back as a gap and put back as it was written. A pass that took a gap with
-// it is a pass that touched a marker: no pass of this mask may, so such an
-// answer is refused and the piece is hidden whole, fail closed.
-fn outside_markers(s: &str, hide: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
-    let (guarded, kept) = guard_markers(s);
-    let masked = hide(&guarded)?;
-    if masked.matches(MARKER_GAP).count() != kept.len() {
-        debug_assert!(false, "a mask pass took a marker's gap with it");
-        return Some("***".to_string());
+// The markers the text keeps held back as gaps, and each as it was written.
+fn guard(text: &mut Trace) -> Vec<String> {
+    let mut edits = Vec::new();
+    let mut i = 0;
+    let gap = MARKER_GAP.to_string();
+    while i < text.text().len() {
+        match kept_marker(text.text(), i) {
+            Some(end) => {
+                edits.push((i..end, &gap));
+                i = end;
+            }
+            None => i += 1,
+        }
     }
-    Some(restore_markers(&masked, &kept).expect("one gap per marker, counted above"))
+    let kept = edits
+        .iter()
+        .map(|(r, _)| text.text()[r.clone()].to_string())
+        .collect();
+    text.replace(&edits);
+    kept
 }
 
-// The shapes and names of `s`, run on each piece between the markers it
+// Each gap put back as the marker that was written there. A pass that took a
+// gap with it is a pass that touched a marker: no pass of this mask may, so
+// such a text is hidden whole, fail closed.
+fn restore(text: &mut Trace, markers: &[String]) {
+    let gaps = text.text().match_indices(MARKER_GAP);
+    let gaps: Vec<_> = gaps.map(|(at, gap)| at..at + gap.len()).collect();
+    if gaps.len() != markers.len() {
+        debug_assert!(false, "a mask pass took a marker's gap with it");
+        text.replace(&[(0..text.text().len(), "***")]);
+        return;
+    }
+    let edits: Vec<_> = gaps
+        .into_iter()
+        .zip(markers.iter().map(String::as_str))
+        .collect();
+    text.put_markers(&edits);
+}
+
+// The shapes and names of the text, run on each piece between the markers it
 // keeps: the markers stand as they are written and no pattern of the
 // shapes is given one.
-fn shapes_between_markers(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+fn shapes_between_markers(text: &Trace) -> Trace {
+    let s = text.text();
+    let mut out = Trace::of("", 0);
+    let piece = |r: std::ops::Range<usize>, out: &mut Trace| {
+        let mut piece = text.part(r);
+        shapes(&mut piece);
+        out.push(&piece);
+    };
     let mut from = 0;
     let mut i = 0;
     while i < s.len() {
         match kept_marker(s, i) {
             Some(end) => {
-                out.push_str(&shapes(&s[from..i]));
-                out.push_str(&s[i..end]);
+                piece(from..i, &mut out);
+                out.push(&text.part(i..end));
                 from = end;
                 i = end;
             }
             None => i += 1,
         }
     }
-    out.push_str(&shapes(&s[from..]));
+    piece(from..s.len(), &mut out);
     out
 }
 
@@ -271,37 +371,25 @@ fn guard_markers(s: &str) -> (String, Vec<String>) {
     (out, kept)
 }
 
-// The guarded text back: each gap in turn becomes the marker it held. None
-// when a pass left other than one gap per marker.
-fn restore_markers(s: &str, kept: &[String]) -> Option<String> {
-    if s.matches(MARKER_GAP).count() != kept.len() {
-        return None;
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    let mut markers = kept.iter();
-    while let Some(at) = rest.find(MARKER_GAP) {
-        out.push_str(&rest[..at]);
-        out.push_str(markers.next().expect("one gap per marker"));
-        rest = &rest[at + MARKER_GAP.len_utf8()..];
-    }
-    out.push_str(rest);
-    Some(out)
-}
-
-// A hidden value as the mask writes it: each run of text that is no gap
-// becomes `***`, and the gaps where the markers stand stay for the text
-// they were held back from.
-fn stars(s: &str) -> String {
-    let mut out = String::new();
-    let mut plain = false;
-    for c in s.chars() {
-        if c == MARKER_GAP {
-            out.push(c);
-            plain = false;
-        } else if !plain {
-            out.push_str("***");
-            plain = true;
+// What hides the stretches of a text, in order and apart: each run of it that
+// is no gap becomes `***`, and the gaps where the markers stand stay for the
+// text they were held back from.
+fn stars(
+    s: &str,
+    spans: Vec<std::ops::Range<usize>>,
+) -> Vec<(std::ops::Range<usize>, &'static str)> {
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans {
+        let mut from = span.start;
+        for (at, gap) in s[span.clone()].match_indices(MARKER_GAP) {
+            let at = span.start + at;
+            if from < at {
+                out.push((from..at, "***"));
+            }
+            from = at + gap.len();
+        }
+        if from < span.end {
+            out.push((from..span.end, "***"));
         }
     }
     out
@@ -377,10 +465,15 @@ enum Marker {
 // A piece of a line as the writer writes it: bytes hidden with the value
 // that holds them, a counting marker, a run the shapes and names answer, a
 // run an open key's mask covers.
-enum Seg {
+struct Seg {
+    of: std::ops::Range<usize>,
+    kind: SegKind,
+}
+
+enum SegKind {
     Held,
     Marker(Marker),
-    Plain(std::ops::Range<usize>),
+    Plain,
     Muted,
 }
 
@@ -423,7 +516,8 @@ impl KeyState {
     /// once, and its held bytes and counting markers cut the line into runs
     /// judged by the state at their start. Bytes held by a value or a sum
     /// are written as `***` for each line they cover, the markers they
-    /// carry with them; a counting marker is written as it stands, a header
+    /// carry with them. The other forms of a value are `***` beside all this
+    /// and move no state. A counting marker is written as it stands, a header
     /// in the mask's written form; text under a key opened in this entry is
     /// `***`, text under a key opened in an earlier one is the shapes and
     /// names, and `***` when the raw line is shaped as a key's body; text
@@ -453,7 +547,8 @@ impl KeyState {
             }
             return UNBUILT.to_string();
         }
-        let spans = held_spans_by(values, sums, &raw);
+        let (spans, forms) = entry_spans(values, sums, &raw);
+        let (_, forms) = without_cr(&raw, apart(forms));
         let (text, mut spans) = without_cr(&raw, spans);
         // The walk carries a cursor over the spans as the lines advance,
         // and the spans live on the line: a span joins the live set when
@@ -465,6 +560,8 @@ impl KeyState {
         let mut start = 0;
         let mut si = 0;
         let mut live: Vec<std::ops::Range<usize>> = Vec::new();
+        // The forms are in order and apart, so a cursor alone follows them.
+        let mut fi = 0;
         for line in text.split('\n') {
             let end = start + line.len();
             while spans.get(si).is_some_and(|s| s.start < end) {
@@ -481,7 +578,12 @@ impl KeyState {
                 }
             }
             let (segs, muted) = self.step_by(line, &held);
-            let written = write_line(line, &segs);
+            while forms.get(fi).is_some_and(|f| f.end <= start) {
+                fi += 1;
+            }
+            let on_line = forms[fi..].iter().take_while(|f| f.start < end);
+            let on_line = on_line.map(|f| f.start.max(start) - start..f.end.min(end) - start);
+            let written = write_line(line, &segs, on_line.collect());
             if !(written == "***" && muted && out.last().is_some_and(|l| l == "***")) {
                 out.push(written);
             }
@@ -611,20 +713,26 @@ impl KeyState {
                         }
                     }
                 };
-                segs.push(Seg::Marker(marker));
+                segs.push(Seg {
+                    of: marks[ci].range.start.max(pos)..marks[ci].range.end.max(pos),
+                    kind: SegKind::Marker(marker),
+                });
                 pos = marks[ci].range.end.max(pos);
                 ci += 1;
             } else {
                 let h = &clipped[hi];
                 if h.end > pos {
-                    segs.push(Seg::Held);
+                    segs.push(Seg {
+                        of: h.start.max(pos)..h.end,
+                        kind: SegKind::Held,
+                    });
                     pos = h.end;
                 }
                 hi += 1;
             }
         }
         push_run(&mut segs, &self.open, pos, line.len(), shaped, stray);
-        let muted = was || segs.iter().any(|s| matches!(s, Seg::Muted));
+        let muted = was || segs.iter().any(|s| matches!(s.kind, SegKind::Muted));
         (segs, muted)
     }
 }
@@ -646,47 +754,50 @@ fn push_run(
     }
     let fresh = open.iter().any(|s| s.opened_here);
     let covered = !open.is_empty() && (shaped || stray);
-    segs.push(if fresh || covered {
-        Seg::Muted
-    } else {
-        Seg::Plain(from..to)
+    segs.push(Seg {
+        of: from..to,
+        kind: if fresh || covered {
+            SegKind::Muted
+        } else {
+            SegKind::Plain
+        },
     });
 }
 
 // The line as the writer writes it: held bytes and a covered run become
 // `***`, a counting marker stands as written with a header in the mask's
 // written form, and a run the shapes answer. A run of covered runs is one
-// `***`.
-fn write_line(line: &str, segs: &[Seg]) -> String {
-    let mut out = String::new();
+// `***`. What `forms` hides of the line is hidden beside all that.
+fn write_line(line: &str, segs: &[Seg], forms: Vec<std::ops::Range<usize>>) -> String {
+    let mut out = Trace::of("", 0);
     let mut covered = false;
     for seg in segs {
-        match seg {
-            Seg::Held => {
-                out.push_str("***");
-                covered = false;
-            }
-            Seg::Muted => {
-                if !covered {
-                    out.push_str("***");
+        let was = std::mem::replace(&mut covered, false);
+        match &seg.kind {
+            SegKind::Held => out.push_cut("***", seg.of.clone(), false),
+            SegKind::Muted => {
+                if was {
+                    out.last_stands_to(seg.of.end);
+                } else {
+                    out.push_cut("***", seg.of.clone(), false);
                 }
                 covered = true;
             }
-            Seg::Marker(marker) => {
-                match marker {
-                    Marker::Header { words } => {
-                        out.push_str(&format!("-----BEGIN {words}-----***"));
-                    }
-                    Marker::Footer { words } => {
-                        out.push_str(&format!("-----END {words}-----"));
-                    }
-                }
-                covered = false;
+            SegKind::Marker(marker) => {
+                let marker = match marker {
+                    Marker::Header { words } => format!("-----BEGIN {words}-----***"),
+                    Marker::Footer { words } => format!("-----END {words}-----"),
+                };
+                out.push_cut(&marker, seg.of.clone(), true);
             }
-            Seg::Plain(r) => out.push_str(&shapes(&line[r.clone()])),
+            SegKind::Plain => {
+                let mut run = Trace::of(&line[seg.of.clone()], seg.of.start);
+                shapes(&mut run);
+                out.push(&run);
+            }
         }
     }
-    out
+    out.hiding(line, forms)
 }
 
 // The marker's scanner: every byte tried, as crate::secret's token scan
@@ -736,79 +847,91 @@ fn markers(line: &str) -> Vec<MarkerAt> {
     out
 }
 
-// The bytes of the entry a value or a sum holds: the values and the sums
-// are read on the text with its kept markers held back as gaps, the text
-// the mask hides them on, and the windows are read back into the raw text.
-// A text value is met with its own carriage returns and free of them: a
-// value held with plain breaks matches too the text that prints those
-// breaks with returns, and its span then covers the returns between its
-// lines, so the value stays one span and its markers count for nothing. A
-// pattern step keeps the carriage returns of the pattern it was written
-// with: it meets the free text with that pattern as it stands, so it
-// holds the text that prints the breaks it carries, not the other form.
-fn held_spans_by(
+// The bytes of the entry the values and the sums hold as they were given, and
+// apart from them those of the forms: all are read on the text with its kept
+// markers held back as gaps, the text the mask hides them on, and the windows
+// are read back into the raw text. A text value is met with its own carriage
+// returns and free of them, and its span then covers the returns between its
+// lines, so the value stays one span and its markers count for nothing.
+fn entry_spans(
     values: &Values,
     sums: Option<&sums::Sums>,
     raw: &str,
-) -> Vec<std::ops::Range<usize>> {
+) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
     let mut shifts: Vec<(usize, usize)> = Vec::new();
     let guarded = guarded(raw, &mut shifts);
-    // The byte each carriage-free position stands on, so a window met on
-    // the free text is read back over the returns it left out.
-    let (free_text, noncr): (Option<String>, Vec<usize>) = if guarded.contains('\r') {
-        let noncr: Vec<usize> = guarded
-            .bytes()
-            .enumerate()
-            .filter(|(_, b)| *b != b'\r')
-            .map(|(i, _)| i)
-            .collect();
-        (Some(guarded.replace('\r', "")), noncr)
-    } else {
-        (None, Vec::new())
-    };
-    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut spans = Vec::new();
     if let Values::Steps(steps) = values {
-        for step in steps {
-            match step {
-                Step::Pattern(p) => {
-                    spans.extend(p.find_iter(&guarded).map(|m| m.start()..m.end()));
-                    if let Some(free) = &free_text {
-                        spans.extend(
-                            p.find_iter(free)
-                                .map(|m| noncr[m.start()]..noncr[m.end() - 1] + 1),
-                        );
-                    }
-                }
-                Step::Text(v) => {
-                    let mut from = 0;
-                    while let Some(at) = guarded[from..].find(v.as_str()) {
-                        spans.push(from + at..from + at + v.len());
-                        from += at + v.len();
-                    }
-                    if let Some(free) = &free_text {
-                        let v = v.replace('\r', "");
-                        let mut from = 0;
-                        while !v.is_empty() {
-                            let Some(at) = free[from..].find(v.as_str()) else {
-                                break;
-                            };
-                            let a = from + at;
-                            spans.push(noncr[a]..noncr[a + v.len() - 1] + 1);
-                            from = a + v.len();
-                        }
-                    }
-                }
-            }
+        let given = || steps.iter().filter(|step| !step.is_form());
+        spans.extend(given().flat_map(|step| step.spans(&guarded)));
+        if guarded.contains('\r') {
+            let (free, returns) = plain_ends(&guarded, false);
+            let found = given().flat_map(|step| match step {
+                Step::Text(v) if v.contains('\r') => Step::Text(v.replace('\r', "")).spans(&free),
+                step => step.spans(&free),
+            });
+            spans.extend(found.map(|r| returns.window(&r)));
         }
     }
     if let Some(sums) = sums {
         spans.extend(sums.spans(&guarded, false));
     }
+    let in_raw = |spans: Vec<std::ops::Range<usize>>| {
+        let spans = spans.into_iter().map(|r| map_guarded(r, &shifts));
+        spans.filter(|r| r.end > r.start).collect()
+    };
+    let forms = form_spans(values, sums, &guarded, false);
+    (in_raw(spans), in_raw(forms))
+}
+
+// The windows of the forms of the values in a text whose markers are gaps, and
+// what is met of values and sums where the text is read with other line ends:
+// without its returns, and with each of its line ends, a return alone among
+// them, as a plain break. A value of several lines has a form with plain
+// breaks, so it is met whatever line ends it was given with and the text
+// shows. These windows are found apart from those of the values as they were
+// given: they are hidden beside them, and none takes the place of another.
+fn form_spans(
+    values: &Values,
+    sums: Option<&sums::Sums>,
+    guarded: &str,
+    lines: bool,
+) -> Vec<std::ops::Range<usize>> {
+    #[cfg(test)]
+    if line_end_tests::WITHOUT_FORMS.with(std::cell::Cell::get) {
+        return Vec::new();
+    }
+    let Values::Steps(steps) = values else {
+        return Vec::new();
+    };
+    let forms = steps.iter().filter(|step| step.is_form());
+    let mut spans: Vec<_> = forms.flat_map(|step| step.spans(guarded)).collect();
+    if let Some(sums) = sums {
+        spans.extend(sums.form_spans(guarded));
+    }
+    let mut read = |breaks: bool| {
+        let (text, returns) = plain_ends(guarded, breaks);
+        let mut found: Vec<_> = steps.iter().flat_map(|step| step.spans(&text)).collect();
+        if let Some(sums) = sums {
+            found.extend(sums.spans(&text, lines));
+            found.extend(sums.form_spans(&text));
+        }
+        spans.extend(found.iter().map(|r| returns.window(r)));
+    };
+    if guarded.contains('\r') {
+        read(false);
+    }
+    if lone_return(guarded) {
+        read(true);
+    }
     spans
-        .into_iter()
-        .map(|r| map_guarded(r, &shifts))
-        .filter(|r| r.end > r.start)
-        .collect()
+}
+
+// Whether a return stands in the text that no line break follows.
+fn lone_return(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.match_indices('\r')
+        .any(|(at, _)| b.get(at + 1) != Some(&b'\n'))
 }
 
 // The text with each marker it keeps written as one gap, recording after
@@ -1559,12 +1682,19 @@ fn secret_list(vars: impl Iterator<Item = (String, String)>, models: &[String]) 
             lines.extend(value.lines().map(str::to_string));
         }
     }
+    let forms = whole.iter().flat_map(|value| line_end_forms(value));
+    let forms = kept(forms.collect());
     let whole = longest_first(kept(whole));
+    let forms = forms.into_iter().filter(|v| !whole.contains(v)).collect();
     let lines = longest_first(kept(lines))
         .into_iter()
         .filter(|line| !whole.contains(line))
         .collect();
-    Held { whole, lines }
+    Held {
+        whole,
+        lines,
+        forms,
+    }
 }
 
 // The values trimmed, and those the bound keeps: each of them, and each as
@@ -1584,6 +1714,54 @@ fn kept(values: Vec<String>) -> Vec<String> {
         }
     }
     longest_first(all)
+}
+
+// The other forms a value of several lines is held in, none for one of one
+// line: with plain breaks and without its returns, as form_spans reads a
+// text, and as a JSON text writes it with either line end.
+fn line_end_forms(value: &str) -> Vec<String> {
+    let value = value.trim();
+    if !value.contains(['\n', '\r']) {
+        return Vec::new();
+    }
+    let plain = value.replace("\r\n", "\n").replace('\r', "\n");
+    let written = [plain.clone(), plain.replace('\n', "\r\n")];
+    let written = written.iter().filter_map(|value| json_escaped(value));
+    written
+        .chain([value.replace('\r', ""), plain.clone()])
+        .collect()
+}
+
+// A text with its line ends written as plain breaks, or without its carriage
+// returns, and the returns left out of it.
+fn plain_ends(s: &str, breaks: bool) -> (String, Returns) {
+    let mut out = String::with_capacity(s.len());
+    let mut returns = Vec::new();
+    let mut from = 0;
+    for (at, _) in s.match_indices('\r') {
+        out.push_str(&s[from..at]);
+        if breaks && s.as_bytes().get(at + 1) != Some(&b'\n') {
+            out.push('\n');
+        } else {
+            returns.push(out.len());
+        }
+        from = at + 1;
+    }
+    out.push_str(&s[from..]);
+    (out, Returns(returns))
+}
+
+// The returns left out of a text, each as the place in the text without them
+// of the byte that follows it.
+struct Returns(Vec<usize>);
+
+impl Returns {
+    // The place in the text as it was of a window, not empty, of the text
+    // without them.
+    fn window(&self, r: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+        let place = |at: usize| at + self.0.partition_point(|p| *p <= at);
+        place(r.start)..place(r.end - 1) + 1
+    }
 }
 
 // A value as the key block rule leaves it: the pieces of text between its
@@ -1616,6 +1794,8 @@ fn longest_first(mut values: Vec<String>) -> Vec<String> {
 struct Held {
     whole: Vec<String>,
     lines: Vec<String>,
+    // The other forms of the values, for every mask: line_end_forms.
+    forms: Vec<String>,
 }
 
 impl Held {
@@ -1628,7 +1808,9 @@ impl Held {
 struct Masks {
     whole: Values,
     lines: Values,
-    // The bytes of the longest value of the whole text masks.
+    // The bytes of the longest value of the whole text masks, as it was given
+    // and in any form.
+    given: usize,
     longest: usize,
     // How far past a line end the whole text masks must read: read::reach.
     reach: usize,
@@ -1654,41 +1836,36 @@ enum Values {
 enum Step {
     Pattern(Regex),
     Text(String),
+    // A step of the forms of the values, which form_spans finds.
+    Form(Box<Step>),
 }
 
-impl Values {
-    /// The text with every value as `***`, the gaps where the markers stand
-    /// left where they are; None when the mask was not built.
-    fn hide(&self, s: &str) -> Option<String> {
-        self.hide_holding(s, None)
+impl Step {
+    fn is_form(&self) -> bool {
+        matches!(self, Step::Form(_))
     }
 
-    /// hide, and with `ends` given, each line end of `s` that a hidden value
-    /// takes with it marked in `held`: `ids` names each end of `s` in turn,
-    /// and is left naming those of the text written.
-    fn hide_holding(
-        &self,
-        s: &str,
-        mut ends: Option<(&mut Vec<usize>, &mut [bool])>,
-    ) -> Option<String> {
-        let Values::Steps(steps) = self else {
-            return None;
-        };
-        let mut s = s.to_string();
-        for step in steps {
-            let found: Vec<std::ops::Range<usize>> = match step {
-                Step::Pattern(p) => p.find_iter(&s).map(|m| m.range()).collect(),
-                Step::Text(v) => s
-                    .match_indices(v.as_str())
-                    .map(|(at, _)| at..at + v.len())
-                    .collect(),
-            };
-            if let Some((ids, held)) = ends.as_mut() {
-                read::hold_ends(&s, &found, ids, held);
+    /// Where the step's values stand in a text, in order and apart.
+    fn spans(&self, s: &str) -> Vec<std::ops::Range<usize>> {
+        match self {
+            Step::Pattern(p) => p.find_iter(s).map(|m| m.range()).collect(),
+            Step::Text(v) => {
+                let found = s.match_indices(v.as_str());
+                found.map(|(at, _)| at..at + v.len()).collect()
             }
-            s = hide_spans(&s, found);
+            Step::Form(step) => step.spans(s),
         }
-        Some(s)
+    }
+}
+
+#[cfg(test)]
+impl Values {
+    /// The text with every value as it was given as `***`, the gaps where the
+    /// markers stand left where they are; None when the mask was not built.
+    fn hide(&self, s: &str) -> Option<String> {
+        let mut text = Trace::of(s, 0);
+        hide_in_turn(self, None, &mut text, false)?;
+        Some(text.into_text())
     }
 }
 
@@ -1701,12 +1878,15 @@ fn build(alternation: &str) -> Option<Regex> {
 
 fn secret_masks(vars: impl Iterator<Item = (String, String)>, models: &[String]) -> Masks {
     let held = secret_list(vars, models);
-    let whole = values_by(&held.whole, &build);
+    let whole = held_values(&held.whole, &held.forms, &build);
+    let longest = |of: &[String]| of.iter().map(String::len).max().unwrap_or(0);
+    let given = longest(&held.whole);
     Masks {
-        longest: held.whole.iter().map(String::len).max().unwrap_or(0),
-        reach: read::reach(&held.whole, &whole),
+        given,
+        longest: given.max(longest(&held.forms)),
+        reach: read::reach(&held, &whole),
         whole,
-        lines: values_by(&held.both(), &build),
+        lines: held_values(&held.both(), &held.forms, &build),
     }
 }
 
@@ -1722,7 +1902,20 @@ fn secret_values_by(
     models: &[String],
     build: &dyn Fn(&str) -> Option<Regex>,
 ) -> Values {
-    values_by(&secret_list(vars, models).whole, build)
+    let held = secret_list(vars, models);
+    held_values(&held.whole, &held.forms, build)
+}
+
+// The steps of the values, and those of their forms after them.
+fn held_values(list: &[String], forms: &[String], build: &dyn Fn(&str) -> Option<Regex>) -> Values {
+    match (values_by(list, build), values_by(forms, build)) {
+        (Values::Steps(mut steps), Values::Steps(forms)) => {
+            let forms = forms.into_iter().map(|step| Step::Form(Box::new(step)));
+            steps.extend(forms);
+            Values::Steps(steps)
+        }
+        _ => Values::Unbuilt,
+    }
 }
 
 fn values_by(list: &[String], build: &dyn Fn(&str) -> Option<Regex>) -> Values {
@@ -1769,8 +1962,20 @@ pub fn sums_line(salt: &[u8; 16]) -> String {
     summed(secret_list(given_vars(&host), &host.values), salt)
 }
 
+// The forms of a value are in the line as long as it has room for them, the
+// shortest first: they never make it one that sums::parse refuses, and none
+// takes the place of a value or of a line.
 fn summed(held: Held, salt: &[u8; 16]) -> String {
-    sums::line(&held.whole, &held.lines, salt)
+    let Held {
+        whole,
+        lines,
+        mut forms,
+    } = held;
+    forms.retain(|form| form.len() <= sums::LONGEST_VALUE);
+    let room = sums::MOST_SUMS.saturating_sub(whole.len() + lines.len());
+    // The shortest are the last.
+    forms.drain(..forms.len().saturating_sub(room));
+    sums::line_with(&whole, &lines, &forms, salt)
 }
 
 /// The same for values a caller brings, through the same bound.
@@ -1895,11 +2100,20 @@ pub fn set_private(names: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn hide(names: Option<&Regex>, s: &str) -> String {
-    match names {
-        Some(names) => names.replace_all(s, "[private name]").into_owned(),
-        None => s.to_string(),
+    let mut text = Trace::of(s, 0);
+    if let Some(names) = names {
+        hide_names(&mut text, names);
     }
+    text.into_text()
+}
+
+#[cfg(test)]
+fn hide_sums(sums: &sums::Sums, s: &str, lines: bool) -> String {
+    let mut text = Trace::of(s, 0);
+    text.replace(&stars(s, in_order(sums.spans(s, lines))));
+    text.into_text()
 }
 
 #[cfg(test)]
