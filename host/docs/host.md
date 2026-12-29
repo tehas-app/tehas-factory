@@ -1169,15 +1169,12 @@ the same for memory: `nproc` knows nothing of the ceiling, and a pool sized to
 The share also sets how many runs of the gate pi-rukas makes at once inside the
 cycle: `tehas work` passes `PI_ENSEMBLE_VERIFY_CONCURRENCY`, one for each two
 whole CPUs of the share and each 2 GiB of the memory ceiling, the lower, at
-least 1. That is pi-rukas's own rule for a host, applied to the container. A
-run that waits for another does not count its wait against
-`TEHAS_VERIFY_TIMEOUT`.
+least 1. That is pi-rukas's own rule for a host, applied to the container.
 
 ### The gate under load
 
-How long a gate takes depends on what else the host runs, so
-`TEHAS_VERIFY_TIMEOUT` is sized against the gate measured with the cycles the
-instance lets run at once (see [The gate's bound and the cycles at
+How long a gate takes depends on what else the host runs, so the cycles the
+instance lets run at once are chosen by the gate measured beside that many (see [The gate's bound and the cycles at
 once](/operating#the-gates-bound-and-the-cycles-at-once)). This repository's
 `scripts/test.sh` also holds its next test file while the host's load average
 is at the machine's CPUs or above, so on a busy host its tests run one file at a time
@@ -1192,11 +1189,11 @@ it, the load average between 15 and 36 throughout:
 | A fresh checkout: the workspace built first | 55 minutes (3313 s) | passed |
 | A second run beside it, started 22 minutes later, the workspace mostly built | 36 minutes (2143 s) | passed |
 
-Both are above the default bound of 30 minutes. On 26 Oct 2026, with three
-cycles at once on the tehas-tehas host, the gate ran 26 and 47 minutes in a
-cycle. On a host that runs four cycles of this repository at once, a bound of
-3600 seconds, with `TEHAS_WORK_STALL` above it, fits both runs above, the
-first with little margin; a bound of 1800 fits only with fewer cycles at once.
+Both are above the 30 minutes that a cycle gives a check without a setting. On 26 Oct 2026, with
+three cycles at once on the tehas-tehas host, the gate ran 26 and 47 minutes in a
+cycle. So on such a host this repository's gate needs [the settings for a long check](/operating#the-gates-bound-and-the-cycles-at-once). With fewer
+cycles at once and `cargo-nextest` in the sandbox image it is faster; measure it
+there before you start one.
 
 The floor is a priority when the slice frees memory, not a guarantee against
 the whole host: when the host itself runs short, the host comes first. With

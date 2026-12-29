@@ -25,7 +25,7 @@ are on; pi-rukas reads the rest of it.
 | File                                                     | Purpose                                                                                                                                                                                                          | Required                                |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | `AGENTS.md`                                              | The rules agents work under: architecture rules, how to verify, commit style, what never to touch. No sentence granting merge rights: whether a cycle may merge is `.pi/work.json` and the factory's setting                                                 | Yes                                     |
-| `.pi/verify-cmd`                                         | Fast gate. The first line that is not empty or a comment is run in the cycle's worktree, 30 minute limit by default (`TEHAS_VERIFY_TIMEOUT`). Without it pi-rukas guesses from `package.json` or `Cargo.toml`, and for other stacks verifies nothing. `tehas work` checks the commit the cycle's clone was made at before the cycle starts: with no gate and neither `package.json` nor `Cargo.toml` there the cycle parks and nothing is pushed | Yes                                     |
+| `.pi/verify-cmd`                                         | Fast gate. The first line that is not empty or a comment is run in the cycle's worktree. Without it pi-rukas guesses from `package.json` or `Cargo.toml`, and for other stacks verifies nothing. `tehas work` checks the commit the cycle's clone was made at before the cycle starts: with no gate and neither `package.json` nor `Cargo.toml` there the cycle parks and nothing is pushed | Yes                                     |
 | `.pi/verify-cmd-full`                                    | Full gate, same format; stands in for CI                                                                                                                                                                         | Recommended                             |
 | `.pi/verify-cmd-fast`                                    | Optional developer's gate, same format. With it, pi-rukas tells the developer to run this command and not `.pi/verify-cmd`, and runs it ahead of `.pi/verify-cmd` wherever its driver gates |
 | `.pi/smoke-cmd`                                          | Proves the built product starts, same format                                                                                                                                                                     | Recommended                             |
@@ -208,6 +208,10 @@ below says.
   root, fast first. With the file there, lean does not read `.pi/verify-cmd`.
   `tehas work` still asks for `.pi/verify-cmd`, `package.json` or `Cargo.toml`
   before any cycle starts, lean's included.
+- `verify.tierMinutes` is how many minutes each run of the two, and of `verify.roster`, may
+  take: 30 without it. It needs pi-rukas 3.0.1; an older one ignores it. A check that is cut
+  leaves the pull request a draft. A longer one needs other settings too:
+  see [how long a check may take](/operating#the-gates-bound-and-the-cycles-at-once).
 - `verify.test` runs one test file: argv form with exactly one `{file}`, and no
   shell characters.
 - `verify.testDir` and `verify.testGlob` come as a pair or not at all. With
@@ -395,8 +399,16 @@ After a change to the file, rebuild and check the gates again:
 
 ```
 ~/tehas/sandbox/build.sh
-tehas check-product --sandbox
+time tehas check-product --sandbox
 ```
+
+Look at the time too: a gate of more than 30 minutes needs settings of its own
+([how long a check may take](/operating#the-gates-bound-and-the-cycles-at-once)).
+When it says that a check or the gates `did not end within 1800s`, make the gate faster, or set
+them, before you start a cycle. A test runner
+that the image lacks is one cause: a large Rust workspace whose gate falls back
+from `cargo nextest` to `cargo test` runs its test programs one after another.
+Add the runner in `sandbox.Dockerfile`, with its version and checksum.
 
 #### The product's Node
 

@@ -338,7 +338,7 @@ cpuset is set, so `nproc` inside counts the host's CPUs, as in a cycle. When
 the slice cannot be used, the check prints the line `tehas work` would, such as
 `tehas check-product: no slice file on this host (sudo ./bootstrap.sh slice)`,
 exits 78 and clones and starts nothing. The gates' container may run for `TEHAS_VERIFY_TIMEOUT` seconds
-(1800 by default), the bound of one run of the gate in a cycle. One still
+(1800 by default, [as long as one run of a check may take](/operating#the-gates-bound-and-the-cycles-at-once) in a cycle without a setting). One still
 running then is killed by its name and is a `FAIL sandbox` line, `the gates did
 not end within <n>s` or, for a command of `.pi/work.json`, `verify.full of .pi/work.json did not end
 within <n>s`, so a gate that hangs fails `tehas setup` instead of holding it. That time is for all the
