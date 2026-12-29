@@ -333,7 +333,7 @@ They are for a host on v2.3.2 that was installed from a release (it has `~/tehas
 
 16. Put the copy of step 1 back in the place of `instance.env`. Where it has a `PI_RUKAS_FOLLOW`, run `tehas update` once more, which builds the image for it. Then `~/tehas/current/bootstrap.sh user`. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
 
-17. Take the label `tehas:lean` off where it is on, or the first poll takes `tehas:ready` off there. Then start the units as that page says, all but `tehas-read.service`, and `tehas limit clear`. Put `tehas:ready` on again where it was given on 2.4: v2.3.2 does not start an approval that names lean.
+17. Take the label `tehas:lean` off where it is on, or the first poll takes `tehas:ready` off there. Take `tehas:refine` off too: v2.3.2 opens a planning session for it, and it holds no start there, so take `tehas:ready` or `tehas:blocked` off as well where you want no cycle. Then start the units as that page says, all but `tehas-read.service`, and `tehas limit clear`. Put `tehas:ready` on again where it was given on 2.4: v2.3.2 does not start an approval that names lean.
 
 ## v2.3.2 (2026-12-29)
 
