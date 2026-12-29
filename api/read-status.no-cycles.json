@@ -4,7 +4,7 @@
   "limit": {
     "state": "none"
   },
-  "output": "Idle.",
+  "output": "Which cycles run could not be read, so one may be running: live/running.json is missing or broken, or the state store was busy. The next run looks again.",
   "paused": false,
   "planning": 0,
   "queue": {
@@ -16,6 +16,6 @@
   },
   "repo": "acme/widget",
   "stale": true,
-  "status": "pass",
+  "status": "warn",
   "time": "2026-10-20T08:46:04Z"
 }
