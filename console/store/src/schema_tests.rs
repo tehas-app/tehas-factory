@@ -678,6 +678,47 @@ fn a_second_migrate_of_an_empty_store_does_not_call_it_corrupt() {
     );
 }
 
+/// An empty file that another release laid its store in after its version was
+/// read: only the schema this binary writes is taken for its own work.
+#[test]
+fn a_migrate_of_an_empty_store_refuses_one_another_release_laid_meanwhile() {
+    let home = release("migrate-other-release", db::OLDEST);
+    let file = db::path(&home);
+    for version in [db::OLDEST, db::SCHEMA_VERSION - 1, db::SCHEMA_VERSION + 1] {
+        let mut c = db::open_write(&file).unwrap();
+        c.pragma_update(None, "user_version", version).unwrap();
+        let said = db::migrate(&mut c, &file, 0, NOW, &settings()).map_err(|e| e.detail());
+        let want = "the file already holds a schema".to_string();
+        assert_eq!(said, Err(Some(want)), "{version}");
+        assert_eq!(one::<i64>(&home, "PRAGMA user_version"), version);
+    }
+}
+
+/// A step and its version are one commit: a run killed between two would leave
+/// a store that no migrate can take on.
+#[test]
+fn a_step_and_its_version_are_one_commit() {
+    unsafe extern "C" fn commit(count: *mut std::ffi::c_void) -> std::ffi::c_int {
+        let count = &*count.cast::<std::cell::Cell<u32>>();
+        count.set(count.get() + 1);
+        0
+    }
+    let home = release("step-one-commit", db::OLDEST);
+    let mut c = db::open_write(&db::path(&home)).unwrap();
+    let last = db::STEPS.len() - 1;
+    for (_, step) in &db::STEPS[..last] {
+        step(&mut c).unwrap();
+    }
+    let commits = std::cell::Cell::new(0);
+    let to = std::ptr::from_ref(&commits).cast_mut().cast();
+    unsafe { rusqlite::ffi::sqlite3_commit_hook(c.handle(), Some(commit), to) };
+    let said = (db::STEPS[last].1)(&mut c).map_err(|e| e.detail());
+    unsafe { rusqlite::ffi::sqlite3_commit_hook(c.handle(), None, std::ptr::null_mut()) };
+    assert_eq!(said, Ok(()));
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), db::SCHEMA_VERSION);
+    assert_eq!(commits.get(), 1);
+}
+
 /// The copies in `dir` whose name says `from`, each with the schema it holds.
 fn copies_of(dir: &Path, from: i64) -> Vec<(PathBuf, i64)> {
     let mut all: Vec<_> = fs::read_dir(dir)
