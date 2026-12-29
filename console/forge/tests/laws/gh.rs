@@ -867,9 +867,14 @@ fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
         "api graphql -f query=x",
         "api /repos/acme/widget/actions/runs/7",
         "api /repos/acme/widget/actions/runs/7/jobs --paginate",
-        // What lean asks, from pi-rukas 2.2.1 on, for the checks a branch requires.
-        "api repos/{owner}/{repo}/branches/release%2F2.x",
-        "api repos/{owner}/{repo}/rules/branches/release%2F2.x?per_page=100",
+        "api repos/{owner}/{repo}/branches/a/b",
+        "api repos/{owner}/{repo}/branches/",
+        "api repos/{owner}/{repo}/branches/main?per_page=100",
+        "api repos/{owner}/{repo}/rules/branches/main",
+        "api repos/{owner}/{repo}/rules/branches/?per_page=100",
+        "api repos/acme/widget/branches/main",
+        "api repos/{owner}/{repo}/branches/main -X DELETE",
+        "api repos/{owner}/{repo}/branches/main --jq .private",
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         unasked(|sock| {
