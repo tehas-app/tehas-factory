@@ -28,6 +28,7 @@ use tehas_core::testing::write_exe;
 use tehas_core::time::now;
 use tehas_ops::read_serve;
 use tehas_ops::read_serve::look::{Bad, Clock, Looks};
+use tehas_ops::read_serve::switch::Switch;
 
 /// For what must come: long, so that a busy machine is no failure.
 const COMES: Duration = Duration::from_secs(20);
@@ -38,7 +39,7 @@ const COMES: Duration = Duration::from_secs(20);
 const DOCKER: &str = r#"echo "$1" >>"$T/order"
 case "$1" in
 info) cat "$T/processors" ;;
-ps) if [ -e "$T/left" ]; then echo tehas-read; fi ;;
+ps) if [ -e "$T/ps.fails" ]; then exit 1; fi; if [ -e "$T/left" ]; then echo tehas-read; fi ;;
 rm) if [ -s "$T/front.pid" ] && kill -0 "$(cat "$T/front.pid")" 2>/dev/null; then echo "front lives" >>"$T/order"; fi ;;
 run)
   printf '%s\n' "$@" >"$T/run.words"
@@ -150,6 +151,7 @@ fn mode(path: &Path) -> u32 {
 // --- what the container is given --------------------------------------------
 
 // The container is a security boundary: these are all the arguments it gets.
+// An empty folder lies over the tickets, which no route reads.
 // A change here widens or narrows what a reader from outside can reach.
 #[test]
 fn the_container_has_no_network_and_four_folders_read_only_and_nothing_else() {
@@ -168,10 +170,11 @@ fn the_container_has_no_network_and_four_folders_read_only_and_nothing_else() {
     let (live, door) = (host.0.live.display(), door.display());
     let want = format!(
         "run --rm --init --name tehas-read --user {user}:{group} --network none --read-only \
-         --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --pids-limit 128 \
+         --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --memory-swap 256m --pids-limit 128 \
          --cpus 2 --log-opt max-size=10m --log-opt max-file=2 \
          -v {live}:/tehas/live:ro -v {home}/mcp:/tehas/mcp:ro \
          -v {home}/logs:/tehas/logs:ro -v {home}/read:/tehas/read:ro \
+         --tmpfs /tehas/mcp/tickets:ro,noexec,nosuid,nodev,size=4k \
          -v {home}/libexec/tehas-read:/tehas-read:ro \
          -v {door}:/run/tehas/front:ro \
          -e TEHAS_MCP_MASK --entrypoint /tehas-read caddy@{} \
@@ -182,7 +185,7 @@ fn the_container_has_no_network_and_four_folders_read_only_and_nothing_else() {
     let given = host.seen("run.words");
     assert_eq!(given.lines().collect::<Vec<_>>().join(" "), want);
     // Each folder was made here, or Docker makes it as root.
-    let made = ["mcp", "read"].map(|name| host.0.home.join(name));
+    let made = ["mcp", "mcp/tickets", "read"].map(|name| host.0.home.join(name));
     for folder in made.iter().chain([&host.door()]) {
         assert_eq!(mode(folder), 0o700, "{folder:?}");
     }
@@ -245,9 +248,252 @@ fn it_is_off_unless_told_and_takes_away_a_container_that_was_left() {
         assert_eq!((run.rc, run.out.as_str()), (0, ""), "{off:?}");
         assert_eq!(host.seen("order"), "rm\n", "{off:?}");
     }
+    host.0.set_env(&[&format!("{TEST_VAR}=read-interface")]);
+    let run = host.serve();
+    assert_eq!((run.rc, run.out.as_str()), (0, ""), "not set");
+    assert_eq!(host.seen("order"), "rm\n", "not set");
     assert!(!host.0.home.join("read").exists());
     host.switch("1");
     host.starts();
+}
+
+/// The harm: the setting is taken to off while the server runs, and the port
+/// stays open until the next start of the machine. With 0 the unit stays
+/// stopped.
+#[test]
+fn a_setting_taken_to_off_while_it_runs_closes_the_port_with_0() {
+    let both = Both::new();
+    both.host.own(".config/tehas/env", "TEHAS_READ_SERVER=on\n");
+    let account = both.host.at("home");
+    let run = both.start_with(looks(|| Ok(())).while_on(Switch::of(&account, &account)));
+    let (front, docker, _held) = both.serves();
+    assert!(!run.is_finished());
+    both.host
+        .own(".config/tehas/env", "TEHAS_READ_SERVER=off\n");
+    until("the end", || run.is_finished().then_some(()));
+    assert_eq!(run.join().unwrap(), 0);
+    assert!(refuses(both.at));
+    assert!(!is_there(&front) && !is_there(&docker));
+}
+
+/// The same through the command, and while it waits for the clock with the port
+/// shut.
+#[test]
+fn the_command_reads_the_setting_again_and_ends_with_0() {
+    let host = Host::new("read-serve-taken-off");
+    let off = r#"echo TEHAS_READ_SERVER=off >"$T/home/.config/tehas/env""#;
+    let stays = r#"case "$1" in
+rm) if [ -e "$T/made" ]; then : >"$T/gone"; fi ;;
+run) : >"$T/made"; while [ -d "$T" ] && [ ! -e "$T/gone" ]; do sleep 0.02; done ;;
+esac"#;
+    host.0.stub(DOCKER_BIN, &format!("{DOCKER}\n{stays}"));
+    // The server has the setting in its own environment too, which does not count.
+    let gone = r#": >"$T/home/.config/tehas/env""#;
+    for off in [off, gone] {
+        let _ = fs::remove_file(host.at("made"));
+        let _ = fs::remove_file(host.at("gone"));
+        host.own(".config/tehas/env", "TEHAS_READ_SERVER=on\n");
+        // After the start's own look and before the first one with the port open.
+        host.front(&format!("{off}\n{FRONT}"));
+        let run = host.starts();
+        assert_eq!(run.rc, 0, "{off}: {}", run.out);
+        has(&run.out, "TEHAS_READ_SERVER is off now");
+    }
+
+    host.own(".config/tehas/env", "TEHAS_READ_SERVER=on\n");
+    host.0.stub("timedatectl", &format!("{off}; echo no"));
+    let run = host.serve();
+    assert_eq!(run.rc, 0, "{}", run.out);
+    has(&run.out, "TEHAS_READ_SERVER is off now");
+    lacks(&host.seen("order"), "front");
+}
+
+/// Whether a start with these texts in the two files opens the port, None where it
+/// does not come so far, and what a server that runs says of the same texts. The
+/// start is that of the unit: the lines of host/env.sh that read the two files, and
+/// the command.
+fn start_and_look(host: &Host, env: &str, instance: &str) -> (Option<bool>, bool) {
+    const NAME: &str = "TEHAS_READ_SERVER";
+    let start = r#"{ set -a; . "$HOME/.config/tehas/env"; set +a
+. "$T_ROOT/lib/config.sh"; tehas_load || true; } && exec "$T/tree/bin/tehasbot" read serve"#;
+    host.own(".config/tehas/env", &format!("{NAME}=on\n"));
+    host.0.minimal(&[]);
+    let switch = Switch::of(&host.at("home"), &host.at("instance"));
+    assert!(!switch.is_off());
+    let of = |text: &str| text.replace('X', NAME);
+    fs::write(host.at("home/.config/tehas/env"), of(env)).unwrap();
+    host.0.minimal(&[&of(instance)]);
+    for left in ["order", "front.pid"] {
+        let _ = fs::remove_file(host.at(left));
+    }
+    let run = host.0.sh(start);
+    let order = host.seen("order");
+    let opens = match order.contains("run\n") {
+        true => Some(true),
+        false => (run.rc == 0 && order == "rm\n").then_some(false),
+    };
+    (opens, switch.is_off())
+}
+
+/// The harm: a text is off for a start, and the port of the running server stays
+/// open; or it is on, and the port closes. Where a start does not come so far the
+/// port stays.
+#[track_caller]
+fn read_alike(name: &str, texts: &[(&str, &str)]) {
+    let host = Host::new(name);
+    host.switch("");
+    let mut seen = [0; 3];
+    for (env, instance) in texts {
+        let (opens, is_off) = start_and_look(&host, env, instance);
+        assert_eq!(
+            is_off,
+            opens == Some(false),
+            "{env:?} {instance:?} {opens:?}"
+        );
+        seen[opens.map_or(2, usize::from)] += 1;
+    }
+    // Each answer was there, or the list holds little.
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+#[test]
+fn the_running_server_reads_plain_lines_as_a_start_does() {
+    read_alike(
+        "read-serve-lines",
+        &[
+            ("X=on\n", ""),
+            ("X=1\n", ""),
+            ("X='on' # open\n", ""),
+            ("X=off\n", ""),
+            ("X=0", ""),
+            ("X=off # closed for now\n", ""),
+            ("X=off#closed\n", ""),
+            ("X=\"off\";\n", ""),
+            ("X=on; X=off\n", ""),
+            ("X=on\nexport X=off\n", ""),
+            ("X=on\nX=\n", ""),
+            ("X=on\nX=o\\\nff\n", ""),
+            ("X=off\r\n", ""),
+            ("X=yes\n", ""),
+            ("X=on\n", "X="),
+            ("X=on\n", "X=off # closed"),
+            ("", "X=on"),
+            ("X=off\nOTHER=on\n", "X=$OTHER"),
+            ("X=off\n", "X=on # open"),
+            ("", ""),
+        ],
+    );
+}
+
+#[test]
+fn the_running_server_reads_what_only_a_shell_can_as_a_start_does() {
+    read_alike(
+        "read-serve-shell",
+        &[
+            ("X=on\nexport \"X=off\"\n", ""),
+            ("X=on\nexport OTHER=1 \\\nX=off\n", ""),
+            ("X=on\nunset \"X\"\n", ""),
+            ("X=off\nif false; then\nX=on\nfi\n", ""),
+            ("X=off\nopen() {\nX=on\n}\n", ""),
+            ("X=off\ncat <<E\nX=on\nE\n", ""),
+            ("X=on\nif true; then\nX=off\nfi\n", ""),
+            ("OTHER=off\nX=$OTHER\n", ""),
+            ("X=$(echo on)\n", ""),
+            ("X=on\nX=off true\n", ""),
+            ("X=(on)\n", ""),
+            ("X=o\nX+=n\n", ""),
+            ("X=on\ndeclare +x X\n", ""),
+            ("X=off\nfalse\n", ""),
+            ("X=off\nset -e\nfalse\n", ""),
+            ("X=off\nif\n", ""),
+            ("X=off\n", "[ -e /nowhere ]"),
+            ("X=on\nset -- 1 2 3\n", "X=off"),
+            ("X=off\nexit 0\n", ""),
+            ("X=off\nexec 3>/dev/null\n", ""),
+            ("X=on\n", "X=off\nexec 3>/dev/null"),
+        ],
+    );
+}
+
+/// The same for texts that nobody chose.
+#[test]
+fn the_running_server_reads_any_text_as_a_start_does() {
+    const PARTS: [&str; 28] = [
+        "X=on", "X=off", "X=1", "X=0", "X=", "X", "Y=1", "Y='a b'", "export", "unset", "declare",
+        "true", "false", "\n", "\n", "\n", "\n", ";", " ", " ", " ", "#", "\\\n", "\"", "'", "&&",
+        "||", "$Y",
+    ];
+    let mut state: u64 = 5939;
+    let mut any = |below: usize| {
+        // SplitMix64.
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % below as u64) as usize
+    };
+    let texts: Vec<[String; 2]> = (0..60)
+        .map(|n| {
+            let length = 2 + any(8);
+            let text: String = (0..length).map(|_| PARTS[any(PARTS.len())]).collect();
+            match n % 4 {
+                0 => ["X=on\n".to_string(), text],
+                _ => ["X=on\n".to_string() + &text, String::new()],
+            }
+        })
+        .collect();
+    let texts: Vec<(&str, &str)> = texts.iter().map(|[a, b]| (&a[..], &b[..])).collect();
+    read_alike("read-serve-any", &texts);
+}
+
+/// The harm: a second reading of the setting parts from the one that a start
+/// and the running server share. The other files that name it are the lists of all
+/// settings and features, which the load reads.
+#[test]
+fn the_setting_is_read_in_one_place() {
+    fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() && !["target", "tests"].contains(&name) {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|end| end == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    sources(root, &mut files);
+    let naming = |word: &str| {
+        let mut found: Vec<String> = files
+            .iter()
+            .filter(|file| {
+                let text = fs::read_to_string(file).unwrap();
+                let product = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                let is_code = |line: &&str| !line.trim_start().starts_with("//");
+                product
+                    .lines()
+                    .filter(is_code)
+                    .any(|line| line.contains(word))
+            })
+            .map(|file| file.strip_prefix(root).unwrap().display().to_string())
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(
+        naming("\"TEHAS_READ_SERVER\""),
+        [
+            "core/src/features.rs",
+            "core/src/settings/load.rs",
+            "core/src/settings/rules.rs",
+            "ops/src/read_serve/switch.rs"
+        ]
+    );
+    assert_eq!(naming("\"read-interface\""), ["core/src/features.rs"]);
+    // Nobody looks for the line in a text.
+    assert_eq!(naming("TEHAS_READ_SERVER="), Vec::<String>::new());
 }
 
 #[test]
@@ -333,7 +579,11 @@ fn an_address_that_is_none_is_78_and_a_program_or_a_pin_that_is_missing_is_1() {
     host.0.home_file("versions.env", "");
     host.refuses(1, "run install.sh");
     fs::remove_file(host.0.home.join("libexec/tehas-read")).unwrap();
+    // Such a server is started again and again. The way back to an older version
+    // must see that it was started.
+    fs::remove_dir(host.door()).unwrap();
     host.refuses(1, "run install.sh");
+    assert!(host.door().is_dir());
 }
 
 /// The harm: a container that was left serves the port in place of the new one,
@@ -343,6 +593,10 @@ fn a_container_that_was_left_is_gone_before_the_front_starts() {
     let host = Host::new("read-serve-left");
     fs::write(host.at("left"), "").unwrap();
     host.refuses(1, "could not remove the container tehas-read");
+    // Nothing in the list of a docker that failed is not "none left".
+    fs::write(host.at("ps.fails"), "").unwrap();
+    host.refuses(1, "docker does not list its containers");
+    fs::remove_file(host.at("ps.fails")).unwrap();
     fs::remove_file(host.at("left")).unwrap();
     host.starts();
     let order = host.seen("order");

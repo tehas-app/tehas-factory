@@ -183,7 +183,11 @@ fn with_a_log_that_has_lost_lines_no_key_is_good() {
         let log = fs::read_to_string(at_log(&f)).unwrap();
         lose(&at_log(&f), &log.lines().collect::<Vec<_>>());
 
-        assert!(!settle_here(&home), "{how}: the port stays shut");
+        assert_eq!(
+            settle_here(&home),
+            Trust::Lost,
+            "{how}: the port stays shut"
+        );
         let said = health(&home);
         assert_eq!(said.closed, Some(CLOSED), "{how}");
         let why = said.reason.unwrap();
@@ -357,10 +361,8 @@ fn a_list_that_is_gone_is_said_while_the_log_has_keys() {
         "{said}"
     );
     assert!(said.contains("tehas read-key remove --all"), "{said}");
-    assert!(
-        !settle_here(&home),
-        "no key is good, so the port stays shut"
-    );
+    // No key is good, so the port stays shut.
+    assert_eq!(settle_here(&home), Trust::Lost);
     remove(&f, T, None).unwrap();
     assert_eq!(health(&home), Health::default());
     fs::remove_file(f.path(ReadFile::Keys)).unwrap();
@@ -403,7 +405,7 @@ fn a_key_that_the_log_alone_has_is_said_until_it_is_out() {
             "{why}"
         );
         assert_eq!(unlisted(&f), Some(LIST_SHORT));
-        assert!(settle_here(&home), "the other keys go on");
+        assert_eq!(settle_here(&home), Trust::Good, "the other keys go on");
         assert_eq!(ask(&f, &new, T), Ok(()));
     }
 

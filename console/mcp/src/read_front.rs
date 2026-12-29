@@ -781,6 +781,41 @@ mod tests {
         assert_eq!(of("::ffff:192.0.2.7"), of("192.0.2.7"));
     }
 
+    /// The harm: one machine takes an address of its /64 for each connection and
+    /// pushes the others out of a full front.
+    #[test]
+    fn a_full_front_takes_the_place_from_the_64_with_the_most() {
+        let (dir, mut front) = front("front-net64");
+        let mut ends = Vec::new();
+        for from in ["2001:db8:1:3::9", "2001:db8:1:2::1", "2001:db8:1:2::2"] {
+            let server = UnixStream::connect(dir.join(SOCKET)).unwrap();
+            let (far, near) = client();
+            front.take_client(near, caller(from));
+            ends.push((server, far));
+        }
+        front.make_room();
+        let left: Vec<IpAddr> = front.pairs.iter().map(|pair| pair.network).collect();
+        let of = |text: &str| caller(text).network();
+        assert_eq!(left, [of("2001:db8:1:3::9"), of("2001:db8:1:2::2")]);
+    }
+
+    /// The harm: the port takes clients for longer with nobody behind it, or a
+    /// moment without a waiting connection ends the server.
+    #[test]
+    fn the_port_shuts_one_second_after_the_last_connection_of_the_server() {
+        let (dir, mut front) = front("front-nobody");
+        let server = UnixStream::connect(dir.join(SOCKET)).unwrap();
+        front.take_servers();
+        front.open_port().unwrap();
+        front.waiting.clear();
+        drop(server);
+        let since = |ago: u64| Instant::now().checked_sub(Duration::from_millis(ago));
+        front.nobody_since = since(700);
+        assert!(front.is_served().is_ok());
+        front.nobody_since = since(1000);
+        assert_eq!(front.is_served().unwrap_err().status, 1);
+    }
+
     #[test]
     fn a_minutes_line_holds_counts_and_nothing_else() {
         let line = Counts::default().line(2, 16);

@@ -4,7 +4,8 @@ The read interface, which is still being built, writes the time once a minute.
 Its port stays shut when that time is more than an hour old, still to come or
 gone, as after a restore. A machine that was only off looks the same. confirm
 says that it was: it writes the time anew and nothing else, and prints what it
-confirms. Then start the server, once this release has its unit:
+confirms: the last time, the number of keys and the certificate, also that it
+has ended and one that waits for its switch. Then start the server, once this release has its unit:
 
   systemctl --user start tehas-read.service
 
@@ -20,6 +21,7 @@ It loads no settings and works while the interface is off.
 Usage: tehas read confirm
        tehas read -h|--help    print this text and exit 0
 
-Exit: 0 done, or there was nothing to confirm; 1 refused or not written; 64 a
-bad argument; 75 another command holds the folder, and the same command may
-pass later; 78 no home is named.
+Exit: 0 done, or there was nothing to confirm; 1 refused or not written, or
+written and its last words could not be printed, which it says; 64 a bad
+argument; 75 another command holds the folder, and the same command may pass
+later; 78 no home is named.

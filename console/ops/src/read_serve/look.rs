@@ -11,7 +11,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -20,9 +20,10 @@ use tehas_core::home::Home;
 use tehas_core::read_folder::{alive_text, LockError, ReadFile, ReadFolder, Standing, LOCK_WAIT};
 use tehas_core::{clock, exit, time};
 
+use super::switch::{self, Switch};
 use super::{folders, holds_no_socket, say, Refused};
 use crate::read_cert::State;
-use crate::read_key;
+use crate::read_key::{self, Trust};
 
 const EVERY: Duration = Duration::from_secs(60);
 /// Longer than a command needs between the log's line and the list's.
@@ -39,13 +40,23 @@ pub enum Bad {
     /// The container has another folder than the one that stands there now. A
     /// new start judges that one and gives it to the container.
     Moved(String),
+    /// Another command held the lock, so what became of the keys could not be
+    /// written down. A new start looks again.
+    Held(String),
+    /// A person has switched the interface off. That is no fault, and the unit
+    /// stays stopped.
+    Off,
 }
 
 impl Bad {
     fn refused(self) -> Refused {
         match self {
-            Bad::Clock(why) | Bad::Moved(why) => (exit::FAILED, why),
+            Bad::Clock(why) | Bad::Moved(why) | Bad::Held(why) => (exit::FAILED, why),
             Bad::State(why) => (exit::SETTINGS, why),
+            Bad::Off => (
+                exit::OK,
+                format!("the port is closed: {} is off now", switch::NAME),
+            ),
         }
     }
 }
@@ -102,7 +113,8 @@ impl Mounted {
     }
 }
 
-fn which(folder: &PathBuf) -> io::Result<(u64, u64)> {
+/// Which folder stands under a name: its device and inode.
+pub(crate) fn which(folder: &Path) -> io::Result<(u64, u64)> {
     fs::metadata(folder).map(|found| (found.dev(), found.ino()))
 }
 
@@ -118,28 +130,54 @@ fn fits(state: &State) -> Result<(), Bad> {
     })
 }
 
-fn once(home: &str, clock: &Clock) -> Result<(), Bad> {
+/// What two looks in a row both found is said by the first alone.
+#[derive(Default)]
+struct News(Vec<String>);
+
+impl News {
+    /// Those of `lines` that the look before had not.
+    fn of(&mut self, lines: Vec<String>) -> Vec<String> {
+        let new = lines.iter().filter(|line| !self.0.contains(line));
+        let new = new.cloned().collect();
+        self.0 = lines;
+        new
+    }
+}
+
+/// One look. What stands until someone mends it goes into `stands`.
+fn once(home: &str, clock: &Clock, stands: &mut Vec<String>) -> Result<(), Bad> {
     let at = Home::of_text(home);
     let folder = ReadFolder::of(&at);
     let synchronised = (clock.synchronised)();
     fits(&State::of(&folder, (clock.now)(), synchronised))?;
-    if !read_key::settle_here(&at) {
-        return Err(Bad::State(
+    let (trust, found) = read_key::settled_here(&at);
+    stands.extend(found);
+    match trust {
+        Trust::Good => {}
+        Trust::Held => return Err(Bad::Held(
+            "the port stays shut: another command holds the lock of the keys too long. End it if it does not end by itself".to_string(),
+        )),
+        Trust::Lost => return Err(Bad::State(
             "the port stays shut: the keys cannot be trusted. tehas read-key list says why and what to do".to_string(),
-        ));
+        )),
     }
     holds_no_socket(&folders(home))
         .map_err(|why| Bad::State(format!("the port stays shut: {why}")))?;
-    keep_time(&folder, clock, synchronised)
+    keep_time(&folder, clock, synchronised, stands)
 }
 
 /// Write the time to `alive`, but only over one that fits it: the clock may
 /// have jumped since the look, and then the look is bad. Where nothing was
 /// written yet, the command that makes the first key or certificate writes it.
 /// A time that cannot be written is said and is no bad look: it grows old.
-fn keep_time(folder: &ReadFolder, clock: &Clock, synchronised: bool) -> Result<(), Bad> {
-    let unwritten = |why: String| {
-        say(&format!(
+fn keep_time(
+    folder: &ReadFolder,
+    clock: &Clock,
+    synchronised: bool,
+    stands: &mut Vec<String>,
+) -> Result<(), Bad> {
+    let mut unwritten = |why: String| {
+        stands.push(format!(
             "the time is not written to {}, and after an hour without it the port is shut: {why}",
             folder.path(ReadFile::Alive).display()
         ));
@@ -176,11 +214,29 @@ pub struct Looks {
 impl Looks {
     pub fn of(home: &str, clock: Clock) -> Looks {
         let home = home.to_string();
+        let mut news = News::default();
         Looks {
             every: EVERY,
             apart: APART,
-            look: Box::new(move || once(&home, &clock)),
+            look: Box::new(move || {
+                let mut stands = Vec::new();
+                let found = once(&home, &clock, &mut stands);
+                news.of(stands).iter().for_each(|line| say(line));
+                found
+            }),
         }
+    }
+
+    /// The same looks, and before each whether the interface is still on.
+    pub fn while_on(mut self, switch: Switch) -> Looks {
+        let mut look = self.look;
+        self.look = Box::new(move || {
+            if switch.is_off() {
+                return Err(Bad::Off);
+            }
+            look()
+        });
+        self
     }
 
     /// Good when one of two looks is, a moment apart.
@@ -271,6 +327,10 @@ mod tests {
     use tehas_core::time::iso;
 
     const HOUR: i64 = 3600;
+
+    fn once(home: &str, clock: &Clock) -> Result<(), Bad> {
+        super::once(home, clock, &mut Vec::new())
+    }
 
     /// A home with the folders of a start and a certificate made at `now`.
     fn home(name: &str, now: i64) -> (TestDir, String) {
@@ -429,12 +489,65 @@ mod tests {
         assert!(said.contains("named pipe"), "{said}");
     }
 
+    /// The harm: a command that hangs shuts the port until a person comes, or a
+    /// key that was taken out reads on meanwhile.
+    #[test]
+    fn keys_that_cannot_be_put_right_for_a_held_lock_are_bad_until_it_is_free() {
+        let now = time::now();
+        let (dir, home) = home("look-held", now);
+        crate::read_key::plant_old_list(dir.path());
+        let folder = ReadFolder::of(&Home::of_text(&home));
+        let held = folder.lock(LOCK_WAIT).unwrap();
+        let found = once(&home, &clock(now, true));
+        assert!(matches!(found, Err(Bad::Held(_))), "{found:?}");
+        drop(held);
+        assert_eq!(once(&home, &clock(now, true)), Ok(()));
+    }
+
+    /// The harm: the journal holds one line for each minute, and none that is new
+    /// is seen among them.
+    #[test]
+    fn what_stands_is_said_once_and_again_when_it_changes() {
+        let mut news = News::default();
+        let line = || vec!["a".to_string()];
+        assert_eq!(news.of(line()), line());
+        assert_eq!(news.of(line()), [""; 0]);
+        assert_eq!(news.of(vec![]), [""; 0]);
+        assert_eq!(news.of(line()), line(), "it was mended, and came back");
+
+        let now = time::now();
+        let (dir, home) = home("look-news", now);
+        let mut news = News::default();
+        let mut said = || {
+            let mut stands = Vec::new();
+            assert_eq!(
+                super::once(&home, &clock(now, true), &mut stands),
+                Ok(()),
+                "{stands:?}"
+            );
+            news.of(stands)
+        };
+        assert_eq!(said(), [""; 0]);
+        crate::read_key::plant_short_list(dir.path());
+        let first = said();
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0].contains("remove <id>"), "{first:?}");
+        assert_eq!(said(), [""; 0]);
+        crate::read_key::plant_short_list(dir.path());
+        let second = said();
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_ne!(second, first);
+        assert_eq!(said(), [""; 0]);
+    }
+
     #[test]
     fn a_bad_state_is_78_and_a_wrong_clock_1_so_that_a_new_start_waits_for_it() {
         let why = || "why".to_string();
         assert_eq!(Bad::State(why()).refused(), (78, why()));
         assert_eq!(Bad::Clock(why()).refused(), (1, why()));
         assert_eq!(Bad::Moved(why()).refused(), (1, why()));
+        assert_eq!(Bad::Held(why()).refused(), (1, why()));
+        assert_eq!(Bad::Off.refused().0, 0);
     }
 
     /// The harm: a machine that wakes with its memory keeps old keys for as long

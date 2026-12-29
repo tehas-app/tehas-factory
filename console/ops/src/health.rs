@@ -151,7 +151,7 @@ impl Settings {
             on: var("TEHAS_MCP"),
             addr: var("TEHAS_HOST_ADDR"),
             port: crate::mcp::PORT,
-            read: tehas_core::features::on("read-interface"),
+            read: crate::read_serve::switch::given() == Some(true),
             manager: env::var("TEHAS_MANAGER_VERSION").ok(),
             manager_name: env::var("TEHAS_MANAGER_NAME").ok(),
             tested: tested(),
@@ -190,15 +190,28 @@ fn mcp_check(l: &Liveness) -> J {
     }
 }
 
-/// `checks.read`: `{on}` of a read interface that is off, else when its
-/// certificate ends, whether its keys are closed, and why a person should look.
-fn read_check(home: &Path, on: bool, now: i64) -> (J, Option<String>) {
+/// Why a person should look at a read interface that is off.
+const READ_STILL_OPEN: &str = "TEHAS_READ_SERVER is off and its server may still have the port open. It looks at the setting each minute and ends by itself. One that stays is ended by a stop of the unit tehas-read.service, or with Ctrl-C in the shell where it runs";
+
+/// `checks.read`: `{on}` of a read interface that is off, with a reason while its
+/// server may listen all the same. Else when its
+/// certificate ends, whether its keys are closed, and why a person should look:
+/// the state that keeps the port shut first. `synchronised` asks the system
+/// about its clock.
+fn read_check(home: &Path, on: bool, now: i64, synchronised: fn() -> bool) -> (J, Option<String>) {
     if !on {
-        return (obj(vec![("on", J::Bool(false))]), None);
+        let why = crate::read_serve::may_listen(home).then(|| READ_STILL_OPEN.to_string());
+        let mut o = vec![("on", J::Bool(false))];
+        o.extend(why.iter().map(|why| ("reason", J::str(why.as_str()))));
+        return (obj(o), why);
     }
     let keys = crate::read_key::health(&Home::new(home));
     let cert = crate::read_cert::health(home, now);
-    let whys: Vec<String> = keys.reason.into_iter().chain(cert.reason).collect();
+    let shut = crate::read_cert::shut_port(home, now, synchronised());
+    let whys: Vec<String> = [shut, keys.reason, cert.reason]
+        .into_iter()
+        .flatten()
+        .collect();
     let reason = (!whys.is_empty()).then(|| whys.join("; "));
     let mut o = vec![("on", J::Bool(true))];
     if let Some(ends) = cert.ends {
@@ -430,7 +443,12 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
         poll_budget,
         poll_idle: idle.map(|v| v.to_string()),
         mcp: Some(mcp_check(&mcp).dump()),
-        read: Some(read_check(home, settings.read, time::now())),
+        read: Some(read_check(
+            home,
+            settings.read,
+            time::now(),
+            tehas_core::clock::synchronised,
+        )),
         manager: settings.manager.clone(),
         manager_name: settings.manager_name.clone(),
         test_features: settings.tested.clone(),
@@ -4165,8 +4183,10 @@ mod tests {
         let h = home("read-cert");
         let root = h.at().root().to_path_buf();
         let at = |now: i64| {
+            // The server runs, and wrote the time a moment ago.
+            crate::read_cert::run_at(&root, now);
             let r = h.report(&Given {
-                read: Some(read_check(&root, true, now)),
+                read: Some(read_check(&root, true, now, || true)),
                 ..Given::default()
             });
             (said(&r), r.at(&["checks", "read"]).dump())
@@ -4199,12 +4219,40 @@ mod tests {
         );
         // Off: nothing is looked at.
         let off = Given {
-            read: Some(read_check(&root, false, NOW + 90 * DAY)),
+            read: Some(read_check(&root, false, NOW + 90 * DAY, || true)),
             ..Given::default()
         };
         let r = h.report(&off);
         assert_eq!(r.at(&["checks", "read"]).dump(), r#"{"on":false}"#);
         assert_eq!(said(&r).0, "pass");
+    }
+
+    /// The harm: the port is open though the setting is off, and nothing says so.
+    #[test]
+    fn a_server_that_listens_with_the_setting_off_warns() {
+        let h = home("read-off");
+        let short = tehas_core::testdir::TestDir::short();
+        let at = tehas_core::home::Home::new(short.path());
+        let folder = at.socket_dir(tehas_core::home::Socket::ReadFront);
+        fs::create_dir_all(&folder).unwrap();
+        let door = folder.join(tehas_core::read_front::SOCKET);
+        let listener = std::os::unix::net::UnixListener::bind(&door).unwrap();
+        let off = || read_check(short.path(), false, NOW, || true);
+        let (check, why) = off();
+        assert_eq!(check.at(&["on"]), &J::Bool(false));
+        assert_eq!(check.at(&["reason"]), &J::Str(READ_STILL_OPEN.to_string()));
+        let r = h.report(&Given {
+            read: Some((check, why)),
+            ..Given::default()
+        });
+        let (status, line) = said(&r);
+        assert_eq!(status, "warn");
+        assert!(line.contains("TEHAS_READ_SERVER is off"), "{line}");
+        // The name of the socket that an ended one left is no server.
+        drop(listener);
+        assert!(door.exists());
+        let (check, why) = off();
+        assert_eq!((check.dump().as_str(), why), (r#"{"on":false}"#, None));
     }
 
     /// The harm: every key is refused and nobody is told why, or a program
@@ -4215,7 +4263,7 @@ mod tests {
         let root = h.at().root().to_path_buf();
         crate::read_cert::plant(&root, NOW);
         crate::read_key::plant_closed(&root);
-        let (check, why) = read_check(&root, true, NOW);
+        let (check, why) = read_check(&root, true, NOW, || true);
         let why = why.unwrap();
         assert!(why.starts_with("no key opens anything: "), "{why}");
         assert_eq!(
@@ -4229,9 +4277,64 @@ mod tests {
         });
         assert_eq!(said(&r).0, "warn");
         // The certificate's own reason is told beside it.
-        let (_, both) = read_check(&root, true, NOW + 90 * 86_400);
+        crate::read_cert::run_at(&root, NOW + 90 * 86_400);
+        let (_, both) = read_check(&root, true, NOW + 90 * 86_400, || true);
         let both = both.unwrap();
         assert!(both.contains("no key opens") && both.contains("; the certificate ended"));
+    }
+
+    /// The harm: the port is shut after a restore, and the health file says that
+    /// all is well. The words are those with which the server ends.
+    #[test]
+    fn a_port_that_is_shut_for_an_old_state_warns_and_says_what_to_do() {
+        const HOUR: i64 = 3600;
+        let h = home("read-old");
+        let root = h.at().root().to_path_buf();
+        // Nothing was made yet, so nothing can be old.
+        assert_eq!(crate::read_cert::shut_port(&root, NOW, true), None);
+        crate::read_cert::plant(&root, NOW);
+        let said_at = |now: i64| read_check(&root, true, now, || true).1;
+        assert_eq!(said_at(NOW + HOUR), None);
+        for (now, why) in [
+            (NOW + HOUR + 1, "more than an hour ago"),
+            (NOW - 301, "which is still to come"),
+        ] {
+            let (check, reason) = read_check(&root, true, now, || true);
+            let reason = reason.unwrap();
+            assert!(reason.starts_with("the port stays shut: "), "{reason}");
+            for part in [why, "tehas read confirm", "tehas help read-cert"] {
+                assert!(reason.contains(part), "{part}: {reason}");
+            }
+            assert_eq!(check.at(&["reason"]), &J::str(reason.as_str()));
+            let r = h.report(&Given {
+                read: Some((check, Some(reason))),
+                ..Given::default()
+            });
+            assert_eq!(said(&r).0, "warn");
+        }
+    }
+
+    /// The harm: the port is shut until the clock is right, and the health file
+    /// says that all is well. The time of such a clock is compared with nothing.
+    #[test]
+    fn a_port_that_waits_for_the_clock_warns_and_says_so() {
+        let h = home("read-clock");
+        let root = h.at().root().to_path_buf();
+        crate::read_cert::plant(&root, NOW);
+        for now in [NOW, NOW + 7200, NOW - 301] {
+            let (check, reason) = read_check(&root, true, now, || false);
+            let reason = reason.unwrap();
+            assert_eq!(
+                reason,
+                "the port stays shut until the system says that its clock is synchronised (timedatectl)"
+            );
+            assert_eq!(check.at(&["reason"]), &J::str(reason.as_str()));
+            let r = h.report(&Given {
+                read: Some((check, Some(reason))),
+                ..Given::default()
+            });
+            assert_eq!(said(&r).0, "warn");
+        }
     }
 
     #[test]

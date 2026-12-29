@@ -23,7 +23,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-use log::{compare, shuts, Line, Log};
+use log::{compare, shuts, Compared, Line, Log};
 use serde::Serialize;
 use tehas_core::clock;
 use tehas_core::exit;
@@ -529,7 +529,7 @@ fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
     let should_shut = shuts(&store, log.as_ref().ok());
     // It was read before it is written down, so this answer still shows a key
     // that goes. What cannot be written down is shown as a request finds it.
-    let settled = settle(folder, clock);
+    let settled = settle(folder, clock).map_err(|unsettled| unsettled.stop);
     let is_down = settled.is_ok();
     let is_shut = if is_down { should_shut } else { store.closed };
     let opens = !is_down && !store.closed && (should_shut || store.items.iter().any(is_out));
@@ -565,7 +565,12 @@ fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
         listed.unlisted = Some(found);
     }
     match settled {
-        Ok(n) => tell_put_back(folder, n),
+        Ok(Settled { put_back, unpaid }) => {
+            if let Some(why) = unpaid {
+                tell(format_args!("tehas read-key: {why}"));
+            }
+            tell_put_back(folder, put_back);
+        }
         Err(Stop(_, why)) if opens => {
             listed.still_open = Some(format!("{}: {why}", still_opens(folder)));
         }
@@ -578,81 +583,157 @@ fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
     Ok(listed)
 }
 
+/// What [`settle`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Settled {
+    /// How many keys were in the list again that had been taken out.
+    put_back: usize,
+    /// Why the line of a key taken out is not in the log yet. The key is out of
+    /// the list, so it opens nothing.
+    unpaid: Option<String>,
+}
+
+/// Why [`settle`] could not write down what it found.
+#[derive(Debug)]
+struct Unsettled {
+    stop: Stop,
+    /// It was the end of a key and nothing else. Such a key opens nothing all
+    /// the same: a request asks for its end.
+    is_end_alone: bool,
+}
+
 /// Write down what has become of the keys: one that the log calls taken out
 /// goes, the list is closed when the log cannot vouch for it, and a key that
 /// has ended is put down as ended when the clock can be trusted. A line that is
 /// owed to the log is written. It writes nothing and takes no lock when there is
-/// nothing of it. How many keys were there again that had been taken out.
-fn settle(folder: &ReadFolder, clock: &Clock) -> Result<usize, Stop> {
-    let failed = |e| unwritten(&at_keys(folder), &e);
+/// nothing of it.
+fn settle(folder: &ReadFolder, clock: &Clock) -> Result<Settled, Unsettled> {
     // The list is read before the log. A command writes the log first, so no
     // key is seen without its line while another command works.
-    let look = |store: &mut Store, log: Option<&Log>| -> Result<(bool, usize), Stop> {
+    let look = |store: &mut Store, log: Option<&Log>| -> Result<(bool, Compared), Unsettled> {
         let compared = compare(store, log);
         let mut keys = store.items.iter().filter_map(Item::key);
         let due = keys.any(|k| !k.ended && k.has_ended(clock.now)) && clock.is_sound(folder);
         if due {
-            read_keys::note_ended(&mut store.items, clock.now).map_err(failed)?;
+            read_keys::note_ended(&mut store.items, clock.now).map_err(|e| Unsettled {
+                stop: unwritten(&at_keys(folder), &e),
+                is_end_alone: !compared.is_changed(),
+            })?;
         }
-        Ok((due || compared.is_changed(), compared.put_back))
+        Ok((due || compared.is_changed(), compared))
     };
     let Ok(Some(mut store)) = read_keys::load(folder) else {
-        return Ok(0);
+        return Ok(Settled::default());
     };
     let log = Log::read(folder).ok();
-    let is_due = look(&mut store, log.as_ref())?.0;
+    let (is_due, compared) = look(&mut store, log.as_ref())?;
     if !is_due && (store.owed.is_empty() || log.is_none()) {
-        return Ok(0);
+        return Ok(Settled::default());
     }
-    let locked = locked(folder)?;
+    let locked = locked(folder).map_err(|stop| Unsettled {
+        stop,
+        is_end_alone: is_due && !compared.is_changed() && store.owed.is_empty(),
+    })?;
     let Ok(Some(mut store)) = read_keys::load(folder) else {
-        return Ok(0);
+        return Ok(Settled::default());
     };
     let mut log = Log::read(folder).ok();
+    let mut unpaid = None;
     let paid = log
         .as_mut()
         .map_or(Ok(false), |log| pay_owed(&locked, &store, log, clock.now));
     let is_paid = paid.unwrap_or_else(|e| {
-        // The key is out of the list, so it opens nothing.
         let Stop(_, why) = unwritten(&at_log(folder), &e);
-        tell(format_args!(
-            "tehas read-key: the line of a key taken out is not in the log yet: {why}"
+        unpaid = Some(format!(
+            "the line of a key taken out is not in the log yet: {why}"
         ));
         false
     });
-    let (is_changed, put_back) = look(&mut store, log.as_ref())?;
+    let (is_changed, compared) = look(&mut store, log.as_ref())?;
     if is_changed || is_paid {
-        read_keys::save(&locked, &mut store).map_err(failed)?;
+        read_keys::save(&locked, &mut store).map_err(|e| Unsettled {
+            stop: unwritten(&at_keys(folder), &e),
+            is_end_alone: !compared.is_changed() && !is_paid,
+        })?;
     }
-    Ok(put_back)
+    Ok(Settled {
+        put_back: compared.put_back,
+        unpaid,
+    })
 }
 
-/// The health run's part, and that of the server's start: what [`settle`]
-/// does. It says a line of what it finds and stops nothing. Whether the keys
-/// can be used: a server keeps its port shut when they cannot. A key that the
-/// list lacks shuts out none that it has.
-pub fn settle_here(home: &Home) -> bool {
+/// Whether a server may open its port on the keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trust {
+    Good,
+    /// What was found, and more than the end of a key, could not be written
+    /// down, for another command held the lock the whole time. That passes by
+    /// itself.
+    Held,
+    /// A person has something to do first.
+    Lost,
+}
+
+/// The health run's part: what [`settle`] does. It says a line of what it finds
+/// and stops nothing.
+pub fn settle_here(home: &Home) -> Trust {
+    let (trust, stands) = settled_here(home);
+    for line in stands {
+        tell(format_args!("{line}"));
+    }
+    trust
+}
+
+/// The same for the server, which looks each minute: what stands until someone
+/// mends it is given back and not said. A key that the list lacks shuts out none
+/// that it has, and neither does the end of one that could not be written down.
+pub fn settled_here(home: &Home) -> (Trust, Vec<String>) {
     let clock = Clock {
         now: time::now(),
         synchronised: &clock::synchronised,
     };
+    settle_at(home, &clock)
+}
+
+fn settle_at(home: &Home, clock: &Clock) -> (Trust, Vec<String>) {
     let folder = ReadFolder::of(home);
-    let settled = settle(&folder, &clock);
+    let settled = settle(&folder, clock);
+    let mut stands = Vec::new();
     match &settled {
-        Ok(0) => {}
-        Ok(n) => tell(format_args!(
-            "WARN: the read interface: {}",
-            put_back(&folder, *n)
-        )),
-        Err(Stop(_, why)) => tell(format_args!(
+        Ok(Settled {
+            put_back: count,
+            unpaid,
+        }) => {
+            if *count > 0 {
+                let why = put_back(&folder, *count);
+                tell(format_args!("WARN: the read interface: {why}"));
+            }
+            stands.extend(
+                unpaid
+                    .iter()
+                    .map(|why| format!("WARN: the read interface: {why}")),
+            );
+        }
+        Err(Unsettled {
+            stop: Stop(_, why), ..
+        }) => stands.push(format!(
             "WARN: what is wrong with the keys of the read interface is not written down: {why}"
         )),
     }
     let found = health(home);
     if let Some(why) = &found.reason {
-        tell(format_args!("WARN: the read interface: {why}"));
+        stands.push(format!("WARN: the read interface: {why}"));
     }
-    settled.is_ok() && (found.reason.is_none() || found.is_short)
+    let trust = match settled {
+        Err(Unsettled {
+            stop: Stop(exit::read::BUSY, _),
+            is_end_alone: false,
+        }) => Trust::Held,
+        Err(unsettled) if !unsettled.is_end_alone => Trust::Lost,
+        _ if found.reason.is_some() && !found.is_short => Trust::Lost,
+        _ => Trust::Good,
+    };
+    (trust, stands)
 }
 
 /// What the health file says of the keys.
@@ -720,6 +801,47 @@ pub fn plant_closed(home: &std::path::Path) {
         ..Store::default()
     };
     read_keys::save(&locked(&folder).unwrap(), &mut store).unwrap();
+}
+
+/// A new key, and its id.
+#[cfg(test)]
+pub fn plant_key(home: &std::path::Path) -> String {
+    let clock = Clock {
+        now: time::now(),
+        synchronised: &|| true,
+    };
+    let folder = ReadFolder::of(&Home::new(home));
+    let of = ("north", &Right::ALL[..], 90);
+    make(&folder, &clock, &mut system_random, of).unwrap().id
+}
+
+/// The list as it is now, put back after `meanwhile`.
+#[cfg(test)]
+fn plant_back(home: &std::path::Path, meanwhile: impl Fn()) {
+    let folder = ReadFolder::of(&Home::new(home));
+    let keys = folder.path(tehas_core::read_folder::ReadFile::Keys);
+    let old = std::fs::read(&keys).unwrap();
+    meanwhile();
+    std::fs::write(&keys, old).unwrap();
+}
+
+/// A list of an older day: it has a key again that was taken out.
+#[cfg(test)]
+pub fn plant_old_list(home: &std::path::Path) {
+    let id = plant_key(home);
+    let folder = ReadFolder::of(&Home::new(home));
+    plant_back(home, || {
+        remove(&folder, time::now(), Some(&id)).unwrap();
+    });
+}
+
+/// A list of an older day: it lacks a key that the log has.
+#[cfg(test)]
+pub fn plant_short_list(home: &std::path::Path) {
+    plant_key(home);
+    plant_back(home, || {
+        plant_key(home);
+    });
 }
 
 #[derive(Debug, Serialize)]
@@ -1455,7 +1577,7 @@ mod tests {
             match seen_by {
                 "list" => drop(list(&f, &at(later)).unwrap()),
                 "make" => drop(made(&f, later, "south", 1)),
-                _ => assert_eq!(settle(&f, &at(later)).unwrap(), 0),
+                _ => assert_eq!(settle(&f, &at(later)).unwrap(), Settled::default()),
             }
             assert_eq!(
                 ask(&f, &one, T),
@@ -1467,6 +1589,95 @@ mod tests {
             );
             let shown = list(&f, &at(T)).unwrap();
             assert_eq!(shown.keys[0].state, "ended");
+        }
+    }
+
+    /// A key that has ended, one that has not, and the time of now.
+    fn one_ended(f: &ReadFolder) -> (Made, Made, i64) {
+        let (ended, other) = (made(f, T, "north", 1), made(f, T, "south", 90));
+        let now = T + DAY + 5;
+        alive(f, now);
+        (ended, other, now)
+    }
+
+    /// The harm: one key ends while the disk is full, and the port is shut for
+    /// every reader until a person comes. A key that was taken out and is in the
+    /// list again opens, so there the port must be shut.
+    #[test]
+    fn an_end_that_cannot_be_written_down_shuts_out_no_other_key() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            eprintln!("SKIPPED: root can write in every folder");
+            return;
+        }
+        let d = TestDir::new("key-end-full");
+        let (f, home) = (folder(&d), Home::new(d.path()));
+        let (ended, other, now) = one_ended(&f);
+        let mode = |m| fs::set_permissions(f.dir(), fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let trust = settle_at(&home, &at(now)).0;
+        assert!(!stored(&f).contains("\"ended\""), "it was written down");
+        assert_eq!(trust, Trust::Good);
+        assert_eq!(ask(&f, &ended, now).unwrap_err().kind(), "key-ended");
+        assert_eq!(ask(&f, &other, now), Ok(()));
+
+        mode(0o700);
+        plant_old_list(d.path());
+        mode(0o500);
+        let trust = settle_at(&home, &at(now)).0;
+        mode(0o700);
+        assert_eq!(trust, Trust::Lost);
+        assert_eq!(settle_at(&home, &at(now)).0, Trust::Good);
+
+        // The list has not learned of a key taken out, and would not miss its
+        // line in the log.
+        let old = stored(&f);
+        let gone = made(&f, now, "east", 90);
+        remove(&f, now, Some(&gone.id)).unwrap();
+        fs::write(f.path(ReadFile::Keys), old).unwrap();
+        mode(0o500);
+        let trust = settle_at(&home, &at(now)).0;
+        mode(0o700);
+        assert_eq!(trust, Trust::Lost);
+    }
+
+    /// The harm: one key ends while a command hangs, and the port is shut for
+    /// every reader. The end is written down once the lock is free.
+    #[test]
+    fn an_end_under_a_lock_that_is_held_shuts_out_no_other_key() {
+        let d = TestDir::new("key-end-held");
+        let (f, home) = (folder(&d), Home::new(d.path()));
+        let (ended, other, now) = one_ended(&f);
+        let held = f.lock(Duration::ZERO).unwrap();
+        assert_eq!(settle_at(&home, &at(now)).0, Trust::Good);
+        assert!(!stored(&f).contains("\"ended\""), "it was written down");
+        assert_eq!(ask(&f, &ended, now).unwrap_err().kind(), "key-ended");
+        assert_eq!(ask(&f, &other, now), Ok(()));
+        drop(held);
+        assert_eq!(settle_at(&home, &at(now)).0, Trust::Good);
+        assert!(stored(&f).contains("\"ended\""));
+    }
+
+    /// The harm: a command that hangs for a while shuts the port until a person
+    /// comes, or it stays open beside an end that hides what else is not settled.
+    #[test]
+    fn all_but_an_end_keeps_the_port_shut_while_the_lock_is_held() {
+        let owe = |f: &ReadFolder| {
+            let mut store = read_keys::load(f).unwrap().unwrap();
+            store.owed.insert("0a1b2c3d".to_string());
+            read_keys::save(&locked(f).unwrap(), &mut store).unwrap();
+        };
+        let old_list = |f: &ReadFolder| plant_old_list(f.dir().parent().unwrap());
+        let others: [&dyn Fn(&ReadFolder); 2] = [&owe, &old_list];
+        for other in others {
+            let d = TestDir::new("key-held");
+            let (f, home) = (folder(&d), Home::new(d.path()));
+            let (_, _, now) = one_ended(&f);
+            other(&f);
+            let held = f.lock(Duration::ZERO).unwrap();
+            assert_eq!(settle_at(&home, &at(now)).0, Trust::Held);
+            drop(held);
+            assert_eq!(settle_at(&home, &at(now)).0, Trust::Good);
         }
     }
 
