@@ -16,4 +16,5 @@ pub mod queue_shapes;
 pub mod retry;
 pub mod run;
 pub mod store;
+pub mod titles;
 pub mod who;

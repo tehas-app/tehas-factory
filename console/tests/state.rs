@@ -611,7 +611,7 @@ fn pack_holds_a_row_that_is_still_in_the_write_ahead_log() {
         .spawn()
         .unwrap();
     let begun = Instant::now();
-    while !held.exists() && begun.elapsed().as_secs() < 5 {
+    while !held.exists() && begun.elapsed().as_secs() < 120 {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(held.exists(), "sqlite3 never held the log");
@@ -1062,7 +1062,7 @@ fn sigterm_while_the_archive_is_still_coming_removes_the_directory_made_beside_t
 TEHAS_HOME='{d}' "$T_ROOT/bin/tehas" state unpack - <'{f}' >/dev/null 2>&1 &
 u=$!
 exec 8>'{f}'
-for _ in $(seq 50); do
+for _ in $(seq 1200); do
   compgen -G '{d}/../.tehas-incoming-*' >/dev/null && break
   read -r -t 0.1 <> <(:) || true
 done

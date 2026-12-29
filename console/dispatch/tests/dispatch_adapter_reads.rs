@@ -208,6 +208,55 @@ fn a_poll_whose_question_the_industry_does_not_know_says_so_once() {
     has(line.unwrap_or(&out), WORDS);
 }
 
+/// An industry that knows the question of every open issue and not the one by
+/// label: the poll reads its queue by the older one, and says once what to
+/// update. That one names no label, so an issue without any is read too: its
+/// title is seen while the changed issues cannot be read.
+#[test]
+fn a_queue_the_industry_cannot_ask_for_by_label_is_read_whole() {
+    const WORDS: &str = "industry does not know a question of this release: update industry first";
+    let world = tehas_ports::fake::World::new().ticket(7, |t| {
+        t.title("Seven")
+            .text("Words.")
+            .mark(Mark::Act(tehas_ports::Act::Refine))
+    });
+    let world = world.ticket(8, |t| t.title("EPIC: Eight"));
+    let site = tehas_adapter_api::serve::not_knowing(
+        Faulty::new(FakeSite::new(&world)),
+        Op::Board(BoardOp::OpenWork),
+    )
+    .times(1)
+    .on(Op::Tickets(TicketsOp::Delta), Fault::Forbidden);
+    let asked = site.clone();
+    let site = Arc::new(common::CleanIds::new(Arc::new(site))) as Arc<dyn Site>;
+    let served = Served::temp(site).expect("the sockets bind");
+    let (_w, r) = poll_on(&served, PROJECT, |_| {});
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(r.out.matches(WORDS).count(), 1, "{}", r.out);
+    lacks(&r.out, "of the queue could not be read");
+    let work = Op::Board(BoardOp::OpenWork);
+    let questions = asked.asked().iter().filter(|c| c.op == work).count();
+    assert_eq!(questions, 2, "the one by label, and the older one");
+    let wrote = format!("{:?}", world.wrote());
+    assert!(wrote.contains("Epic"), "{wrote}\n{}", r.out);
+}
+
+/// A dry poll labels nothing, so it keeps no place among the titles: the next
+/// poll that may label still finds them.
+#[test]
+fn a_dry_poll_leaves_the_titles_to_the_next_poll() {
+    let site = Arc::new(common::CleanIds::new(fake())) as Arc<dyn Site>;
+    let served = Served::temp(site).expect("the sockets bind");
+    let w = world_on(served.dir(), PROJECT, |_| {});
+    let place = Home::new(&w.home).state(State::TitlesRead);
+    let dry = w.dispatch(&["--dry-run"]);
+    assert_eq!(dry.rc, 0, "{}", dry.out);
+    assert!(!place.exists(), "{}", dry.out);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(place.exists(), "{}", r.out);
+}
+
 /// The times the poll asked this host's token command: one ask serves all.
 fn token_asks(w: &World) -> usize {
     w.calls("tehasbot")
@@ -530,18 +579,18 @@ fn the_record_counts_the_port_calls_of_the_poll() {
 /// pages are requests inside one call. The count is the poll's own record. The fake's is no measure of it: it answers the check of the branch
 /// in two steps, the head and then its runs.
 #[test]
-fn an_idle_poll_makes_five_calls_and_its_tidy_one() {
+fn an_idle_poll_makes_six_calls_and_its_tidy_one() {
     let check = "TEHAS_BRANCH_CHECK=verify";
     let types = "TEHAS_ISSUE_TYPES=improvement=Task";
     let cases: [(&str, u64, &[&str], bool, u64); 8] = [
-        ("idle-bare", 0, &[], false, 5),
-        ("idle-check", 0, &[check], false, 6),
-        ("idle-types", 0, &[types], false, 6),
-        ("idle-both", 0, &[check, types], false, 7),
-        ("idle-tidy", 0, &[], true, 6),
-        ("idle-all", 0, &[check, types], true, 8),
-        ("idle-25-open", 25, &[], false, 5),
-        ("idle-26-open", 26, &[], false, 5),
+        ("idle-bare", 0, &[], false, 6),
+        ("idle-check", 0, &[check], false, 7),
+        ("idle-types", 0, &[types], false, 7),
+        ("idle-both", 0, &[check, types], false, 8),
+        ("idle-tidy", 0, &[], true, 7),
+        ("idle-all", 0, &[check, types], true, 9),
+        ("idle-25-open", 25, &[], false, 6),
+        ("idle-26-open", 26, &[], false, 6),
     ];
     for (name, open, more, own_tidy, calls) in cases {
         let site = (1..=open).fold(

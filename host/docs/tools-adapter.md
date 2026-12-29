@@ -492,17 +492,31 @@ Where `forge.sock` is not served the variable is left out too, for tehas-forge h
 no other road. The start says why the socket is not served, and `tehas status`
 that it was not.
 
-The variable chooses a program and takes no right away. In 2.3 the container of
-a cycle still holds a token, mounted at `/run/tehas/adapter`, for git and for one
-line: `gh pr ready N`, or `gh pr ready N --undo`, with N a plain number. tehas-forge
-holds none and does not serve that line, so the switch gives it to the plugin's
-`gh`, for the project forge.sock says the container is of and with no variable
-and no option of the caller. With `TEHAS_EGRESS=1` it goes through the factory's
-proxy, whose address the switch knows. Such a write is not in the journal and does not
-count among the cycle's 50. Where the project cannot be asked nothing is sent
-and the status is 1. In any other form the line stays with tehas-forge, which
-refuses it, and so does the line of a planning turn. No other line goes to the
-plugin's `gh`, one that tehas-forge refuses neither.
+The variable chooses a program and takes no right away. The container of
+a cycle still holds a token, mounted at `/run/tehas/adapter`, for git and for
+three lines:
+
+- `gh pr ready N`, or `gh pr ready N --undo`, with N a plain number;
+- `gh api 'repos/{owner}/{repo}/branches/BRANCH'`;
+- `gh api 'repos/{owner}/{repo}/rules/branches/BRANCH?per_page=100'`.
+
+The last two are reads. With them the driver learns which checks a branch requires
+where the code host blocks a pull request though every check passed. What they show
+is the names of the checks, the kinds of the branch's rules and who owns each rule,
+and the branch's last commit. The braces are
+typed as they stand here, and `gh` puts the container's project in their place. The
+branch is one part of the path, so a `/` in its name is typed `%2F`. A name with a
+`%` or one of `! ' ( )` in it, or with a `-` or a `.` in front, is not taken.
+
+tehas-forge holds no token and does not serve these lines, so the switch gives them
+to the plugin's `gh`, for the project forge.sock says the container is of and with
+no variable and no option of the caller. With `TEHAS_EGRESS=1` they go through the
+factory's proxy, whose address the switch knows. None of the three is in the
+journal, and what `pr ready` writes does not count among the cycle's 50. On a read-only instance it writes
+nothing, and the two reads are answered. Where the project cannot be asked nothing is
+sent and the status is 1. In any other form a line stays with tehas-forge, which
+refuses it, and so does each of the three in a planning turn. No other line goes to
+the plugin's `gh`, one that tehas-forge refuses neither.
 
 `tehas-forge help` lists the commands, and `tehas-forge <noun> <verb> --help` says what one does:
 
@@ -615,7 +629,7 @@ runs, labels' names and the project, and the writes of issues, labels and pull r
 | `pr comment N --body-file FILE` | none: prints the comment's address |
 | `pr edit N --body-file FILE` | none: prints the pull request's address |
 | `pr merge N (--squash \| --merge \| --rebase) --match-head-commit COMMIT [--delete-branch] [--subject TEXT]` | none, and prints nothing |
-| `pr ready N [--undo]`, `pr edit N` with `--add-label` or `--remove-label` | none yet: each ends with 10 and asks nothing |
+| `pr ready N [--undo]`, `api repos/{owner}/{repo}/branches/BRANCH`, `api repos/{owner}/{repo}/rules/branches/BRANCH?per_page=100`, `pr edit N` with `--add-label` or `--remove-label` | none yet: each ends with 10 and asks nothing |
 | `label create NAME --color HEX [--description TEXT] --force` | none, and prints nothing. Without `--force` it ends with 10: a person or the factory makes the label |
 | `--version` | none: one line, with the program's own name beside the version |
 

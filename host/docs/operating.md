@@ -679,15 +679,16 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   and the merge, the merge goes into the new base. A branch protected for
   people's approval holds in all three.
 - A protected branch can hold a pull request whose listed checks have passed:
-  for an approval, or for a required check that has not reported. Lean calls
-  that a draft and does not say which it is; tehas puts the issue in
-  `tehas:awaiting-merge` too, and the comment names both and says that lean
-  stopped before its last run of the full gate. From pi-rukas 2.2.1 on lean asks
-  GitHub which checks the branch requires. The `gh` of a cycle does not answer
-  that yet, so the comment says that lean could not read them, also when only an
-  approval is missing. Look on the pull request: approve it if every required
-  check has passed, and see to a required check that has not reported. Where
-  lean can read them, the comment names the missing checks.
+  for an approval, or for a required check that has not reported. From pi-rukas
+  2.2.1 on lean asks GitHub which checks the branch requires. Where only an
+  approval is missing, lean runs its last full gate, the pull request is ready,
+  and the merge stays with a person. Where a required check has not reported,
+  lean stops before that gate and leaves a draft; tehas puts the issue in
+  `tehas:awaiting-merge` too, and the comment names the check: see to it on the
+  pull request. The comment says that lean could not read the checks where
+  GitHub refuses the question, and for a branch whose name has a `%` or one of
+  `! ' ( )` in it, which a cycle's `gh` does not ask about. Then look on the pull
+  request which of the two is missing.
 - A check that goes red while lean watches the pull request hands the run back
   to a person. A pull request that conflicts
   or falls behind after the run is tehas's, not lean's: the dispatcher starts
@@ -1548,7 +1549,11 @@ not installed, so an empty one is not a poll that exits 0, and either way
 `tehasbot dispatch` stops with exit 78. The poll checks the model keys before it
 acts. `tehas help dispatch` is the whole of the rules. A poll
 is, in order: the lock, the
-snapshot of the queue (the open issues read on the board in pages of 25,
+snapshot of the queue (the open issues that carry a label of tehas, read on
+the board in pages of 25, with the epics they are parts of and those that
+`tehas start` approved or that a refresh, a finish in doubt or an owed retry
+names, read by number; up to 100 changes since the last poll,
+for the titles that ask for the `epic` label,
 beside the closed issues that still carry the running mark, the repository's
 marks and, when asked, the issue types on the tickets, and the open pull
 requests on the code host, and the repository's own name with one call

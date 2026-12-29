@@ -8933,6 +8933,398 @@
           "source": "adapter"
         }
       ]
+    },
+    {
+      "operation": "OpenWorkEventsChangesCountedMarked",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "label0",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label1",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label2",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label3",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label4",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label5",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label6",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label7",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label8",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label9",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label10",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label11",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label12",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label13",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label14",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label15",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label16",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label17",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label18",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label19",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "OpenWorkEventsChangesNotesCountedMarked",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "label0",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label1",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label2",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label3",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label4",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label5",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label6",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label7",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label8",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label9",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label10",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label11",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label12",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label13",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label14",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label15",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label16",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label17",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label18",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "label19",
+          "ty": "label",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "notes",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            }
+          ]
+        }
+      ]
     }
   ],
   "methods": {
@@ -9241,7 +9633,9 @@
         "IssueEventsLastMoved",
         "OpenPulls",
         "PullByNumber",
-        "ChangeCloses"
+        "ChangeCloses",
+        "OpenWorkEventsChangesCountedMarked",
+        "OpenWorkEventsChangesNotesCountedMarked"
       ]
     },
     "board.as_blockers": {
