@@ -4471,6 +4471,7 @@ dependencies = [
  "js-component-bindgen",
  "proc-macro2",
  "quote",
+ "regex",
  "rustix",
  "serde",
  "serde_json",

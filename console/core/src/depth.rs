@@ -5,6 +5,7 @@
 //! there as in a full clone. pi-rukas reads exit 1 of `--is-ancestor` as a
 //! definite no, and on a shallow tree git says 1 for a commit beyond the cut.
 
+use crate::git_call::{self, At};
 use crate::settings::rules;
 use std::env;
 use std::process::{Command, Stdio};
@@ -57,8 +58,12 @@ pub fn fetch_tip(src: &str, branch: &str) -> bool {
 
 /// What one git call in `dir` printed, under `timeout`, when it succeeded.
 fn said(wait: &str, dir: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .args(["-k", "10", wait, "git", "-C", dir])
+    let timed = |git: &str| {
+        let mut cmd = Command::new("timeout");
+        cmd.args(["-k", "10", wait, git]);
+        cmd
+    };
+    let out = git_call::by(timed, At::Checkout(dir.as_ref()))
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -349,5 +354,28 @@ mod tests {
         // The tip of main does not reach the pull request's head.
         let why = reach(&src, &tree, &["refs/remotes/origin/main"], &head, 3).unwrap_err();
         assert!(why.contains("does not reach"), "{why}");
+    }
+
+    #[test]
+    fn a_fetch_of_the_tip_starts_no_program_of_the_checkout() {
+        let d = crate::testdir::TestDir::new("depth-programs");
+        product(d.path(), 1, 1, 1);
+        let (src, marker) = (d.join("src"), d.join("ran"));
+        let tip = commits(&d.join("up"), 1, "later");
+        std::fs::write(src.join("a"), "a\n").unwrap();
+        git(&src, &["add", "a"]);
+        crate::testing::names_programs(&src, &marker).unwrap();
+        git(&src, &["fetch", "-q", "origin", "feature"]);
+        assert!(marker.exists(), "the fixture's programs do not run");
+        std::fs::remove_file(&marker).unwrap();
+        assert!(fetch_tip(&src.display().to_string(), "main"));
+        assert!(!marker.exists(), "a program of the checkout ran");
+        assert_eq!(git_plain(&src, "refs/remotes/origin/main"), tip);
+    }
+
+    /// The commit a name stands at, read from the file of the ref.
+    fn git_plain(dir: &Path, name: &str) -> String {
+        let text = std::fs::read_to_string(dir.join(".git").join(name)).unwrap();
+        text.trim().to_string()
     }
 }

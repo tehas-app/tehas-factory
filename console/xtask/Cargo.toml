@@ -52,6 +52,8 @@ tehas-adapter-api = { path = "../adapter-api" }
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }
 
 [dev-dependencies]
+# The words of a command line of git (tests/git_starts.rs).
+regex = "1"
 # The WAT text of the fixture components adapter-component's tests hold to
 # the world (tests/fixtures/component-*.wat), as in console/adapter-api.
 wat = "1"

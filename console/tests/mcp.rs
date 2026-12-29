@@ -694,6 +694,29 @@ fn without_a_host_address_it_binds_the_loopback_address() {
     has(&h.docker(), " -p 127.0.0.1:8082:8082 ");
 }
 
+/// A checkout that is not taken is refused before anything is asked or made.
+#[test]
+fn a_checkout_of_a_cycle_is_78_before_docker_is_asked() {
+    let h = Host::new("checkout-of-a-cycle");
+    let inside = h.th.join("work/widget-7");
+    for (dir, why) in [(inside, "cycles"), (h.th.join("none"), "is no directory")] {
+        h.reset();
+        fs::create_dir_all(h.th.join("work/widget-7/.git")).unwrap();
+        h.set_env(&[
+            "TEHAS_MCP=1",
+            &format!("TEHAS_MCP_KEYS={KEY1}"),
+            &format!("TEHAS_MCP_CHECKOUT={}", dir.display()),
+        ]);
+        let r = h.serve();
+        rc(&r, 78);
+        has(&r.out, why);
+        assert_eq!(h.docker(), "");
+        let socket =
+            tehas_core::home::Home::new(&h.th).socket_dir(tehas_core::home::Socket::McpFetch);
+        assert!(!socket.exists());
+    }
+}
+
 #[test]
 fn a_missing_binary_or_digest_is_1_and_runs_nothing() {
     let h = Host::new("missing");

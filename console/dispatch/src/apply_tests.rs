@@ -91,9 +91,10 @@ case "$name $1" in
   "store plan-note") echo "{\"api\":1,\"verb\":\"plan-note\",\"ok\":true,\"said\":$(cat "$d/said" 2>/dev/null || echo true)}" ;;
   "store "*) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
   "docker rm") echo "$3" ;;
-  "git -C") case "$3" in
-      status) cat "$d/dirty" 2>/dev/null ;;
-      rev-parse) echo "abc1234" ;;
+  "git -C") case " $* " in
+      *" --version "*) echo "git version 2.53.0" ;;
+      *" status "*) cat "$d/dirty" 2>/dev/null ;;
+      *" rev-parse "*) echo "abc1234" ;;
     esac ;;
   "systemctl --user") case "$*" in
       *LoadState*) cat "$d/loadstate" 2>/dev/null || echo loaded ;;
@@ -7472,16 +7473,17 @@ fn a_running_cycle_leaves_the_index_alone_and_the_start_refreshes_the_checkout()
     let git: Vec<String> = t
         .calls()
         .into_iter()
-        .filter(|c| c.starts_with("git "))
+        .filter(|c| c.starts_with("git ") && !c.ends_with(" --version"))
         .collect();
     let co = t.w.host.checkout.clone();
+    let pins = tehas_core::git_pins::PINS.join(" ");
     assert_eq!(
         git,
         vec![
-            format!("git -C {co} status --porcelain --untracked-files=no"),
-            format!("git -C {co} checkout -q main"),
-            format!("git -C {co} fetch -q origin"),
-            format!("git -C {co} merge -q --ff-only origin/main"),
+            format!("git -C {co} {pins} status --porcelain --untracked-files=no"),
+            format!("git -C {co} {pins} checkout -q main"),
+            format!("git -C {co} {pins} fetch -q origin"),
+            format!("git -C {co} {pins} merge -q --ff-only origin/main"),
         ]
     );
 }
@@ -7506,7 +7508,7 @@ fn cycles_that_cannot_be_listed_leave_the_index_alone() {
 fn a_dirty_checkout_keeps_its_branch_and_a_failed_fetch_is_said() {
     let mut t = world();
     fs::write(t.dir.join("dirty"), " M src/x\n").unwrap();
-    t.fail("git", "fetch");
+    t.fail("git", " fetch ");
     let a = t.apply(gates(7, json!([3])));
     let co = t.w.host.checkout.clone();
     assert!(a.log.contains(&format!(
@@ -7516,6 +7518,33 @@ fn a_dirty_checkout_keeps_its_branch_and_a_failed_fetch_is_said() {
         .log
         .contains(&format!("WARN: could not fast-forward {co}")));
     assert!(!t.calls().iter().any(|c| c.contains("checkout -q main")));
+}
+
+/// A helper of the fetch may stay behind it with the streams it was given.
+#[test]
+fn a_program_that_a_fetch_leaves_running_does_not_hold_the_poll() {
+    let mut t = world();
+    let git = t.dir.join("git-that-leaves-one");
+    let text = "#!/bin/sh\ncase \" $* \" in\n\
+        *' --version '*) echo 'git version 2.53.0' ;;\n\
+        *' fetch '*) setsid sleep 60 &\n echo $! >\"${0%/*}/left\" ;;\nesac\n";
+    tehas_core::testing::write_exe(&git, text).unwrap();
+    t.w.host.git = git.display().to_string();
+    let began = std::time::Instant::now();
+    let a = t.apply(gates(7, json!([])));
+    let took = began.elapsed();
+    let left = fs::read_to_string(t.dir.join("left")).unwrap();
+    let there = std::process::Command::new("kill")
+        .arg(left.trim())
+        .status()
+        .unwrap();
+    assert!(there.success(), "nothing was left running");
+    assert!(took < Duration::from_secs(50), "{took:?}");
+    assert!(
+        !a.log.iter().any(|l| l.contains("fast-forward")),
+        "{:?}",
+        a.log
+    );
 }
 
 #[test]

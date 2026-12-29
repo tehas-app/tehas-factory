@@ -23,7 +23,7 @@ while :; do
 done
 if [ "$1" = config ]; then
   echo config >>"$d/asked"; [ ! -e "$d/broken" ] || exit 128
-  [ -s "$d/keys" ] || exit 1
+  [ -s "$d/keys" ] && [ -z "${GIT_CONFIG-}" ] || exit 1
   cat "$d/keys"; exit
 fi
 own() { tr '\0' '\n' <"$d/keys" | sed -n 's/^hook\.\(.*\)\.[a-z]*$/\1/p' | grep -qxF -- "$1"; }
@@ -122,6 +122,56 @@ fn the_words_of_every_call_are_enough_for_a_git_that_reads_events() {
 }
 
 #[test]
+fn a_push_leaves_the_submodules_alone_whatever_the_settings_say() {
+    let d = TestDir::new("git-pins-push");
+    let git = |dir: &str, pins: &[&str], words: &[&str]| {
+        let mut cmd = Command::new(GIT_BIN);
+        cmd.arg("-C").arg(d.path()).args(["-C", dir]);
+        cmd.args(["-c", "user.name=t", "-c", "user.email=t@example.org"]);
+        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        cmd.args(pins).args(words).output().unwrap()
+    };
+    let done = |dir: &str, words: &[&str]| {
+        let out = git(dir, &[], words);
+        assert!(out.status.success(), "{dir} {words:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let commit = ["commit", "-q", "--allow-empty", "-m", "a"];
+    for bare in ["above.git", "part.git"] {
+        done(".", &["init", "-q", "--bare", "-b", "main", bare]);
+    }
+    done(".", &["init", "-q", "-b", "main", "above"]);
+    done(".", &["init", "-q", "-b", "main", "above/part"]);
+    done("above", &["remote", "add", "origin", "../above.git"]);
+    done("above/part", &["remote", "add", "origin", "../../part.git"]);
+    done("above/part", &commit);
+    done("above/part", &["push", "-q", "-u", "origin", "main"]);
+    // git looks for submodules from the second commit on.
+    done("above", &commit);
+    done("above", &["push", "-q", "origin", "main"]);
+    let pushed = done("part.git", &["rev-parse", "main"]);
+    for setting in ["check", "on-demand"] {
+        done("above", &["config", "push.recurseSubmodules", setting]);
+        // A commit of the submodule that its upstream does not have.
+        done("above/part", &commit);
+        done("above", &["add", "part"]);
+        done("above", &commit);
+        let push = ["push", "-q", "origin", "main"];
+        let pinned = git("above", PINS, &push);
+        assert!(pinned.status.success(), "{setting}: {pinned:?}");
+        assert_eq!(done("part.git", &["rev-parse", "main"]), pushed);
+    }
+    // Without the pins the same push looks: with `check` it is refused.
+    done("above", &["config", "push.recurseSubmodules", "check"]);
+    done("above/part", &commit);
+    done("above", &["add", "part"]);
+    done("above", &commit);
+    let own = git("above", &[], &["push", "-q", "origin", "main"]);
+    assert!(!own.status.success(), "{own:?}");
+}
+
+#[test]
 fn a_hook_without_a_name_is_pinned_too() {
     let host = Host::new("2.54.0", &[], &["hook.event", "hook.command"]);
     let pins = host.pins();
@@ -181,6 +231,20 @@ fn a_caller_that_clears_the_environment_puts_the_pins_after_it() {
     pins.put(&mut cmd);
     assert_eq!(cmd.arg("commit").status().unwrap().code(), Some(0));
     assert_eq!(host.lines("ran"), [""; 0]);
+}
+
+#[test]
+fn the_names_are_read_from_all_settings_whatever_file_the_environment_names() {
+    let host = Host::new("2.54.0", &[("pre-push", "mine")], &[]);
+    let start = || {
+        let mut cmd = host.git();
+        cmd.env("GIT_CONFIG", "/dev/null");
+        cmd
+    };
+    let pins = pins(&host.0.join(GIT_BIN).display().to_string(), start);
+    let last = pins.words().last().unwrap();
+    assert_eq!(last, "--config-env=hook.mine.enabled=TEHAS_HOOK_OFF");
+    assert_eq!(host.commit(Some(&pins)), (Some(0), vec![]));
 }
 
 #[test]

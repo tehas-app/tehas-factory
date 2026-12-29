@@ -141,6 +141,88 @@ fn the_build_output_under_a_worktree_of_a_cycle_goes_and_its_dot_names_stay() {
     );
 }
 
+/// The cleaner asks git where a worktree's gitdir is: each call has the pins, those
+/// of the hooks that the settings name too, and nothing of the caller's
+/// environment.
+#[test]
+fn the_question_for_the_gitdir_of_a_worktree_is_pinned_and_has_an_environment_of_its_own() {
+    let h = Host::new("wt-asked");
+    h.workspace(7);
+    let wt = h.worktree("", "");
+    let from = h.th("/work/.clean-fixture-7");
+    h.git(&from, &["config", "hook.a=b.event", "post-checkout"]);
+    age(&[h.ws("-7")]);
+    let asked = h.t("/asked");
+    // git of a version whose settings name hooks, but for that the host's own.
+    let git = format!(
+        "#!/bin/sh\n{{ echo \"asked $*\"; env | sed 's/^/env /'; }} >>'{asked}'\n\
+         case \"$*\" in *--version) echo 'git version 2.56.1' ;; *) exec '{}' \"$@\" ;; esac\n",
+        which(tehas_core::testing::GIT_BIN)
+    );
+    tehas_core::testing::write_exe(h.t("/bin/git"), git).unwrap();
+    h.set_env(&["GIT_DIR=/elsewhere", "GH_TOKEN=of-the-caller"]);
+    let r = h.clean(&[]);
+    rc(&r, 0);
+    gone(format!("{wt}/console/target"));
+    let said = std::fs::read_to_string(&asked).unwrap();
+    let calls: Vec<&str> = said.lines().filter(|l| l.contains(&wt)).collect();
+    let last = calls.last().unwrap();
+    let pins = tehas_core::git_pins::PINS.join(" ");
+    let off = "--config-env=hook.a=b.enabled=TEHAS_HOOK_OFF";
+    assert_eq!(
+        *last,
+        format!("asked -C {wt} {pins} {off} rev-parse --absolute-git-dir")
+    );
+    // From the first call on the worktree to the environment of the last.
+    let from = said.find(&format!("asked -C {wt}")).unwrap();
+    let names: std::collections::BTreeSet<&str> = said[from..]
+        .lines()
+        .filter_map(|l| l.strip_prefix("env ")?.split_once('='))
+        .map(|(name, _)| name)
+        // The shell of the stub sets these for itself.
+        .filter(|name| !["PWD", "SHLVL", "OLDPWD", "_"].contains(name))
+        .collect();
+    let own = [
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        "HOME",
+        "PATH",
+        "TEHAS_HOOK_OFF",
+    ];
+    assert_eq!(names.into_iter().collect::<Vec<_>>(), own);
+}
+
+/// A program that `PATH` finds by a path of the folder the cleaner stands in is not
+/// started: the tree is not dated then, and stays.
+#[test]
+fn a_git_or_a_timeout_that_is_not_found_by_a_whole_path_is_not_asked() {
+    for program in [tehas_core::testing::GIT_BIN, "timeout"] {
+        let h = Host::new("wt-relative");
+        h.workspace(7);
+        let wt = h.worktree("", "");
+        age(&[h.ws("-7")]);
+        let here = h.t("/here");
+        mkdir(&here);
+        let ran = h.t("/ran");
+        let text = format!(
+            "#!/bin/sh\necho \"$*\" >>'{ran}'\nexec '{}' \"$@\"\n",
+            which(program)
+        );
+        tehas_core::testing::write_exe(format!("{here}/{program}"), text).unwrap();
+        // The same folder, by a path that does not begin at the root.
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
+        let rest = std::env::var("PATH").unwrap();
+        let path = format!("{up}{}:{}:{rest}", &here[1..], h.t("/bin"));
+        h.set_env(&[&format!("PATH={path}")]);
+        h.clean(&[]);
+        there(format!("{wt}/console/target"));
+        // The cleaner's other questions have a time bound too.
+        let said = std::fs::read_to_string(&ran).unwrap_or_default();
+        assert!(!said.contains(&wt), "{program}: {said}");
+    }
+}
+
 #[test]
 fn the_build_output_under_a_second_worktree_of_the_same_issue_goes_too() {
     let h = Host::new("wt2");

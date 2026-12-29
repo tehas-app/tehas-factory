@@ -4,6 +4,7 @@
 //! place of the detection. check-product and a cycle run the script of the
 //! steps in the sandbox, at the root of their clone, before the gate.
 
+use crate::git_call::{self, At};
 use std::collections::HashSet;
 use std::process::{Command, Stdio};
 
@@ -142,9 +143,12 @@ pub fn named(text: &str) -> Option<Step> {
 }
 
 fn git_out(repo: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .args(["-k", "10", "60", "git", "-C"])
-        .arg(repo)
+    let timed = |git: &str| {
+        let mut cmd = Command::new("timeout");
+        cmd.args(["-k", "10", "60", git]);
+        cmd
+    };
+    let out = git_call::by(timed, At::Checkout(repo.as_ref()))
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
