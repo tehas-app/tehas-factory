@@ -165,10 +165,16 @@ fn list(state: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// pi-rukas ends a headless run after 6 hours by itself (its DEFAULT_WEDGE_MS), as
+/// `driver-wedged` and without the run's own result, and no setting of it moves that.
+const RUNNER_SECONDS: u64 = 21600;
+
 /// The deadline of a cycle, in seconds since the epoch: the time after which it
-/// starts no new step and parks. None when the limit leaves no room for the
-/// handoff before it.
+/// starts no new step and parks. It counts from `limit`, and from the runner's own
+/// end when that is sooner. None when the limit leaves no room for the handoff
+/// before it.
 pub fn deadline(now: i64, limit: u64) -> Option<i64> {
+    let limit = limit.min(RUNNER_SECONDS);
     (HANDOFF_SECONDS < limit).then(|| now + limit as i64 - HANDOFF_SECONDS as i64)
 }
 
@@ -520,6 +526,11 @@ pub fn check(c: &Check) -> i32 {
     let (channel, by_deadline) = ("leanHandoffHost", " leanDeadline");
     let mut features = channel.to_string();
     let last = deadline(time::now(), limit);
+    if limit > RUNNER_SECONDS {
+        say(&format!(
+            "tehas work: TEHAS_WORK_TIMEOUT is {limit}s, but pi-rukas ends a run after 6 hours by itself: the cycle's deadline counts from {RUNNER_SECONDS}s"
+        ));
+    }
     match last {
         Some(_) => features.push_str(by_deadline),
         None => say(&format!(
@@ -2343,6 +2354,10 @@ pub(crate) mod tests {
     fn the_deadline_keeps_the_handoff_clear_of_the_limit() {
         for (limit, want) in [
             (21600, Some(1000 + 21600 - 480)),
+            // The runner ends a run after 6 hours by itself, whatever the limit.
+            (21601, Some(1000 + 21600 - 480)),
+            (25200, Some(1000 + 21600 - 480)),
+            (21599, Some(1000 + 21599 - 480)),
             (481, Some(1001)),
             (480, None),
             (479, None),

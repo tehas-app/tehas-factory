@@ -862,6 +862,25 @@ fn an_image_without_the_host_handoff_channel_stops_the_cycle() {
     assert_eq!(r.rc, 2, "{}", r.out);
 }
 
+/// pi-rukas ends a run after 6 hours by itself, without the run's own result. So
+/// the deadline lies before that, also where the limit is allowed to be longer.
+#[test]
+fn a_limit_over_the_runners_six_hours_moves_the_deadline_no_further_and_is_said() {
+    let said =
+        "but pi-rukas ends a run after 6 hours by itself: the cycle's deadline counts from 21600s";
+    for (limit, told) in [("21600", false), ("21601", true), ("25200", true)] {
+        let w = world(&format!("limit-{limit}"));
+        w.minimal(&[&format!("TEHAS_WORK_TIMEOUT={limit}")]);
+        caps_fresh(&w);
+        let before = now();
+        let r = w.work7();
+        assert_eq!(r.rc, 2, "{}", r.out);
+        deadline_in(&w, before, 21600 - 480);
+        let line = format!("tehas work: TEHAS_WORK_TIMEOUT is {limit}s, {said}");
+        assert_eq!(r.out.contains(&line), told, "{limit}: {}", r.out);
+    }
+}
+
 /// The deadline given is `seconds` after `before`, within a minute.
 #[track_caller]
 fn deadline_in(w: &World, before: i64, seconds: i64) {
