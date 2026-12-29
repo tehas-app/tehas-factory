@@ -73,7 +73,7 @@ const OTHER_WORDS: [&str; 34] = [
 /// Whether a word is one the factory publishes, or two of them as a cap names
 /// its step. It is no secret and is compared, so it stands also when the mask
 /// cannot be built.
-fn published(s: &str) -> bool {
+pub(super) fn published(s: &str) -> bool {
     s.split(':')
         .all(|w| STATUSES.contains(&w) || APPROVAL_HOWS.contains(&w) || OTHER_WORDS.contains(&w))
 }
@@ -435,6 +435,18 @@ impl Form {
         }
         Some(out)
     }
+}
+
+/// A text as it came, and with its escapes read as often as [`LEVELS`] says.
+pub(super) fn with_escapes_read(text: &str) -> Vec<String> {
+    let mut read = vec![Form::by(text, Some)];
+    for _ in 0..LEVELS {
+        match read.last().and_then(Form::unescaped) {
+            Some(form) => read.push(form),
+            None => break,
+        }
+    }
+    read.into_iter().map(|form| form.text).collect()
 }
 
 /// The character an escape stands for, by what follows its backslash, and the

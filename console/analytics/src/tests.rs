@@ -1228,7 +1228,8 @@ fn law_texts() -> Vec<String> {
 }
 
 /// A cause shows nothing that masking its joined line alone hides: the masks
-/// that read the text as it came only add to that one.
+/// that read the text as it came only add to that one. It is withheld whole only
+/// where that line holds a value still, by its letters and digits.
 #[test]
 fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
     // The mask reads the environment once for a process: this law has one of
@@ -1255,13 +1256,30 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
             .map(str::to_string)
             .collect()
     };
-    let mut broken = Vec::new();
+    let bare = |s: &str| {
+        let read = |s: &str| s.replace(|c: char| !c.is_ascii_alphanumeric(), "");
+        [read(s), read(&s.replace(r"\r", " ").replace(r"\n", " "))]
+    };
+    let holds_a_value = |s: &str| {
+        let shown = bare(s);
+        let held = LAW_SECRETS.iter().flat_map(|(_, value)| bare(value));
+        held.into_iter()
+            .any(|value| shown.iter().any(|s| s.contains(&value)))
+    };
+    let (mut broken, mut withheld) = (Vec::new(), 0);
     for text in law_texts() {
         let line: String = text
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
         let (new, old) = (run::cause(&text), run::in_one_line(&line));
+        if new == tehas_core::mask::WITHHELD {
+            withheld += 1;
+            if !holds_a_value(&old) {
+                broken.push(format!("withheld: {text:?}\n  old {old:?}"));
+            }
+            continue;
+        }
         // Each word stands in the old line as often, alone or inside another.
         let more = |w: &&String| new.matches(w.as_str()).count() > old.matches(w.as_str()).count();
         if let Some(w) = words(&new).iter().find(more) {
@@ -1274,6 +1292,7 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
         broken.len(),
         broken[..broken.len().min(8)].join("\n")
     );
+    assert!(withheld > 10, "only {withheld} were withheld");
 }
 
 #[test]

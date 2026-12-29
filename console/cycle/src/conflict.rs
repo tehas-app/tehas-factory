@@ -290,7 +290,7 @@ pub fn note(pr: u64, branch: &str, paths: &[String]) -> String {
 /// them or start a new line.
 fn quoted(p: &str) -> String {
     let keep: fn(char) -> bool = |c| !c.is_control() && c != '`';
-    let clean = runner::agreed(p, keep, 200, &|p, most| {
+    let clean = tehas_core::mask::agreed(p, keep, 200, &|p, most| {
         runner::cut(&runner::kept(&masked(p), keep), most)
     });
     // A path is the pull request's own text.
