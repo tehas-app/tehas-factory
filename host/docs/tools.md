@@ -392,6 +392,16 @@ container's ceiling all have 24 GiB for it (`TEHAS_VERIFY_MEMORY_GB`), and
 beside the build elsewhere. `TEHAS_VERIFY_MEMORY` names another mount, or none
 when it is empty.
 
+Both steps run no more tests at once than their scratch has room for: 350 MiB
+for one of the workspace's tests and 450 MiB for one of the shell's, each step
+with half of the room where both write to one file system. A `note` line names
+the number where the room makes it lower than `NEXTEST_TEST_THREADS`,
+`RUST_TEST_THREADS` or `TEHAS_TEST_JOBS`, or than what runs with none of them
+set. In a cycle's container, whose `/tmp` is in memory and half of its limit,
+that is what counts on a host with many CPUs. When a test found no room all the
+same, the last line of a failed gate says so: run it again with lower numbers
+before you look for a fault in the change.
+
 The last step fails when `git status` lists other changed or untracked files
 than when the run began, and names each one that is new or gone. What stood
 there before the run is no fault. It cannot say who made a file: leave the
