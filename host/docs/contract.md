@@ -776,6 +776,52 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
   repository built into tehas and checks them with the key built into tehas,
   as [tehas update](/tools-update#from-a-release) says.
 
+## Deprecated: the MCP server
+
+[The MCP server](/mcp-server) is deprecated from 2.4 and leaves the factory in 3.0, with its
+tools, its commands, its settings and its units. Until then it works as before: its address,
+its keys and its answers do not change in 2.x. For programs
+[the read interface](/read-interface) takes its place, plain JSON over HTTPS, with routes for
+most of what they read. There is no MCP server in 3.0, so an agent outside the host reads over
+the read interface or runs the commands of [the factory API](/api).
+
+| Tool | Instead |
+| --- | --- |
+| `factory_status` | `GET /v1/status` |
+| `factory_issues` | `GET /v1/issues` |
+| `factory_endings` | `GET /v1/endings` |
+| `factory_events` | `GET /v1/events` |
+| `factory_decisions` | `GET /v1/decisions` |
+| `factory_sessions` | `GET /v1/runs` |
+| `factory_session` | `GET /v1/runs/{id}` |
+| `factory_park` | `GET /v1/issues/{n}/stop` |
+| `factory_log` | `GET /v1/runs/{id}/logs/{file}`, in parts and never as gzip |
+| `factory_issue` | no single one: `GET /v1/runs?issue=<n>`, `GET /v1/issues/{n}/stop` and the issue on the code host |
+| `factory_console` | `tehas console --json`; over the read interface the `console` log of the running cycle |
+| `factory_disk` | `tehas disk --json` |
+| `factory_search` | none: read the logs and search them |
+| `factory_failures` | none: `GET /v1/runs` with its filters has the runs of 30 days to count |
+| `factory_outcomes` | none: `tehas analytics copy --json` gives a copy of the database, to count further back |
+| `factory_tickets`, `factory_ticket` | none: the code host |
+| `factory_git_log`, `factory_git_show`, `factory_git_blame` | none: a clone of the repository |
+
+| Command, setting or unit | Instead |
+| --- | --- |
+| `tehas mcp` | `tehasbot read serve`, which `tehas-read.service` runs |
+| `tehas mcp key` | `tehas read-key make`: a key with rights and an end date, which the factory keeps itself |
+| `TEHAS_MCP` | `TEHAS_READ_SERVER` |
+| `TEHAS_MCP_KEYS`, `TEHAS_MCP_DASHBOARD_KEYS` | none: `tehas read-key` keeps the keys, and a right takes the place of the two lists |
+| `TEHAS_MCP_CHECKOUT` | none: it is of the git tools alone |
+| `tehas-mcp.service` | `tehas-read.service` |
+| `tehas-mcp-fetch.socket`, `tehas-mcp-fetch@.service` | none: they are of the git tools alone |
+
+The address `/mcp` of the docs server and `checks.mcp` of the health file go with the server.
+A key of the MCP server opens nothing at the read interface, and the other way round.
+
+The program `tehas-mcp` is also the proxy that the containers go out through with
+`TEHAS_EGRESS=on`. That is not deprecated: it gets a program of its own before 3.0
+(tehas-app/tehas-factory#6093).
+
 ## Upgrading to 2.0
 
 A host upgrades its factories and the programs that run them together.

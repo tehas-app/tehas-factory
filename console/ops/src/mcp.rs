@@ -511,6 +511,8 @@ fn serve() -> u8 {
             return rc;
         }
     };
+    // To who runs it. A client is told nothing: one could break on a word more.
+    say("deprecated: the MCP server leaves the factory in 3.0; what takes its place is on the manual's page /contract, \"Deprecated: the MCP server\"");
     remove_container();
     if run.checkout.is_some() {
         // The socket that takes the server's requests for a fetch. A host

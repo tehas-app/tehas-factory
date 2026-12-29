@@ -124,6 +124,9 @@ first, the install in order, and where to stop and ask your human.
 
 ## Ask this factory over MCP
 
+MCP is deprecated from 2.4 and leaves the factory in 3.0, which has no MCP server. Until then it
+works as before. What takes the place of each tool: [the contract]({{ $base }}/contract.md#deprecated-the-mcp-server).
+
 Every tool is read only. The server is at {{ $base }}/mcp, over Streamable HTTP,
 and every request needs the header `Authorization: Bearer <key>`. A key comes
 from the factory's owner, who makes one with `tehas mcp key` on the host. Ask

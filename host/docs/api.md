@@ -12,7 +12,8 @@ that takes commands. There is nothing to authenticate, and getting to the
 machine is the caller's business.
 
 An agent that is not on the machine can read how the factory is doing through
-[the MCP server](/mcp-server), behind API keys. It is read only. A key gives
+[the MCP server](/mcp-server), behind API keys, which is
+[deprecated](/contract#deprecated-the-mcp-server) and goes in 3.0. It is read only. A key gives
 what the dashboard shows, plus the sessions of the last 30 days and their
 logs, masked: see [what it shows](/mcp-server#what-it-shows). The commands here
 remain the way to change anything.
