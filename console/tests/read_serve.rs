@@ -1163,6 +1163,27 @@ fn a_clock_that_jumps_while_it_runs_closes_the_port_and_writes_no_time() {
     assert_eq!(both.host.read().written(), Written::At(begun + 120));
 }
 
+/// The harm: a health run while the container still starts is taken for the container.
+/// The port opens with nobody behind it, and a second later the start is over.
+#[test]
+fn a_health_run_during_a_start_opens_no_port_and_ends_nothing() {
+    let both = Both::new();
+    let run = both.start_with(looks(|| Ok(())));
+    let door = both.host.door().join(SOCKET);
+    until("the front's socket", || door.exists().then_some(()));
+    let health = both.host.0.sh("\"$T/tree/bin/tehasbot\" health");
+    let said = fs::read_to_string(both.host.0.at().live(tehas_core::home::Live::Health));
+    let said: serde_json::Value = serde_json::from_str(&said.expect(&health.out)).unwrap();
+    assert_eq!(said["checks"]["read"]["on"], true, "it did not ask: {said}");
+    // Longer than the front waits for a server that has gone.
+    thread::sleep(Duration::from_millis(1500));
+    assert!(refuses(both.at), "the port is open with nobody behind it");
+    assert!(!run.is_finished(), "the start is over");
+    let (front, _, _held) = both.serves();
+    kill(&front);
+    run.join().unwrap();
+}
+
 /// The harm: a container that died leaves the port open for as long as a look
 /// waits for a lock or a disk.
 #[test]

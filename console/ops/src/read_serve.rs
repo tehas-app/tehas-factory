@@ -436,21 +436,25 @@ pub fn is_switched_on() -> bool {
 /// Whether a read server may listen in this home, asked at the socket of its
 /// part on the host. The name that an ended one leaves answers nobody. What
 /// cannot be asked is not known, and counts as one that does.
+///
+/// It connects to nobody: the part on the host takes who connects for the container,
+/// opens the port, and ends when that one has gone. So the question comes from a socket
+/// of another type, which the system refuses in one way while somebody has the name and
+/// in another when nobody does. It waits for no one either, so a server that is stuck
+/// does not hold up an update or the poll's health run.
 pub(crate) fn may_listen(home: &Path) -> bool {
     let door = Home::new(home).socket_dir(Socket::ReadFront).join(SOCKET);
     // A path that is too long for a socket is no server's either.
     let Ok(door) = SocketAddrUnix::new(door) else {
         return false;
     };
-    // It never waits: a server that is stuck takes no connection, and the caller
-    // is an update or the poll's health run.
     let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
-    socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)
-        .and_then(|asks| connect(&asks, &door))
-        .map_or_else(
-            |e| !matches!(e, Errno::NOENT | Errno::CONNREFUSED | Errno::NOTDIR),
-            |()| true,
-        )
+    let refused = socket_with(AddressFamily::UNIX, SocketType::DGRAM, flags, None)
+        .and_then(|asks| connect(&asks, &door));
+    !matches!(
+        refused,
+        Err(Errno::NOENT | Errno::CONNREFUSED | Errno::NOTDIR)
+    )
 }
 
 /// The status of the whole from those of the two parts.
@@ -724,6 +728,24 @@ mod tests {
             return;
         }
         assert!(listens);
+    }
+
+    /// The harm: the question takes a place at the part on the host, which counts who
+    /// connects as the container.
+    #[test]
+    fn asking_whether_a_server_listens_connects_to_nobody() {
+        let dir = TestDir::short();
+        let folder = Home::new(dir.path()).socket_dir(Socket::ReadFront);
+        fs::create_dir_all(&folder).unwrap();
+        let door = UnixListener::bind(folder.join(SOCKET)).unwrap();
+        door.set_nonblocking(true).unwrap();
+        assert!(may_listen(dir.path()));
+        let came = door.accept().map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(came, Err(io::ErrorKind::WouldBlock));
+        // The name that an ended one leaves is nobody's.
+        drop(door);
+        assert!(folder.join(SOCKET).exists());
+        assert!(!may_listen(dir.path()));
     }
 
     /// The harm: a server that is stuck holds up the health run, and an update,
