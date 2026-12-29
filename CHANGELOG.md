@@ -279,7 +279,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ### Adopter action
 
-**This is an alpha that nobody has run as a whole, and no issue has gone to a merged pull request on it. Use a machine that you can lose, not a factory that you need.**
+**This is an alpha that nobody has run as a whole, and no issue has gone to a merged pull request on it. Use a machine that you can lose, not a factory that you need. The steps below were checked by reading the code, and none was run.**
 
 The steps are for a host on v2.3.2 with no industry before it: industry v2.3.2 takes no factory to 2.4. `tehas version` says what runs; an older host goes to v2.3.2 first, by the page of that release. "The manual" is [this release's page of `tehas update`](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.1/host/docs/tools-update.md), for the one on the host is still that of 2.3.
 

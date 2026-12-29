@@ -116,7 +116,9 @@ so do this on the old version, before `tehas update`:
 1. **Take the driver lines out of `instance.env`.** A leftover
    `TEHAS_LEAN=off` or `TEHAS_DRIVER=classic` stops every command of 2.4 with
    78. The update checks the instance before it switches anything, so it stops
-   there too and the host stays on the version it runs.
+   there too and the host stays on the version it runs. Take the lines out and
+   do not change them: 2.3 stops every command with 78 on `TEHAS_LEAN=on` and
+   on `TEHAS_DRIVER=lean`.
 2. **Give each issue you want worked on its spec block.** Lean plans from a
    `pi-spec v1` block in the issue's text and starts nothing without one; the
    issue then says what is missing. `/plan` of pi-rukas writes the block, and
@@ -155,8 +157,12 @@ so do this on the old version, before `tehas update`:
    A repository that has no `.pi/work.json` needs one with `verify.test`: see
    [the lean driver's settings](/new-project#the-lean-drivers-settings).
 
-A host that follows a pi-rukas line of its own also needs a newer one: step 1
-of [From a release](#from-a-release) says which.
+Take a `PI_RUKAS_FOLLOW` that names a `release` out of `instance.env` as well.
+The update to 2.4 is run by the version installed, and 2.3 refuses every line
+from `release:1.1` on, while 2.4 refuses every line before `release:2.2`. A
+`commit:` or a `branch:` may stay when it is v2.2.0 or later. After the update
+`release:2.2`, `release:2` or `release:3` may go in again; without a line the
+host follows the pin of the release.
 
 **The way back to 2.3.** `tehas update --to` the 2.3 release you came from
 goes back, and the host runs classic again. Take the lean lines out of
@@ -352,7 +358,7 @@ updating to 2.4](#before-updating-to-24-classic-goes) first.
    [update contract](/contract)). 2.1 to 2.3 take a line from 0.17 up to 1.0,
    and 2.2 and 2.3 refuse a later one, also on the way back. The refusal names
    the line to set, or you can drop the line and follow the pin the target
-   ships with.
+   ships with. From 2.3 to 2.4 no line passes both versions: drop it.
    It stops with 78 with nothing fetched and nothing switched.
    `branch:` and `commit:` name no line, so step 5 judges them;
 2. download `tehas-factory-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
@@ -394,8 +400,9 @@ updating to 2.4](#before-updating-to-24-classic-goes) first.
    and the running factory goes on as it was. The message names the setting,
    v2.2.0 as the oldest that works, and what to write: `release:2.2`, a commit
    or a branch of v2.2.0 or later, or no line at all, which follows the pin of
-   the release. When the version cannot be read, the message says why: a
-   version with a suffix, such as 2.3.0-rc.1, is named, and where GitHub gave
+   the release. On an update from 2.3, `release:2.2` is refused in step 1: write
+   a commit or a branch, or no line. When the version cannot be read, the
+   message says why: a version with a suffix, such as 2.3.0-rc.1, is named, and where GitHub gave
    no answer it says to try again. A `TEHAS_` key in `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
