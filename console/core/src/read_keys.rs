@@ -588,7 +588,7 @@ mod tests {
 
     fn write(f: &ReadFolder, text: &str) {
         let locked = f.lock(Duration::ZERO).unwrap();
-        locked.write(ReadFile::Keys, text.as_bytes()).unwrap();
+        locked.replace_keys(text.as_bytes(), &Before::Any).unwrap();
     }
 
     fn text(f: &ReadFolder) -> String {

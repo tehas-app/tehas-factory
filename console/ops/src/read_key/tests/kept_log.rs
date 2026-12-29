@@ -684,6 +684,10 @@ fn whatever_stops_a_removal_its_words_say_what_the_keys_do() {
                 "{how}: {why}"
             );
             let is_stuck = how.starts_with("nothing");
+            // It stops where the list could not be taken away for good.
+            if all && how.starts_with("a folder for the list,") {
+                assert!(why.contains("keys.json could not be taken away: "), "{why}");
+            }
             if all {
                 assert_eq!(opens, is_stuck, "{how}: {why}");
                 let is_kept = is_stuck || how.starts_with("a folder for the list,");
