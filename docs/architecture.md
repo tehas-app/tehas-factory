@@ -197,7 +197,7 @@ of a manifest changes the table in the same commit.
 | Crate | Depends on | Its tests also use |
 | --- | --- | --- |
 | tehas-ports | nothing of the workspace | |
-| tehas-adapter-api | tehas-ports | attach |
+| tehas-adapter-api | tehas-ports | attach, tehas-core |
 | tehas-plugin-manifest | tehas-ports | |
 | tehas-core | tehas-plugin-manifest, tehas-ports | tehas-plugin-manifest |
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |

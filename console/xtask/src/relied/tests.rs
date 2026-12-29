@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use tehas_core::features::{Stage, FEATURES};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::log_line;
+use tehas_core::testing::product_code;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -46,7 +47,7 @@ fn exits() -> Vec<String> {
     let common = tehas_core::exit::COMMON.iter();
     let mut out: Vec<String> = common.map(|(n, what)| format!("{n} {what}")).collect();
     let text = source("console/core/src/exit.rs");
-    let text = &text[..text.find("#[cfg(test)]").unwrap()];
+    let text = product_code(&text);
     let mut command = "";
     for line in text.lines() {
         if let Some(name) = line.strip_prefix("pub mod ") {
@@ -438,7 +439,7 @@ fn product(folder: &str) -> Vec<(String, String)> {
         let name = path.display().to_string();
         if name.ends_with(".rs") && !name.ends_with("tests.rs") {
             let text = std::fs::read_to_string(&path).unwrap();
-            let text = crate::tag::tests::without_tests(&text);
+            let text = product_code(&text);
             let code = |l: &&str| !l.trim_start().starts_with("//");
             let code: Vec<&str> = text.lines().filter(code).collect();
             out.push((name, code.join("\n")));

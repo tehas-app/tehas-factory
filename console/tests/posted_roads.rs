@@ -148,17 +148,13 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The code of a file, without its comments and its test module.
+/// The code of a file, without its comments and its tests.
 fn code(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let end = lines
-        .windows(2)
-        .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].starts_with("mod "))
-        .unwrap_or(lines.len());
-    let code = lines[..end]
-        .iter()
+    let product = tehas_core::testing::product_code(text);
+    let code = product
+        .lines()
         .filter(|l| !l.trim_start().starts_with("//"));
-    code.copied().collect::<Vec<_>>().join("\n")
+    code.collect::<Vec<_>>().join("\n")
 }
 
 /// How often `code` makes a value of the record `name`: a pattern that takes

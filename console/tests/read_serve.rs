@@ -478,7 +478,7 @@ fn the_setting_is_read_in_one_place() {
             .filter(|file| **file != root.join("xtask/src/relied/tests.rs"))
             .filter(|file| {
                 let text = fs::read_to_string(file).unwrap();
-                let product = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                let product = tehas_core::testing::product_code(&text);
                 let is_code = |line: &&str| !line.trim_start().starts_with("//");
                 product
                     .lines()
