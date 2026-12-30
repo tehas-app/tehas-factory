@@ -28,10 +28,14 @@ fn the_start_list_holds_every_place_that_can_start_a_process() {
     );
 }
 
-/// A program run to its end, refused unless it ends 0.
+/// A program run to its end, refused unless it ends 0. git has none of the machine's
+/// settings from here: the shared maker is behind a feature that this crate, tested
+/// alone, does not have.
 fn ran(program: &str, args: &[&str]) -> std::process::Output {
     let out = std::process::Command::new(program)
         .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .expect("the program runs");
     assert!(

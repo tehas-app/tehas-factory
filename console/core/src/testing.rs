@@ -99,7 +99,30 @@ pub fn deeper_than_open_files(dir: &Path) {
 pub const NO_SYSTEM: (&str, &str) = ("GIT_CONFIG_NOSYSTEM", "1");
 
 /// The settings of no machine: neither the system's nor the user's.
-const NO_SETTINGS: [(&str, &str); 2] = [NO_SYSTEM, ("GIT_CONFIG_GLOBAL", "/dev/null")];
+const NO_SETTINGS: [(&str, &str); 3] = [
+    NO_SYSTEM,
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
+];
+
+/// What whoever starts the tests may have set for a git of their own, a hook's
+/// among them: it would name another repository, template or setting.
+const NOT_OURS: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_TEMPLATE_DIR",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+];
+
+/// The user's own lists, which git reads from their home also without settings.
+const NO_LISTS: [&str; 4] = [
+    "-c",
+    "core.excludesFile=/dev/null",
+    "-c",
+    "core.attributesFile=/dev/null",
+];
 
 /// git as every test starts it, with none of the machine's settings. A filter,
 /// a signature, a hook or a template that they name would run in the test or
@@ -109,7 +132,10 @@ const NO_SETTINGS: [(&str, &str); 2] = [NO_SYSTEM, ("GIT_CONFIG_GLOBAL", "/dev/n
 /// git another way.
 pub fn git() -> Command {
     let mut git = Command::new(GIT_BIN);
-    git.envs(NO_SETTINGS);
+    git.args(NO_LISTS).envs(NO_SETTINGS);
+    for name in NOT_OURS {
+        git.env_remove(name);
+    }
     git
 }
 
@@ -277,6 +303,9 @@ static SETTINGS: extern "C" fn() = {
             for (name, value) in NO_SETTINGS {
                 std::env::set_var(name, value);
             }
+            for name in NOT_OURS {
+                std::env::remove_var(name);
+            }
         }
     }
     settings
@@ -441,7 +470,70 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
-    /// The shared maker names both itself: the settings that a test program has from its
+    /// The test starts itself in the environment of a machine with settings, and
+    /// looks there: what a test program starts with is not what it was given.
+    #[test]
+    fn a_test_program_has_none_of_the_machines_settings() {
+        const INSIDE: &str = "SETTINGS_OF_A_MACHINE";
+        if std::env::var_os(INSIDE).is_some() {
+            for (name, value) in NO_SETTINGS {
+                assert_eq!(std::env::var(name).as_deref(), Ok(value), "{name}");
+            }
+            for name in NOT_OURS {
+                assert_eq!(std::env::var_os(name), None, "{name}");
+            }
+            return;
+        }
+        let mut me = Command::new(std::env::current_exe().unwrap());
+        me.args([
+            "--exact",
+            "testing::tests::a_test_program_has_none_of_the_machines_settings",
+        ]);
+        me.env(INSIDE, "1");
+        for name in NO_SETTINGS.map(|(name, _)| name).iter().chain(&NOT_OURS) {
+            me.env(name, "/of/the/machine");
+        }
+        let out = me.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
+    /// The user's list of files to ignore and their attributes are no settings:
+    /// git reads them beside its settings.
+    #[test]
+    fn the_shared_git_reads_no_list_of_the_users() {
+        let d = TestDir::new("testing-lists");
+        let lists = d.join("home/git");
+        fs::create_dir_all(&lists).unwrap();
+        fs::write(lists.join("ignore"), "*.txt\n").unwrap();
+        fs::write(lists.join("attributes"), "*.txt text eol=crlf\n").unwrap();
+        let repo = d.join("repo");
+        let asked = |mut git: Command, args: &[&str]| {
+            git.arg("-C").arg(&repo).args(args);
+            git.env("XDG_CONFIG_HOME", d.join("home"));
+            let out = git.output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        fs::create_dir(&repo).unwrap();
+        asked(git(), &["init", "-q"]);
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        let ignored = ["status", "--porcelain", "--ignored"];
+        let eol = ["check-attr", "eol", "a.txt"];
+        // Without the shared maker's words the lists are read.
+        let bare = || {
+            let mut bare = Command::new(GIT_BIN);
+            bare.envs(NO_SETTINGS);
+            bare
+        };
+        assert_eq!(asked(bare(), &ignored), "!! a.txt\n");
+        assert_eq!(asked(bare(), &eol), "a.txt: eol: crlf\n");
+        assert_eq!(asked(git(), &ignored), "?? a.txt\n");
+        assert_eq!(asked(git(), &eol), "a.txt: eol: unspecified\n");
+    }
+
+    /// The shared maker names each itself: the settings that a test program has from its
     /// start would hide it if it did not, and a test may change those.
     #[test]
     fn the_shared_maker_names_no_settings_of_the_machine() {
