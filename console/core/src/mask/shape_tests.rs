@@ -44,6 +44,12 @@ fn a_secret_with_the_home_in_it_is_hidden_in_a_console_file() {
         "/home/account/tehas/keys/Hn4sPd8XcB3j",
         "account/keys/Hn4sPd8XcB3j",
         "one-9021/home/account/Hn4sPd8XcB3j",
+        // Its slashes escaped, and in a JSON text in another one.
+        r"\/home\/account\/keys\/Hn4sPd8XcB3j",
+        r"home\/account\/keys\/Hn4sPd8XcB3j",
+        r"account\/keys\/Hn4sPd8XcB3j",
+        r"\/account\/tehas\/keys\/Hn4sPd8XcB3j",
+        r"home\\/account\\/keys\\/Hn4sPd8XcB3j",
     ] {
         let written = folders().in_shape(&format!("uses {}", at_home(value)));
         for got in read(value, &written) {
@@ -59,9 +65,18 @@ fn a_secret_with_the_home_in_it_is_hidden_in_a_console_file() {
 
 /// The text around a value that begins inside the name of the home.
 fn at_home(value: &str) -> String {
-    match value.starts_with("account/") {
-        true => format!("/home/{value}"),
-        false => value.to_string(),
+    let slash = match value.find('/') {
+        Some(at) => value[..=at].trim_start_matches(|c| c != '\\' && c != '/'),
+        None => "/",
+    };
+    let front = value.trim_start_matches(['\\', '/']);
+    if front.starts_with("account") {
+        let own = if front.len() < value.len() { "" } else { slash };
+        format!("{slash}home{own}{value}")
+    } else if front.starts_with("home") && front.len() == value.len() {
+        format!("{slash}{value}")
+    } else {
+        value.to_string()
     }
 }
 
@@ -84,6 +99,44 @@ fn a_secret_that_is_short_without_its_home_is_hidden_too() {
     // The bound is asked of the value: a short one has no form.
     let vars = std::iter::once(("MADEUP_SECRET".to_string(), "nt/ab12".to_string()));
     assert!(secret_list_of(vars, &[], &folders()).in_files.is_empty());
+}
+
+/// The forms of a secret in the served files come behind the secrets themselves.
+#[test]
+fn a_form_takes_nothing_of_another_secret() {
+    let rest = "Hn4sPd8XcB3j";
+    for (one, other) in [
+        ("/home/account/k/app", "app-Hn4sPd8XcB3j"),
+        ("/home/account/k/app", "k/app-Hn4sPd8XcB3j"),
+        ("/home/account/tehas/k", "k/app-Hn4sPd8XcB3j"),
+        ("account/k/app-1", "app-1/Hn4sPd8XcB3j"),
+    ] {
+        let vars = || {
+            let named = [("A_SECRET", one), ("B_SECRET", other)];
+            (named.into_iter()).map(|(name, value)| (name.to_string(), value.to_string()))
+        };
+        let held = secret_list_of(vars(), &[], &folders());
+        let values = held_values(&held.both(), &held.all_forms(), &build);
+        let none = secret_list_of(std::iter::empty(), &[], &folders());
+        let none = held_values(&none.both(), &none.all_forms(), &build);
+        let sums = sums::parse(&summed(held, &[6; 16])).expect("the values are taken");
+        let at = (0..one.len())
+            .find(|at| other.starts_with(&one[*at..]))
+            .unwrap();
+        let text = format!(
+            "cat {}{other} b",
+            &at_home(one)[..at_home(one).len() - one.len() + at]
+        );
+        // As the served files have it.
+        for written in [folders().hidden(&text), folders().in_shape(&text)] {
+            for got in [
+                mask_by(&values, None, &written, true),
+                mask_by(&none, Some(&sums), &written, true),
+            ] {
+                assert!(!got.contains(rest), "{one} and {other}: {written}: {got}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -197,7 +250,14 @@ fn a_form_of_a_file_takes_no_place_of_another_form() {
 /// The harm: each place that names the home is stars, for the home itself was held.
 #[test]
 fn the_home_alone_adds_no_form() {
-    for value in [HOME, "/home/account/", "/home/account/tehas", "/srv/other"] {
+    for value in [
+        HOME,
+        "/home/account/",
+        "/home/account/tehas",
+        "/srv/other",
+        r"\/home\/account",
+        r"\/home\/account\/",
+    ] {
         assert_eq!(folders().forms_in_files(value), Vec::<String>::new());
     }
 }
