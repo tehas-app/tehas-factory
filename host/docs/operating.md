@@ -677,7 +677,9 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   the checks of the pull request are what judge its content. And where someone
   changes the pull request's base in the moment between the host's last read
   and the merge, the merge goes into the new base. A branch protected for
-  people's approval holds in all three.
+  people's approval holds in all three. Before you let cycles merge, protect the
+  branch with required checks: [before a cycle may
+  merge](/new-project#before-a-cycle-may-merge).
 - A protected branch can hold a pull request whose listed checks have passed:
   for an approval, or for a required check that has not reported. From pi-rukas
   2.2.1 on lean asks GitHub which checks the branch requires. Where only an

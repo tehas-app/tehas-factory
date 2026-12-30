@@ -2075,8 +2075,7 @@ pub(crate) mod tests {
     /// and where no adapter program stands its refusal names the cure.
     #[test]
     fn the_record_starts_no_gh_and_its_refusal_names_the_adapter() {
-        let code = include_str!("ids.rs");
-        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let code = tehas_core::testing::product_code(include_str!("ids.rs"));
         for start in ["call::run(", "Command::new(", "\"gh\""] {
             assert!(!code.contains(start), "the record holds {start}");
         }

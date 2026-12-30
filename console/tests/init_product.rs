@@ -13,7 +13,7 @@ use common::*;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
 
 /// The bare origin: a scratch path that ends in the repository's name, so
@@ -29,7 +29,7 @@ fn widget(w: &World) -> PathBuf {
 
 /// git with the test's identity, in `dir` when it names one.
 fn g(dir: Option<&Path>, args: &[&str]) -> Run {
-    let mut c = Command::new(GIT_BIN);
+    let mut c = tehas_core::testing::git();
     c.args([
         "-c",
         "user.name=t",
@@ -54,7 +54,7 @@ fn g_ok(dir: Option<&Path>, args: &[&str]) {
 /// git with these arguments in `dir`, its standard output without the last
 /// newlines: what `$(git ... 2>/dev/null)` reads.
 fn git_stdout(dir: &Path, args: &[&str]) -> String {
-    let mut c = Command::new(GIT_BIN);
+    let mut c = tehas_core::testing::git();
     c.args([
         "-c",
         "user.name=t",

@@ -700,7 +700,7 @@ impl World {
         );
         // The checkout's origin is a site's address in many laws, and git
         // refuses to fetch over it rather than ask the machine's resolver.
-        let out = Command::new("git")
+        let out = tehas_core::testing::git()
             .args(["clone", "-q", "-c", "protocol.https.allow=never"])
             .arg(&upstream)
             .arg(w.checkout())
@@ -1041,6 +1041,7 @@ impl World {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.home)
@@ -2046,7 +2047,7 @@ impl Drop for World {
 }
 
 fn git(args: &[&str], dir: &Path) {
-    let out = Command::new("git")
+    let out = tehas_core::testing::git()
         .args(args)
         .current_dir(dir)
         .env("EMAIL", EMAIL)

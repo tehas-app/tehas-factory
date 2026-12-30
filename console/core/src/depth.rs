@@ -5,18 +5,18 @@
 //! there as in a full clone. pi-rukas reads exit 1 of `--is-ancestor` as a
 //! definite no, and on a shallow tree git says 1 for a commit beyond the cut.
 
-use crate::git_call::{self, At};
+use crate::git_call;
 use crate::settings::rules;
 use std::env;
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub const SETTING: &str = "TEHAS_CLONE_DEPTH";
 
-/// The bound of one fetch into a tree, in seconds: the clone's own.
-pub const FETCH_WAIT: &str = "300";
+/// The bound of one fetch into a tree: the clone's own.
+pub const FETCH_WAIT: Duration = Duration::from_secs(300);
 
-/// The bound of one read of the product checkout, in seconds.
-const READ_WAIT: &str = "60";
+/// The bound of one read of the product checkout.
+const READ_WAIT: Duration = Duration::from_secs(60);
 
 /// The depth the load left. Err is the line for standard error, which names
 /// the setting: an unset or malformed value never falls back to full history.
@@ -56,22 +56,10 @@ pub fn fetch_tip(src: &str, branch: &str) -> bool {
     .is_some()
 }
 
-/// What one git call in `dir` printed, under `timeout`, when it succeeded.
-fn said(wait: &str, dir: &str, args: &[&str]) -> Option<String> {
-    let timed = |git: &str| {
-        let mut cmd = Command::new("timeout");
-        cmd.args(["-k", "10", wait, git]);
-        cmd
-    };
-    let out = git_call::by(timed, At::Checkout(dir.as_ref()))
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// What one git call in `dir` printed, when it succeeded in its time.
+fn said(wait: Duration, dir: &str, args: &[&str]) -> Option<String> {
+    let ran = git_call::run(dir.as_ref(), args, wait);
+    ran.ok().then(|| ran.out.trim().to_string())
 }
 
 fn ancestor(dir: &str, base: &str, tip: &str) -> bool {
@@ -137,6 +125,18 @@ mod tests {
     use crate::testdir::TestDir;
     use std::path::Path;
 
+    /// A fetch or a read does not wait for what git left running.
+    #[test]
+    fn a_call_of_git_ends_though_its_helper_lives_on() {
+        let d = TestDir::new("depth-helper");
+        let dir = d.path().to_str().unwrap();
+        let words = ["-c", "alias.leave=!sleep 20 & echo said", "leave"];
+        let began = std::time::Instant::now();
+        let ran = said(Duration::from_secs(1), dir, &words);
+        assert_eq!(ran.as_deref(), Some("said"));
+        assert!(began.elapsed() < Duration::from_secs(9));
+    }
+
     #[test]
     fn a_depth_is_the_rule_s_whole_number_and_0_is_full_history() {
         assert_eq!(parse("0"), Ok(0));
@@ -149,7 +149,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = crate::testing::git()
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -211,7 +211,7 @@ mod tests {
     }
 
     fn ancestor_rc(tree: &str, a: &str, b: &str) -> Option<i32> {
-        Command::new("git")
+        crate::testing::git()
             .args(["-C", tree, "merge-base", "--is-ancestor", a, b])
             .stderr(std::process::Stdio::null())
             .status()

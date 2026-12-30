@@ -41,6 +41,47 @@ pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];
 /// imports it from here.
 pub const GIT_BIN: &str = "git";
 
+/// The code of a Rust file that ships: `text` without its items for tests
+/// alone, wherever they stand, so a law that reads our sources sees the code
+/// behind a test module too. An item for tests begins at a line's start with
+/// `#[cfg(test)]` or `#[cfg(all(test, ..))]`, its docs and other attributes
+/// around that, and ends as rustfmt ends it. One inside another item stays: a
+/// law sees too much then, and never too little.
+/// The law in console/xtask/tests/product_code.rs holds this to a parser.
+pub fn product_code(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        if !["#[cfg(test)]", "#[cfg(all(test,"]
+            .iter()
+            .any(|begins| line.starts_with(begins))
+        {
+            kept.push_str(line);
+            continue;
+        }
+        // Its docs, comments and attributes in front.
+        while let Some(whole) = kept.strip_suffix('\n') {
+            let at = whole.rfind('\n').map_or(0, |at| at + 1);
+            if !["//", "#["].iter().any(|b| whole[at..].starts_with(b)) {
+                break;
+            }
+            kept.truncate(at);
+        }
+        let ended = |l: &str| l.ends_with([';', '}']);
+        // Its other attributes and comments, then its first line.
+        let first = lines
+            .by_ref()
+            .find(|l| !l.starts_with("#[") && !l.starts_with("//"));
+        if first.is_none_or(|l| ended(l.trim_end())) {
+            continue;
+        }
+        // Brackets alone: a line of a long text can begin with one too.
+        let last = |l: &str| ended(l) && l.chars().all(|c| "})];".contains(c));
+        lines.by_ref().find(|l| last(l.trim_end_matches('\n')));
+    }
+    kept
+}
+
 /// Give this process no more open files than most hosts give one, and make a
 /// folder below `dir` that is deeper than that: a removal that holds a file open
 /// for each folder on its way down does not come to its end.
@@ -53,16 +94,33 @@ pub fn deeper_than_open_files(dir: &Path) {
     std::fs::create_dir_all(dir.join("a/".repeat(1500))).unwrap();
 }
 
+/// What keeps the system's settings from git. A harness gives it to the programs
+/// that it starts, whose home is the test's own.
+pub const NO_SYSTEM: (&str, &str) = ("GIT_CONFIG_NOSYSTEM", "1");
+
+/// The settings of no machine: neither the system's nor the user's.
+const NO_SETTINGS: [(&str, &str); 2] = [NO_SYSTEM, ("GIT_CONFIG_GLOBAL", "/dev/null")];
+
+/// git as every test starts it, with none of the machine's settings. A filter,
+/// a signature, a hook or a template that they name would run in the test or
+/// stand in its repository: the sandbox image names git-lfs
+/// (tehas-app/tehas-factory#6124). A test about such a setting names its own
+/// after this. `console/xtask/tests/git_tests.rs` is red for a test that starts
+/// git another way.
+pub fn git() -> Command {
+    let mut git = Command::new(GIT_BIN);
+    git.envs(NO_SETTINGS);
+    git
+}
+
 /// One command on the repository at `repo`, with no config but its
 /// own: its standard output, trimmed.
 #[cfg(test)]
 pub(crate) fn named_git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = git()
         .arg("-C")
         .arg(repo)
         .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")
@@ -208,6 +266,34 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
     )))
 }
 
+/// A test program has none of the machine's settings of git in its environment,
+/// before its first thread is there: the product's git that a test calls runs in
+/// this process, and what a test starts without another environment has them of it.
+#[used]
+#[link_section = ".init_array"]
+static SETTINGS: extern "C" fn() = {
+    extern "C" fn settings() {
+        if is_harness() {
+            for (name, value) in NO_SETTINGS {
+                std::env::set_var(name, value);
+            }
+        }
+    }
+    settings
+};
+
+/// Whether this process is a test program: `<crate>-<16 hex digits>`, as cargo
+/// names one alone. The kernel says after it that the file is gone, where it is.
+fn is_harness() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        let name = exe.file_name().map(|n| n.to_string_lossy().into_owned());
+        name.as_deref()
+            .map(|n| n.trim_end_matches(" (deleted)"))
+            .and_then(|n| n.rsplit_once('-'))
+            .is_some_and(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
+}
+
 /// A test program reads a plugin's code in a process apart as the shipped
 /// programs do, and is itself the reader it starts
 /// (`crate::plugin::apart`). Its `main` is the test harness's, so it is
@@ -218,16 +304,7 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
 #[link_section = ".init_array"]
 static READER: extern "C" fn() = {
     extern "C" fn reader() {
-        // `<crate>-<16 hex digits>`, as cargo names a test program alone. The
-        // kernel says after it that the file is gone, where it is.
-        let harness = std::env::current_exe().is_ok_and(|exe| {
-            let name = exe.file_name().map(|n| n.to_string_lossy().into_owned());
-            name.as_deref()
-                .map(|n| n.trim_end_matches(" (deleted)"))
-                .and_then(|n| n.rsplit_once('-'))
-                .is_some_and(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        });
-        if let Some(rc) = harness.then(crate::plugin::apart::asked).flatten() {
+        if let Some(rc) = is_harness().then(crate::plugin::apart::asked).flatten() {
             std::process::exit(rc.into());
         }
     }
@@ -351,9 +428,29 @@ pub fn cut_shows_no_more(line: &str, out: &str, than: &str, names: &[&str]) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_ships_stands_behind_a_test_item_too() {
+        let text = "fn a() {}\n\n/// Docs.\n// Why.\n#[cfg(test)]\n#[doc(hidden)]\nuse x::{\n    y,\n};\n#[cfg(test)]\nmod near;\nfn b(\n    n: u8,\n) {}\n#[cfg(test)]\nmod tests {\n    fn c() {\n    }\n    const D: &str = r#\"{[\n]}\"#;\n}\n#[cfg(not(test))]\nfn d() {}\n#[cfg(all(test, unix))]\nfn e(\n    n: u8,\n) -> u8 {\n    n\n}\nfn f() {}\n#[cfg(test)]\nmod last {}";
+        assert_eq!(
+            product_code(text),
+            "fn a() {}\n\nfn b(\n    n: u8,\n) {}\n#[cfg(not(test))]\nfn d() {}\nfn f() {}\n"
+        );
+    }
     use crate::testdir::TestDir;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+
+    /// The shared maker names both itself: the settings that a test program has from its
+    /// start would hide it if it did not, and a test may change those.
+    #[test]
+    fn the_shared_maker_names_no_settings_of_the_machine() {
+        let made = git();
+        for (name, value) in NO_SETTINGS {
+            let held = made.get_envs().find(|(n, _)| *n == name);
+            assert_eq!(held, Some((name.as_ref(), Some(value.as_ref()))));
+        }
+    }
 
     #[test]
     fn a_written_exe_runs_while_other_threads_fork() {

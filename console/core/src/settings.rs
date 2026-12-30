@@ -4,11 +4,10 @@
 //! a setting stops with 78 before it does anything else.
 
 use crate::exit;
-use crate::git_call::{self, At};
+use crate::git_call;
 use crate::home::{Home, State};
 use std::env;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub mod load;
@@ -233,40 +232,18 @@ pub fn repo() -> Option<String> {
 /// is here now.
 pub const GIT_WAIT: Duration = Duration::from_secs(30);
 
-/// What one call of git printed, under `timeout -k 5` of its own bound: None
-/// when it failed, printed nothing or ran out of time. As `timeout` does it,
+/// What one call of git printed: None when it failed or ran out of its time,
 /// because a read of a checkout is never worth waiting for.
 fn git_line(dir: &str, args: &[&str]) -> Option<String> {
-    let at = At::Checkout(dir.as_ref());
-    line(git_call::by(|git| timed(git, GIT_WAIT), at).args(args))
-}
-
-/// `program` under `timeout -k 5 <bound>`.
-fn timed(program: &str, bound: Duration) -> Command {
-    let mut cmd = Command::new("timeout");
-    cmd.args(["-k", "5", &bound.as_secs().to_string(), program]);
-    cmd
-}
-
-/// What a command printed, None when it failed or outlived its bound.
-fn line(cmd: &mut Command) -> Option<String> {
-    let out = cmd
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status.success().then(|| {
-        String::from_utf8_lossy(&out.stdout)
-            .trim_end_matches('\n')
-            .to_string()
-    })
+    let ran = git_call::run(dir.as_ref(), args, GIT_WAIT);
+    ran.ok().then(|| ran.out.trim_end_matches('\n').to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
-    use std::time::Instant;
+    use std::process::Stdio;
 
     #[test]
     fn a_repository_is_owner_and_name_under_the_ceiling() {
@@ -349,7 +326,7 @@ mod tests {
     fn checkout_of(url: &str) -> crate::testdir::TestDir {
         let at = crate::testdir::TestDir::new("checkout");
         let git = |args: &[&str]| {
-            let done = Command::new("git")
+            let done = crate::testing::git()
                 .arg("-C")
                 .arg(at.path())
                 .args(args)
@@ -439,7 +416,7 @@ mod tests {
         assert_eq!(branch_at("release", "", ""), Ok("release".to_string()));
         let upstream = crate::testdir::TestDir::new("upstream");
         let at = crate::testdir::TestDir::new("branch");
-        let done = Command::new("git")
+        let done = crate::testing::git()
             .args([
                 "-c",
                 "user.name=t",
@@ -458,7 +435,7 @@ mod tests {
         assert!(done.status.success());
         // The identity is named for the commit too: a runner with no git
         // config of its own has nothing to commit with otherwise.
-        let done = Command::new("git")
+        let done = crate::testing::git()
             .args([
                 "-c",
                 "user.name=t",
@@ -476,7 +453,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(done.status.success());
-        let done = Command::new("git")
+        let done = crate::testing::git()
             .args(["clone", "-q"])
             .arg(upstream.path())
             .arg(at.path())
@@ -504,14 +481,6 @@ mod tests {
                 "tehas: the default branch of the product checkout is unknown: run install.sh, or set TEHAS_BRANCH in ?/instance.env".to_string()
             )
         );
-    }
-
-    #[test]
-    fn a_read_that_outlives_its_bound_answers_nothing_and_does_not_wait_for_it() {
-        let began = Instant::now();
-        assert_eq!(line(timed("sleep", Duration::from_secs(1)).arg("9")), None);
-        assert!(began.elapsed() < Duration::from_secs(5));
-        assert_eq!(GIT_WAIT, Duration::from_secs(30));
     }
 
     /// The two environment names the bot answer reads, held against the

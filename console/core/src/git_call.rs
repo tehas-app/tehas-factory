@@ -76,7 +76,7 @@ pub fn run(dir: &Path, args: &[&str], bound: Duration) -> Ran {
 }
 
 /// The same for a caller that is told its program, `git`. The questions before
-/// the call have the bound too.
+/// the call have the bound too, and never more than their own.
 pub fn run_as(git: &str, dir: &Path, args: &[&str], bound: Duration) -> Ran {
     let (words, pins) = words_as(git, dir, args, bound);
     call::run_input_env(git, &words, None, bound, pins.env())
@@ -191,6 +191,8 @@ mod tests {
     #[test]
     fn the_child_reads_the_person_s_settings() {
         if std::env::var_os("LAW_GIT_CALL").is_some() {
+            // A test program names no file of the person's, and this one asks for it.
+            std::env::remove_var("GIT_CONFIG_GLOBAL");
             crate::outln!("said {:?}", global("user.email", Stdio::null()));
         }
     }

@@ -197,12 +197,11 @@ mod tests {
     }
 
     fn run(dir: &Path, words: &[&str]) {
-        let done = Command::new("git")
+        let done = tehas_core::testing::git()
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(words)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
         assert!(done.status.success(), "{words:?}");
@@ -246,11 +245,10 @@ mod tests {
     /// What a real git said on standard output, failing the law if it
     /// said nothing.
     fn out(dir: &Path, words: &[&str]) -> String {
-        let done = Command::new(tehas_core::testing::GIT_BIN)
+        let done = tehas_core::testing::git()
             .arg("-C")
             .arg(dir)
             .args(words)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
         assert!(done.status.success(), "{words:?}");

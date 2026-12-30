@@ -814,13 +814,11 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("a directory");
         let clone = Clone(dir);
         let git = |args: &[&str]| {
-            let out = std::process::Command::new(crate::testing::GIT_BIN)
+            let out = crate::testing::git()
                 .arg("-C")
                 .arg(&clone.0)
                 .args(["-c", "user.name=A", "-c", "user.email=a@example.invalid"])
                 .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
                 .output()
                 .expect("git runs");
             assert!(out.status.success(), "{args:?}: {out:?}");

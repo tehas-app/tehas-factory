@@ -14,10 +14,8 @@ use common::{
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{self, Home};
-use tehas_core::testing::GIT_BIN;
 use tehas_core::testing::{copy_exe, write_exe};
 
 /// A field the row of markers.tsv does not mark optional cannot go missing
@@ -80,7 +78,7 @@ fn wake(w: &World, words: &str) -> common::Run {
 }
 
 fn set_origin(w: &World, url: &str) {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(w.checkout())
         .args(["remote", "set-url", "origin", url])
