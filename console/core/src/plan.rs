@@ -263,57 +263,69 @@ pub const SPEC_INFO: &str = "pi-spec v1";
 /// three-backtick `pi-spec v1` line as prose, so it names no block - and
 /// pi-rukas renames a drafted `pi-spec v1` fence to `pi-spec-example v1` on the
 /// way into an example, which is what makes the exact info string safe to ask
-/// for. A fence line opens no block while one is already open. Tilde fences are
-/// read as prose: pi-rukas writes a spec with backticks, and a `pi-spec v1`
-/// line inside a `~~~` region names no block here or to its reader.
+/// for. A fence line opens no block while one is already open, and one with no
+/// info string opens a block as a named one does, backticks or tildes alike: a
+/// `pi-spec v1` line inside a bare `~~~` or four-backtick wrapper is the
+/// wrapper's text and names no block here or to its reader.
 pub fn spec_block(body: &str) -> Option<String> {
-    // The lines of the block seen so far, and whether a second one has been
-    // seen (in which case there is no block and the walk ends there).
-    let mut found: Option<(Vec<&str>, bool)> = None;
-    // The fence now open: its character, the length of its run, its info
-    // string, and the lines so far.
-    let mut open: Option<(u8, usize, String, Vec<&str>)> = None;
-    for line in body.lines() {
-        match fence_line(line) {
-            None => {
-                if let Some((_, _, _, inner)) = open.as_mut() {
-                    inner.push(line);
-                }
-            }
-            // A run of the same character, at least as long, and with no info
-            // string of its own: the line closes the open block.
-            Some((ch, run, rest)) if rest.is_empty() => match open.take() {
-                Some((ch0, len, info, inner)) if ch == ch0 && run >= len => {
-                    if info != SPEC_INFO {
-                        continue;
-                    }
-                    // A second block named for it is no block at all.
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some((inner, false));
-                }
-                // A closing run that does not match the open fence is a line
-                // of that block's text; one with none open is the tail of
-                // something this does not read.
-                Some(block) => open = Some(block),
-                None => {}
-            },
-            // A named fence opens a block, and only when none is open: the
-            // line of a fence inside one is prose.
-            Some((ch, run, rest)) if open.is_none() => {
-                open = Some((ch, run, rest, Vec::new()));
-            }
-            Some(_) => {}
-        }
-    }
-    let (lines, _) = found?;
-    let text = block_text(&lines);
+    let lines: Vec<&str> = body.lines().collect();
+    let closed: Vec<(usize, usize)> = spec_fences(body)
+        .into_iter()
+        .filter_map(|(open, close)| Some((open, close?)))
+        .collect();
+    // A second block named for it is no block at all.
+    let [(open, close)] = closed[..] else {
+        return None;
+    };
+    let text = block_text(&lines[open + 1..close]);
     // Any one JSON document reads: the shape of it is lean's question, not
     // this one's.
     serde_json::from_str::<Value>(&text)
         .ok()
         .map(|_| format!("```{SPEC_INFO}\n{text}\n```"))
+}
+
+/// Where the `pi-spec v1` fences of a body stand, by the walk [`spec_block`]
+/// reads with: the index of each one's opening line and of its closing line,
+/// in the order of the body's lines. A fence that never closes runs to the end
+/// of the body and has no closing line; it can only be the last. One that
+/// stands inside another fence is that fence's text and is not counted.
+pub fn spec_fences(body: &str) -> Vec<(usize, Option<usize>)> {
+    let mut found = Vec::new();
+    // The fence now open: its character, the length of its run, its info
+    // string, and the line it opened on.
+    let mut open: Option<(u8, usize, String, usize)> = None;
+    for (at, line) in body.lines().enumerate() {
+        match fence_line(line) {
+            None => {}
+            // A run of the same character, at least as long, and with no info
+            // string of its own: the line closes the open block.
+            Some((ch, run, rest)) if rest.is_empty() => match open.take() {
+                Some((ch0, len, info, from)) if ch == ch0 && run >= len => {
+                    if info == SPEC_INFO {
+                        found.push((from, Some(at)));
+                    }
+                }
+                // A closing run that does not match the open fence is a line
+                // of that block's text.
+                Some(block) => open = Some(block),
+                // With none open, a bare run opens a block of its own.
+                None => open = Some((ch, run, rest, at)),
+            },
+            // A named fence opens a block, and only when none is open: the
+            // line of a fence inside one is prose.
+            Some((ch, run, rest)) if open.is_none() => {
+                open = Some((ch, run, rest, at));
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some((_, _, info, from)) = open {
+        if info == SPEC_INFO {
+            found.push((from, None));
+        }
+    }
+    found
 }
 
 /// The JSON inside the block [`spec_block`] reads, without its fence.
@@ -607,11 +619,14 @@ mod tests {
         assert!(spec_block("   ```pi-spec v1\n{\"a\":1}\n   ```").is_some());
         // A tab is not indent: nothing here is a fence.
         assert!(spec_block("\t```pi-spec v1\n{\"a\":1}\n\t```").is_none());
-        // A `pi-spec v1` line quoted inside a `~~~` region: the inner run of
-        // backticks opens and closes a block of its own there, as CommonMark
-        // and pi-rukas both read it, and that block is the body's one. A
-        // reader that held the region shut would name no block at all here.
-        assert!(spec_block("~~~\n```pi-spec v1\n{\"a\":1}\n```\n~~~").is_some());
+        // A fence with no info string opens a block as a named one does, as
+        // CommonMark and pi-rukas both read it: a `pi-spec v1` line quoted
+        // inside a bare `~~~` or four-backtick wrapper is the wrapper's text and
+        // names no block.
+        assert!(spec_block("~~~\n```pi-spec v1\n{\"a\":1}\n```\n~~~").is_none());
+        assert!(spec_block("````\n```pi-spec v1\n{\"a\":1}\n```\n````").is_none());
+        // A bare block that closes is passed, and the block after it reads.
+        assert!(spec_block("```\nplain\n```\n\n```pi-spec v1\n{\"a\":1}\n```").is_some());
         // A `~~~` run cannot close a backtick block, so this one never ends.
         assert!(spec_block("```pi-spec v1\n{\"a\":1}\n~~~").is_none());
         // A closing run that carries an info string closes nothing: this is

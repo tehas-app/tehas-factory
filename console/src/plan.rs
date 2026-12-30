@@ -412,68 +412,41 @@ fn refused_document_of(session: &str, why: &str) -> Value {
 const SPEC_HEADING: &str = "## Spec (pi-spec v1)";
 
 /// The `pi-spec v1` block pi-rukas assembled into a drafted plan, and the
-/// spec to keep. The block is the runner's only when it opens the body: its
-/// heading is the first line, or the second after the provenance line, and
-/// the fence right under it reads as a block. Every other `pi-spec v1` fence
-/// is the draft's prose and is renamed `pi-spec-example v1`, as pi-rukas
-/// renames one, so the issue holds one block. A spec with no such section
-/// comes from a runner that places none and is kept as it came.
+/// spec to keep. The block is found by its fence, as [`spec_block`] finds one,
+/// wherever it stands: the first `pi-spec v1` fence of the body, the machine
+/// part pi-rukas puts above all prose, when it closes and reads as a block.
+/// Every later `pi-spec v1` fence, closed or running to the end, is the
+/// draft's prose and is renamed `pi-spec-example v1`, as pi-rukas renames one,
+/// so the issue holds one block. A fence inside another fence is a quote and
+/// is left as it stands. A spec whose first such fence does not read, or that
+/// holds none, comes from a runner that places no block and is kept as it
+/// came; a later fence is not tried in its place.
+///
+/// [`spec_block`]: tehas_core::plan::spec_block
 fn runner_block(spec: &str) -> (Option<String>, String) {
     let as_is = (None, spec.to_string());
     let lines: Vec<&str> = spec.split('\n').collect();
-    let filled = |from: usize| (from..lines.len()).find(|&i| !lines[i].trim().is_empty());
-    let Some(first) = filled(0) else {
-        return as_is;
-    };
-    let heading = if lines[first].trim() == SPEC_HEADING {
-        first
-    } else {
-        match filled(first + 1) {
-            Some(i) if lines[i].trim() == SPEC_HEADING => i,
-            _ => return as_is,
-        }
-    };
-    let Some(open) = filled(heading + 1) else {
-        return as_is;
-    };
-    let Some(run) = opens_spec(lines[open]) else {
-        return as_is;
-    };
-    let Some(close) = (open + 1..lines.len()).find(|&i| closes(lines[i], run)) else {
+    let fences = tehas_core::plan::spec_fences(spec);
+    let Some(&(open, Some(close))) = fences.first() else {
         return as_is;
     };
     let Some(block) = tehas_core::plan::spec_block(&lines[open..=close].join("\n")) else {
         return as_is;
     };
+    let later: Vec<usize> = fences[1..].iter().map(|&(at, _)| at).collect();
     let kept = lines
         .iter()
         .enumerate()
-        .map(|(i, line)| match opens_spec(line) {
-            Some(_) if i != open => line.replacen(SPEC_INFO, "pi-spec-example v1", 1),
-            _ => line.to_string(),
+        .map(|(i, line)| {
+            if later.contains(&i) {
+                line.replacen(SPEC_INFO, "pi-spec-example v1", 1)
+            } else {
+                line.to_string()
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
     (Some(block), kept)
-}
-
-/// A line's text after at most three spaces of indent.
-fn unindented(line: &str) -> &str {
-    let spaces = line.len() - line.trim_start_matches(' ').len();
-    &line[spaces.min(3)..]
-}
-
-/// The length of the backtick run of a line that opens a `pi-spec v1` fence.
-fn opens_spec(line: &str) -> Option<usize> {
-    let t = unindented(line);
-    let run = t.bytes().take_while(|b| *b == b'`').count();
-    (run >= 3 && t[run..].trim() == SPEC_INFO).then_some(run)
-}
-
-/// Whether a line closes a backtick fence opened with a run of `run`.
-fn closes(line: &str, run: usize) -> bool {
-    let t = unindented(line).trim_end();
-    t.len() >= run && t.bytes().all(|b| b == b'`')
 }
 
 /// The draft a turn kept beside its session, or nothing when it is gone or no
@@ -1348,6 +1321,125 @@ mod tests {
         assert_eq!(body, renamed);
         assert_eq!(tehas_core::plan::spec_block(body).unwrap(), RUNNER_BLOCK);
         assert_eq!(body.matches("```pi-spec v1\n").count(), 1);
+        // One that never closes runs to the end of the body as a block a
+        // reader may still show, so it is renamed too.
+        let open = assembled("## Outcome\n\nAn example:\n\n```pi-spec v1\n{\"x\":1}\n");
+        outcome(12, "abc", &k, &shown(&open)).unwrap();
+        let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
+        assert_eq!(kept["block"], RUNNER_BLOCK);
+        assert_eq!(
+            kept["spec"],
+            assembled("## Outcome\n\nAn example:\n\n```pi-spec-example v1\n{\"x\":1}\n")
+        );
+    }
+
+    /// The runner's block is found by its fence wherever a layout puts it:
+    /// under the prose, or in a fold, it is kept and nothing is renamed.
+    #[test]
+    fn a_block_away_from_the_top_is_found_by_its_fence() {
+        let k = keep();
+        let prose = "## Outcome\n\nThe p95 is under 100 ms.";
+        for spec in [
+            format!("{prose}\n\n## Spec (pi-spec v1)\n\n{RUNNER_BLOCK}"),
+            format!(
+                "<details><summary>Contract</summary>\n\n{RUNNER_BLOCK}\n\n</details>\n\n{prose}"
+            ),
+        ] {
+            outcome(12, "abc", &k, &shown(&spec)).unwrap();
+            let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
+            assert_eq!(kept["block"], RUNNER_BLOCK, "{spec}");
+            assert_eq!(kept["spec"], spec.as_str());
+        }
+    }
+
+    /// A body that quotes an earlier plan in a longer fence, named or bare:
+    /// the quoted `pi-spec v1` line is the quote's text, so it is neither
+    /// taken for the runner's block nor renamed, above the block or below it,
+    /// and the update writes the quote as it stands.
+    #[test]
+    fn a_quoted_earlier_plan_is_left_as_it_stands() {
+        let k = keep();
+        let quoted = "## Spec (pi-spec v1)\n\n```pi-spec v1\n{\"problem\":\"old\"}\n```";
+        let wrappers = [("````markdown", "````"), ("````", "````"), ("~~~", "~~~")];
+        let specs = wrappers.into_iter().flat_map(|(opener, closer)| {
+            let quote = format!("{opener}\n{quoted}\n{closer}");
+            [
+                assembled(&format!("## Outcome\n\nThe earlier plan:\n\n{quote}")),
+                format!("## Original request\n\n{quote}\n\n## Spec (pi-spec v1)\n\n{RUNNER_BLOCK}\n\n## Outcome\n\nFast."),
+            ]
+        });
+        for spec in specs {
+            outcome(12, "abc", &k, &shown(&spec)).unwrap();
+            let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
+            assert_eq!(kept["block"], RUNNER_BLOCK, "{spec}");
+            assert_eq!(kept["spec"], spec.as_str());
+            let was = json!({"title": "search",
+                             "body": "```pi-spec v1\n{\"intent\":\"old\"}\n```\n\nWhat the person wrote."});
+            let v = parsed(&update("s", &k, &was.to_string()).unwrap());
+            let body = v["update"]["body"].as_str().unwrap();
+            assert_eq!(body, spec);
+            assert_eq!(tehas_core::plan::spec_block(body).unwrap(), RUNNER_BLOCK);
+        }
+    }
+
+    /// The first `pi-spec v1` fence at the top level is the runner's block or
+    /// none: when it does not read, a later one that would is not taken in
+    /// its place, and nothing is renamed.
+    #[test]
+    fn a_later_fence_is_not_tried_in_place_of_a_first_that_does_not_read() {
+        let k = keep();
+        let later = "## Outcome\n\nAn example:\n\n```pi-spec v1\n{\"problem\":\"later\"}\n```";
+        for first in ["```pi-spec v1\nnot json\n```", "```pi-spec v1\n```"] {
+            let spec = format!("## Spec (pi-spec v1)\n\n{first}\n\n{later}");
+            outcome(12, "abc", &k, &shown(&spec)).unwrap();
+            let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
+            assert!(kept.get("block").is_none(), "{spec}: {kept}");
+            assert_eq!(kept["spec"], spec.as_str());
+        }
+    }
+
+    /// A contract fenced with tildes is the runner's block as one in
+    /// backticks is, and a later tilde fence in the prose is renamed.
+    #[test]
+    fn a_contract_in_tildes_is_the_runner_block() {
+        let k = keep();
+        let tildes = "~~~pi-spec v1\n{\n  \"problem\": \"fast\"\n}\n~~~";
+        let spec = |name: &str| {
+            format!(
+                "## Spec (pi-spec v1)\n\n{tildes}\n\n## Outcome\n\nAn example:\n\n~~~~{name}\n{{\"x\":1}}\n~~~~"
+            )
+        };
+        outcome(12, "abc", &k, &shown(&spec("pi-spec v1"))).unwrap();
+        let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
+        assert_eq!(kept["block"], RUNNER_BLOCK);
+        assert_eq!(kept["spec"], spec("pi-spec-example v1").as_str());
+        let was = json!({"title": "search", "body": "What the person wrote."});
+        let v = parsed(&update("s", &k, &was.to_string()).unwrap());
+        let body = v["update"]["body"].as_str().unwrap();
+        assert_eq!(body, spec("pi-spec-example v1"));
+        assert_eq!(tehas_core::plan::spec_block(body).unwrap(), RUNNER_BLOCK);
+    }
+
+    /// A drafted plan with \r\n line ends: the block is found and read as
+    /// with \n, a later fence is renamed, and every line keeps its own end.
+    #[test]
+    fn a_plan_with_crlf_line_ends_keeps_its_block_and_its_line_ends() {
+        let k = keep();
+        let crlf = |s: String| s.replace('\n', "\r\n");
+        let prose =
+            |name: &str| format!("## Outcome\n\nAn example:\n\n```{name}\n{{\"x\":1}}\n```\n");
+        let spec = crlf(assembled(&prose("pi-spec v1")));
+        outcome(12, "abc", &k, &shown(&spec)).unwrap();
+        let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
+        assert_eq!(kept["block"], RUNNER_BLOCK);
+        assert_eq!(
+            kept["spec"],
+            crlf(assembled(&prose("pi-spec-example v1"))).as_str()
+        );
+        let was = json!({"title": "search", "body": "What the person wrote."});
+        let v = parsed(&update("s", &k, &was.to_string()).unwrap());
+        let body = v["update"]["body"].as_str().unwrap();
+        assert_eq!(tehas_core::plan::spec_block(body).unwrap(), RUNNER_BLOCK);
     }
 
     /// A runner that places no block: no block is kept, the spec is kept as
@@ -1356,16 +1448,10 @@ mod tests {
     fn a_runner_without_the_block_leaves_the_body_as_today() {
         let k = keep();
         let prose = "## Outcome\n\nThe p95 is under 100 ms.";
-        // A block somewhere below the top is the draft's prose, not a section
-        // the runner placed: nothing is renamed and nothing is kept for it.
-        let low = format!("{prose}\n\n## Spec (pi-spec v1)\n\n{RUNNER_BLOCK}");
-        for spec in [prose.to_string(), low] {
-            outcome(12, "abc", &k, &shown(&spec)).unwrap();
-            let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
-            assert!(kept.get("block").is_none(), "{kept}");
-            assert_eq!(kept["spec"], spec.as_str());
-        }
         outcome(12, "abc", &k, &shown(prose)).unwrap();
+        let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
+        assert!(kept.get("block").is_none(), "{kept}");
+        assert_eq!(kept["spec"], prose);
         let was = json!({"title": "search",
                          "body": "```pi-spec v1\n{\"intent\":\"old\"}\n```\n\nWhat the person wrote."});
         let v = parsed(&update("s", &k, &was.to_string()).unwrap());
