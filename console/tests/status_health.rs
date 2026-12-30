@@ -739,7 +739,7 @@ fn health_and_summary_read_files_only_and_ask_systemd_only_for_the_failed_units(
     and_summary(&w);
     assert_eq!(
         w.calls(SYSTEMCTL_BIN).trim_end(),
-        "--user --failed --plain --no-legend tehas-*"
+        "--user list-units --failed --plain --no-legend tehas-*"
     );
     // Only status asks docker, for the labels of the image cycles run
     // (console/ops/src/rukas.rs).
