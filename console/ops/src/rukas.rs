@@ -54,7 +54,6 @@
 //! findings` give about an instance that follows a commit or a branch: a
 //! release line says which pi-rukas it is, and these two do not.
 
-use crate::store::bounded;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -430,18 +429,18 @@ fn put(to: &Path, file: &J) {
 const USAGE: &str = "usage: console rukas target <PI_RUKAS_FOLLOW> <PI_RUKAS_REPO>\n       console rukas image <PI_RUKAS_REPO> <commit>\n       console rukas fetch <clone> <commit>";
 
 /// The fetches are bounded as build.sh bounded its own: five minutes each.
-const FETCH_LIMIT: &str = "300";
+const FETCH_LIMIT: Duration = Duration::from_secs(300);
 
 /// The same for [`too_old`]: with the 30 seconds of `ls_remote` it stays under
 /// the 120 an update waits for the settings check of its target.
-const CHECK_LIMIT: &str = "20";
+const CHECK_LIMIT: Duration = Duration::from_secs(20);
 
 /// Bring `commit` into the clone in `dir`, or say why it is not there.
 pub fn fetch(dir: &Path, commit: &str) -> Result<(), String> {
     fetch_within(FETCH_LIMIT, dir, commit)
 }
 
-fn fetch_within(limit: &str, dir: &Path, commit: &str) -> Result<(), String> {
+fn fetch_within(limit: Duration, dir: &Path, commit: &str) -> Result<(), String> {
     if !tehas_core::grammar::commit_id(commit) {
         return Err(format!("{commit} is not a commit id"));
     }
@@ -463,14 +462,7 @@ fn fetch_within(limit: &str, dir: &Path, commit: &str) -> Result<(), String> {
         &["fetch", "-q", "--tags", "--force", "origin"][..],
         &["fetch", "-q", "origin", commit],
     ] {
-        why = match git_call::by(|git| bounded("10", limit, git), At::Checkout(dir))
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-        {
-            Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
-            Err(e) => e.to_string(),
-        };
+        why = git_call::run(dir, args, limit).err.trim().to_string();
         if holds() {
             return Ok(());
         }
@@ -574,16 +566,9 @@ pub fn main(given: &[String]) -> u8 {
 /// `git ls-remote`, bounded: the cleaner runs unattended on a timer, and no
 /// caller may wait on a network that does not answer.
 pub fn ls_remote(args: &[&str]) -> Option<String> {
-    let said = git_call::by(|git| bounded("5", "30", git), At::Nowhere)
-        .arg("ls-remote")
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    said.status
-        .success()
-        .then(|| String::from_utf8_lossy(&said.stdout).into_owned())
+    let words = [&["ls-remote"], args].concat();
+    let said = git_call::run_nowhere(&words, Duration::from_secs(30));
+    said.ok().then_some(said.out)
 }
 
 #[cfg(test)]

@@ -76,7 +76,7 @@ pub fn run(dir: &Path, args: &[&str], bound: Duration) -> Ran {
 }
 
 /// The same for a caller that is told its program, `git`. The questions before
-/// the call have the bound too.
+/// the call have the bound too, and never more than their own.
 pub fn run_as(git: &str, dir: &Path, args: &[&str], bound: Duration) -> Ran {
     let (words, pins) = words_as(git, dir, args, bound);
     call::run_input_env(git, &words, None, bound, pins.env())

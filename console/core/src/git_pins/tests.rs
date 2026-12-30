@@ -47,7 +47,10 @@ fn a_question_does_not_wait_for_a_helper() {
         said
     };
     let said = Some((Some(1), "said\n".to_string()));
-    assert_eq!(asked("sleep 20 & echo said; exit 1"), said);
+    assert_eq!(asked("echo said; exit 1"), said);
+    // What the helper had still to say is not known, so it is no answer.
+    assert_eq!(asked("sleep 20 & echo said; exit 1"), None);
+    assert_eq!(ASKED, Duration::from_secs(45));
     assert_eq!(asked("setsid sleep 8 & echo said"), None);
     assert_eq!(asked("echo said; sleep 20"), None);
     assert_eq!(asked("head -c 70000 /dev/zero"), None);

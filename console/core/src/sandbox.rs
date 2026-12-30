@@ -1421,7 +1421,12 @@ pub fn clone(src: &str, tree: &str, branch: &str, depth: u32) -> bool {
     let upstream = format!("--set-upstream-to=origin/{branch}");
     let timed = |git: &str| {
         let mut cmd = Command::new("timeout");
-        cmd.args(["-k", "10", crate::depth::FETCH_WAIT, git]);
+        cmd.args([
+            "-k",
+            "10",
+            &crate::depth::FETCH_WAIT.as_secs().to_string(),
+            git,
+        ]);
         cmd
     };
     ran(git_call::git(At::New).args(["init", "-q", "-b", branch, tree]))
