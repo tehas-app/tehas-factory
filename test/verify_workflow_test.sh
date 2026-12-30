@@ -109,7 +109,7 @@ seen_out() { # what the stub prints, then its status: what the step hands the ve
 }
 
 t_case "only a push asks, with read access to the runs and the pull requests and nothing more"
-t_contains "$seen_job" "if: github.event_name == 'push'"
+t_eq "$(grep -c "^        if: github.event_name == 'push'$" <<<"$seen_job")" "$(grep -c '^      - ' <<<"$seen_job")"
 t_contains "$seen_job" "continue-on-error: true"
 t_eq "$(sed -n '/^    permissions:$/,/^    outputs:$/p' <<<"$seen_job")" "    permissions:
       contents: read
