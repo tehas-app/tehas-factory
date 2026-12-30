@@ -930,7 +930,7 @@ fn left_in(why: Fail, stuck: &[&str], scratch: &Path) -> UnpackFail {
             format!(
                 "{}; could not put back {}, they are left in {}",
                 why.1,
-                stuck.join(" "),
+                stuck.join(", "),
                 scratch.display()
             ),
         ),
@@ -1153,7 +1153,26 @@ mod tests {
             u.why,
             (
                 1,
-                "could not keep this host's token: Permission denied; could not put back state/github state/adapter-cycle, they are left in /home/tehas/tehas-incoming-7".to_string()
+                "could not keep this host's token: Permission denied; could not put back state/github, state/adapter-cycle, they are left in /home/tehas/tehas-incoming-7".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn the_left_in_answer_with_one_path_is_unchanged() {
+        let u = left_in(
+            (
+                1,
+                "could not keep this host's token: Permission denied".to_string(),
+            ),
+            &[TokenDir::App.relative()],
+            Path::new("/home/tehas/tehas-incoming-7"),
+        );
+        assert_eq!(
+            u.why,
+            (
+                1,
+                "could not keep this host's token: Permission denied; could not put back state/github, they are left in /home/tehas/tehas-incoming-7".to_string()
             )
         );
     }
