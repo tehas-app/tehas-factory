@@ -43,10 +43,42 @@ impl Word {
     }
 }
 
+/// Why a plugin is refused. The reason can hold a text of the plugin or of
+/// git, so it is masked as it is made, and one that is read back from the file
+/// again: there is no way to the words as they came.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Refusal(String);
+
+impl Refusal {
+    pub fn of(why: impl AsRef<str>) -> Refusal {
+        Refusal(crate::text::masked_seen(why.as_ref()))
+    }
+}
+
+impl std::ops::Deref for Refusal {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
+impl std::fmt::Debug for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     pub state: Word,
-    pub refusal: Option<String>,
+    pub refusal: Option<Refusal>,
     pub commit: String,
     pub manifest_sha256: Option<String>,
     /// The parts of a ready plugin that this tehas does not run, such as
@@ -68,9 +100,9 @@ impl State {
         }
     }
 
-    pub fn refused(commit: &str, why: impl Into<String>) -> State {
+    pub fn refused(commit: &str, why: impl AsRef<str>) -> State {
         State {
-            refusal: Some(why.into()),
+            refusal: Some(Refusal::of(why)),
             ..State::new(Word::Refused, commit)
         }
     }
@@ -109,7 +141,7 @@ impl State {
         }
         Some(State {
             state: Word::of(v.get("state")?.as_str()?)?,
-            refusal: text_or_null("refusal")?,
+            refusal: text_or_null("refusal")?.map(Refusal::of),
             commit: commit.to_string(),
             manifest_sha256: text_or_null("manifest_sha256")?,
             // A tehas before 2.3 wrote none.
@@ -156,6 +188,28 @@ mod tests {
         assert_eq!(State::read(&w.json()), Some(w));
         let r = State::refused(C, "the fetch failed");
         assert_eq!(State::read(&r.json()), Some(r));
+    }
+
+    /// A refusal is masked however it came: made here, read from a file that
+    /// holds the words as they were, and written again.
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_refusal_has_no_way_to_the_words_as_they_came() {
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        let why = format!("git says {token} here");
+        let made = State::refused(C, &why);
+        let file = State::refused(C, "git says WORD here").json();
+        let file = file.replace("WORD", &token);
+        assert!(file.contains(&token), "a file of before: {file}");
+        let read = State::read(&file).expect("a state");
+        for state in [made, read] {
+            let refusal = state.refusal.clone().expect("refused");
+            assert_eq!(&*refusal, "***");
+            assert_eq!(refusal.to_string(), "***");
+            assert_eq!(format!("{refusal:?}"), "\"***\"");
+            let shown = format!("{refusal} {refusal:?} {state:?} {}", state.json());
+            assert!(!shown.contains(&token[4..20]), "{shown}");
+        }
     }
 
     #[test]

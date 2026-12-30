@@ -30,7 +30,7 @@ use std::path::Path;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, Live, State as HomeState};
 use tehas_core::plugin::enablement::Enablement;
-use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::state::{Refusal, State, Word};
 use tehas_core::plugin::vetted::{
     self,
     pair::{LIST_FILE, OLDER_LIST_FILE},
@@ -51,12 +51,15 @@ pub struct Said {
     pub unapplied: Vec<String>,
 }
 
+/// What is said of a refused plugin whose state has no reason.
+const NO_REASON: &str = "no reason was kept";
+
 /// How a plugin came out of the step: ready, or refused with why.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Came {
     pub name: String,
     pub commit: String,
-    pub refusal: Option<String>,
+    pub refusal: Option<Refusal>,
 }
 
 impl Said {
@@ -617,7 +620,7 @@ fn plugins(
             .and_then(|(_, w)| w.clone());
         if let (Word::Ready, Some(why)) = (s.state, why) {
             s.state = Word::Refused;
-            s.refusal = Some(why);
+            s.refusal = Some(Refusal::of(why));
             if let Err(e) = prepare::write_state(home, &pin.name, &s) {
                 said.lines
                     .push(format!("plugin {}: state.json: {e}", pin.name));
@@ -635,7 +638,7 @@ fn plugins(
             commit: pin.commit.clone(),
             refusal: (s.state != Word::Ready).then(|| {
                 let why = s.refusal.clone();
-                why.unwrap_or_else(|| "no reason was kept".to_string())
+                why.unwrap_or_else(|| Refusal::of(NO_REASON))
             }),
         });
         let line = match (s.state, &s.refusal) {
@@ -645,7 +648,7 @@ fn plugins(
                 format!(
                     "plugin {}: refused and left off: {}",
                     pin.name,
-                    why.as_deref().unwrap_or("no reason was kept")
+                    why.as_deref().unwrap_or(NO_REASON)
                 )
             }
         };
@@ -693,7 +696,8 @@ fn enabled(home: &Path, name: &str, want: &Enablement, said: &mut Said) {
 /// its pin.
 fn not_known(pin: &Pin, s: &State, why: &Unread) -> (String, Option<Came>) {
     let name = &pin.name;
-    let refusal = s.refusal.as_deref().unwrap_or("no reason was kept");
+    let kept = s.refusal.clone();
+    let refusal = kept.unwrap_or_else(|| Refusal::of(NO_REASON));
     let (stays, came) = match s.state {
         // Of a start hook nothing is known: the gate holds for one.
         Word::Unbuilt => (
@@ -709,7 +713,7 @@ fn not_known(pin: &Pin, s: &State, why: &Unread) -> (String, Option<Came>) {
     let came = came.then(|| Came {
         name: name.clone(),
         commit: pin.commit.clone(),
-        refusal: (s.state == Word::Refused).then(|| refusal.to_string()),
+        refusal: (s.state == Word::Refused).then_some(refusal),
     });
     (
         format!("plugin {name}: not known now, and what it needs is not checked: {why}. Until then {stays}"),
@@ -2447,6 +2451,39 @@ pub(super) mod tests {
         settings[1].1 = format!("{C} menu");
         step(&mut x, &home, &home, &on(&settings));
         assert_eq!(menu_file(&home), None);
+    }
+
+    /// What git said reaches each line of the step masked, and what came of the
+    /// plugin: of one refused now, and of one refused before that cannot be
+    /// read now.
+    #[test]
+    fn a_value_in_a_refusal_is_in_no_line_of_the_step() {
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        let hides = |said: &Said, says: &str| {
+            let all = format!("{said:?}");
+            assert!(said.refused && !all.contains(&token[4..20]), "{all}");
+            let line = |l: &String| l.contains(&format!("{says}***"));
+            assert!(said.lines.iter().any(line), "{says}: {all}");
+            let came = said.came[0].refusal.as_deref().expect("refused");
+            assert_eq!(came, "***");
+        };
+        let (home, mut x, settings) = viewed("plugin-update-masked");
+        x.on("ls-tree -r", stopped(Over::Late));
+        let file = prepare::dir(&home, "floorplan").join("state.json");
+        let kept = State::refused(C, "no WORD here").json();
+        fs::write(&file, kept.replace("WORD", &token)).unwrap();
+        let said = step(&mut x, &home, &home, &on(&settings));
+        hides(&said, "it stays as it was, refused and left off: ");
+
+        let (home, mut x, settings) = viewed("plugin-update-masked-now");
+        let mut failed = ok("");
+        failed.ok = false;
+        failed.err = format!("fatal: no {token} here");
+        x.on("ls-tree -r", failed);
+        let said = step(&mut x, &home, &home, &on(&settings));
+        hides(&said, "refused and left off: ");
+        let kept = fs::read_to_string(prepare::dir(&home, "floorplan").join("state.json"));
+        assert!(!kept.unwrap().contains(&token[4..20]));
     }
 
     /// A commit that nobody has read yet is not on, and nothing is written

@@ -65,6 +65,33 @@ pub fn masked(text: &str) -> String {
     crate::mask::text(text, usize::MAX)
 }
 
+/// The form of a program that is built without the mask: it cannot tell what is
+/// secret, so it shows nothing of the text.
+#[cfg(not(feature = "mask"))]
+pub fn masked(_text: &str) -> String {
+    "***".to_string()
+}
+
+/// A text that is kept, and masked once more by each of its readers: as it came where
+/// the mask hides nothing in it, and else nothing of it. A star in it would take from the
+/// next mask what that goes by. Its invisible characters stay, as a person is shown them
+/// by their code.
+#[cfg(feature = "mask")]
+pub fn masked_seen(text: &str) -> String {
+    let masked = masked(text);
+    let seen = text.chars().filter(|c| !crate::mask::is_format(*c));
+    if seen.eq(masked.chars()) {
+        return text.to_string();
+    }
+    "***".to_string()
+}
+
+/// As [`masked`] without the mask: nothing of the text.
+#[cfg(not(feature = "mask"))]
+pub fn masked_seen(text: &str) -> String {
+    masked(text)
+}
+
 /// A title or a body that an agent wrote, as the host posts it: [`masked`],
 /// and with every mention broken, so its text notifies nobody. What is looked
 /// for in a posted text, such as a marker, is looked for in what this gives.
@@ -255,6 +282,30 @@ pub(crate) mod tables {
 mod tests {
     use super::tables::{kinds, marker, opener, word};
     use super::*;
+
+    /// A program without the mask shows nothing of a text that needs it.
+    #[cfg(not(feature = "mask"))]
+    #[test]
+    fn without_the_mask_nothing_of_a_text_is_shown() {
+        for text in ["", "fatal: no such thing"] {
+            assert_eq!((&*masked(text), &*masked_seen(text)), ("***", "***"));
+        }
+    }
+
+    /// Invisible characters stay where nothing is hidden, and keep no value
+    /// from the mask.
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_masked_text_keeps_its_invisible_characters_where_nothing_is_hidden() {
+        let plain = "reach: a\u{1b}[2K\u{202e}\tb";
+        assert_eq!(masked_seen(plain), plain);
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        let (a, b) = token.split_at(9);
+        for value in [token.clone(), format!("{a}\u{200b}{b}")] {
+            let shown = masked_seen(&format!("\u{202e}no {value} here"));
+            assert_eq!(shown, "***");
+        }
+    }
 
     #[test]
     fn to_space_names_the_controls_and_separators() {

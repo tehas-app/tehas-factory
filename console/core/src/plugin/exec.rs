@@ -140,8 +140,10 @@ pub struct Done {
     /// The signal that ended the program, where one did.
     pub signal: Option<i32>,
     pub out: Vec<u8>,
-    /// What it said on standard error, cut to its last lines.
+    /// What it said on standard error, cut to its last lines, as a person is shown it.
     pub err: String,
+    /// The same as it came, where the mask hides something in it. See [`Done::words`].
+    pub as_it_came: Option<Unshown>,
     /// Why it failed, in the host's own words, where the host knows: shown
     /// whole, in place of `err`.
     pub why: Option<String>,
@@ -149,9 +151,32 @@ pub struct Done {
     pub over: Option<Over>,
 }
 
+/// Words that are looked at and never shown.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Unshown(String);
+
+impl std::fmt::Debug for Unshown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+
 impl Done {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.out).trim_end().to_string()
+    }
+
+    /// What it said on standard error, for a caller that decides by it: a mask changes no
+    /// decision. A text that is shown or kept is made of `err`.
+    pub fn words(&self) -> &str {
+        self.as_it_came.as_ref().map_or(&self.err, |came| &came.0)
+    }
+
+    /// The end told in words of the host's own: nothing of the program's is left.
+    pub fn told(&mut self, why: String) {
+        self.why = Some(why);
+        self.err = String::new();
+        self.as_it_came = None;
     }
 }
 
@@ -168,14 +193,73 @@ pub trait Exec {
 /// The most of standard error kept.
 const ERR_MAX: usize = 4096;
 
-fn last_of(err: &[u8]) -> String {
-    let s = String::from_utf8_lossy(err);
+/// The most of standard error held for the mask, which needs a value whole.
+const ERR_HELD: usize = 64 << 10;
+
+/// How much of the front is never shown, of masked words whose start was let
+/// go: they can begin inside a value, a private key or another of several
+/// lines, which the mask knows only whole. No value a program is given is
+/// near this long.
+const ERR_FRONT: usize = 32 << 10;
+
+/// What is said where nothing past that front is left.
+const ERR_UNSHOWN: &str = "it said too much to show the end of it";
+
+/// The end of what a program said on standard error.
+struct Said {
+    end: Vec<u8>,
+    /// Whether what came before it was let go.
+    cut: bool,
+}
+
+/// The words of `said` a person reads: its end where the mask, which reads all that is
+/// held, hides nothing in it, and else the words of a fixed list that stand in it and
+/// that the mask leaves, with the end as it came beside them.
+fn last_of(said: &Said) -> (String, Option<Unshown>) {
+    let s = String::from_utf8_lossy(&said.end);
+    let masked = crate::text::masked(&s);
+    // Behind a start that was let go no invisible character counts, as many of
+    // them could push the front out of its place.
+    let visible = |c: &char| !crate::textcheck::invisible(*c);
+    let s: String = match said.cut {
+        true => s.chars().filter(visible).collect(),
+        false => s.into_owned(),
+    };
     let s = s.trim_end();
     let mut at = s.len().saturating_sub(ERR_MAX);
+    if said.cut {
+        at = at.max(ERR_FRONT);
+        if at >= s.len() {
+            return (ERR_UNSHOWN.to_string(), None);
+        }
+    }
     while !s.is_char_boundary(at) {
         at += 1;
     }
-    s[at..].to_string()
+    let end = &s[at..];
+    let read: String = end.chars().filter(visible).collect();
+    if masked.trim_end().ends_with(&read) {
+        return (end.to_string(), None);
+    }
+    // Without the mask nothing can tell what is secret, so not even these.
+    #[cfg(feature = "mask")]
+    let words = {
+        let said = crate::end_fault::words(end);
+        let from = masked.len().saturating_sub(ERR_MAX);
+        let left = crate::end_fault::words(&masked[masked.ceil_char_boundary(from)..]);
+        let both = said
+            .split(", ")
+            .filter(|w| left.split(", ").any(|l| l == *w));
+        both.collect::<Vec<_>>().join(", ")
+    };
+    #[cfg(not(feature = "mask"))]
+    let words = String::new();
+    let shown = if words.is_empty() {
+        "***".to_string()
+    } else {
+        format!("*** ({words})")
+    };
+    (shown, Some(Unshown(end.to_string())))
 }
 
 /// The settings every local read runs with, over the repository's own
@@ -283,16 +367,17 @@ fn settings(c: &mut Command, all: &[(impl AsRef<str>, &str)]) {
     }
 }
 
-/// The end of what `from` gives, [`ERR_MAX`] bytes or more: a pack of a few
+/// The end of what `from` gives, [`ERR_HELD`] bytes or more: a pack of a few
 /// kilobytes can make git say gigabytes, and all of it is never held.
-fn end_of(from: &mut dyn Read) -> io::Result<Vec<u8>> {
-    let mut kept = Vec::new();
+fn end_of(from: &mut dyn Read) -> io::Result<Said> {
+    let (mut kept, mut cut) = (Vec::new(), false);
     let mut buf = vec![0; 16 << 10];
     loop {
         match from.read(&mut buf) {
-            Ok(0) => return Ok(kept),
+            Ok(0) => return Ok(Said { end: kept, cut }),
             Ok(n) => {
-                let over = kept.len().saturating_sub(ERR_MAX);
+                let over = kept.len().saturating_sub(ERR_HELD);
+                cut |= over > 0;
                 kept.drain(..over);
                 kept.extend_from_slice(&buf[..n]);
             }
@@ -344,7 +429,7 @@ fn ends(child: &mut Child, until: Instant) -> io::Result<bool> {
 
 /// How a program ended, its answer, and the end of what it said on standard
 /// error.
-type Ran = (ExitStatus, Result<Vec<u8>, Over>, Vec<u8>);
+type Ran = (ExitStatus, Result<Vec<u8>, Over>, Said);
 
 /// The program run to its end, or to the bound it passes.
 fn ran(mut c: Command, within: Option<Within>) -> io::Result<Ran> {
@@ -352,7 +437,13 @@ fn ran(mut c: Command, within: Option<Within>) -> io::Result<Ran> {
     let (out, err) = (child.stdout.take(), child.stderr.take());
     // Side by side: a program waits when either pipe is full.
     let (out, err) = std::thread::scope(|s| {
-        let err = s.spawn(|| err.map_or(Ok(Vec::new()), |mut e| end_of(&mut e)));
+        let err = s.spawn(|| {
+            let none = Said {
+                end: Vec::new(),
+                cut: false,
+            };
+            err.map_or(Ok(none), |mut e| end_of(&mut e))
+        });
         let mut out = out.map_or(Ok(Ok(Vec::new())), |mut o| answer(&mut o, within));
         if let Some(Within { until, .. }) = within {
             // One that closed its answer can run on.
@@ -385,14 +476,18 @@ impl Exec for Host {
         }
         match ran(command(cmd), cmd.within) {
             Ok((_, Err(over), _)) => stopped(over),
-            Ok((status, Ok(out), err)) => Done {
-                ok: status.success(),
-                exit: status.code(),
-                signal: status.signal(),
-                out,
-                err: last_of(&err),
-                ..Done::default()
-            },
+            Ok((status, Ok(out), err)) => {
+                let (err, as_it_came) = last_of(&err);
+                Done {
+                    ok: status.success(),
+                    exit: status.code(),
+                    signal: status.signal(),
+                    out,
+                    err,
+                    as_it_came,
+                    ..Done::default()
+                }
+            }
             Err(e) => Done {
                 err: format!("{}: {e}", cmd.program),
                 ..Done::default()
@@ -543,6 +638,16 @@ pub mod fake {
         }
     }
 
+    /// A program that ended with 1 and said what the mask hides something in.
+    pub fn hides(err: &str) -> Done {
+        Done {
+            exit: Some(1),
+            err: "***".to_string(),
+            as_it_came: Some(super::Unshown(err.to_string())),
+            ..Done::default()
+        }
+    }
+
     /// A command that was ended at a bound.
     pub fn stopped(over: Over) -> Done {
         Done {
@@ -657,12 +762,120 @@ fn take_made() -> Vec<Made> {
 mod tests {
     use super::*;
 
+    /// What a program says is masked before it is cut, and where its start was
+    /// let go inside a value, no part of that value is shown.
+    #[cfg(feature = "mask")]
+    #[test]
+    fn no_value_is_shown_in_part_where_what_a_program_says_is_cut() {
+        let shown = |said: &str| last_of(&end_of(&mut said.as_bytes()).unwrap()).0;
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        // Where only the shown end is cut, and where the reads end beside it. An end that
+        // begins behind the value is shown, and none that holds a part of it.
+        for before in 0..token.len() + 3 {
+            let fill = "x".repeat((32 << 10) - ERR_MAX - before - 1);
+            let rest = "y".repeat(ERR_MAX + before - token.len());
+            let want = if rest.len() + 1 < ERR_MAX {
+                "***"
+            } else {
+                "yyy"
+            };
+            for said in [format!("{token} {rest}"), format!("{fill} {token} {rest}")] {
+                let kept = shown(&said);
+                assert!(!kept.contains(&token[32..]), "{before}: {}", &kept[..60]);
+                assert!(kept.ends_with(want), "{before}");
+            }
+        }
+        // What is held begins inside a private key, or inside one long line.
+        let inner = "madeUpKeyLine0123456789\n".repeat(200);
+        let kind = "PRIVATE KEY";
+        let key = format!("-----BEGIN {kind}-----\n{inner}-----END {kind}-----\n");
+        let line = format!("{} ", "madeUpKeyLine".repeat(400));
+        let blank = "\n".repeat(ERR_HELD - 1000);
+        let value = format!("API_TOKEN={}", "madeUpValue".repeat((ERR_HELD - 1000) / 11));
+        for front in [&key, &line] {
+            for (back, end) in [
+                (&blank, "\nfatal: last"),
+                (&blank, ""),
+                (&value, "\nfatal: last"),
+            ] {
+                let all = format!("{front}{back}{end}").into_bytes();
+                let from = all.len() - ERR_HELD;
+                assert!(from > 20 && from < front.len(), "it begins inside");
+                let said = Said {
+                    end: all[from..].to_vec(),
+                    cut: true,
+                };
+                let kept = last_of(&said).0;
+                assert!(!kept.contains("madeUp"), "{}", &kept[..60.min(kept.len())]);
+            }
+        }
+        // Nor with invisible characters between its letters: they fill the
+        // front, and the value would stand behind it.
+        let sparse = inner.chars().flat_map(|c| [c, '\u{200b}', '\u{200b}']);
+        let sparse = format!("{}{}", String::from_iter(sparse), "z\n".repeat(1500));
+        assert!(sparse.len() > ERR_FRONT + 3000 && sparse.len() < ERR_FRONT + ERR_MAX);
+        let sparse = Said {
+            end: sparse.into(),
+            cut: true,
+        };
+        assert_eq!(last_of(&sparse).0, ERR_UNSHOWN);
+        let gone = Said {
+            end: format!("{inner}{}", " ".repeat(ERR_HELD)).into(),
+            cut: true,
+        };
+        assert_eq!(last_of(&gone).0, ERR_UNSHOWN);
+    }
+
+    /// A caller that decides by the words has them as they came; no text made of the end
+    /// has the value.
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_hidden_end_is_there_for_a_decision_and_in_no_text() {
+        let said = "https://robot:madeUp0123456789@git.example/a.git: No space left on device";
+        let mut done = Host.run(&Cmd::new(
+            "sh",
+            vec!["-c".into(), format!("echo 'fatal: {said}' >&2; exit 1")],
+        ));
+        assert_eq!(done.words(), format!("fatal: {said}"));
+        assert_eq!(done.err, "***");
+        assert!(!format!("{done:?}").contains("madeUp"), "{done:?}");
+        done.told("no space".into());
+        assert_eq!((done.words(), &*done.err), ("", ""));
+        let plain = Host.run(&Cmd::new("sh", vec!["-c".into(), "echo no >&2".into()]));
+        assert_eq!((plain.words(), plain.as_it_came.is_none()), ("no", true));
+    }
+
+    /// Where a value is hidden the words of a fault are still said, and no other.
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_hidden_end_says_the_words_of_its_fault() {
+        let shown = |said: &str| last_of(&end_of(&mut said.as_bytes()).unwrap()).0;
+        let at = "https://robot:madeUp0123456789@git.example/a.git";
+        assert_eq!(
+            shown(&format!(
+                "fatal: unable to access '{at}': Could not resolve host: git.example\n"
+            )),
+            "*** (Could not resolve host)"
+        );
+        assert_eq!(shown(&format!("fatal: no '{at}'\n")), "***");
+        // Nor one that stood before the end, which the masked text has room for.
+        let far = format!("timeout {at} {}", "a line\n".repeat(ERR_MAX / 7));
+        assert_eq!(shown(&format!("{far} '{at}'")), "***");
+        // A word that the mask hides is not said either.
+        assert_eq!(shown("fatal: API_TOKEN=timeout-4417\n"), "***");
+    }
+
+    #[cfg(feature = "mask")]
     #[test]
     fn the_end_of_what_a_program_says_is_kept_and_the_rest_is_never_held() {
         let mut long = io::repeat(b'x').take(64 << 20).chain(&b"\nfatal: last"[..]);
         let kept = end_of(&mut long).unwrap();
-        assert!(kept.ends_with(b"x\nfatal: last"));
-        assert!(kept.len() >= ERR_MAX && kept.capacity() < 256 << 10);
+        assert!(kept.cut && kept.end.ends_with(b"x\nfatal: last"));
+        assert!(kept.end.len() >= ERR_HELD && kept.end.capacity() < 256 << 10);
+        let shown = |said: &str| last_of(&end_of(&mut said.as_bytes()).unwrap()).0;
+        assert_eq!(shown("fatal: all of it\n"), "fatal: all of it");
+        let long = shown(&format!("{}fatal: last", "a line\n".repeat(20_000)));
+        assert!(long.len() == ERR_MAX && long.ends_with("a line\nfatal: last"));
         // Both pipes are read at once, past what either holds.
         let both = "head -c 1000000 /dev/zero >&2; head -c 1000000 /dev/zero; echo e >&2; exit 3";
         let done = Host.run(&Cmd::new("sh", vec!["-c".into(), both.into()]));

@@ -216,6 +216,12 @@ setting.
    update says each plugin named there off with that reason, and builds
    nothing of it.
 
+   A reason can hold a secret, a private address or a private name, and tehas
+   masks such a reason. Where the mask hides something in it, `***` stands in
+   its place, with words such as `Could not resolve host` where the reason had
+   them. To read what git says, fetch the plugin's repository by hand on the
+   host.
+
 A new commit grants nothing until both lines name it again. Run `tehas
 plugin review <name> <commit>` on it first: it says what changed since the
 pin. A grant taken away applies at the next `tehas update`. A plugin taken

@@ -11,6 +11,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::path::PathBuf;
+use tehas_core::plugin::state::Refusal;
 use tehas_core::sum::sha256_hex;
 use tehas_core::testdir::TestDir;
 
@@ -221,7 +222,7 @@ fn delivered(instance: &Path) -> Delivered {
 }
 
 /// The standing of `annex`'s plugin `name`: Ok embedded, Err why not.
-fn standing<'a>(d: &'a Delivered, annex: &str, name: &str) -> &'a Result<Held, String> {
+fn standing<'a>(d: &'a Delivered, annex: &str, name: &str) -> &'a Result<Held, Refusal> {
     &d.plugins
         .iter()
         .find(|p| p.annex == annex && p.name == name)
@@ -268,6 +269,27 @@ fn said(path: &str) -> String {
 
 fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A value in what a delivered package holds is in no line of the update and in
+/// no standing of its annex. The line of one plugin alone quotes only names that
+/// passed their grammar, and is made from the same type.
+#[test]
+fn a_value_in_a_refusal_of_an_annex_is_in_no_line() {
+    let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+    let instance = world("annexes-masked");
+    let index = format!("{}  dist/{token}\n", "a".repeat(64));
+    let path = at(&instance, "obeya/plugin/panel/tehas-package.sha256");
+    file(&path, index.as_bytes());
+    let d = delivered(&instance);
+    let line = "plugins: the annex obeya is refused";
+    let said = d.lines.iter().find(|l| l.starts_with(line));
+    let said = said.unwrap_or_else(|| panic!("{:?}", d.lines));
+    assert!(!said.contains(&token[4..20]), "{said}");
+    assert!(said.ends_with(": ***"), "{said}");
+    refused(&d, OBEYA, "***");
+    assert!(!format!("{d:?}").contains(&token[4..20]), "{d:?}");
+    kanban_stands(&d);
 }
 
 #[test]
@@ -851,7 +873,7 @@ fn reasons(instance: &Path) -> Vec<String> {
     let mut out: Vec<String> = d
         .plugins
         .into_iter()
-        .filter_map(|p| p.standing.err())
+        .filter_map(|p| p.standing.err().map(|why| why.to_string()))
         .collect();
     out.extend(d.lines);
     out
@@ -1008,7 +1030,7 @@ fn a_long_annex_name_is_shown_cut_in_every_line() {
         let mut out: Vec<String> = d
             .plugins
             .into_iter()
-            .filter_map(|p| p.standing.err())
+            .filter_map(|p| p.standing.err().map(|why| why.to_string()))
             .collect();
         out.extend(d.lines);
         out
