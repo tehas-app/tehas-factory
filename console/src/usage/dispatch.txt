@@ -17,7 +17,17 @@ run.
 
 Usage:
   tehas dispatch               one poll
-  tehas dispatch --dry-run     say what a poll would do, change nothing
+  tehas dispatch --dry-run     one poll that writes nothing to the code host
+                               and starts nothing: a line with "would" names
+                               each act that the poll decides, and one with
+                               "may" what an act can write whose outcome is
+                               read later. It cannot know what the code host
+                               refuses, the words of an answer that a
+                               planning turn or a finish has yet to give,
+                               which issues the status run would label as
+                               shipped, nor what holds a start only
+                               once it is made: a plugin's gate, the sandbox
+                               image, systemd or the code index
   tehas dispatch --once        one poll, and the command exits: the single
                                pass under the name a release's control run
                                asks the dispatcher by, for every rule the
@@ -229,9 +239,9 @@ Rules, in order:
      its latest event applies it and is by an allowed account or the
      millwright.
      A running cycle is never stopped to make room.
-  8. After the rules, a poll that is not paused, dry or failed runs the finish
+  8. After the rules, a poll that is not paused or failed runs the finish
      step (no slot, no agent, no cycle) for at most three open issues that
-     carry tehas:finish. The asker is who applied it last: an allowed account,
+     carry tehas:finish. A dry poll says which finish it would run. The asker is who applied it last: an allowed account,
      or the millwright when a person approved a cycle of the issue and the
      text is the text they approved. Anyone else is ignored and the label
      stays. The ask is

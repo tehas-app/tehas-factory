@@ -30,15 +30,14 @@ impl Poll<'_> {
                 // the issue does not carry it: either way not this poll's.
                 _ => continue,
             }
-            if self.dry {
-                self.log(format!("would label #{n} {EPIC}: {WHY}"));
-                continue;
-            }
-            self.act(Action::Label(
-                LabelChange::new(n, &[], Self::label_fail(n, &[], &[EPIC]))
-                    .put_on(&[EPIC])
-                    .log(format!("label #{n} {EPIC}: {WHY}")),
-            ));
+            self.act_as(
+                Action::Label(
+                    LabelChange::new(n, &[], Self::label_fail(n, &[], &[EPIC]))
+                        .put_on(&[EPIC])
+                        .log(format!("label #{n} {EPIC}: {WHY}")),
+                ),
+                format!("would put {EPIC} on #{n}: {WHY}"),
+            );
         }
     }
 }

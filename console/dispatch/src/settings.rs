@@ -3,6 +3,9 @@
 use serde_json::Value;
 use tehas_core::driver::Driver;
 
+/// The turns of a planning session where TEHAS_PLAN_MAX_TURNS names no number.
+pub(crate) const PLAN_MAX_TURNS: u64 = 20;
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// TEHAS_HOME and the instance directory, as messages name them.
@@ -45,6 +48,8 @@ pub struct Settings {
     pub image: String,
     pub refresh_max: i64,
     pub millwright_max_plan_answers: i64,
+    /// TEHAS_PLAN_MAX_TURNS: a session that had so many gets no other.
+    pub plan_max_turns: u64,
     /// TEHAS_MILLWRIGHT_EPICS: a person's tehas:ready on an epic approves its
     /// open sub-issues, so the millwright's tehas:ready or tehas:plan on one
     /// stands on that person's approval.
@@ -123,6 +128,7 @@ impl Settings {
             image: s("PI_ENSEMBLE_IMAGE", ""),
             refresh_max: n("TEHAS_REFRESH_MAX_PER_PR", 2),
             millwright_max_plan_answers: n("TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS", 3),
+            plan_max_turns: n("TEHAS_PLAN_MAX_TURNS", PLAN_MAX_TURNS as i64) as u64,
             millwright_epics: s("TEHAS_MILLWRIGHT_EPICS", "0") == "1",
             managed: tehas_core::settings::managed(|k| s(k, "")),
             keep_days: n("TEHAS_WORKSPACE_KEEP_DAYS", 7).max(1) as u64,
