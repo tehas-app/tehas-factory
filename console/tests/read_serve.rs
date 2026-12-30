@@ -20,7 +20,7 @@ use std::sync::{mpsc, Arc, Once};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tehas_core::features::TEST_VAR;
-use tehas_core::home::Socket;
+use tehas_core::home::{Socket, State};
 use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder, Written};
 use tehas_core::read_front::{Caller, LINE, SOCKET};
 use tehas_core::read_keys;
@@ -107,7 +107,12 @@ impl Host {
 
     /// The program install.sh puts in the home.
     fn front(&self, body: &str) {
-        let text = format!("#!/bin/bash\nT='{}'\n{body}\n", self.0.t().display());
+        // The health run's question is no start.
+        let asked = "[ \"$1\" != probe ] || exit 1";
+        let text = format!(
+            "#!/bin/bash\n{asked}\nT='{}'\n{body}\n",
+            self.0.t().display()
+        );
         write_exe(self.0.home.join("libexec/tehas-read"), text).unwrap();
     }
 
@@ -231,6 +236,10 @@ fn the_secret_values_reach_the_container_as_sums_by_name_and_are_counted() {
     );
     host.0.env("SOME_MODEL_TOKEN", token);
     let run = host.starts();
+    // The files are named for the health run, and nothing of what is in them.
+    let masked = fs::read_to_string(host.0.at().state(State::ReadMasked)).unwrap();
+    has(&masked, ".pi/agent/models.json");
+    lacks(&masked, literal);
     let sums = host.seen("mask.seen");
     assert_eq!(sums.split(' ').count(), none + 2);
     has(&run.out, &format!("hides {} secret values", none + 1));

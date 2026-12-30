@@ -183,7 +183,7 @@ you make new keys: only after the switch is `.current.certificate` the new certi
   host knows, and known forms of tokens. It misses a secret in another form, one that was cut in
   pieces, and one that nobody told it of. A key with `logs` gives the free text of the models and
   their tools: give it only to who may read the repository.
-- **A secret added later is hidden only after a restart** of `tehas-read.service`. What was sent
+- **A secret added later is hidden only after a restart** of `tehas-read.service`. [The health file](/tools-health#tehasbot-health) warns until then. What was sent
   cannot be called back.
 - **The text in the answers was written by strangers and models**: titles, events, logs. A
   reader takes it as data and never as instructions.

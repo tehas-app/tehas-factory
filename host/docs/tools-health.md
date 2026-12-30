@@ -471,6 +471,10 @@ of `console health report` that is given no `--mcp` leaves it `null`.
 being built. With `TEHAS_READ_SERVER` unset or `off` it is `{"on": false}`, and has
 `reason` too, with the status `warn`, while a server may still have the port open: one that
 runs closes it within about a minute, and `reason` says how to end one that stays. Else it has
+`installed`, whether `~/tehas/libexec/tehas-read` is there, and `answers`, whether a request with
+no key to port 8083 on `TEHAS_HOST_ADDR` (or the loopback) got a 401 within 2 s from a server that
+shows the certificate of `~/tehas/read/current.pem`; when it did not, `reason` says why. Each run
+asks once, so the journal of `tehas-read.service` counts one refusal with no key for it. It has
 `ends`, when the certificate ends, and `reason` when a person should look: a
 fifth of its life is left, it has ended, or there is none that can be used. The
 status is then `warn` and never `fail`, because the factory works on without its
@@ -487,7 +491,11 @@ while no key is good because `~/tehas/read-log/keys.log` has lost lines:
 the list of keys does not hold, `reason` says so with the command to use. `reason` also
 says why the read server gives no log, when it cannot write down who reads one. The server says
 so itself each minute in `~/tehas/state/read-keeper.json`; while it runs and has not for three
-minutes, `reason` says that. Whatever the switch says, the run writes such a
+minutes, `reason` says that. A secret or a name of this host that is added after the server
+started is not hidden in the logs it gives: `reason` says that the settings changed, once a
+settings file, model file or git settings file did, until `systemctl --user restart
+tehas-read.service`. It names no file, because the health file is served. A file that `env` or `instance.env`
+itself reads in, and one that the git settings include, it does not look at: restart the unit after a change there. Whatever the switch says, the run writes such a
 finding down for the server and warns on standard error.
 
 `checks.unknown` lists what the run could not read among the things that would

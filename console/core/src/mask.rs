@@ -1535,6 +1535,25 @@ fn unreadable_of(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The files that the words of a server's mask come from, there or not: the
+/// secret values and the names of the host. `account` is the home of the
+/// account and `instance` the folder of the instance's settings, which may be the
+/// factory's own. A file whose secret the mask knows by its form has no word in it.
+pub fn sources(account: &Path, instance: &Path) -> Vec<PathBuf> {
+    let has_words =
+        |file: &kept::Kept| matches!(file.holds(), Holds::Value | Holds::Lines | Holds::Models);
+    let own = kept::FILES.into_iter().filter(has_words);
+    let mut files: Vec<PathBuf> = own.map(|file| file.of_home(account)).collect();
+    // Of an instance's own folder only this one is loaded as it stands.
+    files.push(kept::Folder::instance(instance).file(kept::INSTANCE_ENV));
+    files.push(models_of_home(account));
+    // The bot's email.
+    files.extend([".gitconfig", ".config/git/config"].map(|name| account.join(name)));
+    files.sort();
+    files.dedup();
+    files
+}
+
 fn is_missing(file: &Path) -> bool {
     std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
