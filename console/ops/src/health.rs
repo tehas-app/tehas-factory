@@ -41,6 +41,7 @@ use crate::holds;
 use crate::host_message;
 use crate::jq::{first, obj, J, NULL};
 use crate::mcp::{liveness, Liveness};
+use crate::read_serve::Served;
 use crate::store::{self, bounded, merged, Refusal};
 use crate::supervise;
 use serde_json::Value;
@@ -194,12 +195,17 @@ fn mcp_check(l: &Liveness) -> J {
 const READ_STILL_OPEN: &str = "TEHAS_READ_SERVER is off and its server may still have the port open. It looks at the setting each minute and ends by itself. One that stays is ended by a stop of the unit tehas-read.service, or with Ctrl-C in the shell where it runs";
 
 /// `checks.read`: `{on}` of a read interface that is off, with a reason while its
-/// server may listen all the same. Else when its
+/// server may listen all the same. Else whether it is installed and answers, when its
 /// certificate ends, whether its keys are closed, and why a person should look:
 /// the state that keeps the port shut first, and last a kept log that cannot be
-/// written. `synchronised` asks the system
-/// about its clock.
-fn read_check(home: &Path, on: bool, now: i64, synchronised: fn() -> bool) -> (J, Option<String>) {
+/// written. `synchronised` asks the system about its clock, and `served` the server.
+fn read_check(
+    home: &Path,
+    on: bool,
+    now: i64,
+    synchronised: fn() -> bool,
+    served: impl FnOnce() -> Served,
+) -> (J, Option<String>) {
     if !on {
         let why = crate::read_serve::may_listen(home).then(|| READ_STILL_OPEN.to_string());
         let mut o = vec![("on", J::Bool(false))];
@@ -210,12 +216,22 @@ fn read_check(home: &Path, on: bool, now: i64, synchronised: fn() -> bool) -> (J
     let cert = crate::read_cert::health(home, now);
     let shut = crate::read_cert::shut_port(home, now, synchronised());
     let log = crate::read_serve::keeper::health(&Home::new(home), now);
-    let whys: Vec<String> = [shut, keys.reason, cert.reason, log]
+    let served = served();
+    let answers = served.silent.is_none();
+    // Why it is silent is known when the port is shut, and without a certificate. That
+    // the program is not there is said all the same: no other reason names that step.
+    let is_told = shut.is_some() || cert.ends.is_none();
+    let silent = (served.silent).filter(|_| !(served.installed && is_told));
+    let whys: Vec<String> = [shut, silent, keys.reason, cert.reason, served.unmasked, log]
         .into_iter()
         .flatten()
         .collect();
     let reason = (!whys.is_empty()).then(|| whys.join("; "));
-    let mut o = vec![("on", J::Bool(true))];
+    let mut o = vec![
+        ("on", J::Bool(true)),
+        ("installed", J::Bool(served.installed)),
+        ("answers", J::Bool(answers)),
+    ];
     if let Some(ends) = cert.ends {
         o.push(("ends", J::Str(time::iso(ends))));
     }
@@ -451,6 +467,7 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
             settings.read,
             time::now(),
             tehas_core::clock::synchronised,
+            || crate::read_serve::served(home, &settings.addr),
         )),
         manager: settings.manager.clone(),
         manager_name: settings.manager_name.clone(),
@@ -749,9 +766,6 @@ mod run_tests {
         /// The units read of a host whose systemd answers <text>. The case of
         /// a systemd that does not answer is the report's own.
         fn units(&mut self, text: &str) {
-            // As systemd: the first word that is no option is the command, and
-            // without it the name of the units was taken for one.
-            const VERB: &str = r#"for w; do case "$w" in -*) ;; list-units) break ;; *) echo "Unknown command verb '$w'" >&2; exit 1 ;; esac; done"#;
             // The empty list is systemd answering that nothing failed: no
             // line, which is what --no-legend prints for no unit.
             let said = if text.is_empty() {
@@ -759,11 +773,7 @@ mod run_tests {
             } else {
                 format!("printf '%s\n' '{text}'")
             };
-            write_exe(
-                self.systemctl(),
-                format!("#!/usr/bin/env bash\n{VERB}\n{said}\n"),
-            )
-            .unwrap();
+            write_exe(self.systemctl(), format!("#!/usr/bin/env bash\n{said}\n")).unwrap();
         }
 
         /// The stub systemd of this home, named by the run rather than read
@@ -2709,6 +2719,15 @@ mod tests {
         }
     }
 
+    /// A read server that answers and hides all that it should.
+    fn well() -> Served {
+        Served {
+            installed: true,
+            silent: None,
+            unmasked: None,
+        }
+    }
+
     fn said(r: &J) -> (String, String) {
         (r.get("status").text(), r.get("output").text())
     }
@@ -4249,7 +4268,7 @@ mod tests {
             // The server runs, and wrote the time a moment ago.
             crate::read_cert::run_at(&root, now);
             let r = h.report(&Given {
-                read: Some(read_check(&root, true, now, || true)),
+                read: Some(read_check(&root, true, now, || true, well)),
                 ..Given::default()
             });
             (said(&r), r.at(&["checks", "read"]).dump())
@@ -4258,12 +4277,15 @@ mod tests {
         assert_eq!(none.0, "warn");
         assert_eq!(
             check,
-            r#"{"on":true,"reason":"there is no certificate: run tehas read-cert make"}"#
+            r#"{"on":true,"installed":true,"answers":true,"reason":"there is no certificate: run tehas read-cert make"}"#
         );
         crate::read_cert::plant(&root, NOW);
         let ((status, line), check) = at(NOW + 72 * DAY - 1);
         assert_eq!(status, "pass", "{line}");
-        assert_eq!(check, r#"{"on":true,"ends":"2027-01-15T14:00:20Z"}"#);
+        assert_eq!(
+            check,
+            r#"{"on":true,"installed":true,"answers":true,"ends":"2027-01-15T14:00:20Z"}"#
+        );
         let ends = "2027-01-15T14:00:20Z";
         assert_eq!(
             at(NOW + 72 * DAY).0,
@@ -4282,7 +4304,7 @@ mod tests {
         );
         // Off: nothing is looked at.
         let off = Given {
-            read: Some(read_check(&root, false, NOW + 90 * DAY, || true)),
+            read: Some(read_check(&root, false, NOW + 90 * DAY, || true, well)),
             ..Given::default()
         };
         let r = h.report(&off);
@@ -4300,7 +4322,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let door = folder.join(tehas_core::read_front::SOCKET);
         let listener = std::os::unix::net::UnixListener::bind(&door).unwrap();
-        let off = || read_check(short.path(), false, NOW, || true);
+        let off = || read_check(short.path(), false, NOW, || true, well);
         let (check, why) = off();
         assert_eq!(check.at(&["on"]), &J::Bool(false));
         assert_eq!(check.at(&["reason"]), &J::Str(READ_STILL_OPEN.to_string()));
@@ -4326,7 +4348,7 @@ mod tests {
         let root = h.at().root().to_path_buf();
         crate::read_cert::plant(&root, NOW);
         crate::read_key::plant_closed(&root);
-        let (check, why) = read_check(&root, true, NOW, || true);
+        let (check, why) = read_check(&root, true, NOW, || true, well);
         let why = why.unwrap();
         assert!(why.starts_with("no key opens anything: "), "{why}");
         assert_eq!(
@@ -4341,9 +4363,54 @@ mod tests {
         assert_eq!(said(&r).0, "warn");
         // The certificate's own reason is told beside it.
         crate::read_cert::run_at(&root, NOW + 90 * 86_400);
-        let (_, both) = read_check(&root, true, NOW + 90 * 86_400, || true);
+        let (_, both) = read_check(&root, true, NOW + 90 * 86_400, || true, well);
         let both = both.unwrap();
         assert!(both.contains("no key opens") && both.contains("; the certificate ended"));
+    }
+
+    /// The harm: the server is down, or shows a secret that was added since its start,
+    /// and the health file says that all is well.
+    #[test]
+    fn a_read_server_that_is_silent_or_hides_too_little_warns() {
+        let h = home("read-silent");
+        let root = h.at().root().to_path_buf();
+        let some = |why: &str| Some(why.to_string());
+        let bad = |installed: bool| Served {
+            installed,
+            silent: some("it is silent"),
+            unmasked: some("env changed"),
+        };
+        // Without a certificate no server can be known, and that has its own reason.
+        let (check, why) = read_check(&root, true, NOW, || true, || bad(true));
+        assert_eq!(check.at(&["answers"]), &J::Bool(false));
+        assert!(!why.unwrap().contains("silent"));
+        crate::read_cert::plant(&root, NOW);
+        for installed in [true, false] {
+            let (check, why) = read_check(&root, true, NOW, || true, || bad(installed));
+            assert_eq!(why, some("it is silent; env changed"));
+            assert_eq!(check.at(&["installed"]), &J::Bool(installed));
+            assert_eq!(check.at(&["answers"]), &J::Bool(false));
+            let r = h.report(&Given {
+                read: Some((check, why)),
+                ..Given::default()
+            });
+            assert_eq!(said(&r).0, "warn");
+        }
+        // The port is shut for a reason that is said.
+        let (_, why) = read_check(&root, true, NOW, || false, || bad(true));
+        let why = why.unwrap();
+        assert!(
+            why.starts_with("the port stays shut") && !why.contains("silent"),
+            "{why}"
+        );
+        // A program that is not there is said also beside another reason.
+        fs::remove_file(root.join("read/current.pem")).unwrap();
+        let (_, why) = read_check(&root, true, NOW, || true, || bad(false));
+        let why = why.unwrap();
+        assert!(
+            why.starts_with("it is silent; there is no certificate"),
+            "{why}"
+        );
     }
 
     /// The harm: no log can be read, and the health file says that all is well.
@@ -4355,7 +4422,7 @@ mod tests {
         crate::read_cert::plant(short.path(), NOW);
         let problem = || Some("no log is given".to_string());
         crate::read_serve::keeper::note(&at, NOW, problem());
-        let why = || read_check(short.path(), true, NOW, || true);
+        let why = || read_check(short.path(), true, NOW, || true, well);
         assert_eq!(why().1, None, "no server runs");
         let folder = at.socket_dir(tehas_core::home::Socket::ReadFront);
         fs::create_dir_all(&folder).unwrap();
@@ -4383,13 +4450,13 @@ mod tests {
         // Nothing was made yet, so nothing can be old.
         assert_eq!(crate::read_cert::shut_port(&root, NOW, true), None);
         crate::read_cert::plant(&root, NOW);
-        let said_at = |now: i64| read_check(&root, true, now, || true).1;
+        let said_at = |now: i64| read_check(&root, true, now, || true, well).1;
         assert_eq!(said_at(NOW + HOUR), None);
         for (now, why) in [
             (NOW + HOUR + 1, "more than an hour ago"),
             (NOW - 301, "which is still to come"),
         ] {
-            let (check, reason) = read_check(&root, true, now, || true);
+            let (check, reason) = read_check(&root, true, now, || true, well);
             let reason = reason.unwrap();
             assert!(reason.starts_with("the port stays shut: "), "{reason}");
             for part in [why, "tehas read confirm", "tehas help read-cert"] {
@@ -4412,7 +4479,7 @@ mod tests {
         let root = h.at().root().to_path_buf();
         crate::read_cert::plant(&root, NOW);
         for now in [NOW, NOW + 7200, NOW - 301] {
-            let (check, reason) = read_check(&root, true, now, || false);
+            let (check, reason) = read_check(&root, true, now, || false, well);
             let reason = reason.unwrap();
             assert_eq!(
                 reason,

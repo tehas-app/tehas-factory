@@ -13,12 +13,14 @@
 //!   a log may be given.
 //! - `tls` and `serve`: the certificate and the connections.
 //! - [`program`]: the command.
+//! - [`probe`]: whether the server answers, asked by the health run.
 //!
 //! No text of a client goes into an answer, an error or a log.
 
 mod facts;
 mod log_places;
 mod places;
+pub mod probe;
 pub mod program;
 pub mod refusal;
 mod request;

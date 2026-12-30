@@ -267,7 +267,7 @@ minutes old, which is what a failed read leaves, and then it warns of nothing.
 | `status` | Meaning                                                                                  | HTTP |
 | -------- | ---------------------------------------------------------------------------------------- | ---- |
 | `pass`   | Taking work, idle or in a cycle                                                          | 200  |
-| `warn`   | The queue snapshot is more than ten minutes old: the adapter did not answer the last polls, or the site refused the last read, and `output` says how old and, for a refusal, why (`checks.queue.staleWhy`). Or which cycles run could not be read (`cycles` in `checks.unknown`), so one may be running. Or the adapter failed three calls or more in the last ten minutes (`checks.adapter`; `output` counts them and quotes the last). Or paused (the pause flag on this host), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or a read of its tickets has failed in two runs in a row or more (`output` names it), or the read interface is off and its server may still have the port open, or it is on and its port is shut because its state may be an old one or the system does not call its clock synchronised, or its certificate has a fifth of its life left, has ended or cannot be used (`checks.read`), or the sandbox image is behind the pi-rukas the host follows (`checks.harness.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.harness.detail.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
+| `warn`   | The queue snapshot is more than ten minutes old: the adapter did not answer the last polls, or the site refused the last read, and `output` says how old and, for a refusal, why (`checks.queue.staleWhy`). Or which cycles run could not be read (`cycles` in `checks.unknown`), so one may be running. Or the adapter failed three calls or more in the last ten minutes (`checks.adapter`; `output` counts them and quotes the last). Or paused (the pause flag on this host), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or the read interface is on and its server does not answer, runs with older settings than the host has now, or needs a person for its keys or its certificate (`checks.read`), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or a read of its tickets has failed in two runs in a row or more (`output` names it), or the read interface is off and its server may still have the port open, or it is on and its port is shut because its state may be an old one or the system does not call its clock synchronised, or its certificate has a fifth of its life left, has ended or cannot be used (`checks.read`), or the sandbox image is behind the pi-rukas the host follows (`checks.harness.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.harness.detail.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
 | `fail`   | The last cycle ended as anything but `merged` or `handoff` and no cycle has started since (a running cycle with no `startedAt` counts as started since), or there is no queue snapshot, or the sandbox cannot push (`checks.pushFault`) and the factory is not paused | 503  |
 
 `output` says the same in a sentence. `checks.queue` has the time its lists
@@ -450,7 +450,9 @@ A single failure is not said.
 `checks.units` names the tehas units systemd has failed
 (`systemctl --user list-units --failed 'tehas-*'`), and is empty when there are none.
 The units of one piece of work are left out: a cycle (`tehas-cycle@12`) that ended
-with another status than 0 stays failed for systemd, and its end is told on its issue. It is
+with another status than 0 stays failed for systemd, and its end is told on its issue.
+So is one fetch of the MCP server's checkout (`tehas-mcp-fetch@...`): the answer that
+asked for it says how old the checkout is. It is
 `null` when that read did not answer (systemd was not there, or the 10 second
 timeout went by), which means the check did not run rather than that no unit
 failed; the same shape as `checks.poll_cost`. A failed `tehas-dispatch.path`
@@ -471,6 +473,10 @@ of `console health report` that is given no `--mcp` leaves it `null`.
 being built. With `TEHAS_READ_SERVER` unset or `off` it is `{"on": false}`, and has
 `reason` too, with the status `warn`, while a server may still have the port open: one that
 runs closes it within about a minute, and `reason` says how to end one that stays. Else it has
+`installed`, whether `~/tehas/libexec/tehas-read` is there, and `answers`, whether a request with
+no key to port 8083 on `TEHAS_HOST_ADDR` (or the loopback) got a 401 within 2 s from a server that
+shows the certificate of `~/tehas/read/current.pem`; when it did not, `reason` says why. Each run
+asks once, so the journal of `tehas-read.service` counts one refusal with no key for it. It has
 `ends`, when the certificate ends, and `reason` when a person should look: a
 fifth of its life is left, it has ended, or there is none that can be used. The
 status is then `warn` and never `fail`, because the factory works on without its
@@ -484,11 +490,15 @@ a folder keeps the port shut, or that another command held the lock of the keys,
 say: the journal of `tehas-read.service` does. It has `closed` too, `{word, step}`,
 while no key is good because `~/tehas/read-log/keys.log` has lost lines:
 `tehas help read-key` says what to do. When that log has a key that was not taken out and
-the list of keys does not hold, `reason` says so with the command to use. `reason` also
+the list of keys does not hold, `reason` says so with the command to use. Whatever the switch
+says, the run writes what it finds of the keys down for the server and warns on standard error. `reason` also
 says why the read server gives no log, when it cannot write down who reads one. The server says
 so itself each minute in `~/tehas/state/read-keeper.json`; while it runs and has not for three
-minutes, `reason` says that. Whatever the switch says, the run writes such a
-finding down for the server and warns on standard error.
+minutes, `reason` says that. A secret or a name of this host that is added after the server
+started is not hidden in the logs it gives: `reason` says that the settings changed, once a
+settings file, model file or git settings file did, until `systemctl --user restart
+tehas-read.service`. It names no file, because the health file is served. A file that `env` or `instance.env`
+itself reads in, and one that the git settings include, it does not look at: restart the unit after a change there.
 
 `checks.unknown` lists what the run could not read among the things that would
 otherwise look like none: `output`, `queue`, `cycles`, `demand`, `harness` and

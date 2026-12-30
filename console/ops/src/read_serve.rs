@@ -20,6 +20,7 @@
 mod book;
 pub(crate) mod keeper;
 pub mod look;
+pub mod masked;
 pub mod switch;
 pub(crate) mod tidy;
 
@@ -88,6 +89,8 @@ pub struct Run {
     pub private: Vec<String>,
     /// The sums of the secret values it hides: by name, never an argument.
     pub sums: String,
+    /// The files that both were made from, as they were then.
+    pub settings: masked::Changes,
 }
 
 /// The four folders that the container reads, by their names in the home.
@@ -315,6 +318,9 @@ fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
     if fs::symlink_metadata(&read).is_err() {
         mcp::snapshot_dir(&read).map_err(failed)?;
     }
+    // Before the mask is made, see `masked`.
+    let set = |name: &str| PathBuf::from(env::var(name).unwrap_or_default());
+    let settings = masked::now(&set("HOME"), &set("TEHAS_INSTANCE_DIR"));
     let (private, sums) = mcp::masked().map_err(failed)?;
     say(&format!(
         "the read server hides {} secret values and {} names of this host",
@@ -328,6 +334,7 @@ fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
         cpus: cpus(processors(docker)?),
         private,
         sums,
+        settings,
     })
 }
 
@@ -457,6 +464,67 @@ pub(crate) fn may_listen(home: &Path) -> bool {
     )
 }
 
+/// The health run's look at the server.
+pub(crate) struct Served {
+    pub installed: bool,
+    /// Why it does not answer, when it does not.
+    pub silent: Option<String>,
+    /// Why a log may show what the host hides.
+    pub unmasked: Option<String>,
+}
+
+/// The program asks and knows its own certificate. It bounds itself at 2 s, and
+/// `timeout` bounds the program.
+pub(crate) fn served(home: &Path, addr: &str) -> Served {
+    let account = |name: &str| PathBuf::from(env::var(name).unwrap_or_default());
+    let unmasked = masked::health(
+        &Home::new(home),
+        &account("HOME"),
+        &account("TEHAS_INSTANCE_DIR"),
+    );
+    let program = home.join("libexec/tehas-read");
+    if !tehas_core::file::runnable(&program) {
+        return Served {
+            installed: false,
+            silent: Some("libexec/tehas-read is not there: run install.sh".to_string()),
+            unmasked,
+        };
+    }
+    let silent = match mcp::probe_addr(addr, PORT) {
+        None => Some(format!("TEHAS_HOST_ADDR {addr} names no address")),
+        Some(at) => asked(&program, home, at).map(|why| {
+            format!("the read server does not answer on {at}: {why}: see the journal of tehas-read.service")
+        }),
+    };
+    Served {
+        installed: true,
+        silent,
+        unmasked,
+    }
+}
+
+/// Why the server at `at` does not answer. None when it does.
+fn asked(program: &Path, home: &Path, at: SocketAddr) -> Option<String> {
+    let mut asks = crate::store::bounded("1", "4", program);
+    // As the front: it reads what another program on the port says, and needs none
+    // of the settings and none of the keys among them.
+    let path = env::var_os("PATH").unwrap_or_default();
+    asks.env_clear().env("PATH", path);
+    asks.arg("probe").arg("--home").arg(home);
+    let asks = asks.args(["--at", &at.to_string()]).stdin(Stdio::null());
+    let out = match asks.stderr(Stdio::null()).output() {
+        Ok(out) if out.status.success() => return None,
+        Ok(out) => out,
+        Err(e) => return Some(format!("it could not be asked: {e}")),
+    };
+    let why = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Some(if why.is_empty() {
+        format!("the question ended with {}", out.status)
+    } else {
+        why
+    })
+}
+
 /// The status of the whole from those of the two parts.
 fn passed(parts: [Option<u8>; 2]) -> u8 {
     if parts.contains(&Some(exit::SETTINGS)) {
@@ -498,6 +566,9 @@ fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8,
     no_container(docker)?;
     // Before anybody can find the server: what one before it said is no longer so.
     keeper::note(&Home::new(&run.home), time::now(), None);
+    // Nor earlier: a start that ends before this leaves the server before it running.
+    masked::note(&Home::new(&run.home), &run.settings)
+        .map_err(|e| failed(format!("could not write what the mask is made from: {e}")))?;
     let mut front = start_front(run, listen)?;
     let client = Command::new(docker)
         .args(run_args(run))
@@ -665,6 +736,44 @@ mod tests {
     fn at_most_two_processors_and_half_of_the_hosts() {
         let given = [1, 2, 3, 4, 5, 32].map(cpus);
         assert_eq!(given, ["0.5", "1", "1.5", "2", "2", "2"]);
+    }
+
+    /// The harm: the health file says that a server answers which nobody asked.
+    #[test]
+    fn the_health_run_asks_the_program_and_gives_its_words() {
+        let dir = TestDir::new("read-served");
+        let home = dir.path();
+        let looks = || served(home, "192.0.2.9");
+        let missing = looks();
+        assert!(!missing.installed && missing.silent.unwrap().contains("run install.sh"));
+        fs::create_dir_all(home.join("libexec")).unwrap();
+        let program = |body: &str| {
+            let text = format!(
+                "#!/bin/sh\necho \"$@ ${{HOME-no home}}\" >{0}/words\n{body}\n",
+                home.display()
+            );
+            tehas_core::testing::write_exe(home.join("libexec/tehas-read"), text).unwrap();
+        };
+        program("exit 0");
+        let well = looks();
+        assert_eq!((well.installed, well.silent), (true, None));
+        assert_eq!(
+            fs::read_to_string(home.join("words")).unwrap(),
+            format!(
+                "probe --home {} --at 192.0.2.9:8083 no home\n",
+                home.display()
+            )
+        );
+        for (body, why) in [
+            ("echo it is refused; exit 1", ": it is refused: see"),
+            ("exit 78", ": the question ended with exit status: 78: see"),
+        ] {
+            program(body);
+            let silent = looks().silent.unwrap();
+            assert!(silent.contains(why), "{silent}");
+        }
+        let nowhere = served(home, "no address").silent.unwrap();
+        assert!(nowhere.contains("names no address"), "{nowhere}");
     }
 
     #[test]

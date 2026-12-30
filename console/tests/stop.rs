@@ -468,34 +468,57 @@ fn what_a_stopped_cycle_leaves_with_its_lock_is_named() {
 }
 
 /// A cycle hands its lock down to what it starts. Where it is gone and that lives
-/// on, there is no cycle to end: what holds the lock is named.
+/// on, there is no cycle to end: what holds the lock is named, and the container
+/// of this issue as what a person ends.
 #[test]
 fn what_outlived_its_cycle_is_named_and_nothing_goes() {
-    let w = host("outlived");
-    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
-    cycle_files(&w, 5);
-    w.set_env(&["CONTAINERS=tehas-work-5"]);
-    // The cycle holds the lock, starts a program under it and is gone.
-    let lock = OpenOptions::new()
-        .append(true)
-        .open(note(&w, 5, "lock"))
+    let end = "its container tehas-work-5 is still at work. End that container";
+    for (program, name, says) in [
+        (tehas_core::sandbox::DOCKER, "tehas-work-5", true),
+        (tehas_core::sandbox::DOCKER, "tehas-work-51", false),
+        ("other", "tehas-work-5", false),
+    ] {
+        let w = host("outlived");
+        let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+        cycle_files(&w, 5);
+        w.set_env(&["CONTAINERS=tehas-work-5"]);
+        // Its client: a shell under that name, with the words of one.
+        let dir = w.t().join("client");
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy("/bin/bash", dir.join(program)).unwrap();
+        fs::write(
+            dir.join("client.sh"),
+            "echo held; while :; do command sleep 0.05; done",
+        )
         .unwrap();
-    lock.lock().unwrap();
-    let mut left = ByHand(
-        Command::new("sleep")
-            .arg("60")
+        // The cycle holds the lock, starts the client under it and is gone.
+        let lock = OpenOptions::new()
+            .append(true)
+            .open(note(&w, 5, "lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let mut child = Command::new(dir.join(program))
+            .args(["client.sh", "--name", name])
+            .current_dir(&dir)
             .stdin(Stdio::from(lock))
+            .stdout(Stdio::piped())
             .spawn()
-            .unwrap(),
-    );
-    let r = stop(&w, &["5"]);
-    rc(&r, 1);
-    assert!(left.lives());
-    has(&r.out, &format!("process {} (sleep)", left.0.id()));
-    has(&r.out, "nothing was removed");
-    lacks(&r.out, "stopped ");
-    assert_eq!((removed_containers(&w).as_str(), unit_stops(&w)), ("", 0));
-    assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
+            .unwrap();
+        let mut said = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        let mut left = ByHand(child);
+        let r = stop(&w, &["5"]);
+        rc(&r, 1);
+        assert!(left.lives());
+        has(&r.out, &format!("process {} ({program})", left.0.id()));
+        has(&r.out, "nothing was removed");
+        assert_eq!(r.out.contains(end), says, "{program} {name}: {}", r.out);
+        lacks(&r.out, "stopped ");
+        assert_eq!((removed_containers(&w).as_str(), unit_stops(&w)), ("", 0));
+        assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
+    }
 }
 
 /// What holds the lock and is no cycle of this issue gets no signal: this

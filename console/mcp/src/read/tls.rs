@@ -1,11 +1,12 @@
 //! The TLS of the server: 1.3 alone, one way to do each thing, and the
 //! certificate that `tehas read-cert` put in its place.
 
-use rustls::crypto::{aws_lc_rs, CryptoProvider};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{aws_lc_rs, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::server::NoServerSessionStorage;
-use rustls::ServerConfig;
+use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex, PoisonError};
 use tehas_core::read_folder::{ReadFile, ReadFolder};
@@ -61,6 +62,74 @@ impl Certificate {
             super::say("current.pem cannot be used, so the certificate of before it is shown");
         }
         Arc::clone(&held.config)
+    }
+}
+
+/// What the health run's own question is asked with: a client that takes the
+/// certificate of `folder` alone, from who has its private key. None when there is
+/// none that can be used.
+pub(super) fn pinned(folder: &ReadFolder) -> Option<Arc<ClientConfig>> {
+    let file = folder.read(ReadFile::Current, BOUND).ok()??;
+    let shown = CertificateDer::from_pem_slice(&file).ok()?;
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let own = Own {
+        shown,
+        provider: Arc::clone(&provider),
+    };
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .ok()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(own))
+        .with_no_client_auth();
+    Some(Arc::new(config))
+}
+
+/// The check of a client that knows the certificate: its bytes, and the signature.
+/// Its dates are the health file's own warning.
+#[derive(Debug)]
+struct Own {
+    shown: CertificateDer<'static>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for Own {
+    fn verify_server_cert(
+        &self,
+        shown: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if *shown != self.shown {
+            let why = "who answers shows another certificate than read/current.pem";
+            return Err(rustls::Error::General(why.into()));
+        }
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.3 only".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        shown: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let known = &self.provider.signature_verification_algorithms;
+        verify_tls13_signature(message, shown, signed, known)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        (self.provider.signature_verification_algorithms).supported_schemes()
     }
 }
 
