@@ -566,7 +566,9 @@ nextest_run() {
   return "$rc"
 }
 # Each long step writes its status to a file when it ends, so a step ended
-# from outside is one without the file.
+# from outside is one without the file. It is moved there whole: a step ended
+# while it writes leaves none either.
+status() { echo "$2" >"$tmp/$1.new" && mv "$tmp/$1.new" "$tmp/$1.rc"; }
 tests_job() {
   local rc=0
   watch_gate
@@ -574,11 +576,11 @@ tests_job() {
   [ -z "$cargo_most" ] || export NEXTEST_TEST_THREADS=$cargo_most RUST_TEST_THREADS=$cargo_most
   if [ "$nextest" = 0 ]; then
     cargo test --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/cargo" 2>&1 || rc=$?
-    echo "$rc" >"$tmp/cargo.rc"
+    status cargo "$rc"
     return "$rc"
   fi
   nextest_run || rc=$?
-  echo "$rc" >"$tmp/cargo.rc"
+  status cargo "$rc"
   [ "$rc" = 0 ] || [ "$stop" = 0 ] || return "$rc"
   local doc=0
   cargo test --doc --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/doc" 2>&1 || doc=$?
@@ -587,7 +589,7 @@ tests_job() {
     doc=0
     touch "$tmp/doc.none"
   fi
-  echo "$doc" >"$tmp/doc.rc"
+  status doc "$doc"
   [ "$rc" = 0 ] && [ "$doc" = 0 ]
 }
 # The shell tests' scratch in memory, where the machine has the room: they
@@ -634,7 +636,7 @@ shell_job() {
   else
     scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/shell" 2>&1 || rc=$?
   fi
-  echo "$rc" >"$tmp/shell.rc"
+  status shell "$rc"
   # 3 of a change: its paths hold no test file and nothing to lint.
   [ "$rc" = 0 ] || { [ "$changed" = 1 ] && [ "$rc" = 3 ]; }
 }
