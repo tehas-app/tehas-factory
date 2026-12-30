@@ -1908,7 +1908,9 @@ fn a_lock_that_is_not_free_in_time_starts_no_session_and_says_who_holds_it() {
     // stops at "is held".
     if fuser && ps {
         has(&r.out, &format!("is held by {holder_user}"));
-        lacks(&r.out, "console");
+        // The holder and not this program. The lock's path is no part of that: the
+        // folder of the tests may lie in one of that name.
+        lacks(&r.out.replace(&lock.display().to_string(), ""), "console");
     }
     assert!(!d.devs.join("erin").exists());
     // The refusal neither makes the clone nor takes what an earlier session

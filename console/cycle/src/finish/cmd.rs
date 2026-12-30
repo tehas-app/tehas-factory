@@ -284,7 +284,7 @@ impl Host for Live {
     }
 
     fn sender(&self, workspace: &Path) -> String {
-        self.sender.words(workspace)
+        self.sender.words(&self.docker, workspace)
     }
 
     fn end_sender(&mut self) {
@@ -623,5 +623,12 @@ mod tests {
         };
         let host = Live::on_path(&path, reader).unwrap();
         assert_eq!(host.docker, tehas_core::testing::DOCKER_BIN);
+        // One docker for its questions and for the line that git gives to a shell.
+        let line = host.sender(Path::new("/w"));
+        let (first, rest) = line.split_once(' ').unwrap();
+        assert_eq!(first, tehas_core::install::quoted(DOCKER));
+        let other = host.with_docker(Path::new("/other/docker"));
+        let quoted = tehas_core::install::quoted("/other/docker");
+        assert_eq!(other.sender(Path::new("/w")), format!("{quoted} {rest}"));
     }
 }

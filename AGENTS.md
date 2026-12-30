@@ -74,6 +74,8 @@ when a person pulls and runs `install.sh` there.
    around it; build it once per run in `test/lib.sh`, not once per case. The
    gate needs bash, git, jq, shellcheck, curl and cargo: no network, no sandbox
    image, no product checkout. Stub the outside world, with `t_stub` in shell.
+   A test never reaches the docker, systemctl or incus of the machine it runs
+   on; it has a stand-in on its PATH.
 7. **Do not edit your own gates.** `.pi/`, `AGENTS.md`, `scripts/verify.sh` and
    `scripts/check-generic.sh` are changed by people, not by a work cycle. If a
    gate is wrong, say so in your handoff.

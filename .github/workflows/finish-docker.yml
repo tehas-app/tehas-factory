@@ -16,6 +16,7 @@ on:
       - console/cycle/src/finish/**
       - console/cycle/src/host_git.rs
       - console/core/src/sandbox.rs
+      - console/core/src/testing.rs
       - console/core/src/finish_folder.rs
       - console/core/src/git_pins.rs
       - console/core/src/git_call.rs
