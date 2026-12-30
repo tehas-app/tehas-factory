@@ -356,10 +356,22 @@ impl Names {
         1
     }
 
+    /// What is said where no cycle of the issue holds its lock and others do. A
+    /// killed cycle leaves the client of its container, which holds the lock for
+    /// as long as the container works: that is said, for it is what a person ends.
     fn held_by_others(&self, held_by: &[Holder]) -> String {
-        let n = &self.n;
+        let (n, container) = (&self.n, self.container());
+        let its = |w: &[String]| w[0] == "--name" && w[1] == container;
+        let client = |h: &Holder| h.program == DOCKER && h.words.windows(2).any(its);
+        let what = if held_by.iter().any(client) {
+            format!(
+                "Its cycle is gone, and its container {container} is still at work. End that container, which frees the lock, and run this again."
+            )
+        } else {
+            "Look at what holds it, and run this again when it has ended.".to_string()
+        };
         format!(
-            "tehas stop: no unit of #{n} runs, and its lock is held by {}, no cycle of #{n} that this account can end, so nothing was removed. Look at what holds it, and run this again when it has ended.",
+            "tehas stop: no unit of #{n} runs, and its lock is held by {}, no cycle of #{n} that this account can end, so nothing was removed. {what}",
             named(held_by)
         )
     }
@@ -957,6 +969,31 @@ mod tests {
     use std::os::unix::fs::symlink;
     use tehas_core::testdir::TestDir;
     use tehas_core::verb;
+
+    /// A cycle and the work it started both hold the lock. The cycle is asked to
+    /// end, whichever began first: it passes the signal on and writes its report.
+    #[test]
+    fn of_a_cycle_and_its_work_the_cycle_is_asked_to_end() {
+        let names = Names {
+            home: String::new(),
+            user_home: String::new(),
+            repo: String::new(),
+            work_dir: String::new(),
+            n: "5".into(),
+        };
+        let holder = |pid, word: &str| Holder {
+            pid,
+            program: "tehas-cycle".into(),
+            words: ["tehas-cycle", word, "5"].map(String::from).to_vec(),
+        };
+        for (cycle, work) in [(10, 11), (11, 10)] {
+            let mut held_by = [holder(cycle, "cycle"), holder(work, "work")];
+            assert_eq!(names.cycle_at_work(&held_by), Some(cycle));
+            held_by.reverse();
+            assert_eq!(names.cycle_at_work(&held_by), Some(cycle));
+        }
+        assert_eq!(names.cycle_at_work(&[holder(7, "work")]), Some(7));
+    }
 
     // A home with a store of its own, made by the store's init.
     fn store_home(name: &str) -> TestDir {
