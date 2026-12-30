@@ -373,6 +373,13 @@ approval in the state store, `state/cycles/12.json`, `.manifest.json`, `.runner_
 `.status`, and everything under `~/tehas/logs/`. A cycle stopped by hand did not
 end well, and nothing here records its pi-rukas as proven.
 
+First it asks systemd and docker what is at work. When one of them does not
+answer, it says which, stops and removes nothing, and exits 1. When docker hangs
+and the cycle has to end now, stop its unit yourself with `systemctl --user stop
+tehas-cycle@12`, or send a TERM to a `tehas work 12` that you began. That ends
+the cycle, which stops its container as far as docker lets it, and removes
+nothing here. Run `tehas stop 12` when docker answers again.
+
 It prints one line for each thing it stopped or removed, and
 `nothing to stop for #12` when there is nothing to do, so running it twice is
 safe. It names only paths for the number it was given: stopping 12 touches
