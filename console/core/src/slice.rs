@@ -10,6 +10,7 @@ use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const MIB: u64 = 1_048_576;
 
@@ -239,19 +240,12 @@ pub fn root() -> String {
     var_or("TEHAS_CGROUP_ROOT", "/sys/fs/cgroup")
 }
 
-/// What a program printed under `timeout`, None when it failed.
+/// What a program printed in its time, None when it failed.
 fn answer(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .arg(var_or("TEHAS_SLICE_WAIT", "10"))
-        .arg(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let wait = var_or("TEHAS_SLICE_WAIT", "10").parse().ok()?;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    crate::call::read(cmd, Duration::from_secs(wait)).answer()
 }
 
 impl Probe for Host {

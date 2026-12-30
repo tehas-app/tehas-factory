@@ -1017,21 +1017,36 @@ fn oddly(what: &str, rc: i32) -> String {
 
 /// The status of a question an image answers for itself, `words` whole.
 fn image_asked(words: Vec<String>, what: &str) -> Result<i32, String> {
-    let mut cmd = Command::new("timeout");
-    cmd.arg("-k");
-    cmd.arg("10");
-    cmd.arg("30");
-    for w in words {
-        cmd.arg(w);
-    }
-    cmd.stdin(Stdio::null());
+    let bound = std::time::Duration::from_secs(30);
+    image_asked_within(words, what, bound, crate::call::GRACE)
+}
+
+fn image_asked_within(
+    words: Vec<String>,
+    what: &str,
+    bound: std::time::Duration,
+    grace: std::time::Duration,
+) -> Result<i32, String> {
+    let (program, args) = words.split_first().ok_or("no question was made")?;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
     // The ask runs no git and signs nothing: the docker client of the
     // question carries no GH_TOKEN of the host's own environment
     // (tehas-app/tehas-factory#5087).
     cmd.env_remove("GH_TOKEN");
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    let rc = out.status.code().unwrap_or(NOT_EXECUTABLE);
-    let line = probe_line(&out.stderr);
+    let began = std::time::Instant::now();
+    let ran = crate::call::read_grace(cmd, bound, grace);
+    if ran.not_started() {
+        return Err(ran.err);
+    }
+    // 137 is one that had to be ended by force, but before its time another ended it.
+    let forced = ran.status == Some(137) && began.elapsed() >= bound;
+    let Some(rc) = ran.status.filter(|_| !forced) else {
+        return Err(format!(
+            "the image did not answer the question of its {what} in time"
+        ));
+    };
+    let line = probe_line(ran.err.as_bytes());
     if host_words(&line, rc) {
         return Err(if line.is_empty() {
             format!("the image could not be asked about its {what} (exit {rc})")
@@ -1767,6 +1782,25 @@ mod tests {
     /// docker or its daemon are not the absence of the file, and no start
     /// stops a cycle for a daemon it cannot reach here
     /// (tehas-app/tehas-factory#5087).
+    /// The first program of a container does not heed a TERM that it does not
+    /// handle, so a silent image is ended by force: that is no answer of its own.
+    #[test]
+    fn a_silent_image_is_told_as_out_of_time_and_not_by_a_status() {
+        let ms = std::time::Duration::from_millis;
+        let asked = |script: &str, bound| {
+            let words = ["bash", "-c", script].map(String::from).to_vec();
+            image_asked_within(words, "gh command", bound, ms(300))
+        };
+        let late = "the image did not answer the question of its gh command in time";
+        for silent in ["trap '' TERM; while :; do sleep 0.1; done", "exec sleep 30"] {
+            assert_eq!(asked(silent, ms(500)), Err(late.to_string()), "{silent}");
+        }
+        // One that another ended before its time is no silent one.
+        let long = std::time::Duration::from_secs(60);
+        assert_ne!(asked("kill -KILL $$", long), Err(late.to_string()));
+        assert_eq!(asked("exit 1", long), Ok(1));
+    }
+
     #[test]
     fn an_image_without_the_helper_answers_no_and_the_host_that_cannot_ask_answers_err() {
         let d = crate::testdir::TestDir::new("helper-ask");

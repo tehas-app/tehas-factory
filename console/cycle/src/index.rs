@@ -68,6 +68,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
+use tehas_core::call;
 use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State as HomeState};
 use tehas_core::lock;
@@ -566,11 +567,9 @@ impl Run {
 
         // One call answers both questions: is the image there, and which image
         // is it.
-        let inspect = Command::new("docker")
-            .args(["image", "inspect", &self.image, "-f", "{{.Id}}"])
-            .stderr(Stdio::null())
-            .output();
-        let Some(id) = inspect.ok().filter(|o| o.status.success()) else {
+        let mut inspect = Command::new("docker");
+        inspect.args(["image", "inspect", &self.image, "-f", "{{.Id}}"]);
+        let Some(id) = call::read(inspect, call::SITE_BOUND).answer() else {
             warn(&format!(
                 "no sandbox image {}, nothing was indexed; build it with {}/sandbox/build.sh",
                 self.image,
@@ -578,9 +577,7 @@ impl Run {
             ));
             return 1;
         };
-        let image_id = String::from_utf8_lossy(&id.stdout)
-            .trim_end_matches('\n')
-            .to_string();
+        let image_id = id.trim_end_matches('\n').to_string();
         // The image that built the index, as the run that wrote it recorded
         // one. Empty when none is recorded.
         let built = jq_raw(record_of(&self.marker).get("indexer_image"), "");
