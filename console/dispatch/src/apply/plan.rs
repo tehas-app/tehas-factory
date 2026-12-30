@@ -813,7 +813,7 @@ impl Writer {
             ],
             std::time::Duration::from_secs(30),
         );
-        match r.ok() {
+        match r.whole() {
             true => r.out.lines().next().unwrap_or("").to_string(),
             false => String::new(),
         }

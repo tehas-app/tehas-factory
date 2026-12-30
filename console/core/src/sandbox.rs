@@ -1805,12 +1805,6 @@ mod tests {
         );
     }
 
-    /// The law of the image that lacks the file: the image answers for
-    /// itself, a start of every kind asks before it begins, and a host
-    /// that cannot ask the image has that question nowhere: the words of
-    /// docker or its daemon are not the absence of the file, and no start
-    /// stops a cycle for a daemon it cannot reach here
-    /// (tehas-app/tehas-factory#5087).
     /// The first program of a container does not heed a TERM that it does not
     /// handle, so a silent image is ended by force: that is no answer of its own.
     #[test]
@@ -1830,6 +1824,12 @@ mod tests {
         assert_eq!(asked("exit 1", long), Ok(1));
     }
 
+    /// The law of the image that lacks the file: the image answers for
+    /// itself, a start of every kind asks before it begins, and a host
+    /// that cannot ask the image has that question nowhere: the words of
+    /// docker or its daemon are not the absence of the file, and no start
+    /// stops a cycle for a daemon it cannot reach here
+    /// (tehas-app/tehas-factory#5087).
     #[test]
     fn an_image_without_the_helper_answers_no_and_the_host_that_cannot_ask_answers_err() {
         let d = crate::testdir::TestDir::new("helper-ask");
