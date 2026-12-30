@@ -4,6 +4,7 @@
 //! and says it.
 
 use super::known::{Known, Reason};
+use tehas_core::log_line;
 
 /// Why the millwright may not answer this session's question, empty when it may.
 fn millwright_why(c: &Settings, view: Option<&PlanView>) -> String {
@@ -336,7 +337,7 @@ impl Poll<'_> {
                 }
                 Err((on, Ended::Unread(unread))) => {
                     let (unread, on) = (refusal_words(unread), of_epic(n, on));
-                    self.log(format!("skip #{n}: the millwright's answer waits: whether {READY} was taken off{on} or a comment holds it since the session was opened could not be read: {unread}; a person's own answer goes on"));
+                    self.log(log_line::skip(n, format!("the millwright's answer waits: whether {READY} was taken off{on} or a comment holds it since the session was opened could not be read: {unread}; a person's own answer goes on")));
                     return false;
                 }
             }
@@ -347,8 +348,9 @@ impl Poll<'_> {
         if listed(&view.refused, &id) {
             return false;
         }
-        self.log(format!(
-            "skip #{n}: the millwright's answer runs no turn: {why}"
+        self.log(log_line::skip(
+            n,
+            format!("the millwright's answer runs no turn: {why}"),
         ));
         if !self.dry {
             self.act(Action::PlanNote {
@@ -407,16 +409,18 @@ impl Poll<'_> {
         let wanted = open.map_or("", |p| p.comment_id.as_str());
         let answered = Given::said(ans.comment.as_ref());
         if wanted != answered {
-            self.log(format!(
-                "skip #{n}: the question answered is not the one this session is waiting on"
+            self.log(log_line::skip(
+                n,
+                "the question answered is not the one this session is waiting on",
             ));
             return Ok(());
         }
         let mut speaker = "The operator";
         if !millwright_said.is_empty() {
             let Some(p) = open else {
-                self.log(format!(
-                    "skip #{n}: its planning session on record could not be read"
+                self.log(log_line::skip(
+                    n,
+                    "its planning session on record could not be read",
                 ));
                 return Ok(());
             };
@@ -463,7 +467,7 @@ impl Poll<'_> {
                 || (i.checked_add(1) == Some(boxes) && choice.is_empty());
             if ends {
                 if !millwright_said.is_empty() {
-                    self.log(format!("skip #{n}: the millwright's answer runs no turn: it would end the session, which only a person may"));
+                    self.log(log_line::skip(n, "the millwright's answer runs no turn: it would end the session, which only a person may"));
                     return Ok(());
                 }
                 if !self.dry {
@@ -472,8 +476,9 @@ impl Poll<'_> {
                 return Ok(());
             }
             if choice.is_empty() {
-                self.log(format!(
-                    "skip #{n}: the choice made matches no option on record"
+                self.log(log_line::skip(
+                    n,
+                    "the choice made matches no option on record",
                 ));
                 return Ok(());
             }
@@ -633,9 +638,12 @@ impl Poll<'_> {
             // Asked last: the comments are read for work that begins now.
             if let Some((p, at, millwright)) = epic_at {
                 if let Err(ended) = self.epic_unheld(n, p, &at) {
-                    self.log(format!(
-                        "skip #{n}: {PLAN} from the millwright starts nothing: {}",
-                        ended_words(n, &ended)
+                    self.log(log_line::skip(
+                        n,
+                        format!(
+                            "{PLAN} from the millwright starts nothing: {}",
+                            ended_words(n, &ended)
+                        ),
                     ));
                     if let (_, Ended::Held(_)) = ended {
                         self.clear_unauthorised(n, PLAN, &millwright);
@@ -691,8 +699,9 @@ impl Poll<'_> {
                 Ok(Some((g, said)))
             }
             super::EpicPart::Refused(why) => {
-                self.log(format!(
-                    "skip #{n}: {PLAN} from the millwright starts nothing: {why}"
+                self.log(log_line::skip(
+                    n,
+                    format!("{PLAN} from the millwright starts nothing: {why}"),
                 ));
                 self.clear_unauthorised(n, PLAN, millwright);
                 Ok(None)

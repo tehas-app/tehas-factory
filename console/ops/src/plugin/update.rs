@@ -805,7 +805,7 @@ pub(super) mod tests {
     use crate::NoAsset;
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     use tehas_core::plugin::vetted::AllowedIdentity;
     use tehas_core::testdir::TestDir;
     use tehas_core::testing::SYSTEMCTL_BIN;
@@ -2589,13 +2589,15 @@ pub(super) mod tests {
             let line = cmd.line();
             if let Some(w) = cmd.within {
                 self.ends.push(w.until);
+                let now = Instant::now() + prepare::LATER.get();
                 let hangs = self.hang.iter().any(|c| line.contains(c.as_str()));
                 if hangs && line.contains("ls-tree -r") {
-                    std::thread::sleep(w.until.saturating_duration_since(Instant::now()));
+                    let left = w.until.saturating_duration_since(now);
+                    prepare::LATER.set(prepare::LATER.get() + left);
                     self.git.ran.push(line);
                     return stopped(Over::Late);
                 }
-                if Instant::now() >= w.until {
+                if now >= w.until {
                     return stopped(Over::Late);
                 }
             }
@@ -2721,11 +2723,9 @@ pub(super) mod tests {
             hang: [2, 3, 4].map(commit).to_vec(),
             ends: vec![],
         };
-        let until = Instant::now() + Duration::from_millis(300);
-        let time = Time {
-            read: Duration::from_millis(120),
-            until: Some(until),
-        };
+        // The clock moves on by what the three wait, and nobody waits.
+        let time = Time::of_step();
+        let until = time.until.unwrap();
         let no = |_: &str, _: &str| Err(NoAsset::Failed("nothing is fetched".to_string()));
         let bad = |_: &[u8], _: &[u8], _: &[AllowedIdentity]| Err("nothing verifies".to_string());
         let get = get(&pins, &settings);

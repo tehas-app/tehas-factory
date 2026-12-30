@@ -780,8 +780,11 @@ fn rebase_push_open(
     // remote's default branch, so the commits of the cycle stand on what a
     // reviewer merges against.
     // Its progress is a line for each commit, before the one that says why it ended.
+    // The account's settings may ask for signed commits, and nobody is here to
+    // unlock a key: what the cycle committed has no signature either.
     let words = ["rebase", "--quiet", "--onto", &on, &on, "HEAD"];
-    let rebased = write(h, repo, limit, &[&who[..], &words].concat())?;
+    let unsigned = ["-c", "commit.gpgsign=false"];
+    let rebased = write(h, repo, limit, &[&who[..], &unsigned, &words].concat())?;
     if !rebased.ok() {
         // git left the tree mid rebase. It is the run's own and goes with it.
         let how = match conflicts(h, repo, &rebased) {

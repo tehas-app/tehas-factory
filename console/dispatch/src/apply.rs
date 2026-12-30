@@ -37,6 +37,7 @@ use tehas_core::call;
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::{Home, State};
 use tehas_core::journal::{settle as rules, Found, Journal, Journaled, Wrote};
+use tehas_core::log_line;
 use tehas_core::poll_cost::Writes;
 use tehas_core::verb::{End, Verb};
 use tehas_ports::{
@@ -387,9 +388,7 @@ impl Writer {
                         {
                             if let Some(n) = n {
                                 self.plan_start_drop(n);
-                                out.log.push(format!(
-                                    "skip #{n}: the plan's start names no application that stands: nothing starts and its record comes off"
-                                ));
+                                out.log.push(log_line::skip(n, "the plan's start names no application that stands: nothing starts and its record comes off"));
                             }
                             continue;
                         }
@@ -794,8 +793,9 @@ impl Writer {
             Some(f) => match tehas_core::lock::Held::try_take(f) {
                 Ok(held) => Some(held),
                 Err(_) => {
-                    log.push(format!(
-                        "skip #{n}: a cycle holds its lock now, so the container {name} was kept"
+                    log.push(log_line::skip(
+                        n,
+                        format!("a cycle holds its lock now, so the container {name} was kept"),
                     ));
                     return;
                 }
@@ -1019,9 +1019,8 @@ impl Writer {
         };
         let same = turns == Some(now as u64);
         if !same {
-            log.push(format!(
-                "skip #{n}: the history of {label} is not the one this poll decided on, so it stays until the next poll"
-            ));
+            log.push(log_line::skip(n, format!("the history of {label} is not the one this poll decided on, so it stays until the next poll"
+            )));
         }
         same
     }
@@ -1049,8 +1048,9 @@ impl Writer {
     ) -> bool {
         match there {
             Some(true) => return true,
-            Some(false) => log.push(format!(
-                "skip #{n}: {want} is gone from it since the list was read"
+            Some(false) => log.push(log_line::skip(
+                n,
+                format!("{want} is gone from it since the list was read"),
             )),
             None => {
                 log.push(format!(

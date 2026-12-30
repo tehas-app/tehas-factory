@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tehas_adapter_api::site::Lender;
 
@@ -147,7 +147,7 @@ fn a_failed_mint_is_asked_again_once_its_minute_has_passed() {
     assert_eq!(count.load(Ordering::Relaxed), 3);
 }
 
-/// No lend waits on another's mint: while one lend mints for 2 s, a lend
+/// No lend waits on another's mint: while one lend mints, a lend
 /// that finds the kept token fresh is lent it at once. The mint puts the
 /// clock back, so the token it was asked to replace is fresh again for
 /// the second lend.
@@ -158,6 +158,8 @@ fn a_slow_mint_does_not_hold_up_a_lend_of_the_kept_token() {
     let started = Mutex::new(started);
     let calls = AtomicU32::new(0);
     let back = offset.clone();
+    let (lent, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
     let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Read, false).unwrap();
     let mut minted = Minted::new(
         narrowing,
@@ -167,8 +169,14 @@ fn a_slow_mint_does_not_hold_up_a_lend_of_the_kept_token() {
             }
             back.store(0, Ordering::SeqCst);
             started.lock().unwrap().send(()).unwrap();
-            thread::sleep(Duration::from_secs(2));
-            answer("ghs_b", 3600).map(String::into_bytes)
+            // A lend that waited for this mint would never let it go on.
+            let on = released
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(60));
+            on.expect("the second lend was lent the kept token");
+            // It lasts longer than the kept one, so it takes its place.
+            answer("ghs_b", 3660).map(String::into_bytes)
         }),
     );
     minted.now = clocked(&offset);
@@ -182,11 +190,8 @@ fn a_slow_mint_does_not_hold_up_a_lend_of_the_kept_token() {
     began
         .recv_timeout(Duration::from_secs(10))
         .expect("the slow mint began");
-    let at = Instant::now();
-    let lent = minted.lend();
-    let took = at.elapsed();
-    assert_eq!(lent.unwrap().secret.expose(), "ghs_a");
-    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert_eq!(minted.lend().unwrap().secret.expose(), "ghs_a");
+    lent.send(()).unwrap();
     assert_eq!(slow.join().unwrap().unwrap().secret.expose(), "ghs_b");
     assert_eq!(minted.lend().unwrap().secret.expose(), "ghs_b");
 }

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::Home;
+use tehas_core::log_line;
 use tehas_core::units;
 use tehas_core::verb::Verb;
 
@@ -220,8 +221,9 @@ impl Writer {
             match self.issue_state(n) {
                 Some(tehas_ports::TicketState::Closed(_)) => {}
                 Some(tehas_ports::TicketState::Open) => {
-                    log.push(format!(
-                        "skip #{n}: its issue reads open now, so nothing of it was removed"
+                    log.push(log_line::skip(
+                        n,
+                        "its issue reads open now, so nothing of it was removed",
                     ));
                     return;
                 }

@@ -307,6 +307,10 @@ issue, one that named no milliseconds or milliseconds of more than three runs of
 `TEHAS_VERIFY_TIMEOUT`, or the rows past the 500th of one cycle. A database made
 before schema 2 holds no rows.
 
+**Do not count on rows from a cycle of 2.4.** The lines were written by the driver that 2.4
+took out, and lean is not known to write them. A cycle without them has no row here, and
+NULL in `gate_runs` and `gate_ms`.
+
 ### issue_events
 
 | Column | Source | Since |

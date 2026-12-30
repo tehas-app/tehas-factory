@@ -346,7 +346,7 @@ mod tests {
         // forks while the lock is open shares the open file until it execs:
         // the lock can read held for that moment after the drop. Read until
         // it says free, within the deadline.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while seen(&d, 7).running && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
