@@ -11,6 +11,6 @@
   },
   "httpIdleTimeoutMs": 120000,
   "defaultProvider": "fleet",
-  "defaultModel": "qwen3.8-flash-next",
+  "defaultModel": "mistral-5-nano",
   "hideThinkingBlock": true
 }
