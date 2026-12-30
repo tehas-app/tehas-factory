@@ -15,7 +15,7 @@ mod case_credits;
 #[path = "common/replies.rs"]
 mod replies;
 use tehas_dispatch::text::{body_sha256, plan_sum};
-use tehas_dispatch::{decide, Settings, Snapshot};
+use tehas_dispatch::{decide, Action, PlanStep, Settings, Snapshot};
 
 /// The lines a decision says the poll logs: its own, then the line each
 /// action logs once it has worked, in order.
@@ -733,11 +733,87 @@ fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
     (settings, snap)
 }
 
+/// What a dry poll keeps to itself of the poll `real` on the same facts. It says
+/// each action in the words of the action, or in the rule's own with its comment;
+/// it does none; and it decides the same ones, in the same order.
+fn unsaid(real: &tehas_dispatch::Decision, dry: &tehas_dispatch::Decision) -> Vec<String> {
+    let mut bad = Vec::new();
+    // Only a dry poll goes without the count for the demand's file, which is the
+    // host's own.
+    let of_demand = |a: &&Action| !matches!(a, Action::RefreshHeld(_) | Action::BranchNote(_));
+    let did: Vec<&Action> = real.actions.iter().filter(of_demand).collect();
+    let said: Vec<&Action> = dry.would.iter().filter(of_demand).collect();
+    if did != said {
+        bad.push(format!(
+            "a dry poll says {said:?} of a poll that does {did:?}"
+        ));
+    }
+    if !dry.actions.is_empty() || dry.plan.iter().any(|s| matches!(s, PlanStep::Act(_))) {
+        bad.push(format!("a dry poll does {:?}", dry.actions));
+    }
+    // The finish step writes a report anew when there is one (poll.rs, `report_again`).
+    if dry.report.is_some() {
+        bad.push(format!(
+            "a dry poll has a report to write: {:?}",
+            dry.report
+        ));
+    }
+    // Of each act its own lines, once each, or a rule's words and what they leave.
+    let mut said: Vec<Vec<&str>> = vec![Vec::new(); dry.would.len()];
+    for step in &dry.plan {
+        if let PlanStep::Would(line, act) = step {
+            said[*act].push(&dry.log[*line]);
+        }
+    }
+    for (action, said) in dry.would.iter().zip(said) {
+        let is_ruled = |words: &&str| said == action.would_as(words.to_string());
+        if said != action.would() && !said.first().is_some_and(is_ruled) {
+            bad.push(format!("a dry poll says {said:?} of {action:?}"));
+        }
+    }
+    bad
+}
+
+/// The reasons of the refreshes that a real poll dropped, in its record of starts,
+/// with every issue of the case in the start order: the poll asks a dry one beside
+/// it for them. Each has the words with which the refresh was dropped.
+fn dropped(snap: &str, settings: &Settings, credits: &Credits, bad: &mut Vec<String>) -> usize {
+    let mut snap: Value = serde_json::from_str(snap).unwrap();
+    let known = snap["issues"].as_object();
+    let all = known.into_iter().flat_map(|m| m.keys());
+    let all: Vec<u64> = all.filter_map(|n| n.parse().ok()).collect();
+    snap["order"] = json!({"state": "ok", "issues": all, "only": false});
+    let d = decide(&Snapshot::parse(&snap), settings, credits, false);
+    let record = json!(d.starts.written(""));
+    let mut found = 0;
+    for line in &d.log {
+        let Some((n, why)) = line
+            .strip_prefix("drop the refresh of #")
+            .and_then(|rest| rest.split_once(": "))
+        else {
+            continue;
+        };
+        let issues = record["issues"].as_array().unwrap();
+        let of = issues
+            .iter()
+            .find(|v| v["issue"].as_u64() == n.parse().ok());
+        let text = of.and_then(|v| v["reason"]["text"].as_str()).unwrap_or("");
+        found += usize::from(text == format!("its refresh was dropped: {why}"));
+        if text.contains("logs no line") {
+            bad.push(format!(
+                "the dropped refresh of #{n} ({why}) has the reason: {text}"
+            ));
+        }
+    }
+    found
+}
+
 fn run_suite(name: &str) {
     let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
     let suite: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap())
         .unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut failures = Vec::new();
+    let mut told = 0;
     for c in suite["cases"].as_array().unwrap() {
         let name = c["case"].as_str().unwrap();
         let (settings, snap) = world_of(&suite, c);
@@ -745,9 +821,14 @@ fn run_suite(name: &str) {
         let settings = Settings::parse(&settings);
         let credited = credits(&c.to_string(), &snap.to_string(), &settings);
         let d = decide(&Snapshot::parse(&snap), &settings, &credited, dry);
+        let other = decide(&Snapshot::parse(&snap), &settings, &credited, !dry);
         let actions: Vec<Value> = d.actions.iter().map(Value::from).collect();
         let e = &c["expect"];
-        let mut bad = Vec::new();
+        let mut bad = match dry {
+            true => unsaid(&other, &d),
+            false => unsaid(&d, &other),
+        };
+        told += dropped(&snap.to_string(), &settings, &credited, &mut bad);
         let log = expected(&json!({"log": d.log, "actions": actions})).join("\n");
         if let Some(x) = e.get("exit") {
             if x != &json!(d.exit) {
@@ -1002,6 +1083,10 @@ fn run_suite(name: &str) {
             ));
         }
     }
+    assert!(
+        name != "refresh" || told > 0,
+        "no case drops a refresh that is in the start order"
+    );
     assert!(
         failures.is_empty(),
         "{name}: {} failed\n{}",

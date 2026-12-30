@@ -1303,4 +1303,16 @@ mod tests {
         assert_eq!(list_at(&file, true), exit::OK);
         assert_eq!(list_at(&file, false), exit::OK);
     }
+
+    /// The harm: anyone is served the file, and it names the folder that the factory
+    /// stands in.
+    #[test]
+    fn the_written_previews_name_no_folder_of_the_factory() {
+        let preview = scratch("list-home");
+        let factory = preview.live.parent().unwrap().display();
+        assert!(preview.mark("12", "abc", "failed", &format!("no {factory}/x")));
+        assert!(preview.write_list());
+        let file = fs::read_to_string(preview.live.join("previews.json")).unwrap();
+        assert!(file.contains("\"no ~/tehas/x\""), "{file}");
+    }
 }

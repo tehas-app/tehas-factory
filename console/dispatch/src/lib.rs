@@ -28,7 +28,7 @@ pub mod text;
 #[path = "../tests/common/credits.rs"]
 mod case_credits;
 
-pub use decide::{decide, decide_held, Decision};
+pub use decide::{decide, decide_held, Action, Decision, PlanStep};
 pub use settings::Settings;
 pub use snapshot::Snapshot;
 pub use tehas_core::slice;

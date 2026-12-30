@@ -32,7 +32,7 @@
      "children": [["a", 1073741824, 0, 0], ["b", 1073741824, 0, 0], ["c", 1073741824, 0, 0], ["d", 1073741824, 0, 0], ["e", 1073741824, 0, 0], ["f", 1073741824, 0, 0]],
      "expect": {"picked": [], "log": ["holding: tehas.slice holds as many containers as their ceilings fit (6 of 3413m)"],
                 "report": {"why": "full", "room": 0}}},
-    {"case": "a dry run reports the order a real poll would take", "settings": {"TEHAS_MAX_CYCLES": 2}, "ready_n": [3, 8], "snapshot": {"order": {"state": "ok", "issues": [8], "only": false}}, "dry": true, "expect": {"exit": 0, "picked": [8, 3], "nothing": true, "log": ["would run a cycle for #8 (labelled by alice)\nwould run a cycle for #3 (labelled by alice)"]}},
+    {"case": "a dry run reports the order a real poll would take", "settings": {"TEHAS_MAX_CYCLES": 2}, "ready_n": [3, 8], "snapshot": {"order": {"state": "ok", "issues": [8], "only": false}}, "dry": true, "expect": {"exit": 0, "picked": [8, 3], "nothing": true, "log": ["would run a cycle for #8 (labelled by alice)\nwould put tehas:running on #8, take tehas:ready off it, assign it where the settings name somebody and say there that the cycle started\nwould run a cycle for #3 (labelled by alice)"]}},
     {"case": "the start order survives an issue number that arrives as text", "settings": {"TEHAS_MAX_CYCLES": 2}, "dry": true, "snapshot": {"ready": [{"number": 3, "labels": [{"name": "tehas:ready"}]}, {"number": "8", "labels": [{"name": "tehas:ready"}]}], "order": {"state": "ok", "issues": [8], "only": false}}, "expect": {"exit": 0, "picked": [8, 3]}},
     {"case": "a running cycle takes a slot",
      "settings": {"TEHAS_MAX_CYCLES": 2}, "ready_n": [7, 8], "hold": [9], "expect": {"picked": [7]}},

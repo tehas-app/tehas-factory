@@ -77,6 +77,15 @@ hand in a clean checkout.
 You do not have to write them first: [step 4](#4-the-products-files) checks
 them and proposes the missing ones in a pull request.
 
+Start no cycle while the branch that cycles start from is red: a red gate there
+hides what a change breaks, since the lean driver may take the red of a change
+for that of the branch. Set
+[`TEHAS_BRANCH_CHECK`](/tools#instance-settings) to the check of that branch,
+and no cycle starts while it failed. It reads the project's CI alone. A test
+that is red only in a cycle, with its sandbox image and the last
+`TEHAS_CLONE_DEPTH` commits, shows with
+[`tehas check-product --sandbox`](#6-prove-the-gates-in-the-sandbox).
+
 A repository with no gate is caught before any model time is spent. `tehas
 work` reads `.pi/verify-cmd` at the commit the cycle's clone was made at; when
 its first line that is not empty or a comment is missing, and that commit holds
