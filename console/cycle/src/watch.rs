@@ -1064,6 +1064,8 @@ fn start_console(g: &Given, out: &Path, started: i64, console_now: &Path) -> Opt
         (started - 5).to_string(),
         "--now".into(),
         console_now.to_string_lossy().into_owned(),
+        "--parent".into(),
+        std::process::id().to_string(),
     ];
     for name in tehas_core::mask::host_names(&g.models, &g.email) {
         args.extend(["--private".to_string(), name]);
