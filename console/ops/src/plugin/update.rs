@@ -5,11 +5,14 @@
 //! refused is skipped, never the update; the caller exits 1 at the end.
 //! A view not made at the pin goes, with the head its last refresh began at,
 //! so the next tick refreshes the plugin at the pin.
-//! Then the menu: each plugin ready with `menu` or the bare v1 word
-//! `view` granted is listed in live/plugins.json with each view it is
-//! granted, v1's `view` as a view that opens in the dock. A `view:<id>`
-//! granted without `menu` is served but not listed. With the feature off
-//! it runs nothing, and only takes the file away.
+//! Then the menu: a ready plugin granted `menu` or the bare v1 word
+//! `view` is listed in live/plugins.json with its name, label and the
+//! views the menu may list. A `view:<id>` is listed only when `menu` is
+//! granted; granted without `menu` it is served but not listed. The bare
+//! word lists v1's `view` only, when its panel exists, and opens it in
+//! the dock. A plugin with no view the menu may list has no entry, as
+//! with `menu` alone or only bare `view` without a v1 panel. With the
+//! feature off it runs nothing, and only takes the file away.
 //! Then the signed vetted list of our own plugins: each signing repository
 //! the release's `api/plugins-signers` names is asked for `plugins-v2.json`
 //! and its bundle from its newest release, the candidate is staged beside
@@ -762,12 +765,13 @@ fn not_known(pin: &Pin, s: &State, why: &Unread) -> (String, Option<Came>) {
     )
 }
 
-/// The menu's entry of a ready plugin: its name and label, and each view
-/// granted, v1's `view` as the view `view` at its folder `/`. A plugin is
-/// considered only when granted `menu` or the bare v1 word `view`; the
-/// bare word brings v1's view only, in place of a panel, and a
-/// `view:<id>` is listed only when `menu` is granted, so no entry comes
-/// of a plugin with neither, `menu` included, when no view is granted.
+/// The menu's entry of a ready plugin granted `menu` or the bare v1
+/// word `view`: its name, label and the views the menu may list. A
+/// `view:<id>` is listed only when `menu` is granted; without `menu` it
+/// is served but not listed. The bare word lists v1's `view` only, when
+/// its panel exists, and opens it in the dock. A plugin with no view the
+/// menu may list has no entry, including `menu` alone or only bare `view`
+/// without a v1 panel.
 fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_json::Value> {
     use tehas_core::plugin::manifest::Open;
     if !(caps.contains(&Cap::Menu) || caps.contains(&Cap::View)) {
@@ -2161,10 +2165,9 @@ pub(super) mod tests {
         );
     }
 
-    /// The same rule read from its other side: the bare v1 word `view`
-    /// lists v1's view only, and a `view:<id>` enters the entry only when
-    /// `menu` is granted with it (tehas-app/tehas-factory#4429, ruling
-    /// A2, round two).
+    /// The bare v1 word `view` lists v1's view only, and a `view:<id>`
+    /// enters the entry only when `menu` is granted with it. Without a v1
+    /// panel or a granted `view:<id>` through `menu`, there is no entry.
     #[test]
     fn listed_lists_a_view_of_id_only_when_menu_is_granted() {
         use tehas_core::plugin::manifest::{Open, View};
@@ -2212,11 +2215,9 @@ pub(super) mod tests {
         );
     }
 
-    /// The same rule through the real step: with the grants "view
-    /// view:map" and no `menu`, and a manifest whose only view is the one
-    /// of an id, the plugin is ready and its view served, but no entry
-    /// reaches `live/plugins.json` (tehas-app/tehas-factory#4429, ruling
-    /// A2, round two).
+    /// Through the real step, bare `view` with a `view:<id>` and no `menu`
+    /// leaves the plugin ready and its view served, but writes no entry:
+    /// the bare word lists v1's view only, and there is no v1 panel.
     #[test]
     fn a_bare_view_with_a_view_of_id_and_no_menu_writes_no_entry() {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
