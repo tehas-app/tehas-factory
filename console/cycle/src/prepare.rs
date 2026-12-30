@@ -36,7 +36,7 @@ use std::sync::Arc;
 use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
 use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
-use tehas_core::git_call::{self, At};
+use tehas_core::git_call;
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
 use tehas_core::models;
@@ -908,13 +908,7 @@ fn may_merge(mut env: Vec<String>) -> Vec<String> {
 }
 
 fn git_out(tree: &str, args: &[&str]) -> String {
-    let timed = |git: &str| bounded(10, 60, &[git.to_string()]);
-    let out = git_call::by(timed, At::Checkout(tree.as_ref()))
-        .args(args)
-        .stderr(Stdio::null())
-        .output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    git_call::run(tree.as_ref(), args, std::time::Duration::from_secs(60)).out
 }
 
 /// The product's dependencies, installed in the workspace in the sandbox
