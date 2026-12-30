@@ -361,16 +361,26 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - The programs that write the files of `live/`, which a factory serves to anyone, put `~` in the place of the home of the factory's account, and in the live console an `x` for each letter of it. They pass each text through one place.
 - `tehas console` takes the home of the account from the system where `HOME` is not set. Where the system has none it says so and shows nothing.
 - The manual says what a red check with `No space left on device` means: a cycle's `/tmp` is in memory, half of the container's limit, and a big test suite can fill it. It gives the setting that lets fewer tests run at once ([how long a check may take](/operating#the-gates-bound-and-the-cycles-at-once)).
+- When `tehas state unpack` fails and cannot put directories back, the error separates their names with a comma, as in `state/github, state/adapter-cycle`. It separated them with a space (#4150).
+- State import now separates stuck token paths with a comma, so they can be told apart when the path of the home holds a space (#4168).
+- The read-only starts in `tehas status --json` now keep the schema's limits: a row with an `issue` or `how` outside them is left out, so is an empty `workspace`, and a `change` whose body is over 4000 characters is left out whole (#4277).
+- The manual says rightly how a cycle's pi children load pi-rukas: from the `--extension` paths alone. The copy registered in pi's agent dir serves a pi that discovers its extensions, such as the session of `tehas dev` (#4313).
+- `tehas plugin check` no longer says that the operator's vetting did not run when a JavaScript file that is not UTF-8 comes before a readable one (#4423).
+- The adapter host keeps listening after a passing accept error and exits with status 1 on a lasting one (#4474).
+- `tehas plugin` says both for a plugin that is off and was refused: `off: <reason> (refused: <why>)`. `--json` is as before (#4504).
+- `tehas update` now says when a vetted bundle was stored but its list rename failed, and that the next update fetches both again (#4928).
+- `GET /v1/issues/{n}/stop` of the read interface says an outage of the model's provider under two names, `providerOutage` and `provider`, which are always the same. `provider` is the name that the schema of v2.4.0-alpha.3 had. It is deprecated and goes in 3.0: read `providerOutage`.
+- `flags.read-interface` in what `tehas api --json` prints is always there, and its schema does not require it, as in v2.4.0-alpha.3. A program goes by the word `read-interface` in `features`.
 
 ### Adopter action
 
-**This is an alpha. On the alpha before it cycles have gone from an issue to a pull request, on one host; none of those has been merged by the day of this version. Use a machine that you can lose, not a factory that you need. The steps below were checked by reading the code. Steps 1, 2, 6 to 10 and 13 to 16 were also run in part, with v2.3.2, on test machines without an App and with the files of the release laid down by hand. `tehas update` itself was seen to end with 0 from the first alpha to the second. It was not run from a 2.3, and steps 3 to 5, 11, 12 and 17 were not run at all.**
+**This is an alpha. By the evening of 30 December 2026 polls of v2.4.0-alpha.3 had taken eleven small issues of tehas itself to a pull request, on one host; eight of these were merged, each after a review outside the cycle and seven with corrections. v2.4.0-alpha.4 was never published. Use a machine that you can lose, not a factory that you need. The steps below were checked by reading the code. Steps 1, 2, 6 to 10 and 13 to 16 were also run in part, with v2.3.2, on test machines without an App and with the files of the release laid down by hand. `tehas update` itself was seen to end with 0 from the first alpha to the second. It was not run from a 2.3, and steps 3 to 5, 11, 12 and 17 were not run at all.**
 
-They are for a host on v2.3.4 that was installed from a release (it has `~/tehas/current`), with no industry before it. `tehas version` says what runs; an older host goes to v2.3.4 first, by the page of that release. "The manual" is [this release's page of `tehas update`](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.4/host/docs/tools-update.md), for the one on the host is still that of 2.3. `instance.env` lies in the folder that `~/.config/tehas/instance-dir` names, else in `~/.config/tehas`.
+They are for a host on v2.3.4 that was installed from a release (it has `~/tehas/current`), with no industry before it. `tehas version` says what runs; an older host goes to v2.3.4 first, by the page of that release. "The manual" is [this release's page of `tehas update`](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.5/host/docs/tools-update.md), for the one on the host is still that of 2.3. `instance.env` lies in the folder that `~/.config/tehas/instance-dir` names, else in `~/.config/tehas`.
 
-**On a host that runs an earlier alpha of 2.4,** with no industry before it, two steps are enough, and of "Only if you have it" what you have. `tehas update --to v2.4.0-alpha.4`: it builds the sandbox image on pi-rukas 3.0.1, or on the commit or branch that you keep. It worked when `tehas version` begins with `tehas v2.4.0-alpha.4` and `tehas state check` says `integrity   ok`. Then step 8 for the host's own pi-rukas.
+**On a host that runs an earlier alpha of 2.4,** with no industry before it, two steps are enough, and of "Only if you have it" what you have. `tehas update --to v2.4.0-alpha.5`: it builds the sandbox image on pi-rukas 3.0.1, or on the commit or branch that you keep. It worked when `tehas version` begins with `tehas v2.4.0-alpha.5` and `tehas state check` says `integrity   ok`. Then step 8 for the host's own pi-rukas.
 
-**Behind an industry, wait for industry v2.4.0-alpha.4,** which comes out after this version, and stay on the version you run until then. Update the industry first: `sudo industry upgrade --version v2.4.0-alpha.4`. An older one, v2.4.0-alpha.3 too, takes no factory to this version and changes nothing. Then `sudo industry factory upgrade <project> --tag v2.4.0-alpha.4` takes the place of step 7, and on v2.3.4 steps 1 to 6 come before it all the same. It worked when that command ends with 0 and `tehas version` on the factory begins with `tehas v2.4.0-alpha.4`. Nobody has tried it from v2.3.4 yet.
+**Behind an industry, wait for industry v2.4.0-alpha.5,** which comes out after this version, and stay on the version you run until then. Update the industry first: `sudo industry upgrade --version v2.4.0-alpha.5`. An older one, v2.4.0-alpha.3 too, takes no factory to this version and changes nothing. Then `sudo industry factory upgrade <project> --tag v2.4.0-alpha.5` takes the place of step 7, and on v2.3.4 steps 1 to 6 come before it all the same. It worked when that command ends with 0 and `tehas version` on the factory begins with `tehas v2.4.0-alpha.5`. Nobody has tried it from v2.3.4 yet.
 
 **Before the update, while v2.3.4 runs**
 
@@ -390,7 +400,7 @@ Two entries of "Only if you have it" below are for before the update too: `TEHAS
 
 **The update**
 
-7. `tehas update --to v2.4.0-alpha.4`; a plain `tehas update` passes over an alpha. No step of root is needed. It stops with 78 and switches nothing when a line of step 2 is still there. It copies the state store, moves it to a newer schema and builds the sandbox image on pi-rukas 3.0, or on the commit or branch that you kept. It worked when `tehas version` begins with `tehas v2.4.0-alpha.4` and `tehas state check` says `integrity   ok`.
+7. `tehas update --to v2.4.0-alpha.5`; a plain `tehas update` passes over an alpha. No step of root is needed. It stops with 78 and switches nothing when a line of step 2 is still there. It copies the state store, moves it to a newer schema and builds the sandbox image on pi-rukas 3.0, or on the commit or branch that you kept. It worked when `tehas version` begins with `tehas v2.4.0-alpha.5` and `tehas state check` says `integrity   ok`.
 
 8. **Move the host's own pi-rukas:** `~/tehas/current/bootstrap.sh user`, as the last lines of the update ask. Where the sandbox image is not built yet it builds it too, which takes some ten minutes. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
 
@@ -408,7 +418,7 @@ Two entries of "Only if you have it" below are for before the update too: `TEHAS
 
 - **The MCP server:** when `tehas-mcp.service` stops with 78 and its journal names `TEHAS_MCP_MASK`, run `~/tehas/current/install.sh`, then `systemctl --user restart tehas-mcp.service`. It worked when `systemctl --user is-active tehas-mcp.service` says `active`.
 
-- **`tehas:finish`:** it needs the sandbox image on the host. It runs no filter and no merge driver of the host's git config, so look its draft over before you merge it, and it does not finish a branch that brings a new file kept with git-lfs. The [troubleshooting page](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.4/host/docs/troubleshooting.md) says how to take such work out by hand.
+- **`tehas:finish`:** it needs the sandbox image on the host. It runs no filter and no merge driver of the host's git config, so look its draft over before you merge it, and it does not finish a branch that brings a new file kept with git-lfs. The [troubleshooting page](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.5/host/docs/troubleshooting.md) says how to take such work out by hand.
 
 - **A site that search engines list, or that counts its visitors:** the factory's pages do neither any more. Set up a site of your own for it, and ask the search engine to take the old one out. `curl -i <site>/robots.txt` has the header `X-Robots-Tag: noindex, nofollow`.
 
@@ -436,7 +446,7 @@ Two entries of "Only if you have it" below are for before the update too: `TEHAS
 
 13. `tehas drain --wait 3600`, and every line of `TEHAS_LEAN`, `TEHAS_DRIVER` and `PI_RUKAS_FOLLOW` out of `instance.env`. Then `tehas update --to v2.3.4`: it stops with 78, switches nothing and names the copy to go back on, `tehas-38-<time>.db`.
 
-14. Restore that very copy, not the `tehas-39` beside it and not a daily one, as ["Backups and restore"](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.4/host/docs/operating.md) says, as far as `tehas state check`, which says `integrity   ok`. Do not start the units yet.
+14. Restore that very copy, not the `tehas-39` beside it and not a daily one, as ["Backups and restore"](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.5/host/docs/operating.md) says, as far as `tehas state check`, which says `integrity   ok`. Do not start the units yet.
 
 15. `systemctl --user disable --now tehas-read.service`, for v2.3.4 does not know that unit. Then `tehas update --to v2.3.4` again. It worked when `tehas version` begins with `tehas v2.3.4`.
 
