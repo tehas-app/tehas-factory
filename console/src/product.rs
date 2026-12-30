@@ -228,7 +228,8 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
     let home = setting("TEHAS_HOME")?;
     let name = setting("TEHAS_REPO")?;
     let repo = setting("TEHAS_WORK_REPO")?;
-    let models_file = format!("{}/models.json", setting("TEHAS_INSTANCE_DIR")?);
+    let instance = setting("TEHAS_INSTANCE_DIR")?;
+    let models_file = format!("{instance}/models.json");
     let bound = if sandbox { verify_bound()? } else { 0 };
 
     let mut run = Run::default();
@@ -277,7 +278,11 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
         }
         let settings = read(git(&repo).args(["show", &format!("{head}:.pi/settings.json")]));
         let models = fs::read_to_string(&models_file).ok();
-        match model_check(settings.as_deref(), models.as_deref(), &models_file) {
+        match model_check(
+            settings.as_deref(),
+            models.as_deref(),
+            &models_said(&instance),
+        ) {
             Ok(words) => run.pass("model", &words),
             Err(words) => run.fail("model", words),
         }
@@ -318,6 +323,12 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
 
 fn in_commit(repo: &str, head: &str, path: &str) -> bool {
     quiet(git(repo).args(["cat-file", "-e", &format!("{head}:{path}")]))
+}
+
+// The instance's models.json as a line names it: by the setting where that is no path.
+fn models_said(instance: &str) -> String {
+    let folder = tehas_core::settings::folder("TEHAS_INSTANCE_DIR", instance);
+    format!("{folder}/models.json")
 }
 
 // What is wrong with the checkout's origin, the words of tehas_checkout.
@@ -1358,6 +1369,15 @@ mod tests {
             (".github/workflows/b.yml", "n: make test\n"),
         ];
         assert_eq!(guessed(&files).gate.as_deref(), Some("make test"));
+    }
+
+    #[test]
+    fn a_folder_of_the_instance_that_is_no_path_is_not_said() {
+        assert_eq!(models_said("/i"), "/i/models.json");
+        assert_eq!(
+            models_said("hunter2hunter"),
+            "TEHAS_INSTANCE_DIR/models.json"
+        );
     }
 
     #[test]

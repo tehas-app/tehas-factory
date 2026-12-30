@@ -313,9 +313,11 @@ pub fn refused_said(text: &str) -> Option<Refused> {
         return Some(Refused::of("The directory that holds the workspaces exists and was not made by tehas, so tehas work did not touch it.".into(), "the directory of the workspaces is not tehas's"));
     }
     if let Some(path) = first.strip_prefix("scratch-unmade ") {
+        // The path stays on the host: the issue can be read by everybody, and a path that
+        // cannot be used can be an address or a secret that stands in the wrong setting.
         return scratch_path(path).then(|| {
             Refused::of(
-                format!("The cycle's scratch `{path}` could not be emptied and made, so no container was started. A `TEHAS_SCRATCH_DIR` that is not there, or something in the folder the factory's account cannot remove, such as a directory of another account, stops every start of this issue until it is put right on the host. The run log on the host has the line `tehas clean: {path} could not be made`."),
+                "The cycle's scratch below `TEHAS_SCRATCH_DIR` could not be emptied and made, so no container was started. A folder that is not there, or something in it that the factory's account cannot remove, such as a directory of another account, stops every start of this issue until it is put right on the host. The run log on the host names the folder, in the line `tehas clean: ... could not be made`.".into(),
                 "the cycle's scratch could not be made",
             )
         });
@@ -2125,10 +2127,13 @@ pub(crate) mod tests {
         assert_eq!(r.short, "the cycle's scratch could not be made");
         assert!(
             r.said
-                .contains("`/mnt/scratch/widget-7` could not be emptied"),
+                .contains("below `TEHAS_SCRATCH_DIR` could not be emptied"),
             "{}",
             r.said
         );
+        // Harm: the comment of the park held the path, and so what stood in the setting.
+        let r = refused_said("scratch-unmade /services/T0A/hunter2hunter/widget-7\n").unwrap();
+        assert!(!format!("{} {}", r.said, r.short).contains("hunter2"));
         assert_eq!(
             said("caps-lacking\nthe flag --restart\nthe feature leanHandoffHost\n"),
             "The sandbox image does not support what this cycle is given: `the flag --restart`, `the feature leanHandoffHost`."

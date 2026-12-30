@@ -570,7 +570,12 @@ fn readers() -> Vec<(String, String)> {
         for entry in fs::read_dir(folder).unwrap() {
             let at = entry.unwrap().path();
             let name = at.file_name().unwrap().to_string_lossy().into_owned();
-            let test = name == "target" || name.contains("test") || name.contains("fuzz");
+            let stem = name.strip_suffix(".rs").unwrap_or(&name);
+            let of_tests = ["tests", "testing", "testdir", "testenv", "_test"];
+            let test = name == "target"
+                || at.is_dir() && name.contains("test")
+                || of_tests.iter().any(|end| stem.ends_with(end))
+                || name.contains("fuzz");
             if test || name == "xtask" || name.contains("_laws") || name == "samples.rs" {
                 continue;
             }

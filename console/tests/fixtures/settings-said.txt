@@ -56,11 +56,11 @@ TEHAS_PLACEMENT | one-of | a short plain word | console/core/src/features.rs
 TEHAS_PLAN_MAX_TURNS | count | a short plain word | console/dispatch/src/poll.rs
 TEHAS_PLAN_TIMEOUT | count | a short plain word | console/core/src/settings/load.rs console/dispatch/src/poll.rs console/src/plan/start.rs
 TEHAS_PLUGIN | one-of | a short plain word | console/core/src/attach_env.rs console/core/src/features.rs console/ops/src/plugin.rs console/ops/src/plugin/enable.rs
-TEHAS_PLUGINS | plugins | a word by its place | console/core/src/features.rs console/core/src/plugin.rs console/core/src/settings/load.rs console/ops/src/plugin/change.rs console/ops/src/plugin/enable.rs console/ops/src/plugin/raise.rs console/plugin-gate/src/main.rs
-TEHAS_PLUGINS_MAX | count | a short plain word | console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/plugin.rs console/plugin-gate/src/main.rs
-TEHAS_PLUGINS_OFF | plugin-off | a word by its place | console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/plugin.rs console/ops/src/plugin/change.rs console/ops/src/plugin/enable.rs console/ops/src/plugin/raise.rs console/ops/src/plugin/update.rs console/plugin-gate/src/main.rs
+TEHAS_PLUGINS | plugins | a word by its place | console/core/src/features.rs console/core/src/plugin.rs console/core/src/settings/load.rs console/dispatch/src/gatestep.rs console/ops/src/plugin/change.rs console/ops/src/plugin/enable.rs console/ops/src/plugin/raise.rs console/plugin-gate/src/main.rs
+TEHAS_PLUGINS_MAX | count | a short plain word | console/core/src/features.rs console/core/src/settings/load.rs console/dispatch/src/gatestep.rs console/ops/src/plugin.rs console/plugin-gate/src/main.rs
+TEHAS_PLUGINS_OFF | plugin-off | a word by its place | console/core/src/features.rs console/core/src/settings/load.rs console/dispatch/src/gatestep.rs console/ops/src/plugin.rs console/ops/src/plugin/change.rs console/ops/src/plugin/enable.rs console/ops/src/plugin/raise.rs console/ops/src/plugin/update.rs console/plugin-gate/src/main.rs
 TEHAS_PLUGIN_ACCESS | one-of | a short plain word | console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/plugin/enable.rs console/plugin-gate/src/main.rs
-TEHAS_PLUGIN_COMPONENT_MAX | component-max | a short plain word | console/core/src/features.rs console/operator/src/service.rs install.sh
+TEHAS_PLUGIN_COMPONENT_MAX | component-max | a short plain word | console/core/src/features.rs console/dispatch/src/gatestep.rs console/operator/src/service.rs install.sh
 TEHAS_PLUGIN_GATE_ADDR | gate-address | a short plain word | console/core/src/features.rs console/core/src/settings/load.rs console/plugin-gate/src/main.rs
 TEHAS_PLUGIN_GRANTS_<NAME> | plugin-grants | a word by its place | console/core/src/features.rs console/plugin-manifest/src/caps.rs
 TEHAS_PLUGIN_ORIGINS_<NAME> | one-word | a short plain word | console/core/src/features.rs

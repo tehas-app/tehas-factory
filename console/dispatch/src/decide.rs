@@ -2028,6 +2028,10 @@ impl<'a> Poll<'a> {
     fn branch_check(&mut self) -> Option<(Why, String)> {
         let c = self.c;
         if c.branch_check.is_empty() {
+            // What the last poll noted of a check that is no longer set goes with it.
+            if !self.dry && !self.s.branch_note.is_empty() {
+                self.act(Action::BranchNote(String::new()));
+            }
             return None;
         }
         let state = match &self.s.checks {
