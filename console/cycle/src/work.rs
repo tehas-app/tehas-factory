@@ -286,7 +286,7 @@
 //! comes down from the cycle already held. Every program this starts, the
 //! docker client among them, inherits it, so a cycle killed outright keeps its
 //! place until they are gone too. The docker client ends with its container,
-//! and the token renewer within a second of this process.
+//! and the token renewer and the console within a second or two of this process.
 //!
 //! A TERM, INT or HUP before the container starts ends the start after the
 //! command it is in, with 143 and no container. Once the container runs, the
