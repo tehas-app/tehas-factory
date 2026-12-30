@@ -1435,8 +1435,8 @@ fn cycle_row(c: &J) -> Option<J> {
 
 /// One start of a read-only instance as the answer lists it. A row the
 /// dashboard cannot show is left out: no number, no word for how it started.
-/// The copies keep the schema's limits; an empty workspace or an overlong
-/// change body is left out rather than the whole start (#4277).
+/// The copies keep the schema's limits; an empty workspace, or a change
+/// whose body is too long, is left out rather than the whole start (#4277).
 fn start_row(r: &J) -> Option<J> {
     if !whole_at_least_one(r.get("issue"))
         || !r
