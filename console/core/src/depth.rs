@@ -124,7 +124,6 @@ mod tests {
     use super::*;
     use crate::testdir::TestDir;
     use std::path::Path;
-    use std::process::Command;
 
     /// A fetch or a read does not wait for what git left running.
     #[test]

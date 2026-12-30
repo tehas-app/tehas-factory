@@ -243,7 +243,7 @@ fn git_line(dir: &str, args: &[&str]) -> Option<String> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     #[test]
     fn a_repository_is_owner_and_name_under_the_ceiling() {

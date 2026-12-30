@@ -4,7 +4,6 @@
 //! where a true one is, so the command is told a place of the test's own.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::told;
 use tehas_core::testdir::TestDir;
