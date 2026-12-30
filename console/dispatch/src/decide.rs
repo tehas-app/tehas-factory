@@ -1752,10 +1752,7 @@ impl<'a> Poll<'a> {
             );
         } else if limit_state == LimitState::Unreadable {
             why = Some(Why::Limit);
-            hold = format!(
-                "holding: the limit cannot be read: nothing starts until it is set again or cleared ({}/state/limit.json)",
-                c.home
-            );
+            hold = "holding: the limit cannot be read: nothing starts until it is set again or cleared (tehas limit)".into();
         } else if matches!(limit_room, Some(r) if r <= 0) {
             why = Some(Why::Limit);
             // A drain is a limit of no cycles at once which no clock ends: it
