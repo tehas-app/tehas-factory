@@ -6,7 +6,7 @@ use std::process::{Command, Output, Stdio};
 
 use tehas_core::testdir::TestDir;
 
-use crate::common::{read, release_here, release_said, run};
+use crate::common::{read, release_here, release_said, run, run_at};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_tehas-forge");
 const OLD: &str = "gh version 2.107.0 (tehas-forge 0.1)\n";
@@ -348,11 +348,15 @@ fn the_built_program_reads_its_body() {
         let first = format!("tehas-forge: change comment: {what}");
         assert!(err.starts_with(&first), "{err}");
     }
-    if std::path::Path::new("/run/tehas/forge/forge.sock").exists() {
-        return;
-    }
-    for (stdin, file) in [(&*good, "-"), (null, good.to_str().unwrap())] {
-        assert_eq!(run(stdin, file).0, Some(11), "{file}");
+    // One that can be sent goes on to the socket. The built program asks the
+    // machine's, which a cycle's container has: here it is one that is not there.
+    let sock = d.join("forge.sock");
+    for (stdin, file) in [("A body.", "-"), ("", good.to_str().unwrap())] {
+        let words = ["change", "comment", "8", "--body-file", file];
+        let wait = std::time::Duration::from_secs(20);
+        let (status, _, err) = run_at(&sock, wait, stdin, &words);
+        assert_eq!(status, 11, "{file}: {err}");
+        assert!(err.contains("no socket at"), "{file}: {err}");
     }
 }
 

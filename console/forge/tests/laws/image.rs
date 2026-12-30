@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 
 use tehas_core::testdir::TestDir;
 
-use crate::common::{read, release_said};
+use crate::common::{read, release_said, run_gh};
 
 const KIT_GH: &str = "#!/bin/sh\necho \"the kit's gh: $*\"\n";
 
@@ -632,10 +632,18 @@ fn a_cycles_own_line_sends_nothing_where_its_project_is_not_known() {
         let image = container("forge-image-project", true, answer);
         sends_nothing(&image, answer);
     }
-    // The program itself, on a machine with no forge.sock.
+    // What the program says and ends with where there is no forge.sock. The built
+    // one asks the machine's own, and a cycle runs this test in a container that
+    // has one: so the library is asked, with a socket of the test's own.
     let image = container("forge-image-no-sock", true, ACME);
-    fs::remove_file(image.at("forge/bin/gh")).unwrap();
-    symlink("../tehas-forge", image.at("forge/bin/gh")).unwrap();
+    let sock = image.at("forge.sock");
+    let words = ["repo", "view", "--json", "nameWithOwner"];
+    let (status, out, err) = run_gh(&sock, &words);
+    assert!(status != 0 && out.is_empty(), "{status} {out}");
+    fs::write(image.at("said"), err).unwrap();
+    let said = image.at("said").display().to_string();
+    let program = format!("#!/bin/sh\ncat '{said}' >&2\nexit {status}\n");
+    image.put("forge/bin/gh", &program);
     sends_nothing(&image, "no socket");
     let (_, said) = image.gh(Some("forge"), &["pr", "ready", "12"]);
     assert!(said.contains("no socket at"), "{said}");
