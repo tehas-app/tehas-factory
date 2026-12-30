@@ -257,9 +257,12 @@ repository's contract files were on a work branch when the instance was set up.
   each instance its own App. Turn on the egress limit to keep the container to
   the code host, the registries and the model endpoints: see
   [Where a container may connect](/host#where-a-container-may-connect).
-- The cycle's container holds the model key, as `$TEHAS_MODEL_KEY_<NAME>`. Give
-  the factory a key of its own, with its own spending limit, so that you can
-  revoke it without stopping anything else.
+- The cycle's container holds the model key, as `$TEHAS_MODEL_KEY_<NAME>`, and
+  what a cycle runs can read it: the agents, the project's gates and the packages
+  they load. Give each factory a key of its own, with a limit and a budget set
+  where the key is made, so that you can revoke it without stopping anything
+  else, and turn on `TEHAS_EGRESS`: see
+  [The model key in a container](/host#the-model-key-in-a-container).
 - The cycle's token can comment on any pull request of the repository, not only
   the one its cycle opens: pull requests take one write permission for both.
   Keep the factory on a repository whose pull requests it may write to.
