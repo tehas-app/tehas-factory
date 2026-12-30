@@ -246,8 +246,8 @@ the last writer left it, and the poll says
 serves the file at `/health` and `/healthz` as `application/health+json`.
 `tehas status` prints the same file for a person. The whole run is the console
 beside the command (`console tehasbot health`, `console/ops/src/health.rs`): it
-makes the five calls of the state store, the `systemctl --user --failed` read
-and the publish itself. `console run` starts it: the settings are
+makes the five calls of the state store, the `systemctl --user
+list-units --failed` read and the publish itself. `console run` starts it: the settings are
 loaded first, so the budget it reads from `TEHAS_POLL_BUDGET` is the
 instance's and the load's 78 still fires on a malformed one, and it says so and
 exits 78 when no console stands beside it.
@@ -448,7 +448,9 @@ comes before the one on the budget, for such a read can make many polls slower.
 A single failure is not said.
 
 `checks.units` names the tehas units systemd has failed
-(`systemctl --user --failed 'tehas-*'`), and is empty when there are none. It is
+(`systemctl --user list-units --failed 'tehas-*'`), and is empty when there are none.
+The units of one piece of work are left out: a cycle (`tehas-cycle@12`) that ended
+with another status than 0 stays failed for systemd, and its end is told on its issue. It is
 `null` when that read did not answer (systemd was not there, or the 10 second
 timeout went by), which means the check did not run rather than that no unit
 failed; the same shape as `checks.poll_cost`. A failed `tehas-dispatch.path`

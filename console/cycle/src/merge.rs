@@ -938,7 +938,6 @@ pub fn model(env: impl Fn(&str) -> String) -> Option<(String, String)> {
 mod tests {
     use super::*;
     use crate::attended::tests::{docker, LASTS};
-
     use std::sync::atomic::Ordering;
     use tehas_core::testdir::TestDir;
 

@@ -176,7 +176,10 @@ fn a_cycle_the_store_has_open_is_not_drained_with_no_lock_to_be_seen() {
         assert_eq!(said(&r.out), ["false", "[]"]);
     }
     wrote_nothing(&s);
-    // What it names is the cure, with the folder still gone.
+    // What it names is the cure, with the folder still gone. docker answers that
+    // it has no container, and systemd has a word for a unit that does not run.
+    w.stub(DOCKER_BIN, "exit 0");
+    w.stub(SYSTEMCTL_BIN, "echo inactive");
     let r = w.tehas("stop", &["7"]);
     has(&r.out, "ended the record of the cycle of #7 as stopped");
     let r = drain(&w, &["--json"]);

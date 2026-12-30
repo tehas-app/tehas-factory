@@ -31,7 +31,16 @@ What goes is only what says a cycle runs, is owed, or is parked:
   work/<repo>-<issue>.finish.<number>, what a killed finish left, when nothing
                  works in it, unless --keep-workspace
 
-Before the unit is asked to stop, one line goes to state/cycles/<issue>.stopped:
+A cycle that a person began with tehas work, or with tehasbot cycle, has no
+unit. Where a cycle's lock is held and systemd says that its unit is inactive
+or failed, this finds the process that holds the lock, sends it the TERM that a
+stop of the unit sends, and waits up to 40 s for it to end. It names the
+process. One that has not ended by then is left with everything where it is:
+the end of its container can take some minutes, so wait until it has ended and
+run this again. Any other process that holds the lock, such as one that a
+killed cycle left, gets no signal: it is named, and nothing is removed.
+
+Before the unit or the process is asked to stop, one line goes to state/cycles/<issue>.stopped:
 the time and the account. tehasbot cycle reads it and says in the record that
 a person stopped the cycle. When it cannot be written, the stop goes through
 and says so on stderr.
@@ -63,18 +72,25 @@ the issue number, never from a glob: stopping #5 touches nothing of #51 or
 #55. Nothing is removed while a cycle holds that issue's lock, and the lock is
 held for as long as the removals take, so no cycle starts among them.
 
+Before anything goes, systemd and docker are asked what is at work. Where one
+of them does not answer, that is said, and nothing is stopped or removed. When
+docker hangs and the cycle has to end now, stop its unit,
+tehas-cycle@<issue>.service, by hand, or send a TERM to a tehas work that you
+began: that ends the cycle and removes nothing here. Run this again when docker
+answers.
+
 Exit: 0 the cycle is stopped and its leftovers are gone, or there was nothing
-to do, which makes a second run safe; 1 the cycle still holds its lock after
-the stop, or a stop or a removal failed, or tehas:running could not be read
-off the issue or taken off it, or needs-human-attention could not be put on
-it, or a cycle of that issue took its lock again
-before the label was read, or the number is not an issue (a pull request's
-number, or no item: "#<issue> is not an issue; tehas stops only issues"), or
-the state store could not be read, did not
-end the open record or did not clear the park; 64 no issue number, an issue that is not a positive
-number, or an argument this does not know; 78 the instance settings are
-missing or malformed, or the state store is not installed or cannot be used,
-which changes nothing.
+to do, which makes a second run safe; 1 systemd or docker did not answer, or
+the cycle still holds its lock after the stop, or a process that is no cycle
+of the issue holds it, or a stop or a removal failed, or tehas:running could
+not be read off the issue or taken off it, or needs-human-attention could not
+be put on it, or a cycle of that issue took its lock again before the label
+was read, or the number is not an issue (a pull request's number, or no item:
+"#<issue> is not an issue; tehas stops only issues"), or the state store could
+not be read, did not end the open record or did not clear the park; 64 no
+issue number, an issue that is not a positive number, or an argument this does
+not know; 78 the instance settings are missing or malformed, or the state
+store is not installed or cannot be used, which changes nothing.
 
 Instance settings (lib/config.sh): TEHAS_REPO, for the name tehas work gives
 the workspace and for the issue this reads its labels from and relabels.

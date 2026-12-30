@@ -458,7 +458,9 @@ fn live_like(w: &World, end: &str) -> usize {
 #[test]
 fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_away() {
     let w = World::new("now-file");
-    w.container(r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}"; exit 0"#);
+    let notice = r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}""#;
+    w.container(notice);
+    w.container_waits_for_step("develop");
     let console = w.tree.join("libexec/console");
     w.fs("tree/libexec/console", NOW_CONSOLE);
     fs::set_permissions(&console, fs::Permissions::from_mode(0o755)).unwrap();
@@ -485,6 +487,7 @@ fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_a
     w.home_file(Home::new(&w.home).live_console_now(7), "stale\n");
     w.clear_calls();
     w.rm("now.step");
+    w.container(notice);
     w.work7();
     lacks(
         &w.row(&["cycle-show", "7"]).to_string(),
@@ -497,7 +500,7 @@ fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_a
 #[test]
 fn a_step_of_the_now_file_is_published_whole_or_not_at_all() {
     let w = World::new("now-step");
-    w.container(r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}"; exit 0"#);
+    let notice = r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}""#;
     let console = w.tree.join("libexec/console");
     w.fs("tree/libexec/console", NOW_CONSOLE);
     fs::set_permissions(&console, fs::Permissions::from_mode(0o755)).unwrap();
@@ -509,6 +512,8 @@ fn a_step_of_the_now_file_is_published_whole_or_not_at_all() {
         (token.replacen("QUJD", "QU:JD", 1), "withheld"),
     ] {
         w.fs("now.step", &step);
+        w.container(notice);
+        w.container_waits_for_step(&step);
         w.under_cycle();
         w.work7();
         let live = fs::read_to_string(w.live.join("cycles/7.json")).unwrap();

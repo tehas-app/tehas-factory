@@ -12,6 +12,7 @@ mod common;
 
 use common::*;
 use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -301,17 +302,248 @@ fn a_cycle_that_still_holds_its_lock_after_the_stop_is_left_whole_with_no_label_
     assert!(st.writes().is_empty(), "{:?}", st.writes());
 }
 
+/// A cycle that a person began has no unit: `tehas-cycle <words>`, which holds
+/// the lock of #5 and does `on_term` at a TERM. It is bash under that name, and
+/// reads its script from a file named as the first word.
+struct ByHand(Child);
+
+impl ByHand {
+    fn start(w: &World, words: &[&str], on_term: &str) -> ByHand {
+        let dir = w.t().join("by-hand");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(state(w)).unwrap();
+        let program = dir.join("tehas-cycle");
+        if !program.exists() {
+            fs::copy("/bin/bash", &program).unwrap();
+        }
+        let lock = note(w, 5, "lock");
+        let script = format!(
+            "exec 9>>'{}'; flock 9; trap '{on_term}' TERM; echo held; while :; do command sleep 0.05; done",
+            lock.display()
+        );
+        fs::write(dir.join(words[0]), script).unwrap();
+        let mut child = Command::new(&program)
+            .args(words)
+            .current_dir(&dir)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        assert_eq!(said, "held\n");
+        ByHand(child)
+    }
+
+    fn lives(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+}
+
+impl Drop for ByHand {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// No answer is not "none": a container or a unit may be at work, so nothing goes
+/// and nothing is said to be gone.
 #[test]
-fn a_cycle_that_holds_its_lock_with_no_unit_behind_it_is_left_whole_too() {
-    let w = host("no-unit");
+fn a_program_that_does_not_answer_is_named_and_nothing_goes() {
+    let docker = tehas_core::sandbox::DOCKER;
+    for (silent, who, body) in [
+        (docker, docker, "exit 1"),
+        (SYSTEMCTL_BIN, "systemd", "exit 1"),
+        (SYSTEMCTL_BIN, "systemd", "exit 0"),
+    ] {
+        for left in [true, false] {
+            let w = host("silent");
+            let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+            if left {
+                cycle_files(&w, 5);
+            }
+            w.stub(silent, body);
+            let r = stop(&w, &["5"]);
+            rc(&r, 1);
+            has(&r.out, &format!("tehas stop: {who} did not answer"));
+            has(&r.out, "nothing was stopped or removed");
+            lacks(&r.out, "nothing to stop");
+            assert_eq!(leftovers(&w, 5).len(), if left { LEFTOVERS_N } else { 0 });
+            assert_eq!(unit_stops(&w), 0);
+            assert_eq!(removed_containers(&w), "");
+            assert!(st.asked().is_empty() && st.writes().is_empty());
+        }
+    }
+}
+
+/// The way that is left while docker hangs, where there is a unit to stop.
+#[test]
+fn a_silent_docker_leaves_the_unit_to_a_person() {
+    let way = "to end the cycle now, stop its unit tehas-cycle@5.service yourself";
+    for (unit, says) in [("active", true), ("activating", true), ("inactive", false)] {
+        let w = host("silent-way");
+        let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+        cycle_files(&w, 5);
+        w.stub(tehas_core::sandbox::DOCKER, "exit 1");
+        w.stub(SYSTEMCTL_BIN, &format!("echo {unit}"));
+        let r = stop(&w, &["5"]);
+        rc(&r, 1);
+        assert_eq!(r.out.contains(way), says, "{unit}: {}", r.out);
+        assert_eq!(unit_stops(&w), 0);
+        assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
+    }
+}
+
+#[test]
+fn a_cycle_that_a_person_began_is_ended_as_a_stop_of_its_unit_would() {
+    for words in [&["work", "5"][..], &["cycle", "5", "--work", "x"]] {
+        let (w, st) = served_host("by-hand");
+        seeded(&st, 5, &[Mark::State(State::Running)]);
+        cycle_files(&w, 5);
+        fs::remove_file(note(&w, 5, "stopped")).unwrap();
+        // The marker is there before the TERM is: the report of the cycle reads
+        // it and takes it away.
+        let marker = note(&w, 5, "stopped");
+        let seen = w.t().join("seen");
+        let on_term = format!("mv {} {}; exit 0", marker.display(), seen.display());
+        let mut cycle = ByHand::start(&w, words, &on_term);
+        let pid = cycle.0.id();
+        let r = stop(&w, &["5"]);
+        rc(&r, 0);
+        assert!(!cycle.lives());
+        has(&r.out, &format!("stopped the cycle of #5, process {pid}"));
+        // No unit ran it, so none was stopped and none is said to be.
+        lacks(&r.out, "tehas-cycle@5.service");
+        assert_eq!(unit_stops(&w), 0);
+        there(&seen);
+        assert_eq!(leftovers(&w, 5), [""; 0]);
+    }
+}
+
+#[test]
+fn a_cycle_by_hand_that_does_not_end_is_named_with_what_ends_it() {
+    let w = host("by-hand-stays");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    cycle_files(&w, 5);
+    w.stub("sleep", "command -p sleep 0.01");
+    let mut cycle = ByHand::start(&w, &["work", "5"], "");
+    let pid = cycle.0.id();
+    let r = stop(&w, &["5"]);
+    rc(&r, 1);
+    assert!(cycle.lives());
+    has(
+        &r.out,
+        &format!("the cycle of #5, process {pid}, still holds its lock"),
+    );
+    has(&r.out, "nothing was removed");
+    has(&r.out, "Wait until it has ended, and run this again");
+    lacks(&r.out, "kill");
+    lacks(&r.out, "stopped ");
+    assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N - 1);
+}
+
+/// It ends at the TERM, and a program that it started does not: the one that
+/// holds the lock then is named, and not the one that was asked.
+#[test]
+fn what_a_stopped_cycle_leaves_with_its_lock_is_named() {
+    let w = host("by-hand-leaves");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    cycle_files(&w, 5);
+    w.stub("sleep", "command -p sleep 0.01");
+    let left = w.t().join("left");
+    let on_term = format!("command sleep 60 & echo $! >{}; exit 0", left.display());
+    let mut cycle = ByHand::start(&w, &["work", "5"], &on_term);
+    let asked = cycle.0.id();
+    let r = stop(&w, &["5"]);
+    let pid = fs::read_to_string(&left).unwrap();
+    let _ = Command::new("kill").arg(pid.trim()).status();
+    rc(&r, 1);
+    assert!(!cycle.lives());
+    has(&r.out, &format!("process {} (sleep)", pid.trim()));
+    lacks(&r.out, &format!("process {asked}"));
+    lacks(&r.out, "stopped ");
+    assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N - 1);
+}
+
+/// A cycle hands its lock down to what it starts. Where it is gone and that lives
+/// on, there is no cycle to end: what holds the lock is named.
+#[test]
+fn what_outlived_its_cycle_is_named_and_nothing_goes() {
+    let w = host("outlived");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    cycle_files(&w, 5);
+    w.set_env(&["CONTAINERS=tehas-work-5"]);
+    // The cycle holds the lock, starts a program under it and is gone.
+    let lock = OpenOptions::new()
+        .append(true)
+        .open(note(&w, 5, "lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut left = ByHand(
+        Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::from(lock))
+            .spawn()
+            .unwrap(),
+    );
+    let r = stop(&w, &["5"]);
+    rc(&r, 1);
+    assert!(left.lives());
+    has(&r.out, &format!("process {} (sleep)", left.0.id()));
+    has(&r.out, "nothing was removed");
+    lacks(&r.out, "stopped ");
+    assert_eq!((removed_containers(&w).as_str(), unit_stops(&w)), ("", 0));
+    assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
+}
+
+/// What holds the lock and is no cycle of this issue gets no signal: this
+/// process, and a cycle of another number.
+#[test]
+fn a_process_that_is_no_cycle_of_the_issue_is_named_and_left_alone() {
+    let w = host("no-cycle");
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     cycle_files(&w, 5);
     let lock = hold_whole(&w, 5);
     let r = stop(&w, &["5"]);
     drop(lock);
     rc(&r, 1);
-    assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N - 1);
-    has(&r.out, "still holds its lock");
+    has(&r.out, &format!("process {}", std::process::id()));
+    has(&r.out, "no cycle of #5");
+    lacks(&r.out, "stopped ");
+    assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
+
+    let mut other = ByHand::start(&w, &["work", "51"], "exit 0");
+    let r = stop(&w, &["5"]);
+    rc(&r, 1);
+    assert!(other.lives());
+    has(&r.out, &format!("process {}", other.0.id()));
+    assert_eq!(unit_stops(&w), 0);
+}
+
+/// Where systemd does not say that the unit is not active, the cycle may be the
+/// unit's: the unit is asked, and no process gets a signal from here.
+#[test]
+fn a_unit_whose_state_is_not_known_is_asked_and_no_process_is() {
+    for said in ["deactivating", "active"] {
+        let w = host("unit-unknown");
+        let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+        cycle_files(&w, 5);
+        w.stub(
+            SYSTEMCTL_BIN,
+            &format!(r#"case "$2" in show) echo {said} ;; esac"#),
+        );
+        w.stub("sleep", "command -p sleep 0.01");
+        let mut cycle = ByHand::start(&w, &["work", "5"], "exit 0");
+        let pid = cycle.0.id();
+        let r = stop(&w, &["5"]);
+        rc(&r, 1);
+        assert!(cycle.lives(), "{said}");
+        assert_eq!(unit_stops(&w), 1, "{said}");
+        has(&r.out, "still holds its lock after the stop");
+        has(&r.out, &format!("process {pid}"));
+    }
 }
 
 #[test]

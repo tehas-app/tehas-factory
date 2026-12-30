@@ -10,6 +10,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+use tehas_core::call;
 
 const NOT_INSTALLED: &str =
     "the issue's files could not be checked (the attachment checker is not installed)";
@@ -232,17 +234,10 @@ fn label_said(line: &str) -> String {
 pub fn reads_images(image: &str) -> String {
     const LABELS: &str =
         r#"{{index .Config.Labels "tehas.rukas"}}|{{index .Config.Labels "tehas.rukas.images"}}"#;
-    let line = Command::new("docker")
-        .args(["image", "inspect", "--format", LABELS, image])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map_or(String::new(), |o| {
-            String::from_utf8_lossy(&o.stdout).into_owned()
-        });
-    label_said(&line)
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format", LABELS, image]);
+    let line = call::read(cmd, call::SITE_BOUND).answer();
+    label_said(&line.unwrap_or_default())
 }
 
 // One line that is an answer of `said`, and nothing on standard error.
@@ -262,17 +257,17 @@ fn said_text(out: &[u8], err: &[u8]) -> Option<String> {
 pub fn said(dir: &str, what: &str, reads: &str) -> Option<String> {
     let bin = program()?;
     let home = or("TEHAS_HOME", &format!("{}/tehas", var("HOME")));
-    let mut cmd = Command::new("timeout");
-    cmd.args(["-k", "2", "60"])
-        .arg(bin)
-        .args(["said", dir, what, "--reads", reads])
-        .args(["--build", &format!("{home}/sandbox/build.sh")])
-        .stdin(Stdio::null());
+    let mut cmd = Command::new(bin);
+    cmd.args(["said", dir, what, "--reads", reads])
+        .args(["--build", &format!("{home}/sandbox/build.sh")]);
     // The child holds no token: its environment is the closed list, as
     // every other start of this program gives it.
     tehas_core::attach_env::close(&mut cmd);
-    let done = cmd.output().ok().filter(|o| o.status.success())?;
-    said_text(&done.stdout, &done.stderr)
+    let ran = call::read_grace(cmd, Duration::from_secs(60), Duration::from_secs(2));
+    if !ran.ok() || ran.unread {
+        return None;
+    }
+    said_text(ran.out.as_bytes(), ran.err.as_bytes())
 }
 
 #[cfg(test)]
