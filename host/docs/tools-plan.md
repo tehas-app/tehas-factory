@@ -92,8 +92,10 @@ What the dispatcher writes of a plan goes through the console's mask
 (`tehas_core::mask`) first: the issue's new title and body, the comment that
 ends the session. Tokens,
 passwords, private addresses and the host's secret values are replaced, but not
-[in every form](/host#what-the-mask-reads), and
-the title is cut at 256 characters, the most github.com takes. The sum a start is
+[in every form](/host#what-the-mask-reads). A plan whose masked title is over
+256 characters, the most github.com takes, or whose text the issue cannot hold
+whole, is not written at all: the turn's question offers no
+**Update this issue** for it, and a tick of an older question is refused. The sum a start is
 bound to is taken of the masked text, which is the text the issue holds.
 Any other answer runs `--answer`. The first
 turn runs `plan "<descriptor>" --start --context <brief>`, with
@@ -173,7 +175,9 @@ turn: exit 4, said on the issue, and the directory stays as it was; a reply
 runs the turn again. On exit 0 the `--out` file holds the session id, what the
 turn says and what it asks. For a drafted plan the text holds the plan's title
 and spec, cut at 40000 characters, and the question lists its open points with
-the planner's proposals and offers **Update this issue**.
+the planner's proposals and offers **Update this issue**; the dispatcher takes
+that option, and the sentence that offers it, out again when the issue cannot
+hold the plan whole.
 A plan the runner lists an empty list of open points for and
 that was not cut adds `"clear": true`. That says only that no point is open; the
 dispatcher decides whether it starts, and posts the question otherwise. The `console` beside the command shapes it, and

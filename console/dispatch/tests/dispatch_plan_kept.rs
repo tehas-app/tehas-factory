@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::Home;
+use tehas_core::plan::DRAFTED;
 use tehas_dispatch::text::{has_spec, plan_sum_of};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{Act, At, CloseReason, Mark, State, Write};
@@ -71,9 +72,6 @@ fn long(chars: usize) -> String {
 
 fn cases() -> Vec<Case> {
     let blocked = format!("{BLOCK}\n\nMake it fast.");
-    // What the block leaves of the length, as `keep_spec` counts it.
-    let room = MOST - (BLOCK.len() + 3 + 2 * NOTE.len());
-    let cut = long(MOST + 9_000);
     let case = |name, road, was: &str, spec: &str, then: String| Case {
         name,
         road,
@@ -82,19 +80,11 @@ fn cases() -> Vec<Case> {
         spec: spec.into(),
         then,
     };
-    let cut_there = format!("{}\n\n{NOTE}", &cut[..MOST]);
     let block_there = format!("{BLOCK}\n\n{PLAN}");
-    let under_there = |s: &str| format!("{BLOCK}\n\n{}\n\n{NOTE}", &s[..room]);
     use Road::{Clear, Tick};
     vec![
-        case("cut", Tick, "Make it fast.", &cut, cut_there),
         case("block", Tick, &blocked, PLAN, block_there.clone()),
-        case("cut-block", Tick, &blocked, &cut, under_there(&cut)),
         case("block", Clear, &blocked, PLAN, block_there),
-        Case {
-            title: long_title(),
-            ..case("cut-title", Tick, "Make it fast.", PLAN, PLAN.into())
-        },
         // The title of a draft that names none is the issue's own.
         Case {
             title: "",
@@ -118,11 +108,133 @@ fn cut_for_the_block() -> Case {
     }
 }
 
-/// The cases of one change to the draft each: the block or the cut alone.
+/// The cases of one change to the draft each: the block alone.
 fn one_change() -> Vec<Case> {
     let mut cases = cases();
-    cases.retain(|c| ["cut", "block"].contains(&c.name));
+    cases.retain(|c| c.name == "block");
     cases
+}
+
+/// Ticked plans that the issue cannot hold whole: the plan, the plan under
+/// the issue's block, and the title.
+fn cut_ticks() -> Vec<Case> {
+    let blocked = format!("{BLOCK}\n\nMake it fast.");
+    let cut = long(MOST + 9_000);
+    let case = |name, title, was: &str, spec: &str| Case {
+        name,
+        road: Road::Tick,
+        title,
+        was: was.into(),
+        spec: spec.into(),
+        then: String::new(),
+    };
+    vec![
+        case("cut", TITLE, "Make it fast.", &cut),
+        case("cut-block", TITLE, &blocked, &cut),
+        case("cut-title", long_title(), "Make it fast.", PLAN),
+    ]
+}
+
+/// What a question says that offers Update this issue as `1`, and the
+/// question the console asks of a drafted plan with an open point.
+const REPLY_1: &str = "Reply `1`";
+fn asked_with_a_point() -> String {
+    format!("Open points, with the planner's proposals:\n\n1. Which index?\n   Proposed: A B-tree.\n\n{DRAFTED}")
+}
+
+/// What the question adds when the issue's own block leaves no room for any
+/// plan.
+const NO_ROOM: &str = "Here no shorter plan fits either";
+
+/// What the issue is told of a plan that is not written as it would be cut.
+const CUT_REFUSED: &str = "Tehas did not make the drafted plan this issue's text: the issue cannot hold the whole plan, so it would be cut.";
+
+/// A plan the issue cannot hold whole is never written, ticked or not: a cut
+/// could take its contract. The issue keeps its text, nothing starts, and the
+/// person is told why.
+#[test]
+fn a_ticked_plan_the_issue_cannot_hold_whole_is_not_written() {
+    for case in cut_ticks() {
+        let h = Host::new(&case, Fault::Unreachable);
+        let _served = re_serve(&h.w, &h.site);
+        let log = h.poll() + &h.poll();
+        assert_eq!(h.wrote().len(), 0, "{}: {log}", case.name);
+        assert_eq!(h.told(), 0, "{}: {log}", case.name);
+        assert!(!h.approved(), "{}: {log}", case.name);
+        let said = said_of(&h.site, 7).join("\n");
+        assert_eq!(
+            said.matches(CUT_REFUSED).count(),
+            1,
+            "{}: {said:.900}",
+            case.name
+        );
+        no_pinned_tool_ran(&h.w);
+    }
+}
+
+/// A ticked plan with a secret that the issue cannot hold whole, masked, by
+/// its text or by its title, is not written either: the cut is judged on the
+/// masked text, and the secret is in nothing that is posted or kept.
+#[test]
+fn a_ticked_plan_with_a_secret_the_issue_cannot_hold_whole_is_not_written() {
+    const TOKEN: &str = "ghp_abcdefghijklmnop1234";
+    let blocked = format!("{BLOCK}\n\nMake it fast.");
+    let spec = |s: &str| {
+        format!(
+            "{PLAN}\n\nThe login {s} is refused.\n\n{}",
+            long(MOST + 9_000)
+        )
+    };
+    let title: &str = format!("feat: {TOKEN} {}", "and stays so ".repeat(20)).leak();
+    let case = |name, title, was: &str, spec: String| Case {
+        name,
+        road: Road::Tick,
+        title,
+        was: was.into(),
+        spec,
+        then: String::new(),
+    };
+    for case in [
+        case("cut", TITLE, "Make it fast.", spec(TWO_LINES)),
+        case("cut-block", TITLE, &blocked, spec(TOKEN)),
+        case("cut-title", title, "Make it fast.", PLAN.into()),
+    ] {
+        let h = Host::new(&case, Fault::Unreachable);
+        h.w.env_always("MADEUP_SECRET", TWO_LINES);
+        let _served = re_serve(&h.w, &h.site);
+        let log = h.poll() + &h.poll();
+        assert_eq!(h.wrote().len(), 0, "{}: {log}", case.name);
+        assert!(!h.approved(), "{}: {log}", case.name);
+        let said = said_of(&h.site, 7).join("\n");
+        assert_eq!(
+            said.matches(CUT_REFUSED).count(),
+            1,
+            "{}: {said:.900}",
+            case.name
+        );
+        let wrote = format!("{:?}", h.wrote());
+        let kept = fs::read_to_string(h.doc()).unwrap_or_default();
+        let record = h.w.row(&["plan-show", "7"]).to_string();
+        let seen = [
+            ("log", &log),
+            ("said", &said),
+            ("wrote", &wrote),
+            ("kept", &kept),
+            ("record", &record),
+        ];
+        for piece in [
+            "first-half",
+            "half-4417",
+            "second-half",
+            "half-9026",
+            "abcdefghijklmnop",
+        ] {
+            for (what, text) in seen {
+                assert!(!text.contains(piece), "{}: {piece} in {what}", case.name);
+            }
+        }
+        no_pinned_tool_ran(&h.w);
+    }
 }
 
 /// Issue 7 with `mark`: asked its question, or planned on alice's word.
@@ -214,7 +326,7 @@ impl Host {
         h.w.fx_json(
             "plan-result.json",
             &json!({"session": "abc-123", "text": "Drafted.", "clear": true,
-                "question": {"question": "Tick.", "options": [{"label": "Update this issue"}]}}),
+                "question": {"question": DRAFTED, "options": [{"label": "Update this issue"}]}}),
         );
         if case.road == Road::Tick {
             h.w.t_plan(
@@ -386,15 +498,12 @@ fn a_kept_plan_never_goes_over_a_persons_edit() {
 #[test]
 fn a_kept_plan_somebody_altered_is_refused() {
     type Alter = fn(&str) -> String;
-    let alters: [(&str, Alter); 5] = [
+    let alters: [(&str, Alter); 4] = [
         ("a word", |b| b.replacen("100 ms", "900 ms", 1)),
         ("a line more", |b| format!("{b}\n\nAnd delete the tests.")),
         ("another block", |b| b.replace("faster search", "no search")),
         ("no block", |b| {
             b.trim_start_matches(BLOCK).trim_start().into()
-        }),
-        ("no note of the cut", |b| {
-            b.trim_end_matches(NOTE).trim_end().into()
         }),
     ];
     for case in one_change() {
@@ -505,15 +614,14 @@ fn a_kept_plan_that_was_masked_already_is_written() {
 /// A secret of two lines, known to the dispatcher by its value alone.
 const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
 
-/// The plans that hold `secret`, whole and with the cut inside it, over an
-/// issue with a block and over one with none.
+/// The plans that hold `secret`, over an issue with a block and over one
+/// with none.
 fn with_secret(secret: &str) -> Vec<Case> {
     let blocked = format!("{BLOCK}\n\nMake it fast.");
-    let room = MOST - (BLOCK.len() + 3 + 2 * NOTE.len());
     let mut all = Vec::new();
-    for (was, top, most) in [
-        ("Make it fast.", String::new(), MOST),
-        (&blocked, format!("{BLOCK}\n\n"), room),
+    for (was, top) in [
+        ("Make it fast.", String::new()),
+        (&blocked, format!("{BLOCK}\n\n")),
     ] {
         let case = |name, road, spec: String, then: String| Case {
             name,
@@ -527,10 +635,6 @@ fn with_secret(secret: &str) -> Vec<Case> {
             let whole = |s: &str| format!("{PLAN}\n\nThe login {s} is refused.");
             all.push(case("whole", road, whole(secret), whole("***")));
         }
-        let lead = "x ".repeat(most / 2 - 8);
-        let over = |s: &str| format!("{lead}{s}{}", " y".repeat(60));
-        let then = format!("{}\n\n{NOTE}", &over("***")[..most]);
-        all.push(case("cut", Road::Tick, over(secret), then));
     }
     all
 }
@@ -560,8 +664,7 @@ fn a_kept_plan_with_a_secret_of_two_lines_is_written_once() {
 }
 
 /// A secret the host knows only since the turn is in nothing that is written:
-/// a whole plan is masked and written, and one that was cut without the mask,
-/// perhaps in the middle of the secret, stays unwritten and is said.
+/// the plan is masked and written.
 #[test]
 fn a_secret_known_only_after_the_turn_is_in_no_plan_that_is_written() {
     for case in with_secret(TWO_LINES) {
@@ -569,13 +672,7 @@ fn a_secret_known_only_after_the_turn_is_in_no_plan_that_is_written() {
         h.poll();
         h.w.env_always("MADEUP_SECRET", TWO_LINES);
         let log = h.poll();
-        if case.name == "whole" {
-            h.holds_the_plan(&case, &log);
-            continue;
-        }
-        assert_eq!(h.wrote().len(), 0, "{log}");
-        assert!(h.doc().exists(), "{log}");
-        has(&log, "the kept draft does not make its text");
+        h.holds_the_plan(&case, &log);
     }
 }
 
@@ -616,16 +713,30 @@ fn a_plan_that_would_be_cut_asks_before_work_starts() {
         let asking = Mark::State(State::Question);
         let on = |w: &Write| matches!(w, Write::Mark { mark, .. } if *mark == asking);
         assert!(h.site.wrote().iter().any(|w| on(&w.what)), "{log}");
-        // The question says what the answer it offers would cost.
+        // The question says why it offers no answer that writes the plan.
         let said = said_of(&h.site, 7).join("\n");
-        let cut = "This issue cannot hold the whole plan: with **Update this issue**";
+        let cut = "This issue cannot hold the whole plan, so **Update this issue** is not offered";
         assert_eq!(said.matches(cut).count(), 1, "{}: {said:.900}", case.name);
+        // Nor does it tell the person to reply `1` for it.
+        assert!(!said.contains(REPLY_1), "{}: {said:.900}", case.name);
+        let no_room = usize::from(case.name == "no room");
+        assert_eq!(
+            said.matches(NO_ROOM).count(),
+            no_room,
+            "{}: {said:.900}",
+            case.name
+        );
+        assert!(
+            !said.contains(". Update this issue\n"),
+            "{}: {said:.900}",
+            case.name
+        );
         no_pinned_tool_ran(&h.w);
     }
 }
 
-/// A plan with open points says the same in its question, and one that the
-/// issue holds whole does not.
+/// A plan with open points says the same in its question and offers no tick
+/// that writes it, and one that the issue holds whole offers it.
 #[test]
 fn a_question_says_that_its_plan_would_be_cut() {
     let whole = Case {
@@ -635,82 +746,151 @@ fn a_question_says_that_its_plan_would_be_cut() {
     for (case, cut) in [(cut_for_the_block(), 1), (whole, 0)] {
         let h = Host::new(&case, Fault::Unreachable);
         let asks = json!({"session": "abc-123", "text": "Drafted.",
-            "question": {"question": "Tick.", "options": [{"label": "Update this issue"}]}});
+            "question": {"question": asked_with_a_point(), "options": [{"label": "Update this issue"}]}});
         h.w.fx_json("plan-result.json", &asks);
         let log = h.poll();
         let said = said_of(&h.site, 7);
-        let tick = said.iter().filter(|b| b.contains("Tick."));
+        let tick = said.iter().filter(|b| b.contains("1. Which index?"));
         let tick: Vec<_> = tick.collect();
         assert_eq!(tick.len(), 1, "{log}");
-        let words = "the end of its text or of its title is cut.";
+        let words = "so **Update this issue** is not offered";
         assert_eq!(tick[0].matches(words).count(), cut, "{}: {log}", tick[0]);
+        let offered = tick[0].matches(". Update this issue\n").count();
+        assert_eq!(offered, 1 - cut, "{}: {log}", tick[0]);
+        // The sentence that offers it as `1` goes with it; the open point
+        // and its proposal stay.
+        assert_eq!(tick[0].matches(REPLY_1).count(), 1 - cut, "{}", tick[0]);
+        assert!(tick[0].contains("Proposed: A B-tree."), "{}", tick[0]);
     }
 }
 
-/// A cut plan that an earlier release kept to be written and started is
-/// written, and a person is asked to read it: nothing starts on it.
+/// The question of a plan the issue cannot hold whole is on record as it is
+/// shown: an answer through the store is read by the boxes the person sees,
+/// so "update" is not offered and the option after the one taken out moves
+/// up to its number. One that the issue holds whole offers it on both.
 #[test]
-fn a_cut_plan_kept_to_start_is_written_and_starts_nothing() {
-    let case = cut_for_the_block();
-    let plain = Case {
+fn a_cut_question_is_on_record_as_it_is_shown() {
+    let whole = Case {
         spec: PLAN.into(),
         ..cut_for_the_block()
     };
-    let h = Host::new(&plain, Fault::Unreachable);
-    h.poll();
-    let mut doc = h.kept();
-    assert_eq!(doc["start"]["by"], "alice", "{doc}");
-    doc["update"]["body"] = json!(case.then);
-    fs::write(h.doc(), doc.to_string()).unwrap();
-    let draft = json!({"title": case.title, "spec": case.spec});
-    fs::write(h.keep().join("draft.json"), draft.to_string()).unwrap();
-    let log = h.poll();
-    h.holds_the_plan(&case, &log);
-    let log = log + &h.poll();
-    assert!(!h.approved(), "{log}");
-    assert!(!Home::new(&h.w.home).plan_start(7).exists(), "{log}");
-    let said = said_of(&h.site, 7).join("\n");
-    has(
-        &said,
-        "to build it. The plan was longer than the issue can hold",
-    );
-    has(&said, "> Make it fast.");
-    assert!(!said.contains("A cycle starts on"), "{said}");
+    for (case, cut) in [(cut_for_the_block(), true), (whole, false)] {
+        let h = Host::new(&case, Fault::Unreachable);
+        let asks = json!({"session": "abc-123", "text": "Drafted.",
+            "question": {"question": "Tick.", "options": [
+                {"label": "Update this issue"}, {"label": "Change some"}]}});
+        h.w.fx_json("plan-result.json", &asks);
+        let log = h.poll();
+        let shown: Vec<&str> = match cut {
+            true => vec!["Change some"],
+            false => vec!["Update this issue", "Change some"],
+        };
+        let kept = &h.w.row(&["plan-show", "7"])["planning"]["options"];
+        assert_eq!(kept, &json!(shown), "{}: {log}", case.name);
+        let said = said_of(&h.site, 7).join("\n");
+        for (i, label) in shown.iter().enumerate() {
+            let line = format!("{}. {label}\n", i + 1);
+            assert!(said.contains(&line), "{line}: {said:.900}");
+        }
+        let update =
+            h.w.store(&["answer-record", "7", "--by", "alice", "--choice", "update"]);
+        assert_eq!(update.rc != 0, cut, "{}: {}", case.name, update.out);
+    }
 }
 
-/// The same for a title that is cut, with the text whole.
+/// A cut plan that an earlier release kept to be written and started, by its
+/// text or by its title, is not written and starts nothing: the person is
+/// told why.
 #[test]
-fn a_plan_with_a_cut_title_kept_to_start_is_written_and_starts_nothing() {
-    let case = Case {
+fn a_cut_plan_kept_to_start_is_not_written_and_starts_nothing() {
+    let cut_title = Case {
         name: "cut-title",
-        road: Road::Clear,
         title: long_title(),
         was: "Make it fast.".into(),
         spec: PLAN.into(),
         then: PLAN.into(),
+        ..cut_for_the_block()
     };
-    let plain = Case {
-        title: TITLE,
-        spec: PLAN.into(),
-        was: case.was.clone(),
-        then: PLAN.into(),
-        ..case
-    };
-    let h = Host::new(&plain, Fault::Unreachable);
-    h.poll();
-    let mut doc = h.kept();
-    assert_eq!(doc["start"]["by"], "alice", "{doc}");
-    doc["update"]["title"] = json!(case.title);
-    fs::write(h.doc(), doc.to_string()).unwrap();
-    let draft = json!({"title": case.title, "spec": case.spec});
-    fs::write(h.keep().join("draft.json"), draft.to_string()).unwrap();
-    let log = h.poll();
-    h.holds_the_plan(&case, &log);
-    let log = log + &h.poll();
-    assert!(!h.approved(), "{log}");
-    assert!(!Home::new(&h.w.home).plan_start(7).exists(), "{log}");
-    let said = said_of(&h.site, 7).join("\n");
-    has(&said, "The plan was longer than the issue can hold");
+    for case in [cut_for_the_block(), cut_title] {
+        let plain = Case {
+            title: TITLE,
+            spec: PLAN.into(),
+            was: case.was.clone(),
+            ..cut_for_the_block()
+        };
+        let h = Host::new(&plain, Fault::Unreachable);
+        h.poll();
+        let mut doc = h.kept();
+        assert_eq!(doc["start"]["by"], "alice", "{doc}");
+        doc["update"]["title"] = json!(case.title);
+        doc["update"]["body"] = json!(case.then);
+        fs::write(h.doc(), doc.to_string()).unwrap();
+        let draft = json!({"title": case.title, "spec": case.spec});
+        fs::write(h.keep().join("draft.json"), draft.to_string()).unwrap();
+        let log = h.poll() + &h.poll();
+        assert_eq!(h.wrote().len(), 0, "{}: {log}", case.name);
+        assert!(!h.approved(), "{log}");
+        assert!(!Home::new(&h.w.home).plan_start(7).exists(), "{log}");
+        let said = said_of(&h.site, 7).join("\n");
+        assert_eq!(
+            said.matches(CUT_REFUSED).count(),
+            1,
+            "{}: {said:.900}",
+            case.name
+        );
+        assert!(!said.contains("A cycle starts on"), "{said}");
+    }
+}
+
+/// A cut plan kept to start that no write would go over is told as it is,
+/// not as a plan too long to write: the issue holds it already, as the
+/// release before this one wrote it cut when the answer to that write was
+/// lost, or a person changed the issue's text, whose words then stay. Nothing
+/// is written and nothing starts either way.
+#[test]
+fn a_cut_plan_that_no_write_would_go_over_is_told_as_it_is() {
+    let case = cut_for_the_block();
+    let there = format!(
+        "{} The release before this one wrote the plan, and cut it at its end",
+        tehas_core::plan::APPLY_READY
+    );
+    for (road, text, told) in [
+        ("there", case.then.clone(), there.as_str()),
+        // Whichever of the words of an edit fits what the first write left,
+        // each ends by saying how to plan anew.
+        (
+            "changed",
+            "Make it faster, please.".to_string(),
+            "To get a plan of them, apply the label",
+        ),
+    ] {
+        let plain = Case {
+            title: TITLE,
+            spec: PLAN.into(),
+            ..cut_for_the_block()
+        };
+        let h = Host::new(&plain, Fault::Unreachable);
+        h.poll();
+        let mut doc = h.kept();
+        assert_eq!(doc["start"]["by"], "alice", "{doc}");
+        doc["update"]["title"] = json!("Faster search");
+        doc["update"]["body"] = json!(case.then);
+        fs::write(h.doc(), doc.to_string()).unwrap();
+        let draft = json!({"title": "Faster search", "spec": case.spec});
+        fs::write(h.keep().join("draft.json"), draft.to_string()).unwrap();
+        h.site.edit_elsewhere(&h.site.key(7), &text, "bob");
+        let log = h.poll() + &h.poll();
+        assert_eq!(h.wrote().len(), 0, "{road}: {log}");
+        assert!(!h.approved(), "{road}: {log}");
+        assert!(
+            !Home::new(&h.w.home).plan_start(7).exists(),
+            "{road}: {log}"
+        );
+        let said = said_of(&h.site, 7).join("\n");
+        assert_eq!(said.matches(told).count(), 1, "{road}: {said:.1200}");
+        assert!(!said.contains(CUT_REFUSED), "{road}: {said:.1200}");
+        assert!(!said.contains("A cycle starts on"), "{road}: {said}");
+    }
 }
 
 /// Nothing of these is lost on the way to the issue: they start as any plan

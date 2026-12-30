@@ -5208,14 +5208,15 @@ fn a_plan_with_no_open_points_goes_on_masked_and_its_sum_binds_the_masked_text()
 }
 
 #[test]
-fn a_ticked_plan_is_written_masked_with_its_title_cut_to_what_github_holds() {
+fn a_ticked_plan_is_written_masked_and_its_title_held_to_what_github_holds_masked() {
     let mut t = world();
     plan_row(
         &t,
         json!({"turns": 2, "session": "s-1", "label": "tehas:plan"}),
     );
-    let words: Vec<String> = (0..80).map(|i| format!("w{i}")).collect();
-    let title = format!("feat: {PLAN_SECRET} {}", words.join(" "));
+    // Longer than GitHub holds as drafted, and short enough once masked.
+    let words = "w".repeat(240);
+    let title = format!("feat: {PLAN_SECRET} {words}");
     let body = format!("{PLAN_BODY}\n\nReach it at {}.", plan_address());
     turn_ended(
         &t,
@@ -5238,9 +5239,7 @@ fn a_ticked_plan_is_written_masked_with_its_title_cut_to_what_github_holds() {
     }
     let w = t.writes();
     let (title, _) = edit_of(&w, 7).unwrap_or_else(|| panic!("{w:?}"));
-    let written = title.unwrap();
-    assert_eq!(written.chars().count(), 256, "{written}");
-    assert!(written.starts_with("feat: ghp_***"), "{written}");
+    assert_eq!(title.unwrap(), format!("feat: ghp_*** {words}"));
     assert!(w
         .iter()
         .any(|c| noted(c, Some(7)) && c.contains("API_KEY=***")));

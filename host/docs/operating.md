@@ -1394,7 +1394,8 @@ dispatcher's log says so.
    before anything is written: one
    comment holds its title and spec and lists its open points with the
    planner's proposals, and the comment after it holds the question and its
-   choices, among them **Update this issue**. Reply with its number to take
+   choices, among them **Update this issue** when the issue can hold the
+   plan whole. Reply with its number to take
    it, or in your own words to change the plan, and
    the next turn drafts it again. Where the plan's `pi-spec v1` block asks for
    something [lean cannot deliver](/new-project#the-spec-block-lean-needs), the
@@ -1418,9 +1419,14 @@ dispatcher's log says so.
      open, and the bot's comment names the rule the text failed, masked of
      tokens, keys and the host's private addresses as the planner's other
      words are. Reply to change the plan, and the next turn drafts it again.
-     A plan over 40,000 characters is cut there, with a note at its end, and
-     a `pi-spec v1` block the issue holds stays at the top when the plan
-     brings none. A plan that could not be written, for example because the
+     A `pi-spec v1` block the issue holds stays at the top when the plan
+     brings none. A plan the issue cannot hold whole, over 40,000
+     characters with that block, or with a title over 256 characters, is
+     never written, so no cut can take its end: the question does not offer
+     **Update this issue** for it, says why, and asks for a shorter plan or
+     title, and a tick of an older question is refused with the same
+     reason. Where the issue's own block leaves no room for any plan, it
+     says so: make the block shorter and plan anew. A plan that could not be written, for example because the
      code host was out of reach, is kept, and each poll tries again until it
      is on the issue. If you change the title or the text before that, your
      words stay and the bot says that the plan was not written.
@@ -1452,8 +1458,9 @@ The session asks, as in step 5, when:
 
 - the plan has an open point, or is too long for the issue to hold whole,
   which the `pi-spec v1` block that stays at the top of the issue counts
-  towards, or has a title over 256 characters. The question then says that
-  **Update this issue** cuts the end of the text or of the title;
+  towards, or has a title over 256 characters. The question then does not
+  offer **Update this issue**, says why, and asks for a shorter plan or
+  title; nothing is written and nothing starts;
 - `tehas:plan` came from the millwright, or the millwright answered in the
   session;
 - the label events do not name the allowed account the session is on record
