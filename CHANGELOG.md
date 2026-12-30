@@ -49,7 +49,7 @@ The adapter host writes to the journal of the system, which the factory's user d
 sudo journalctl --no-pager | grep -E 'TEHAS_REPO .+ is not owner/name'
 ```
 
-**If you know which secret stood in a wrong setting, look for it by itself.** This finds it in the files as well. Run this one line, then type or paste the secret and press Enter; it is not shown. It prints the names of the files that hold it, and nothing where none does:
+**If you know which secret stood in a wrong setting, look for it by itself.** This finds it in the files as well. Run this one line, then type or paste the secret and press Enter; it is not shown. It prints the names of the files that hold it, and nothing where none does. If you press Enter with nothing typed, it names every file:
 
 ```
 read -rs secret; grep -rlaF -f <(printf '%s\n' "$secret") ~/tehas/logs ~/tehas/live ~/tehas/state; unset secret

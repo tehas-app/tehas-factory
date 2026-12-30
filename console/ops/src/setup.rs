@@ -2046,9 +2046,10 @@ fn files_in(
             }
         } else if !kept_id.is_empty() {
             return Err(Bad(format!(
-                "instance.env names the app {}, and its key is not at {}: give --app-id <id> --app-key-file <key>",
+                "instance.env names the app {}, and its key is not at {}: give --app-id {} --app-key-file <key>",
                 typed(&kept_id),
-                app_key.display()
+                app_key.display(),
+                tehas_core::settings::failed_word(&kept_id, "<id>")
             )));
         } else if app_key.exists() {
             return Err(Bad(format!(

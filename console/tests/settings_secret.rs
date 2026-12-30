@@ -377,7 +377,6 @@ fn each_command_is_asked_with_each_setting_and_says_no_secret() {
     let uid = uid();
     let commands: Vec<&str> = COMMANDS.split(['|', '\n']).map(str::trim).collect();
     for word in in_the_sources() {
-        // These two start the others.
         let starts = |c: &&str| *c == word || c.starts_with(&format!("{word} "));
         assert!(
             commands.iter().any(starts),
@@ -485,7 +484,11 @@ fn setup_says_no_secret_that_it_refuses() {
             assert!(!holds(&text, &secret), "{name}: {text}");
         }
         // From the file, with no option that stands before it.
-        for name in ["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"] {
+        for name in [
+            "TEHAS_REPO",
+            "TEHAS_ALLOWED_LABELERS",
+            "TEHAS_ADAPTER_APP_ID",
+        ] {
             host.settings(&format!("{name}='{}'", signs(&secret)));
             let words = ["setup", "run", &libexec, &uid, bash];
             let said = host.run(&words, &[]);
