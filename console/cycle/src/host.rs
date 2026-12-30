@@ -342,15 +342,11 @@ pub(crate) const BUILT_WORST: Duration = Duration::from_secs(BUILT_WAIT[0] + BUI
 
 /// When the image `id` was built, as docker prints .Created, or nothing.
 fn built(id: &str) -> String {
-    let [wait, kill] = BUILT_WAIT.map(|s| s.to_string());
-    let out = Command::new("timeout")
-        .args(["-k", &kill, &wait, "docker", "image", "inspect", "--format"])
-        .args(["{{.Created}}", id])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => crate::facts::line(&String::from_utf8_lossy(&o.stdout)),
-        _ => String::new(),
-    }
+    let [wait, kill] = BUILT_WAIT.map(Duration::from_secs);
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format", "{{.Created}}", id]);
+    let said = call::read_grace(cmd, wait, kill).answer();
+    said.map_or(String::new(), |said| crate::facts::line(&said))
 }
 
 /// The newest logs/work-<issue>-*.jsonl by its name, a regular file and no

@@ -31,6 +31,7 @@ use crate::finish::cmd::{missing, Done, KEPT};
 use crate::finish::programs;
 use crate::host_git::{
     answered, answered_in, behind, fits_in, needs_memory, Limit, NoTree, Pace, Read, Room, Said,
+    NO_STATUS,
 };
 use crate::runner;
 use serde_json::{json, Value};
@@ -154,6 +155,22 @@ fn too_slow(err: &[u8]) -> Judged {
     match first(err) {
         said if said.is_empty() => Judged::Unreadable(read),
         said => Judged::Unreadable(format!("{read}: {said}")),
+    }
+}
+
+/// What a git that was ended before it had answered comes to, and None for one
+/// that ended by itself; `late` says whether its time was over.
+fn cut_off(said: &Said, late: bool) -> Option<Judged> {
+    match said.rc {
+        124 => Some(too_slow(&said.err)),
+        // `timeout` answers 137 for a git that it had to end by force, and for one
+        // that somebody else did. Where a signal ended `timeout` too, as it does
+        // for the whole group, there is no status.
+        137 | NO_STATUS if late => Some(too_slow(&said.err)),
+        137 | NO_STATUS => Some(Judged::Unreadable(
+            "git was ended before it had answered".into(),
+        )),
+        _ => None,
     }
 }
 
@@ -334,13 +351,8 @@ fn read(wait: &str, tree: &str, branch: &str, head: &str) -> Judged {
             ));
         }
     };
-    match said.rc {
-        124 => return too_slow(&said.err),
-        // `timeout` answers so for a git that it had to end by force, and for one
-        // that somebody else did.
-        137 if began.elapsed() >= WAITED => return too_slow(&said.err),
-        137 => return Judged::Unreadable("git was ended before it had answered".into()),
-        _ => {}
+    if let Some(cut) = cut_off(&said, began.elapsed() >= WAITED) {
+        return cut;
     }
     // Whatever else it answered: git had not come to its end.
     if let Some(more) = needs_memory(&String::from_utf8_lossy(&said.err)) {
@@ -834,6 +846,31 @@ mod tests {
         write(&stub, "exit 137\n", "");
         let why = reason_at(&stub, &r.tree, "main", &head);
         assert_eq!(why, "git was ended before it had answered");
+        // So had one whose `timeout` was ended with it, which leaves no status.
+        write(&stub, "kill -KILL $$\n", "");
+        let why = reason_at(&stub, &r.tree, "main", &head);
+        assert_eq!(why, "git was ended before it had answered");
+        let ended = |rc, late| {
+            let (out, err) = (vec![], b"fatal: early EOF\n".to_vec());
+            match cut_off(&Said { rc, out, err }, late) {
+                Some(Judged::Unreadable(why)) => why,
+                _ => "it ended by itself".into(),
+            }
+        };
+        let (slow, cut) = (
+            "git did not answer within 120s: fatal: early EOF",
+            "git was ended before it had answered",
+        );
+        for (rc, late, says) in [
+            (124, false, slow),
+            (137, true, slow),
+            (NO_STATUS, true, slow),
+            (137, false, cut),
+            (NO_STATUS, false, cut),
+            (128, true, "it ended by itself"),
+        ] {
+            assert_eq!(ended(rc, late), says, "{rc} {late}");
+        }
         // A timeout that says nothing is still a read that failed.
         tehas_core::testing::write_exe(&stub, "#!/bin/sh\nexit 124\n").unwrap();
         assert_eq!(

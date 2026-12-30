@@ -43,13 +43,16 @@ pub struct Ran {
     pub unread: bool,
 }
 
+/// What stands behind the name of a program that could not be started.
+const NOT_STARTED: &str = " could not be run";
+
 impl Ran {
     fn of(program: &str, ended: Option<Ended>) -> Ran {
         let Some(ended) = ended else {
             return Ran {
                 status: None,
                 out: String::new(),
-                err: format!("{program} could not be run"),
+                err: format!("{program}{NOT_STARTED}"),
                 truncated: false,
                 unread: false,
             };
@@ -66,6 +69,16 @@ impl Ran {
 
     pub fn ok(&self) -> bool {
         self.status == Some(0)
+    }
+
+    /// What it printed, where it ended well and was read to its end.
+    pub fn answer(self) -> Option<String> {
+        (self.ok() && !self.unread).then_some(self.out)
+    }
+
+    /// Whether there was no such program, or it could not be started.
+    pub fn not_started(&self) -> bool {
+        self.status.is_none() && self.out.is_empty() && self.err.ends_with(NOT_STARTED)
     }
 }
 
@@ -196,10 +209,15 @@ pub fn run_full(
 
 /// A command that its caller made, run to its end or its bound.
 pub fn read(cmd: Command, bound: Duration) -> Ran {
+    read_grace(cmd, bound, GRACE)
+}
+
+/// The same with the grace its caller gives.
+pub fn read_grace(cmd: Command, bound: Duration, grace: Duration) -> Ran {
     let program = cmd.get_program().to_string_lossy().into_owned();
     let caps = Caps {
         bound,
-        grace: GRACE,
+        grace,
         ceiling: None,
     };
     Ran::of(&program, run_read(cmd, None, caps))
@@ -289,6 +307,8 @@ pub(crate) fn run_read(mut cmd: Command, input: Option<&str>, caps: Caps) -> Opt
     let out = Reading::of(child.stdout.take(), caps.ceiling);
     let err = Reading::of(child.stderr.take(), Some(MOST_ERR));
     let status = wait(&mut child, caps.bound, caps.grace, true);
+    // One that did not heed the TERM: its group has had it, and its grace.
+    let forced = began.elapsed() >= caps.bound.saturating_add(caps.grace);
     let read_by = |end: Duration| {
         while !(out.ended() && err.ended()) {
             let left = end.saturating_sub(began.elapsed());
@@ -307,7 +327,7 @@ pub(crate) fn run_read(mut cmd: Command, input: Option<&str>, caps: Caps) -> Opt
         whole = [out.ended(), err.ended()];
         let mut killed = caps.bound.saturating_add(caps.grace);
         // A program that ran out of its time has had the TERM.
-        if status.is_some() {
+        if status.is_some() && !forced {
             killed = began.elapsed().saturating_add(caps.grace);
             signal("-TERM", &group);
         }
@@ -961,6 +981,18 @@ mod tests {
         assert_eq!(size(), written, "the helper lives on");
     }
 
+    /// One grace is all: a program that had to be ended by force has used it up, also
+    /// for a helper that nobody reaches.
+    #[test]
+    fn a_program_that_ignores_the_term_gives_its_helper_no_second_grace() {
+        let script = "trap '' TERM; setsid sleep 30 & while :; do sleep 0.1; done";
+        let (bound, grace) = (Duration::from_millis(300), Duration::from_secs(4));
+        let began = Instant::now();
+        let r = run_full("bash", &a(&["-c", script]), None, bound, grace, &[]);
+        assert_eq!((r.status, r.unread), (Some(137), true));
+        assert!(began.elapsed() < 2 * grace, "{:?}", began.elapsed());
+    }
+
     /// Errors that were not read to their end count as well.
     #[test]
     fn errors_that_a_helper_holds_are_unread() {
@@ -997,6 +1029,28 @@ mod tests {
             assert_eq!(ended.err.bytes, b"err\n", "{script}");
             assert_eq!((ended.out.read, ended.err.read), read, "{script}");
         }
+    }
+
+    /// An answer is what a program said that ended well and was read to its end.
+    #[test]
+    fn an_answer_is_whole_or_none() {
+        let said = |program: &str, script: &str| {
+            let mut cmd = Command::new(program);
+            cmd.args(["-c", script]);
+            let ms = Duration::from_millis(400);
+            read_grace(cmd, ms, ms)
+        };
+        for (script, answer) in [
+            ("echo out", Some("out\n")),
+            ("echo out; exit 3", None),
+            ("setsid sleep 3 & echo out", None),
+            ("echo out; sleep 3", None),
+        ] {
+            let ran = said("bash", script);
+            assert!(!ran.not_started(), "{script}");
+            assert_eq!(ran.answer().as_deref(), answer, "{script}");
+        }
+        assert!(said("/nonexistent/bash", "").not_started());
     }
 
     /// Nothing is kept of a stream once the call has come back.

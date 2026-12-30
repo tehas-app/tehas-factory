@@ -760,17 +760,10 @@ fn first_line(said: &str, default: &str) -> String {
 /// What docker printed on standard output, its trailing newlines cut, when it
 /// answered 0. Bounded as the shell bounded it, standard error dropped.
 fn docker_list(args: &[&str]) -> Option<String> {
-    let o = bounded("30", "600", "docker")
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    o.status.success().then(|| {
-        String::from_utf8_lossy(&o.stdout)
-            .trim_end_matches('\n')
-            .to_string()
-    })
+    let mut cmd = Command::new("docker");
+    cmd.args(args);
+    let said = call::read_grace(cmd, Duration::from_secs(600), Duration::from_secs(30)).answer()?;
+    Some(said.trim_end_matches('\n').to_string())
 }
 
 /// The tag and the id of a "<tag> <id>" line.
@@ -817,28 +810,12 @@ fn image_facts(ids: &[&str]) -> HashMap<String, (u64, String)> {
 /// ("<tag> <id>") names: what a sandbox build and this run must not remove.
 /// None when docker would not say.
 fn images_held(lines: &str) -> Option<Vec<String>> {
-    let ps = Command::new("docker")
-        .args(["ps", "-aq", "--no-trunc"])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !ps.status.success() {
-        return None;
-    }
-    let ids = String::from_utf8_lossy(&ps.stdout).into_owned();
+    let ids = docker_list(&["ps", "-aq", "--no-trunc"])?;
     let mut held = Vec::new();
     if !ids.trim().is_empty() {
-        let inspect = Command::new("docker")
-            .args(["inspect", "--format", "{{.Image}}"])
-            .args(ids.split_whitespace())
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        if !inspect.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&inspect.stdout);
-        let text = text.trim_end_matches('\n');
+        let mut args = vec!["inspect", "--format", "{{.Image}}"];
+        args.extend(ids.split_whitespace());
+        let text = docker_list(&args)?;
         if !text.is_empty() {
             held.extend(text.split('\n').map(String::from));
         }

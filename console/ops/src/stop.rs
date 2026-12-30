@@ -34,7 +34,6 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use tehas_core::cycle_notes;
 use tehas_core::home::Home;
 use tehas_core::lock::{probe, Held, Probe};
 use tehas_core::raise::{self, Writer};
@@ -42,6 +41,7 @@ use tehas_core::sandbox::DOCKER;
 use tehas_core::settings::rules::is_repo;
 use tehas_core::units;
 use tehas_core::verb::{End, Verb};
+use tehas_core::{call, cycle_notes};
 use tehas_ports::events::Dispatcher;
 use tehas_ports::{Mark, Outcome, State, TicketKey, TicketState, TicketWrites};
 
@@ -164,18 +164,11 @@ fn take_lock_file(lock: &str) -> io::Result<File> {
         .open(lock)
 }
 
-/// What came out of a command that ended well, under `timeout <limit>`.
-fn read(limit: &str, program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .arg(limit)
-        .arg(program)
-        .args(args)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+/// What came out of a command that ended well within `limit` seconds.
+fn read(limit: u64, program: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    call::read(cmd, Duration::from_secs(limit)).answer()
 }
 
 /// Whether a command ended well under `timeout <limit>`. It says nothing.
@@ -463,10 +456,10 @@ impl Names {
             .collect();
 
         let args = ["--user", "show", "-p", "ActiveState", "--value", &unit];
-        let unit_state = read("10", "systemctl", &args).unwrap_or_default();
+        let unit_state = read(10, "systemctl", &args).unwrap_or_default();
         let unit_live = matches!(unit_state.trim_end_matches('\n'), "active" | "activating");
         // A whole line: tehas-work-5 is not tehas-work-51.
-        let names = read("10", "docker", &["ps", "-a", "--format", "{{.Names}}"]);
+        let names = read(10, "docker", &["ps", "-a", "--format", "{{.Names}}"]);
         let container_live = names.is_some_and(|all| all.split('\n').any(|c| c == container));
         let lock_held = self.running();
 

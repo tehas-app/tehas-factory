@@ -14,6 +14,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tehas_core::call;
 
 /// The wait between two looks at the run.
 const LOOK: Duration = Duration::from_millis(100);
@@ -29,7 +30,7 @@ const MOST_LOG: u64 = 4 << 20;
 
 /// The seconds one removal may take, how often it is asked, and how long in all
 /// of a docker that does not answer.
-const REMOVAL: &str = "30";
+const REMOVAL: Duration = Duration::from_secs(30);
 const ASKS: usize = 20;
 const SILENT: Duration = Duration::from_secs(45);
 
@@ -141,28 +142,23 @@ impl Attended<'_> {
     fn remove(&self, times: usize) -> Result<(), String> {
         let (mut none, began) = (0, Instant::now());
         for _ in 0..ASKS {
-            let out = Command::new("timeout")
-                .args(["-k", "5", REMOVAL])
-                .arg(self.docker)
-                .args(["rm", "-f", self.name])
-                .process_group(0)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| format!("docker could not be asked: {e}"))?;
+            let mut cmd = Command::new(self.docker);
+            cmd.args(["rm", "-f", self.name]);
+            let ran = call::read_grace(cmd, REMOVAL, Duration::from_secs(5));
+            if ran.not_started() {
+                return Err(format!("docker could not be asked: {}", ran.err));
+            }
             // One that a signal ended is asked again: a stop of the unit reaches
             // every process of it.
-            if began.elapsed() >= SILENT || matches!(out.status.code(), Some(125..=127)) {
+            if began.elapsed() >= SILENT || matches!(ran.status, Some(125..=127)) {
                 break;
             }
-            if matches!(out.status.code(), None | Some(124 | 137 | 143)) {
+            if ran.unread || matches!(ran.status, None | Some(124 | 137 | 143)) {
                 continue;
             }
-            let said = String::from_utf8_lossy(&out.stderr);
             // Docker names what it removed, and may end with 0 for one that is
             // not there.
-            if out.stdout.trim_ascii().is_empty()
-                && (out.status.success() || said.contains("No such container"))
-            {
+            if ran.out.trim().is_empty() && (ran.ok() || ran.err.contains("No such container")) {
                 none += 1;
                 if none == times {
                     return Ok(());
@@ -278,6 +274,41 @@ pub(crate) mod tests {
         let no = AtomicBool::new(false);
         let said = ran(d.path(), ": >stuck ;;", LONG, &no).unwrap_err();
         assert!(said.contains("is gone"), "{said}");
+    }
+
+    /// What each answer to a removal comes to, and how often docker was asked: the
+    /// second answer is always that there is no such container.
+    #[test]
+    fn a_removal_believes_what_docker_said_itself() {
+        const NONE: &str = "echo 'No such container' >&2; exit 1";
+        for (first, gone, asked) in [
+            (NONE, true, 1),
+            ("exit 0", true, 1),
+            // One that was ended by a signal is asked again, whatever it had said.
+            ("echo 'No such container' >&2; exit 143", true, 2),
+            ("echo made-up", true, 2),
+            // Docker cannot be asked: once is enough.
+            ("exit 125", false, 1),
+            ("exit 127", false, 1),
+        ] {
+            let d = TestDir::new("attended-removal");
+            let docker = d.join("docker-stub");
+            let here = d.path().display();
+            let text = format!(
+                "#!/bin/sh\ncd '{here}' || exit 9\necho x >>calls\n[ \"$(wc -l <calls)\" = 1 ] || {{ {NONE}; }}\n{first}\n"
+            );
+            tehas_core::testing::write_exe(&docker, text).unwrap();
+            let one = Attended {
+                docker: &docker,
+                name: "made-up",
+                cid_file: &d.join("cid"),
+                wait: LOOK,
+                stop: &AtomicBool::new(false),
+            };
+            assert_eq!(one.remove(1).is_ok(), gone, "{first}");
+            let calls = fs::read_to_string(d.join("calls")).unwrap();
+            assert_eq!(calls.lines().count(), asked, "{first}");
+        }
     }
 
     #[test]
