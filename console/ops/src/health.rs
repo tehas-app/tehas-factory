@@ -766,9 +766,6 @@ mod run_tests {
         /// The units read of a host whose systemd answers <text>. The case of
         /// a systemd that does not answer is the report's own.
         fn units(&mut self, text: &str) {
-            // As systemd: the first word that is no option is the command, and
-            // without it the name of the units was taken for one.
-            const VERB: &str = r#"for w; do case "$w" in -*) ;; list-units) break ;; *) echo "Unknown command verb '$w'" >&2; exit 1 ;; esac; done"#;
             // The empty list is systemd answering that nothing failed: no
             // line, which is what --no-legend prints for no unit.
             let said = if text.is_empty() {
@@ -776,11 +773,7 @@ mod run_tests {
             } else {
                 format!("printf '%s\n' '{text}'")
             };
-            write_exe(
-                self.systemctl(),
-                format!("#!/usr/bin/env bash\n{VERB}\n{said}\n"),
-            )
-            .unwrap();
+            write_exe(self.systemctl(), format!("#!/usr/bin/env bash\n{said}\n")).unwrap();
         }
 
         /// The stub systemd of this home, named by the run rather than read

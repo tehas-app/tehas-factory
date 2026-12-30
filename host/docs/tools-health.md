@@ -450,7 +450,9 @@ A single failure is not said.
 `checks.units` names the tehas units systemd has failed
 (`systemctl --user list-units --failed 'tehas-*'`), and is empty when there are none.
 The units of one piece of work are left out: a cycle (`tehas-cycle@12`) that ended
-with another status than 0 stays failed for systemd, and its end is told on its issue. It is
+with another status than 0 stays failed for systemd, and its end is told on its issue.
+So is one fetch of the MCP server's checkout (`tehas-mcp-fetch@...`): the answer that
+asked for it says how old the checkout is. It is
 `null` when that read did not answer (systemd was not there, or the 10 second
 timeout went by), which means the check did not run rather than that no unit
 failed; the same shape as `checks.poll_cost`. A failed `tehas-dispatch.path`

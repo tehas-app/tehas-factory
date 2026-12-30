@@ -24,6 +24,63 @@ pub const DENIED: [&str; 5] = ["docker", "gh", "systemctl", "curl", "ssh"];
 /// One owner here; both harnesses re-export it, a case says `SYSTEMCTL_BIN`.
 pub const SYSTEMCTL_BIN: &str = "systemctl";
 
+/// What this repository asks of systemctl: the one table of the words that a
+/// stand-in takes. The real one refuses any other command and option before it
+/// asks systemd, and a stand-in that takes them hides that a call was never
+/// answered. The law in console/xtask/tests/systemctl.rs holds it to the real one.
+pub const SYSTEMCTL_COMMANDS: [&str; 10] = [
+    "daemon-reload",
+    "disable",
+    "enable",
+    "is-active",
+    "list-units",
+    "restart",
+    "show",
+    "start",
+    "stop",
+    "try-restart",
+];
+/// Its options, as a pattern of the shell. `-p` has a word after it.
+pub const SYSTEMCTL_OPTIONS: [&str; 9] = [
+    "--user",
+    "--now",
+    "--no-block",
+    "--failed",
+    "--plain",
+    "--no-legend",
+    "--value",
+    "--state=*",
+    "-p",
+];
+
+/// The front of a stand-in's script: it ends with 1 and the real one's words on a
+/// call that the real one refuses. With no command the units are listed.
+fn wrong_words_end_it() -> String {
+    let (commands, options) = (SYSTEMCTL_COMMANDS.join("|"), SYSTEMCTL_OPTIONS.join("|"));
+    format!(
+        "tehas_v= tehas_p=
+for tehas_w; do
+  if [ -n \"$tehas_p\" ]; then tehas_p=; continue; fi
+  case $tehas_w in
+    {options}) [ \"$tehas_w\" != -p ] || tehas_p=1 ;;
+    -*) echo \"${{0##*/}}: unrecognized option '$tehas_w'\" >&2; exit 1 ;;
+    {commands}) tehas_v=1 ;;
+    *) [ -n \"$tehas_v\" ] || {{ echo \"Unknown command verb '$tehas_w'\" >&2; exit 1; }} ;;
+  esac
+done
+"
+    )
+}
+
+/// `body` with [`wrong_words_end_it`] behind its first line, for a script of the
+/// shell that is a stand-in.
+fn with_the_table(body: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(body).ok()?;
+    let (first, rest) = text.split_once('\n')?;
+    let is_shell = first.starts_with("#!") && first.ends_with("sh");
+    is_shell.then(|| format!("{first}\n{}{rest}", wrong_words_end_it()).into_bytes())
+}
+
 /// The name of the docker program the tests stub and read the calls of.
 /// One owner here; a case says `DOCKER_BIN`.
 pub const DOCKER_BIN: &str = "docker";
@@ -215,11 +272,15 @@ pub fn names_programs(dir: &Path, marker: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Make `path` an executable (mode 0755) that holds `body`.
+/// Make `path` an executable (mode 0755) that holds `body`. A script of the name
+/// [`SYSTEMCTL_BIN`] refuses what the real one refuses ([`SYSTEMCTL_COMMANDS`]).
 pub fn write_exe(path: impl AsRef<Path>, body: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();
     let body_file = beside(path);
-    fs::write(&body_file, body)?;
+    let body = body.as_ref();
+    let is_stand_in = path.file_name().is_some_and(|name| name == SYSTEMCTL_BIN);
+    let guarded = is_stand_in.then(|| with_the_table(body)).flatten();
+    fs::write(&body_file, guarded.as_deref().unwrap_or(body))?;
     let made = install(&body_file, path);
     let _ = fs::remove_file(&body_file);
     made
