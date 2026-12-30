@@ -25,13 +25,13 @@
   "console/src": 428,
   "console/store": 73,
   "console/tests": 753,
-  "console/xtask": 639,
+  "console/xtask": 642,
   "docs": 103,
   "docs/adr": 16,
   "docs/supply-chain": 5,
   "fuzz": 1,
   "host": 15,
-  "host/docs": 602,
+  "host/docs": 603,
   "host/fun": 3,
   "host/release": 8,
   "host/sandbox": 45,
@@ -49,9 +49,9 @@
   "gh_ident": 1108,
   "graphql": 5191,
   "host": 2087,
-  "name": 5197,
+  "name": 5201,
   "path": 7,
   "token": 1064,
-  "total": 14407
+  "total": 14411
  }
 }
