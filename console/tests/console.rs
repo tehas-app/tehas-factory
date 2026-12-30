@@ -188,6 +188,7 @@ fn no_entry_names_the_home_and_a_secret_in_a_path_stays_hidden() {
         let line = serde_json::json!({"v": 1, "kind": "log", "message": text});
         format!("{line}\n")
     };
+    let late = format!("{at}/keys/Qy8sVb3KdT6m");
     // The cut falls inside the name of the account.
     let long = format!("{}{at}/x", "y ".repeat((1200 - at.len()) / 2 + 2));
     // And before that name, as in a home such as `/srv/<account>/home`: what is left of the
@@ -202,6 +203,9 @@ fn no_entry_names_the_home_and_a_secret_in_a_path_stays_hidden() {
             log(&format!("late {at}/keys/Zt6nLp3QwV8y")),
             log(&long),
             log(&early),
+            // A program that escapes the slashes of its JSON.
+            log(&format!("{}\\/escaped", at.replace('/', "\\/"))),
+            log(&format!("too {}", late.replace('/', "\\/"))),
             // A tool that wraps its lines with a return.
             log(&format!("{}/wrapped", at.replace("tester", "tes\rter"))),
         ]
@@ -227,7 +231,7 @@ fn no_entry_names_the_home_and_a_secret_in_a_path_stays_hidden() {
             .spawn()
             .unwrap(),
     );
-    wait_for(&out, 10);
+    wait_for(&out, 12);
     let killed = Command::new("kill")
         .args(["-TERM", &console.0.id().to_string()])
         .status()
@@ -251,6 +255,7 @@ fn no_entry_names_the_home_and_a_secret_in_a_path_stays_hidden() {
         format!("{shaped}/***/a ***"),
         format!("{shaped}/b"),
         format!("{shaped}/wrapped"),
+        format!("{}\\/escaped", shaped.replace('/', "\\/")),
     ] {
         assert!(text.contains(&shown), "{shown}: {text}");
     }
@@ -265,11 +270,19 @@ fn no_entry_names_the_home_and_a_secret_in_a_path_stays_hidden() {
         .env("HOME", &home)
         .env("TEHAS_HOME", home.join("tehas"))
         .env("LATE_SECRET", format!("{at}/keys/Zt6nLp3QwV8y"))
+        // It begins inside the home, and is written as the program wrote it.
+        .env(
+            "TOO_SECRET",
+            late[dir.display().to_string().len() + 1..].replace('/', "\\/"),
+        )
         .output()
         .unwrap();
     let answer = String::from_utf8_lossy(&read.stdout);
     assert!(answer.contains("late ***\n"), "{answer}");
-    assert!(!answer.contains("Zt6nLp3QwV8y"), "{answer}");
+    for hidden in ["Zt6nLp3QwV8y", "Qy8sVb3KdT6m"] {
+        assert!(!answer.contains(hidden), "{answer}");
+    }
+    assert!(text.contains("Qy8sVb3KdT6m"), "{text}");
 }
 
 #[test]
