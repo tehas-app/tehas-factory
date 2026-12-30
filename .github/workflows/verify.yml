@@ -185,10 +185,13 @@ jobs:
             echo "::warning title=temp dirs left::some of this user's old temp directories in /tmp could not be removed"
           echo "removed $old leftover temp directories of $(id -un) from /tmp"
           # Nothing else prunes the kept build and it only grows. A whole run
-          # from empty was measured at 20.8 GB, so with less than 22 GiB free
-          # it starts again from empty. A run can take more: the step after a
+          # from empty held 25.4 GB of build and 3 GB of the tests' scratch
+          # when it was last measured, so with less than 30 GiB free it starts
+          # again from empty: a run that began with 25 GiB used them up. A
+          # runner with 40 GiB in all never has 30 beside a kept build, and
+          # builds from empty each time. A run can take more: the step after a
           # red says when the disk is full.
-          need=22
+          need=30
           free() { mkdir -p "$dir" && echo $(($(df --output=avail -k "$dir" | tail -n 1) / 1048576)); }
           room=$(free)
           if [ "$room" -lt "$need" ]; then
