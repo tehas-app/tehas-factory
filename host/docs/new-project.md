@@ -32,7 +32,7 @@ are on; pi-rukas reads the rest of it.
 | `.pi/worktree-setup`                                     | POSIX `sh` script run in each new worktree with no arguments and no environment: install dependencies. Must exit 0. Run as `sh .pi/worktree-setup`, so its first line and its mode are not read: a bash script fails there | If a bare checkout cannot run the gates |
 | `.pi/work.json`                                          | The lean driver's settings: whether its cycles ask to merge, its gates, its budgets. Lean reads it, and the host reads `autoMerge`. See [`.pi/work.json`](#the-lean-drivers-settings) | Yes, with `verify.test`: without it lean stops at its setup check |
 | `.pi/install-cmd`                                        | The install of the product's dependencies, run at the root of the cycle's clone before the cycle, in place of the one tehas finds from the lockfiles (below). Same format as the gate                              | Only when the lockfiles cannot tell it  |
-| `.pi/settings.json`                                      | Provider and model of the session, when they are not the instance's                                                                                                                                              | Optional                                |
+| `.pi/settings.json`                                      | Provider and model of a session of `tehas dev`; a cycle does not read it                                                                                                                                              | Optional                                |
 | `.agents/skills/`                                        | Project skills: short instructions plus scripts for things agents get wrong                                                                                                                                      | Optional                                |
 
 Dependencies need no file. Before a cycle starts, `tehas work` installs them in
@@ -541,8 +541,10 @@ falls back to the first entry. A model needs only its `id`: `install.sh` fills
 `name` (the id), `input` (`["text"]`), `reasoning` (false) and a cost of zero,
 and gives a provider with no `compat` today's (`supportsDeveloperRole` and
 `supportsReasoningEffort` false). A key you give is kept. The session model is
-`PI_ENSEMBLE_SUBAGENT_MODEL` under `_PROVIDER`, unless the product's
-`.pi/settings.json` names another; that one must be listed too. An endpoint
+`PI_ENSEMBLE_SUBAGENT_MODEL` under `_PROVIDER`. A model that the product's
+`.pi/settings.json` names is not used by a cycle: Pi takes that file only of a
+project that a person has trusted, as in `tehas dev`. Only where the instance's
+own `settings.json` trusts every project does it count, and must be listed too. An endpoint
 that takes a key gets `"apiKey": "$TEHAS_MODEL_KEY_MAIN"` and the token in
 `~/.config/tehas/env`, never in `models.json`. A second endpoint for the same
 models goes in `backupBaseUrl`: see

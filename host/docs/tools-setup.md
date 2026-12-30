@@ -318,8 +318,14 @@ reads only what is committed there. One line per check, `ok` or `FAIL`:
 | `default` | The branch that cycles start from is in the checkout: `TEHAS_BRANCH`, or the default branch, which `origin/HEAD` names |
 | `agents`  | `AGENTS.md` is there                                                                            |
 | `gate`    | `.pi/verify-cmd` has a line that is not empty or a comment. When there is a `.pi/work.json`, it is JSON of `version` 1, and its `verify.fast` and `verify.full`, the checks of a cycle, are texts: one line for each |
-| `model`   | `.pi/settings.json`, when the product has one, names a model the instance's `models.json` lists |
+| `model`   | `.pi/settings.json`, when the product has one, names a model the instance's `models.json` lists. A `FAIL` only where the host's settings of Pi trust every project (`"defaultProjectTrust": "always"`): else no cycle reads that file, and the line is a `note` |
 | `install` | One line per install a cycle runs before it starts: the first command of `.pi/install-cmd`, else one for each lockfile at the root or one directory down (see [the contract](/new-project#what-the-product-repository-must-provide)) |
+
+Where `TEHAS_CYCLE_MERGE` is on and `.pi/work.json` of that commit says
+`"autoMerge": true`, one line more, `note  merge`, says that a cycle may merge
+into that branch. It is no check and changes neither the exit status nor the
+result: whether the branch requires status checks is not looked at, and
+[before a cycle may merge](/new-project#before-a-cycle-may-merge) says how to see it.
 
 With `--sandbox` it then clones that commit into `~/tehas/tmp/<name>`, `<name>`
 the repository's name, and works in the sandbox image as this user and in the

@@ -718,8 +718,8 @@ units=$HOME/.config/systemd/user
 # session model is named once, by PI_ENSEMBLE_SUBAGENT_PROVIDER and
 # PI_ENSEMBLE_SUBAGENT_MODEL; a settings.json that names its own keeps it. A
 # model entry needs only its id; the keys Pi also wants get today's defaults,
-# and a key the instance gives is kept. A product's .pi/settings.json, when it
-# has one, still wins: Pi reads it over these.
+# and a key the instance gives is kept. Pi reads a product's .pi/settings.json
+# over these only in a project that a person has trusted, so not in a cycle.
 made=$(mktemp -d) || { echo "tehas: could not make a scratch directory" >&2; exit 1; }
 trap 'rm -rf "$made"' EXIT
 # --check hands the console the installed settings.json: kept as it is when it

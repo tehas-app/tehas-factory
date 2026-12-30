@@ -167,6 +167,10 @@ from `release:1.1` on, while 2.4 refuses every line before `release:2.2`. A
 `release:2.2`, `release:2` or `release:3` may go in again; without a line the
 host follows the pin of the release.
 
+**The first poll after the update writes, also on a factory that is paused or drained.**
+It takes the state labels off issues that are closed, old ones too, as [each poll
+does](/operating#pause-and-resume).
+
 **The way back to 2.3.** The server of the read interface goes off first: see
 [going back from 2.4 to a 2.3](/operating#backups-and-restore). `tehas update --to` the 2.3 release you came from
 goes back, and the host runs classic again. Take the lean lines out of

@@ -26,7 +26,7 @@
 //! measured, whatever `--unknown` says: a source or a program that is not
 //! there, a file that does not read as TypeScript, no line at all; 64 usage.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -117,6 +117,10 @@ const LEFT_OUT: &[(&str, &[(&str, &str)])] = &[
         )],
     ),
 ];
+
+/// An entry of [`LEFT_OUT`] whose line says nothing of what is asked, and at how
+/// many places a person has read it: one more is another call.
+const HELD: (&str, usize) = ("extension/src/lean/ci-deps.ts: gh api {}", 2);
 
 /// Each entry of [`LEFT_OUT`] as its place and line, with its why.
 fn entries() -> impl Iterator<Item = (String, &'static str)> {
@@ -396,7 +400,7 @@ pub(crate) fn measure(
     ask: Ask<'_>,
 ) -> Result<Found, String> {
     let mut found = Found::default();
-    let (mut used, mut left) = (BTreeSet::new(), BTreeSet::new());
+    let (mut used, mut left) = (BTreeSet::new(), BTreeMap::new());
     for (path, text) in files.iter().filter(|(_, text)| text.contains(GH)) {
         let toks = source::read(text).map_err(|why| format!("{path}:{why}"))?;
         let says = lines::of(&toks);
@@ -420,8 +424,15 @@ pub(crate) fn measure(
                 }
                 Judged::Unknown(why) => match entries().find(|(e, _)| *e == entry) {
                     Some((_, why)) => {
-                        found.left_out.push(format!("{place} ({why})"));
-                        left.insert(entry);
+                        let held = (entry == HELD.0).then_some(HELD.1);
+                        let places: &mut usize = left.entry(entry).or_default();
+                        *places += 1;
+                        match held.filter(|most| *places > *most) {
+                            Some(most) => found.unknown.push(format!(
+                                "{place} (a person has read {most} places of it, and this is one more)"
+                            )),
+                            None => found.left_out.push(format!("{place} ({why})")),
+                        }
                     }
                     None => found.unknown.push(format!("{place} ({why})")),
                 },
@@ -439,7 +450,7 @@ pub(crate) fn measure(
     let unused = rows.iter().enumerate().filter(|(n, _)| !used.contains(n));
     found.unused = unused.map(|(_, row)| row.id.clone()).collect();
     let idle = entries().map(|(entry, _)| entry);
-    found.idle = idle.filter(|e| !left.contains(e)).collect();
+    found.idle = idle.filter(|e| !left.contains_key(e)).collect();
     Ok(found)
 }
 
