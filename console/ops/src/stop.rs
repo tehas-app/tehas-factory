@@ -346,6 +346,16 @@ impl Names {
         its.max_by_key(|h| h.words[1] == "cycle").map(|h| h.pid)
     }
 
+    /// Says that `who` did not answer, and the exit code: what it would have
+    /// named may be at work.
+    fn no_answer(&self, who: &str) -> u8 {
+        eprintln!(
+            "tehas stop: {who} did not answer, so it is not known what of #{} is at work, and nothing was stopped or removed. See that it answers, and run this again.",
+            self.n
+        );
+        1
+    }
+
     fn held_by_others(&self, held_by: &[Holder]) -> String {
         let n = &self.n;
         format!(
@@ -510,12 +520,25 @@ impl Names {
             .collect();
 
         let args = ["--user", "show", "-p", "ActiveState", "--value", &unit];
-        let unit_state = read(10, "systemctl", &args).unwrap_or_default();
-        let unit_state = unit_state.trim_end_matches('\n');
+        let unit_state = read(10, "systemctl", &args);
+        // systemd has a word for a unit that it does not know, too.
+        let unit_state = unit_state.as_deref().map(str::trim_end);
+        let Some(unit_state) = unit_state.filter(|s| !s.is_empty()) else {
+            return Ok(self.no_answer("systemd"));
+        };
         let unit_live = matches!(unit_state, "active" | "activating");
         // A whole line: tehas-work-5 is not tehas-work-51.
         let names = read(10, "docker", &["ps", "-a", "--format", "{{.Names}}"]);
-        let container_live = names.is_some_and(|all| all.split('\n').any(|c| c == container));
+        let Some(names) = names else {
+            let no = self.no_answer(DOCKER);
+            if unit_live {
+                eprintln!(
+                    "tehas stop: to end the cycle now, stop its unit {unit} yourself. That removes nothing, and its container may work on until {DOCKER} answers. Then run this again."
+                );
+            }
+            return Ok(no);
+        };
+        let container_live = names.split('\n').any(|c| c == container);
         let lock_held = self.running();
 
         if !unit_live

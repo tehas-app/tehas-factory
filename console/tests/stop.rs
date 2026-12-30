@@ -348,6 +348,54 @@ impl Drop for ByHand {
     }
 }
 
+/// No answer is not "none": a container or a unit may be at work, so nothing goes
+/// and nothing is said to be gone.
+#[test]
+fn a_program_that_does_not_answer_is_named_and_nothing_goes() {
+    let docker = tehas_core::sandbox::DOCKER;
+    for (silent, who, body) in [
+        (docker, docker, "exit 1"),
+        (SYSTEMCTL_BIN, "systemd", "exit 1"),
+        (SYSTEMCTL_BIN, "systemd", "exit 0"),
+    ] {
+        for left in [true, false] {
+            let w = host("silent");
+            let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+            if left {
+                cycle_files(&w, 5);
+            }
+            w.stub(silent, body);
+            let r = stop(&w, &["5"]);
+            rc(&r, 1);
+            has(&r.out, &format!("tehas stop: {who} did not answer"));
+            has(&r.out, "nothing was stopped or removed");
+            lacks(&r.out, "nothing to stop");
+            assert_eq!(leftovers(&w, 5).len(), if left { LEFTOVERS_N } else { 0 });
+            assert_eq!(unit_stops(&w), 0);
+            assert_eq!(removed_containers(&w), "");
+            assert!(st.asked().is_empty() && st.writes().is_empty());
+        }
+    }
+}
+
+/// The way that is left while docker hangs, where there is a unit to stop.
+#[test]
+fn a_silent_docker_leaves_the_unit_to_a_person() {
+    let way = "to end the cycle now, stop its unit tehas-cycle@5.service yourself";
+    for (unit, says) in [("active", true), ("activating", true), ("inactive", false)] {
+        let w = host("silent-way");
+        let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+        cycle_files(&w, 5);
+        w.stub(tehas_core::sandbox::DOCKER, "exit 1");
+        w.stub(SYSTEMCTL_BIN, &format!("echo {unit}"));
+        let r = stop(&w, &["5"]);
+        rc(&r, 1);
+        assert_eq!(r.out.contains(way), says, "{unit}: {}", r.out);
+        assert_eq!(unit_stops(&w), 0);
+        assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
+    }
+}
+
 #[test]
 fn a_cycle_that_a_person_began_is_ended_as_a_stop_of_its_unit_would() {
     for words in [&["work", "5"][..], &["cycle", "5", "--work", "x"]] {
@@ -478,7 +526,7 @@ fn a_process_that_is_no_cycle_of_the_issue_is_named_and_left_alone() {
 /// unit's: the unit is asked, and no process gets a signal from here.
 #[test]
 fn a_unit_whose_state_is_not_known_is_asked_and_no_process_is() {
-    for said in ["", "deactivating", "active"] {
+    for said in ["deactivating", "active"] {
         let w = host("unit-unknown");
         let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
         cycle_files(&w, 5);
