@@ -1421,7 +1421,8 @@ fn a_ctrl_c_during_the_fetch_ends_the_checker_too() {
         tehas = d.t().join("tree/bin/tehas").display(),
         pid = pid.display()
     ));
-    assert_eq!(r.out.trim(), "gone");
+    // The last line: a bash of 5.2 says first that its job was interrupted.
+    assert_eq!(r.out.lines().last(), Some("gone"), "{}", r.out);
     assert_eq!(d.containers(), 0);
 }
 

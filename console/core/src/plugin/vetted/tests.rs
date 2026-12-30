@@ -3416,15 +3416,10 @@ fn the_older_reader_refuses_a_list_that_carries_external() {
     // A reader of the older shape refuses a list that carries
     // `external`: closed objects are the schema's own fail-closed rule
     // for additions. Held with the check the schema tests share, on
-    // the schema as it stood at 8269fa29f, before the field was added.
-    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
-    let old = crate::testing::git()
-        .current_dir(&root)
-        .args(["show", "8269fa29f:api/vetted-list.schema.json"])
-        .output()
-        .expect("git reads the schema as it stood at 8269fa29f");
-    assert!(old.status.success(), "the schema of 8269fa29f reads");
-    let old: Value = serde_json::from_slice(&old.stdout).expect("the schema of 8269fa29f is JSON");
+    // the schema as it stood at 8269fa29f, before the field was added:
+    // a copy beside this file, since a clone may hold only the last commits.
+    let old = include_str!("fixtures/vetted-list-before-external.schema.json");
+    let old: Value = serde_json::from_str(old).expect("the older schema is JSON");
     let sample = api("vetted-list.sample.json");
     assert!(
         !fits(&sample, &old),
