@@ -479,9 +479,9 @@ cd ~/tehas/platform && ./bootstrap.sh user
 ```
 
 The line is printed only by the run that copied the file. After that only
-`--check` says it, as `Dependencies: NOT OK`, and only for a tool at another
-version: a changed npm lockfile with the same version is not reported there
-(see [Bootstrap](/bootstrap#3-check)).
+`--check` says it, as `Dependencies: NOT OK`: for a tool at another version, and
+for an npm tool of the same version whose installed lockfile is not the pinned
+one, with `not the pinned tree` (see [Bootstrap](/bootstrap#3-check)).
 
 On a host installed from a checkout pi-rukas is followed, not pinned, so its
 commit can move with no `versions.env` to copy; a release pins one commit,
