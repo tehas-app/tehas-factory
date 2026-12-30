@@ -3028,6 +3028,61 @@ impl Drop for Slot {
     }
 }
 
+/// The pause after a passing accept error, before the listener accepts
+/// again. A short pause keeps a busy host from spinning while its
+/// descriptors or memory are scarce.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+/// Waits out [`ACCEPT_BACKOFF`]: the pause every listener of the program takes.
+pub fn accept_pause() {
+    std::thread::sleep(ACCEPT_BACKOFF);
+}
+
+/// The accept errors a busy host passes with a name: a connection gone
+/// before it was taken, and the shortages of descriptors, buffers and
+/// memory. An interrupt is handled separately, without a line or pause.
+const ACCEPT_PASSES: [(rustix::io::Errno, &str); 5] = [
+    (rustix::io::Errno::CONNABORTED, "ECONNABORTED"),
+    (rustix::io::Errno::MFILE, "EMFILE"),
+    (rustix::io::Errno::NFILE, "ENFILE"),
+    (rustix::io::Errno::NOBUFS, "ENOBUFS"),
+    (rustix::io::Errno::NOMEM, "ENOMEM"),
+];
+
+/// The named pass of one accept error, or none when the error cannot
+/// pass and the listener must end.
+fn accept_pass(e: &std::io::Error) -> Option<&'static str> {
+    let code = e.raw_os_error()?;
+    ACCEPT_PASSES
+        .iter()
+        .find(|(errno, _)| errno.raw_os_error() == code)
+        .map(|(_, name)| *name)
+}
+
+/// Accept and serve until the accept gives back an error that cannot
+/// pass. The accept and the pause after a passing error are arguments, so a
+/// law can make a listener fail once and then serve, and count the pauses
+/// without a clock; the caller ends on the returned error.
+pub fn accept_loop<T>(
+    mut accept: impl FnMut() -> std::io::Result<T>,
+    mut serve: impl FnMut(T),
+    mut pause: impl FnMut(),
+) -> std::io::Result<()> {
+    loop {
+        match accept() {
+            Ok(stream) => serve(stream),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let Some(name) = accept_pass(&e) else {
+                    return Err(e);
+                };
+                eprintln!("adapter: accept: {name}: {e}; accepting again");
+                pause();
+            }
+        }
+    }
+}
+
 /// Bind the five sockets of `cfg` and answer each from one instance of
 /// the adapter of its own, made by `make` per connection (10.6: a pass
 /// is one instance, dropped when the pass ends). The peer check and the
@@ -3083,14 +3138,14 @@ pub fn bind_and_serve_credentialled(
             counts: counts.of(sockets::Serve::Caller(socket)),
         };
         threads.push(std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                match stream {
-                    Ok(stream) => {
-                        accept(stream, sockets::Serve::Caller(socket), &want, &group, &ctx)
-                    }
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(_) => return,
-                }
+            let result = accept_loop(
+                || listener.accept().map(|(stream, _)| stream),
+                |stream| accept(stream, sockets::Serve::Caller(socket), &want, &group, &ctx),
+                accept_pause,
+            );
+            if let Err(e) = result {
+                eprintln!("adapter: {} accept: {e}", socket.name());
+                std::process::exit(1);
             }
         }));
     }
@@ -3112,12 +3167,14 @@ pub fn bind_and_serve_credentialled(
             counts: counts.of(sockets::Serve::Agent),
         };
         threads.push(std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                match stream {
-                    Ok(stream) => accept(stream, sockets::Serve::Agent, &want, "", &ctx),
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(_) => return,
-                }
+            let result = accept_loop(
+                || listener.accept().map(|(stream, _)| stream),
+                |stream| accept(stream, sockets::Serve::Agent, &want, "", &ctx),
+                accept_pause,
+            );
+            if let Err(e) = result {
+                eprintln!("adapter: {} accept: {e}", sockets::AGENT_NAME);
+                std::process::exit(1);
             }
         }));
     }
@@ -3251,6 +3308,9 @@ fn accept<F>(
         }
     });
 }
+
+#[cfg(test)]
+mod accept_laws;
 
 #[cfg(test)]
 pub mod sent_tests;
