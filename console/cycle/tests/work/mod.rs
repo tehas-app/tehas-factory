@@ -951,6 +951,28 @@ impl World {
         self.fs("container.sh", format!("{CONTAINER_HEAD}{body}\n"));
     }
 
+    /// Makes the container go on, after what it does already, until the console
+    /// has kept `step`, thirty seconds at most. The console is a process of its
+    /// own and nothing else waits for it: a container that ends at once can be
+    /// gone before a busy machine has started it.
+    pub fn container_waits_for_step(&self, step: &str) {
+        let file = self.path("container.sh");
+        let body = fs::read_to_string(&file).unwrap();
+        let now = Home::new(&self.home).live_console_now(7);
+        self.fs(
+            "container.sh",
+            format!(
+                r#"{body}i=0
+until [ "$(command -p head -n 1 '{}' 2>/dev/null)" = '{step}' ] || [ "$i" -ge 600 ]; do
+  command -p sleep 0.05
+  i=$((i + 1))
+done
+"#,
+                now.display()
+            ),
+        );
+    }
+
     /// The answer to --capabilities of a runner at `version`, with the verbs
     /// and features given as JSON text, on the contracts the tests read.
     fn caps_at(&self, version: &str, verbs: &str, features: &str) {
