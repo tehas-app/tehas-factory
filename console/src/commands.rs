@@ -1176,6 +1176,52 @@ mod tests {
         );
     }
 
+    /// The adapter examples in the plugin help name the release's pin.
+    #[test]
+    fn the_plugin_usage_adapter_examples_follow_the_release_pin() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the console crate has a repository parent");
+        let pin_text = std::fs::read_to_string(root.join(tehas_core::features::ADAPTER_PIN_FILE))
+            .expect("the release carries its adapter pin");
+        let pin =
+            tehas_core::features::AdapterPin::parse(&pin_text).expect("the adapter pin parses");
+        let usage = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/usage/plugin.txt"),
+        )
+        .expect("the plugin usage is readable");
+        assert_eq!(text("plugin"), Some(usage.as_str()));
+
+        let json = usage
+            .lines()
+            .find(|line| line.trim_start().starts_with("{\"api\":"))
+            .expect("the usage carries its JSON example");
+        let listed: serde_json::Value =
+            serde_json::from_str(json.trim()).expect("the JSON example parses");
+        let adapter = listed["plugins"]
+            .as_array()
+            .expect("the JSON example lists plugins")
+            .iter()
+            .find(|plugin| plugin["kind"] == "adapter")
+            .expect("the JSON example has an adapter row");
+        assert_eq!(adapter["tag"].as_str(), Some(pin.tag.as_str()));
+        assert_eq!(adapter["commit"].as_str(), Some(pin.commit.as_str()));
+        assert_eq!(adapter["asset_sha256"].as_str(), Some(pin.asset.as_str()));
+        assert_eq!(
+            adapter["component_sha256"].as_str(),
+            Some(pin.component.as_str())
+        );
+
+        let row = usage
+            .lines()
+            .find(|line| line.trim_start().starts_with("github") && line.contains(" adapter "))
+            .expect("the usage carries its adapter row");
+        assert!(
+            row.contains(&format!("adapter {}@{}", pin.tag, pin.commit)),
+            "the adapter row names another release: {row}"
+        );
+    }
+
     #[test]
     fn every_command_has_a_text_that_names_it() {
         for command in [
