@@ -977,7 +977,7 @@ fn keep_tokens(home: &Path, new: &Path, scratch: &Path) -> Result<(), UnpackFail
 /// path of each token that stands stuck, where a person can find it.
 fn rollback_tokens_line(why: &str, stuck: &[PathBuf]) -> String {
     let names: Vec<String> = stuck.iter().map(|p| p.display().to_string()).collect();
-    format!("{why}; could not put back the tokens {}", names.join(" "))
+    format!("{why}; could not put back the tokens {}", names.join(", "))
 }
 
 /// The target's tokens go back where they were found: each one the staging
@@ -1215,6 +1215,21 @@ mod tests {
                 "could not place state; could not put back the tokens {}",
                 Home::new(&new).token_dir(TokenDir::Cycle).display()
             )
+        );
+    }
+
+    #[test]
+    fn rollback_tokens_line_separates_paths_when_the_home_has_a_space() {
+        let home = PathBuf::from("/home/tehas user");
+        let one = home.join("state/github");
+        let two = home.join("state/adapter-cycle");
+        assert_eq!(
+            rollback_tokens_line("could not place state", std::slice::from_ref(&one)),
+            "could not place state; could not put back the tokens /home/tehas user/state/github"
+        );
+        assert_eq!(
+            rollback_tokens_line("could not place state", &[one, two]),
+            "could not place state; could not put back the tokens /home/tehas user/state/github, /home/tehas user/state/adapter-cycle"
         );
     }
 
