@@ -19,6 +19,34 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.3.5 (2026-12-31)
+
+The fifth and last patch of tehas 2.3, a security fix: the line that refuses the value of a setting goes through the mask of secrets. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.
+
+### Changes
+
+- A setting whose value breaks its rule is refused in a line that names the setting and the rule. For the plugins (`TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`), their grants (`TEHAS_PLUGIN_GRANTS_<NAME>`) and the kinds of issues (`TEHAS_ISSUE_TYPES`) that line also quoted the word that broke the rule. So a secret typed into one of them by mistake stood open in the line, and in the journal, when a service had read the setting. The line goes through the mask now, and names such a word by its place in the value. It quotes the word only when it is shorter than eight letters.
+- `tehas config set` says the setting and the rule when it refuses a value, and does not repeat the value.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.6`, then `sudo industry factory upgrade <project> --tag v2.3.5`. An industry takes no factory newer than the one that it carries. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From v2.3.2 or older, bring the host's tree of Pi to the pinned one as the page of v2.3.3 says. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.5`. The update starts the services anew by itself.
+
+**Then look for a setting that was refused before.** The update changes no line that was written before it. As the factory's user, run
+
+```
+journalctl --user --no-pager | grep 'is not valid: '
+grep -r 'is not valid: ' ~/tehas/logs
+```
+
+If a line shows a token, a password or a key, make that secret anew where it was issued, and make the old one invalid there. Then put the new one where it belongs. Do this also when the setting itself was mended long ago, for the line stays in the journal. No such line, or none with a secret in it: nothing to do.
+
+### Known issues
+
+The known issues on the page of v2.3.4 stand.
+
 ## v2.3.4 (2026-12-30)
 
 The fourth patch of tehas 2.3. What git says when a plugin is refused goes through the mask of secrets. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.5.
