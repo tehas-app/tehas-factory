@@ -4,6 +4,84 @@
 // prints to it, so there is one check; each brings serde_json's json and
 // Value into scope.
 
+// ECMA-262's digit escapes are ASCII, unlike the regex crate's Unicode
+// defaults. Rewrite only those escapes: disabling Unicode for the whole
+// pattern would reject valid classes such as [^/]. Nested classes keep the
+// replacements as class atoms, including \D's complement inside another.
+fn pattern_with_ascii_digits(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len());
+    let mut in_class = false;
+    let mut previous_digit_escape = false;
+    let mut changed = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            if i + 1 == chars.len() {
+                out.push('\\');
+                i += 1;
+                continue;
+            }
+            let next = chars[i + 1];
+            match next {
+                'd' => out.push_str("[0-9]"),
+                'D' => out.push_str("[^0-9]"),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+            let digit_escape = matches!(next, 'd' | 'D');
+            changed |= digit_escape;
+            previous_digit_escape = in_class && digit_escape;
+            i += 2;
+            continue;
+        }
+        // ECMA-262 makes a hyphen next to a class escape literal, while
+        // the regex crate would read it as a range or set operation.
+        if in_class && c == '-' {
+            let mut end = i + 1;
+            while end < chars.len() && chars[end] == '-' {
+                end += 1;
+            }
+            let after_digit_escape = chars.get(end) == Some(&'\\')
+                && matches!(chars.get(end + 1), Some(c) if *c == 'd' || *c == 'D');
+            if previous_digit_escape || after_digit_escape {
+                for _ in i..end {
+                    out.push_str("\\-");
+                }
+            } else {
+                out.extend(&chars[i..end]);
+            }
+            previous_digit_escape = false;
+            i = end;
+            continue;
+        }
+        match c {
+            // ECMA-262 treats an unescaped `[` in a class as a literal.
+            // The regex crate reads it as a nested class instead.
+            '[' if in_class => out.push_str("\\["),
+            '[' => {
+                in_class = true;
+                out.push(c);
+            }
+            ']' if in_class => {
+                in_class = false;
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+        previous_digit_escape = false;
+        i += 1;
+    }
+    if changed {
+        out
+    } else {
+        pattern.to_string()
+    }
+}
+
 /// Whether `v` fits `s`. A keyword this does not know fails the test, so
 /// none is passed over. `$ref` names another file of api/, which
 /// console/tests/events_contract.rs resolves: here it adds nothing.
@@ -129,7 +207,8 @@ pub fn fits(v: &Value, s: &Value) -> bool {
             return false;
         }
         if let Some(p) = s.get("pattern").and_then(Value::as_str) {
-            if !regex::Regex::new(p).unwrap().is_match(text) {
+            let pattern = pattern_with_ascii_digits(p);
+            if !regex::Regex::new(&pattern).unwrap().is_match(text) {
                 return false;
             }
         }

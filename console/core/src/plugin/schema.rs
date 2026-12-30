@@ -48,6 +48,71 @@ fn a_whole_number_with_a_point_is_whole_to_a_schema() {
     assert!(!fits(&json!(3.0), &json!({"const": 2})));
 }
 
+/// A JSON Schema pattern's digit escapes are ASCII, also in a character
+/// class, and an escaped backslash is not a digit escape.
+#[test]
+fn a_pattern_uses_ascii_digits_like_ecma_262() {
+    for pattern in [r"^\d$", r"^[\da-f]$"] {
+        let schema = json!({"pattern": pattern});
+        assert!(fits(&json!("3"), &schema), "{pattern}");
+        assert!(!fits(&json!("\u{0663}"), &schema), "{pattern}");
+    }
+    let escaped = json!({"pattern": r"^\\d$"});
+    assert!(fits(&json!(r"\d"), &escaped));
+    assert!(!fits(&json!("3"), &escaped));
+    for pattern in [r"^\D$", r"^[\D]$"] {
+        let schema = json!({"pattern": pattern});
+        assert!(fits(&json!("\u{0663}"), &schema), "{pattern}");
+        assert!(fits(&json!("a"), &schema), "{pattern}");
+        assert!(!fits(&json!("3"), &schema), "{pattern}");
+    }
+    for (pattern, value, takes) in [
+        (r"^[^\D]$", "3", true),
+        (r"^[^\D]$", "\u{0663}", false),
+        (r"^[^\D]$", "a", false),
+        (r"^[a\D]$", "\u{0663}", true),
+        (r"^[a\D]$", "3", false),
+        (r"^[^\d]$", "\u{0663}", true),
+        (r"^[^\d]$", "3", false),
+    ] {
+        assert_eq!(
+            fits(&json!(value), &json!({"pattern": pattern})),
+            takes,
+            "{pattern} {value}"
+        );
+    }
+    for (pattern, value, takes) in [
+        (r"^[\\d]$", "\\", true),
+        (r"^[\\d]$", "d", true),
+        (r"^[\\d]$", "\u{0663}", false),
+        (r"^[^\\d]$", "\u{0663}", true),
+        (r"^[^\\d]$", "\\", false),
+        (r"^\\\d$", r"\3", true),
+        (r"^\\\d$", "\u{005c}\u{0663}", false),
+        ("^[[\\d]\\d$", "[3", true),
+        ("^[[\\d]\\d$", "33", true),
+        ("^[[\\d]\\d$", "[[3", false),
+        ("^[[\\d]\\d$", "[\u{0663}", false),
+        (r"^[\d-a]$", "a", true),
+        (r"^[\d-a]$", "-", true),
+        (r"^[\d-a]$", ":", false),
+        (r"^[a-\d]$", "a", true),
+        (r"^[a-\d]$", "-", true),
+        (r"^[a-\d]$", "3", true),
+        (r"^[a-\D]$", "a", true),
+        (r"^[a-\D]$", "-", true),
+        (r"^[a-\D]$", "\u{0663}", true),
+        (r"^[a-\D]$", "3", false),
+    ] {
+        assert_eq!(
+            fits(&json!(value), &json!({"pattern": pattern})),
+            takes,
+            "{pattern} {value}"
+        );
+    }
+    assert!(fits(&json!("x"), &json!({"pattern": r"^[^/]$"})));
+}
+
 /// `contains` alone wants one, and its bounds count the items that fit.
 #[test]
 fn the_items_a_list_contains_are_counted() {
