@@ -603,6 +603,28 @@ fn an_address_that_is_none_is_78_and_a_program_or_a_pin_that_is_missing_is_1() {
     assert!(host.door().is_dir());
 }
 
+/// The harm: the server that runs has the old mask, a second start that ended at once
+/// has written down the new settings, and nobody is told.
+#[test]
+fn a_start_that_ends_leaves_what_the_server_before_it_wrote_down() {
+    let host = Host::new("read-serve-again");
+    let known = || fs::read_to_string(host.0.at().state(State::ReadMasked)).ok();
+    fs::write(host.at("left"), "").unwrap();
+    host.refuses(1, "could not remove the container tehas-read");
+    assert_eq!(known(), None);
+    fs::remove_file(host.at("left")).unwrap();
+    host.starts();
+    let first = known();
+    assert!(first.is_some());
+    host.own(".pi/agent/models.json", "{\"providers\": {}}");
+    fs::write(host.at("left"), "").unwrap();
+    host.refuses(1, "could not remove the container tehas-read");
+    assert_eq!(known(), first);
+    fs::remove_file(host.at("left")).unwrap();
+    host.starts();
+    assert_ne!(known(), first);
+}
+
 /// The harm: a container that was left serves the port in place of the new one,
 /// with the old mask.
 #[test]
@@ -960,6 +982,7 @@ impl Both {
             cpus: "1".to_string(),
             private: vec![],
             sums: tehas_core::mask::sums_line_of(&[], &[7; 16]),
+            settings: Default::default(),
         };
         let docker = self.host.at("bin").join(DOCKER_BIN).display().to_string();
         let at = self.at;

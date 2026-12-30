@@ -218,8 +218,10 @@ fn read_check(
     let log = crate::read_serve::keeper::health(&Home::new(home), now);
     let served = served();
     let answers = served.silent.is_none();
-    // Why it is silent is known when the port is shut, and without a certificate.
-    let silent = (served.silent).filter(|_| shut.is_none() && cert.ends.is_some());
+    // Why it is silent is known when the port is shut, and without a certificate. That
+    // the program is not there is said all the same: no other reason names that step.
+    let is_told = shut.is_some() || cert.ends.is_none();
+    let silent = (served.silent).filter(|_| !(served.installed && is_told));
     let whys: Vec<String> = [shut, silent, keys.reason, cert.reason, served.unmasked, log]
         .into_iter()
         .flatten()
@@ -4406,6 +4408,14 @@ mod tests {
         let why = why.unwrap();
         assert!(
             why.starts_with("the port stays shut") && !why.contains("silent"),
+            "{why}"
+        );
+        // A program that is not there is said also beside another reason.
+        fs::remove_file(root.join("read/current.pem")).unwrap();
+        let (_, why) = read_check(&root, true, NOW, || true, || bad(false));
+        let why = why.unwrap();
+        assert!(
+            why.starts_with("it is silent; there is no certificate"),
             "{why}"
         );
     }
