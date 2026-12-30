@@ -203,7 +203,8 @@ below says.
 - `autoMerge`, default `false`, asks that lean may merge its own pull request.
   The factory has to allow it too, with `TEHAS_CYCLE_MERGE=on` in its
   `instance.env`. Without either, a green run waits in `tehas:awaiting-merge`
-  for a person.
+  for a person. Protect the branch first:
+  [before a cycle may merge](#before-a-cycle-may-merge).
 - `verify.fast` and `verify.full` are shell commands run from the repository
   root, fast first. With the file there, lean does not read `.pi/verify-cmd`.
   `tehas work` still asks for `.pi/verify-cmd`, `package.json` or `Cargo.toml`
@@ -226,6 +227,35 @@ below says.
 
 A file that does not parse, or holds a field lean refuses, stops the run: it is
 not defaulted. The full reference is pi-rukas's `docs/configuration.md`.
+
+### Before a cycle may merge
+
+Only the protection of the branch at the code host holds a merge back
+([the host](/host#secrets-and-trust) has the details). So protect the branch that cycles start
+from before you set `autoMerge` and `TEHAS_CYCLE_MERGE`:
+
+1. On GitHub, make a ruleset or a branch protection rule for that branch. Require a pull
+   request before merging, and **require status checks to pass**.
+2. Name the checks that have to pass: those of the project's own CI that run on every pull
+   request. One that does not report on a pull request holds it open.
+3. Leave the factory's app off the list of those who may bypass the rule.
+
+To have a person look at each change too, require a review of the kind that the same page
+names. The merge then stays with a person.
+
+**See that it is so.** These print the names of the required checks, the first those of
+rulesets and the second those of a branch protection rule:
+
+```
+gh api repos/<owner>/<name>/rules/branches/<branch> \
+  --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
+gh api repos/<owner>/<name>/branches/<branch> \
+  --jq '.protection.required_status_checks.contexts[]?'
+```
+
+At least one of them has to name your checks. When both print nothing, no check is required,
+also where GitHub calls the branch protected: a rule can hold other things alone, such as
+the deletion of the branch. Neither shows who may bypass a rule: that stands on the rule's own page.
 
 ## The install
 
