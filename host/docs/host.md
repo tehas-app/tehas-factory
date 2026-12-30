@@ -1980,17 +1980,17 @@ user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.
 
-A pi that a cycle starts as a child loads pi-rukas from the `--extension`
-paths it is given alone: pi-rukas starts children with `--no-extensions`, so
-pi's own discovery does not load another copy. From TypeScript each child
+A pi that a cycle starts as a child loads pi-rukas only from the
+`--extension` paths it is given: pi-rukas starts children with
+`--no-extensions`, so pi's own discovery does not load another copy. From TypeScript each child
 compiles it first, 15 s with the fresh `TMPDIR` a child gets. pi-rukas's
 `build:aot` makes bundles of it, and `PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot`
-points those paths at them. The base sets that switch for the children. Its
-registration of the bundles in the agent dir serves the pi the cycle itself
-runs, a bare `pi -p`; that discovered pi loads JavaScript as well. It fails
-its build when there is no bundle, as pi-rukas would then compile from source
-with only a warning. An instance can set the same name in its settings to
-`warm` or `source` instead. The switch needs a pi-rukas with it
+points those paths at them. The base sets that switch. It also links
+the bundles into pi's agent dir, for a pi that discovers its extensions by
+itself, such as the session of `tehas dev`: that pi loads JavaScript as well.
+A cycle starts none. The base fails its build when there is no bundle, as
+pi-rukas would then compile from source with only a warning. An instance can
+set the same name in its settings to `warm` or `source` instead. The switch needs a pi-rukas with it
 (trail-openers/pi-rukas#2826); an older one ignores it. Measured in the base
 on pi 1.5.2 with 4 CPUs and a fresh `TMPDIR` per run: 14.7 to 15.6 s per
 child from the TypeScript, 0.80 to 0.83 s from the bundle, and 0.80 to 0.82 s

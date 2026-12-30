@@ -29,7 +29,8 @@
 #   - pi-rukas's children start with --no-extensions and load its bundles from
 #     their --extension paths, not its TypeScript (see
 #     PI_ENSEMBLE_CHILD_EXTENSION_LOAD below); the registration points at the
-#     bundles for the pi the cycle itself runs.
+#     bundles for a pi that discovers its extensions, such as the session of
+#     `tehas dev`.
 # Kept: git, node, bun, pi, ctx7, parallel-cli, vipune, oo, rg, fd,
 # tini, the build tools, the pi-rukas checkout with its extension's
 # packages, its prompts and bundles and the entrypoint, and the everyday
@@ -286,11 +287,11 @@ RUN for role in developer explore code-review-specialist; do \
 RUN cd ${PI_ENSEMBLE_DIR}/extension && bun run build:aot
 RUN test -f ${PI_ENSEMBLE_DIR}/extension/aot/.built \
  || { echo "base: no aot bundles: the pi-rukas followed is too old to build them (v0.16.11 or later)" >&2; exit 1; }
-# The registration serves the pi the cycle itself runs, a bare `pi -p`, which
-# discovers extensions by scanning its agent dir. It points at the bundles, so
-# that pi loads JavaScript as well. Children start with --no-extensions and
-# load only from --extension, which PI_ENSEMBLE_CHILD_EXTENSION_LOAD points at
-# the bundles. Explicit source paths still compile: that is development.
+# For a pi that discovers extensions by scanning its agent dir, such as the
+# session of `tehas dev`: it loads the bundles too. A cycle's children start
+# with --no-extensions and load only what --extension names, which
+# PI_ENSEMBLE_CHILD_EXTENSION_LOAD points at the bundles. Explicit source paths
+# still compile: that is development.
 RUN mkdir -p "$HOME/.pi/agent/extensions" \
  && ln -sfn ${PI_ENSEMBLE_DIR}/extension/aot "$HOME/.pi/agent/extensions/pi-rukas" \
  && test "$(readlink -f "$HOME/.pi/agent/extensions/pi-rukas")" = ${PI_ENSEMBLE_DIR}/extension/aot
