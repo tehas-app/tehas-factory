@@ -2898,4 +2898,21 @@ pub(super) mod tests {
         assert!(!step(&mut x, &home, &home, &on(&settings)).refused);
         assert!(serves(&home, "floorplan"));
     }
+
+    /// The harm: anyone is served the file, and it names the folder that the factory
+    /// stands in.
+    #[test]
+    fn the_written_plugins_name_no_folder_of_the_factory() {
+        let home = TestDir::new("plugin-update-home");
+        let mut said = Said::default();
+        let label = format!("of {}/x", home.display());
+        menued(
+            &home,
+            &[serde_json::json!({"name": "a", "label": label})],
+            &mut said,
+        );
+        assert_eq!(said, Said::default());
+        let file = fs::read_to_string(Home::new(&*home).live(Live::Plugins)).unwrap();
+        assert!(file.contains("\"of ~/tehas/x\""), "{file}");
+    }
 }

@@ -2890,4 +2890,17 @@ mod tests {
         assert_eq!(got, (Some(Vec::new()), None));
         assert_eq!(site.requests(), 2);
     }
+
+    /// The harm: anyone is served the file, and it names the folder that the factory
+    /// stands in.
+    #[test]
+    fn the_written_status_names_no_folder_of_the_factory() {
+        let home = temp("home-in-status");
+        let live = Home::new(&*home).live_dir();
+        fs::create_dir(&live).unwrap();
+        let said = J::Str(format!("could not read {}/x", home.display()));
+        put(&live, &obj(vec![("why", said)])).unwrap();
+        let file = fs::read_to_string(live.join("status.json")).unwrap();
+        assert!(file.contains("\"could not read ~/tehas/x\""), "{file}");
+    }
 }
