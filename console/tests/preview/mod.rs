@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use tehas_core::testing::{EMAIL, GIT_BIN};
+use tehas_core::testing::EMAIL;
 
 /// One test per value of a shell loop of cases, each named as its case.
 #[allow(unused_macros)] // not every test file has such a loop
@@ -166,10 +166,8 @@ fn s(p: &Path) -> String {
 
 /// git as the test's own, with no configuration of the machine it runs on.
 fn git_cmd() -> Command {
-    let mut c = Command::new(GIT_BIN);
-    c.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("EMAIL", EMAIL)
+    let mut c = tehas_core::testing::git();
+    c.env("EMAIL", EMAIL)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")

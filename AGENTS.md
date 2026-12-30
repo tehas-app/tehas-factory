@@ -187,11 +187,25 @@ scripts/verify.sh --full     # the same, and a missing node, rustfmt or clippy f
 
 Each prints one line per step and exits non-zero on failure. The workspace's
 tests run under the cargo-nextest of `host/versions.env`; without it they run
-under cargo test, more slowly, and in CI its absence fails the gate. In a work cycle,
-run `scripts/verify.sh --changed` before you say a change is done, and quote
-its output. Do not run the whole gate yourself: the driver runs it on your
-work when you finish, and in a cycle's container it takes many minutes.
-Working by hand, run the whole gate once on the final state.
+under cargo test, more slowly, and in CI its absence fails the gate.
+
+In a work cycle, check your own change with these, and quote their output
+before you say a change is done:
+
+```
+cargo fmt --check --manifest-path console/Cargo.toml --all
+cargo clippy --locked --quiet --all-targets --manifest-path console/Cargo.toml -p <crate> -p <crate> -- -D warnings   # -p before each crate you changed
+cargo test --locked --manifest-path console/Cargo.toml -p <crate> --lib <module>::   # the tests beside the source of each module you changed, one call for each; --bins for a crate with no library, as console
+scripts/lean-test.sh <file>   # one call for each test file you wrote or changed under a crate's tests/, as console/dispatch/tests/poll.rs
+scripts/test.sh <file> <file>   # the test/*_test.sh files you wrote or changed, all in one call
+```
+
+Do not run `scripts/verify.sh` in a cycle, in any form: the whole check is
+the driver's, which runs it on your work when you finish. A command of yours
+is cut after 15 minutes, and the gate takes longer than that in a cycle's
+container, so it would end with no result. A command that is cut can be run
+again: cargo keeps what it built. Working by hand, run the whole gate once on
+the final state.
 
 Development builds carry no debug info: a panic names its file and line, a
 backtrace only its functions. When you need the lines, run the one test with

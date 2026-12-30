@@ -133,9 +133,10 @@ struct Keeper {
     open: Option<Open>,
     /// Why it could not be written the last time. No log is given while there is one.
     problem: Option<String>,
-    /// The keys of the list a minute ago: one that was just taken out may still
-    /// be counted.
-    were_listed: BTreeSet<KeyId>,
+    /// The keys of the list at the last look of each minute and at the one before.
+    /// The server hands its counts over in a minute of its own, so those of a key
+    /// that was taken out can come behind the next look.
+    were_listed: [BTreeSet<KeyId>; 2],
     minute: Minute,
 }
 
@@ -143,7 +144,7 @@ impl Keeper {
     fn new(home: Home, now: Box<dyn Fn() -> i64 + Send>) -> Keeper {
         Keeper {
             folder: ReadFolder::of(&home),
-            were_listed: listed(&ReadFolder::of(&home)),
+            were_listed: [listed(&ReadFolder::of(&home)), BTreeSet::new()],
             home,
             now,
             open: None,
@@ -187,12 +188,16 @@ impl Keeper {
     fn found(&mut self, done: Result<(), String>) -> bool {
         let problem = done.err().map(|why| {
             format!(
-                "who reads which log cannot be written to {}, so the read server gives no log: {why}",
-                self.folder.log_dir().display()
+                "who reads which log cannot be written down, so the read server gives no log: {why}"
             )
         });
         match (&problem, self.problem.is_some()) {
-            (Some(why), false) => say(&format!("WARN: {why}")),
+            // The journal is for a person on the host: it has the folder, which the
+            // served health file leaves out.
+            (Some(why), false) => say(&format!(
+                "WARN: {why} ({})",
+                self.folder.log_dir().display()
+            )),
             (None, true) => say("who reads which log is written again"),
             _ => {}
         }
@@ -234,7 +239,8 @@ impl Keeper {
 
     fn count(&mut self, seen: Seen, count: u64, longest: u64) {
         if let Some(key) = &seen.key {
-            if !self.were_listed.contains(key) && !listed(&self.folder).contains(key) {
+            let was_listed = self.were_listed.iter().any(|keys| keys.contains(key));
+            if !was_listed && !listed(&self.folder).contains(key) {
                 self.minute.not_taken += 1;
                 return;
             }
@@ -275,7 +281,8 @@ impl Keeper {
         });
         self.found(done);
         self.note();
-        self.were_listed = listed(&self.folder);
+        let last = std::mem::replace(&mut self.were_listed[0], listed(&self.folder));
+        self.were_listed[1] = last;
         std::mem::take(&mut self.minute).lines()
     }
 

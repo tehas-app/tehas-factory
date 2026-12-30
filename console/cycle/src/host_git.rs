@@ -486,6 +486,9 @@ fn held(dir: &Path) -> io::Result<Room> {
     Ok(all)
 }
 
+/// The `rc` of a call that a signal ended.
+pub const NO_STATUS: i32 = -1;
+
 /// What a call answered.
 pub struct Said {
     pub rc: i32,
@@ -539,7 +542,7 @@ pub fn answered_in(
         return Ok(None);
     }
     let over = out.len() as u64 > most;
-    let rc = ended?.code().unwrap_or(-1);
+    let rc = ended?.code().unwrap_or(NO_STATUS);
     Ok(Some((!over).then_some(Said { rc, out, err })))
 }
 
@@ -1083,6 +1086,26 @@ esac
             let took = began.elapsed();
             assert!(took < Duration::from_secs(most), "{trap:?}: {took:?}");
         }
+    }
+
+    /// A call whose time is over ends by its own `timeout`: the group is signalled
+    /// [`STOP_GRACE`] later, and what heeds the signal has as long again.
+    #[test]
+    fn a_call_whose_time_is_over_has_its_grace_before_it_is_ended() {
+        let stop = AtomicBool::new(false);
+        let said = |script: &str| {
+            let pace = Pace::new(Duration::ZERO, &stop);
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let said = answered(cmd, 100, &pace).unwrap().unwrap();
+            (said.rc, String::from_utf8(said.out).unwrap())
+        };
+        let own = said("trap 'echo cut; exit 1' TERM; sleep 1; echo whole");
+        assert_eq!(own, (0, "whole\n".to_string()));
+        let trap = "trap 'sleep 1; echo left; exit 0' TERM";
+        let left = said(&format!("{trap}; while :; do sleep 0.1; done"));
+        assert_eq!(left, (0, "left\n".to_string()));
+        assert_eq!(said("sleep 20").0, NO_STATUS);
     }
 
     /// Nor is the listing of a tree read on.

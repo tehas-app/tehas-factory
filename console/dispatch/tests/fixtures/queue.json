@@ -175,7 +175,7 @@
      "blocked_by": {"7": "alice"}, "hold": [9],
      "dry": true,
      "notes": {"7": [[10, "alice", "<!-- tehas:blocked by=12 -->"]]}, "states": {"7": {"12": "CLOSED"}},
-     "expect": {"exit": 0, "nothing": true, "log": ["would say on #7: its tehas:blocked hold has cleared"]}},
+     "expect": {"exit": 0, "nothing": true, "log": ["would say on #7: Every issue the `tehas:blocked` marker names is closed, so the hold has cleared. Tehas takes `tehas:blocked` off when the cycle starts. Leave it on until then: it is what asks for the start when `tehas:ready` is not on."]}},
     {"case": "tehas:blocked alone waits while a blocker is open, and changes nothing",
      "snapshot": {"ready": [], "blocked": [{"number": 7, "labels": [{"name": "tehas:blocked"}]}]},
      "blocked_by": {"7": "alice"},

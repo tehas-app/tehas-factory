@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use tehas_core::features::{Stage, FEATURES};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::log_line;
+use tehas_core::testing::product_code;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -45,7 +47,7 @@ fn exits() -> Vec<String> {
     let common = tehas_core::exit::COMMON.iter();
     let mut out: Vec<String> = common.map(|(n, what)| format!("{n} {what}")).collect();
     let text = source("console/core/src/exit.rs");
-    let text = &text[..text.find("#[cfg(test)]").unwrap()];
+    let text = product_code(&text);
     let mut command = "";
     for line in text.lines() {
         if let Some(name) = line.strip_prefix("pub mod ") {
@@ -207,6 +209,51 @@ const PLACES: &[(&str, &str, &str)] = &[
         "console/cycle/src/host.rs",
         "format!(\"{}-{}\", env(\"TEHAS_WORK_DIR\"), s.issue)\n",
     ),
+    (
+        "~/tehas/logs/dispatch.log",
+        "host/systemd/tehas-dispatch.service",
+        "/bin/tehasbot dispatch >> %h/tehas/logs/dispatch.log 2>&1",
+    ),
+    (
+        "~/tehas/logs/refresh.log",
+        "console/src/run.rs",
+        "Some(format!(\"{home}/logs/refresh.log\"))",
+    ),
+    (
+        "~/tehas/logs/work-<n>-<time>.jsonl",
+        "console/cycle/src/work.rs",
+        "home.join(format!(\"logs/work-{n}-{}.jsonl\", time::stamp(time::now())));\n",
+    ),
+    (
+        "~/tehas/logs/work-<n>-<time>.jsonl.err",
+        "console/cycle/src/work.rs",
+        "PathBuf::from(format!(\"{}.err\", log.display()));\n",
+    ),
+    (
+        "~/.config/tehas/adapter-app.pem",
+        "console/core/src/kept.rs",
+        "APP_KEY: Kept = Kept::new(\"adapter-app.pem\", ",
+    ),
+    (
+        "~/.config/tehas/github-app.pem",
+        "console/core/src/kept.rs",
+        "OLD_APP_KEY: Kept = Kept::new(\"github-app.pem\", ",
+    ),
+    (
+        "<instance>/models.json",
+        "console/core/src/kept.rs",
+        "MODELS: Kept = Kept::new(\"models.json\", ",
+    ),
+    (
+        "<workspace>/.pi/work-state/<n>.json",
+        "console/cycle/src/last_attempt.rs",
+        "&format!(\".pi/work-state/{issue}.json\")",
+    ),
+    (
+        "<workspace>/.pi/lean-state/<n>.json",
+        "console/cycle/src/last_attempt.rs",
+        "&format!(\".pi/lean-state/{issue}.json\")",
+    ),
 ];
 
 /// Names that a factory and its work go by, each with its line of the source. The
@@ -252,6 +299,36 @@ const NAMES: &[(&str, &str, &str)] = &[
         "program /usr/local/bin/tehas-git-credential",
         "console/core/src/sandbox.rs",
         "CREDENTIAL_HELPER: &str = \"/usr/local/bin/tehas-git-credential\";\n",
+    ),
+    (
+        "beside a package <file>.sha256",
+        ".github/workflows/release.yml",
+        "sha256sum \"$f\" >\"$f.sha256\"",
+    ),
+    (
+        "beside a package <file>.minisig, signed as tehas <tag> <file>",
+        ".github/workflows/release.yml",
+        "              *) word=tehas ;;\n            esac\n            comment=\"$word $TAG $f\"\n            minisign -S ",
+    ),
+    (
+        "group tehas-<id>",
+        "bootstrap.sh",
+        "groupadd --system \"tehas-$id\" ",
+    ),
+    (
+        "the one line of /etc/tehas/instances/<id> is the instance directory",
+        "bootstrap.sh",
+        "plugin_record() { # <id> <path>\n  local new=$plugin_records/.$1.new\n  printf '%s\\n' \"$2\" >\"$new\"",
+    ),
+    (
+        "tehas.slice MemoryMax=75%",
+        "host/slice/tehas.slice",
+        "\nMemoryMax=75%\n",
+    ),
+    (
+        "tehas status, exit 3: health file, the dispatcher has not run",
+        "console/src/status.rs",
+        "no health file at {file} yet: the dispatcher has not run\");\n            return exit::NO;\n",
     ),
 ];
 
@@ -323,6 +400,93 @@ fn install() -> String {
     usage.split('"').next().unwrap().to_string()
 }
 
+/// The arguments that host/release/install takes, with a word where one follows.
+fn installer() -> Vec<String> {
+    let text = source("host/release/install");
+    let from = &text[text.find("\nwhile [ \"$#\" -gt 0 ]; do\n").unwrap()..];
+    let from = &from[..from.find("\n  esac\n").unwrap()];
+    let mut out = vec!["<user>".to_string()];
+    assert!(from.ends_with("\n    *) [ -z \"$user\" ] || usage; user=$1 ;;"));
+    for line in from.lines().filter_map(|l| l.strip_prefix("    ")) {
+        let Some((options, does)) = line
+            .split_once(") ")
+            .filter(|(o, _)| o.starts_with('-') && !o.contains('*'))
+        else {
+            continue;
+        };
+        let word = if does.contains("-ge 2 ]") {
+            " <word>"
+        } else {
+            ""
+        };
+        out.extend(options.split(" | ").map(|o| format!("{o}{word}")));
+    }
+    out.sort();
+    out
+}
+
+/// The code of each Rust file below `folder` outside the tests, by its path.
+fn product(folder: &str) -> Vec<(String, String)> {
+    let mut todo = vec![root().join(folder)];
+    let mut out = Vec::new();
+    while let Some(path) = todo.pop() {
+        if path.is_dir() {
+            if !path.ends_with("tests") {
+                todo.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            }
+            continue;
+        }
+        let name = path.display().to_string();
+        if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = product_code(&text);
+            let code = |l: &&str| !l.trim_start().starts_with("//");
+            let code: Vec<&str> = text.lines().filter(code).collect();
+            out.push((name, code.join("\n")));
+        }
+    }
+    out
+}
+
+/// How a line of the dispatcher's log begins that says why an issue does not
+/// start: an industry takes these issues out of those that are ready. The core's
+/// `log_line` makes each, and the poll's own tests see that no other is printed.
+fn log_lines() -> Vec<String> {
+    let say = "outln!(\"{} {line}\", iso_now());";
+    assert!(
+        source("console/dispatch/src/poll.rs").contains(say),
+        "the time"
+    );
+    let line = |word: &str| format!("<time> {}", log_line::held(word, "<n>", "").trim_end());
+    let mut out = vec![line(log_line::WAIT), line(log_line::SKIP)];
+    out.sort();
+    out
+}
+
+/// Nobody writes such a line, or a request to a gateway, beside its owner.
+#[test]
+fn a_line_and_a_request_have_one_owner() {
+    for (file, text) in product("console/dispatch/src") {
+        for word in [log_line::WAIT, log_line::SKIP] {
+            let begins = format!("\"{word} ");
+            let by_hand = text.split(&begins).skip(1);
+            let line = by_hand
+                .filter(|r| !r.starts_with("pull request #"))
+                .find_map(|r| r.lines().next());
+            assert_eq!(line, None, "{file}: a line of \"{word}\" by hand");
+        }
+    }
+    for (file, text) in product("console/adapter/src/egress") {
+        let owner = file.ends_with("config/requests.rs");
+        assert!(
+            owner || !text.contains("/v2"),
+            "{file} names a path of its own"
+        );
+        let send = file.ends_with("config/send.rs") || file.ends_with("egress/direct.rs");
+        assert!(send || !text.contains("Request::builder"), "{file}");
+    }
+}
+
 /// The markers that tehas leaves in a comment or a body, as they are written.
 fn markers() -> Vec<String> {
     let table = source("host/markers.tsv");
@@ -364,6 +528,9 @@ fn every_fact() -> List {
         "bootstrap": bootstrap(),
         "headers": headers(),
         "install": install(),
+        "installer": installer(),
+        "log": log_lines(),
+        "requests": tehas_adapter::egress::config::requests::forms(),
         "places": places(),
         "required": rules["required"],
         "labels": ["name", "colour", "description", "port word"],
@@ -505,6 +672,12 @@ fn a_patch_changes_nothing_of_the_list() {
         ("store", "40"),
     ]);
     assert!(held("v2.4.1", Some(&both), Some(&was)).is_err());
+    // What is no text is no file, and nothing that a patch may add.
+    for odd in ["7", r#"{"x": 1}"#, "null"] {
+        let now = packed(&format!(r#"["api", "libexec/store", {odd}]"#));
+        let why = held("v2.4.1", Some(&now), Some(&was)).unwrap_err();
+        assert!(why.contains("package: `"), "{odd}: {why}");
+    }
     // pi-rukas moves within its major, and the move is told.
     let follows = |release: &str| list(&[("pi-rukas", &format!("\"{release}\""))]);
     let was = follows("release:3.0");

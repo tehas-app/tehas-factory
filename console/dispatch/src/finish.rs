@@ -30,6 +30,7 @@ use tehas_core::events::{
     EditRecord, Event, Events, LabelState,
 };
 use tehas_core::hold::{Held, HELD_ACCOUNT};
+use tehas_core::log_line;
 use tehas_core::text::{disarm, masked};
 use tehas_core::time::from_iso;
 use tehas_ports::{BlueprintNo, FinishMarker, FinishResult, Marker};
@@ -421,8 +422,9 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
     let ev: &[Event] = match &a.events {
         Events::Read(v) => v,
         _ => {
-            return Verdict::Wait(format!(
-                "wait #{n}: {LABEL} waits: its label events could not be read"
+            return Verdict::Wait(log_line::wait(
+                n,
+                format!("{LABEL} waits: its label events could not be read"),
             ))
         }
     };
@@ -440,18 +442,19 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
     let reason = match reason_of(a, &who, &at) {
         Ok(r) => r,
         Err(why) if why.is_empty() => {
-            return Verdict::Wait(format!(
-                "wait #{n}: {LABEL} waits: its comments could not be read"
+            return Verdict::Wait(log_line::wait(
+                n,
+                format!("{LABEL} waits: its comments could not be read"),
             ))
         }
         Err(why) if why == NO_EDITOR || why == NO_ID => {
-            return Verdict::Wait(format!("wait #{n}: {LABEL} waits: {why}"))
+            return Verdict::Wait(log_line::wait(n, format!("{LABEL} waits: {why}")))
         }
         Err(why) => return refuse(why),
     };
     if how == "millwright" {
         match approval_holds(c, a) {
-            Err(why) => return Verdict::Wait(format!("wait #{n}: {LABEL} waits: {why}")),
+            Err(why) => return Verdict::Wait(log_line::wait(n, format!("{LABEL} waits: {why}"))),
             Ok(Some(why)) => return refuse(format!("the millwright may not ask it: {why}")),
             Ok(None) => {}
         }
@@ -470,6 +473,9 @@ pub trait Hands {
     /// Whether the approval `root` that the cycle rests on still stands, asked
     /// last, of the millwright's ask alone.
     fn stands(&mut self, n: u64, root: &Base) -> Result<(), Halt>;
+    /// Whether the finish runs. The hands of a dry poll say `would` in its place
+    /// and answer no.
+    fn goes(&mut self, would: String) -> bool;
     /// `tehas:finish` off the issue; false when it did not come off.
     fn unlabel(&mut self, n: u64) -> bool;
     /// Record the person's ask as `ticket.acted`, keyed on the moment their
@@ -593,9 +599,15 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
                     _ => Ok(()),
                 };
                 if let Err(Halt::Unread(why)) = stands {
-                    hands.log(format!(
-                        "wait #{n}: {LABEL} waits: {why}; an allowed account's own {LABEL} runs it without that"
-                    ));
+                    hands.log(log_line::wait(n, format!("{LABEL} waits: {why}; an allowed account's own {LABEL} runs it without that"
+                    )));
+                    continue;
+                }
+                let would = format!(
+                    "would take {LABEL} off #{n}, finish it, which may open its pull request, and say there how that ended, asked by {by} ({how}): {}",
+                    one_line(&reason)
+                );
+                if stands.is_ok() && !hands.goes(would) {
                     continue;
                 }
                 if !hands.unlabel(n) {

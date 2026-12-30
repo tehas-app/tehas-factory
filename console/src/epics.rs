@@ -337,6 +337,8 @@ fn cut(t: &str) -> String {
 /// Writes the file whole: a side file renamed into place. The edge serves no
 /// *.new, so a half-written file is never public.
 fn put(out: &Path, body: &str) -> std::io::Result<()> {
+    // Anyone is served this file.
+    let body = tehas_core::served::Folders::of_file(out).hidden(body);
     tehas_core::file::write_atomic(out, body.as_bytes(), 0o644, &Temp::Pid)
 }
 
@@ -588,6 +590,21 @@ mod tests {
         put(&out, "{}\n").unwrap();
         assert_eq!(fs::read_to_string(&out).unwrap(), "{}\n");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    /// The harm: anyone is served the file, and it names the folder that the factory
+    /// stands in.
+    #[test]
+    fn the_written_epics_name_no_folder_of_the_factory() {
+        let home = tehas_core::testdir::TestDir::new("epics-home");
+        let live = tehas_core::home::Home::new(&*home).live_dir();
+        fs::create_dir(&live).unwrap();
+        let out = live.join("epics.json");
+        put(&out, &format!("{{\"title\":\"{}/x\"}}\n", home.display())).unwrap();
+        assert_eq!(
+            fs::read_to_string(&out).unwrap(),
+            "{\"title\":\"~/tehas/x\"}\n"
+        );
     }
 
     #[test]

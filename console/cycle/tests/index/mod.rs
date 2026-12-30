@@ -18,7 +18,7 @@ use std::sync::Once;
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN, EMAIL, GIT_BIN, RESOLVER};
+use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN, EMAIL, RESOLVER};
 
 /// The settings of a minimal valid instance (T_MINIMAL).
 #[allow(dead_code)] // each test file uses a part of this module
@@ -393,6 +393,7 @@ impl Host {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.th)
@@ -528,12 +529,10 @@ impl Host {
     // --- The product ---------------------------------------------------------
 
     fn git_cmd(&self, dir: &Path, args: &[&str]) -> Command {
-        let mut c = Command::new(GIT_BIN);
+        let mut c = tehas_core::testing::git();
         c.arg("-C")
             .arg(dir)
             .args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("EMAIL", EMAIL)
             .stdin(Stdio::null());
         c

@@ -3,20 +3,17 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
-use tehas_core::testing::GIT_BIN;
 
 pub const WAYS: [&str; 3] = ["a replaced object", "a graft", "the commit graph"];
 
 /// Makes `child` seem to have `parent` for its one parent, `by` one of WAYS.
 pub fn other_parent(checkout: &Path, by: &str, child: &str, parent: &str) {
     let git = |args: &[&str]| {
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(["-c", "commitGraph.generationVersion=1"])
             .args(args)
             .current_dir(checkout)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");

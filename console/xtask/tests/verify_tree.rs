@@ -1,17 +1,18 @@
 //! The last step of scripts/verify.sh: the checkout is as it was when the run
 //! began. The gate itself runs in a scratch repository whose steps are stubs,
-//! and its shell suite does to the tree what the case says.
+//! and its shell suite does to the tree what the case says. The same checkout
+//! shows from which branch `--changed` measures the change.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
+use tehas_core::testing::{copy_exe, write_exe};
 
 const STEP: &str = "the checkout is as it was when the run began";
 
 fn git(tree: &Path, args: &[&str]) {
-    let done = Command::new(GIT_BIN)
+    let done = tehas_core::testing::git()
         .arg("-C")
         .arg(tree)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -60,14 +61,15 @@ fn checkout(name: &str, suite: &str) -> (TestDir, PathBuf) {
     (d, tree)
 }
 
-/// The gate's status and its lines from the step on, without the log's name.
-fn gate(d: &TestDir, tree: &Path, mode: &[&str]) -> (Option<i32>, String) {
+/// The gate's status, and what it says on its two outputs.
+fn run(d: &TestDir, tree: &Path, mode: &[&str]) -> (Option<i32>, String, String) {
     let path = std::env::var("PATH").unwrap();
     let out = Command::new("bash")
         .arg("scripts/verify.sh")
         .args(mode)
         .current_dir(tree)
         .env_clear()
+        .envs([tehas_core::testing::NO_SYSTEM])
         .env("PATH", format!("{}:{path}", d.join("bin").display()))
         .env("HOME", d.join("home"))
         .env("TMPDIR", d.join("tmp"))
@@ -79,7 +81,13 @@ fn gate(d: &TestDir, tree: &Path, mode: &[&str]) -> (Option<i32>, String) {
         .output()
         .unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = String::from_utf8(out.stderr).unwrap();
+    (out.status.code(), said, err)
+}
+
+/// The gate's status and its lines from the step on, without the log's name.
+fn gate(d: &TestDir, tree: &Path, mode: &[&str]) -> (Option<i32>, String) {
+    let (rc, said, err) = run(d, tree, mode);
     let at = said
         .lines()
         .position(|l| l.contains(STEP))
@@ -89,7 +97,7 @@ fn gate(d: &TestDir, tree: &Path, mode: &[&str]) -> (Option<i32>, String) {
         .skip(at)
         .filter(|l| !l.starts_with("log: "))
         .collect();
-    (out.status.code(), step.join("\n"))
+    (rc, step.join("\n"))
 }
 
 /// Both the whole gate and that of a change: a file that a step left is named,
@@ -170,4 +178,105 @@ fn a_run_that_leaves_the_checkout_alone_passes_and_none_is_compared_outside_git(
             format!("skip  {STEP} (git reads no checkout here)")
         )
     );
+}
+
+/// The change is all that came after the project's branch, which origin/HEAD
+/// names. Each case is a commit after another, `main` on the first, and what
+/// the remote's branches and origin/HEAD name then: the third commit is the work.
+#[test]
+fn the_change_is_measured_from_the_branch_that_origin_head_names() {
+    const WORK: &str = "c.md notes.md";
+    for (name, refs, head, base, changed) in [
+        ("alone", &[("v2.4", "HEAD~1")][..], "v2.4", "v2.4", WORK),
+        (
+            "newer than main",
+            &[("main", "HEAD~2"), ("v2.4", "HEAD~1")],
+            "v2.4",
+            "v2.4",
+            WORK,
+        ),
+        // One that holds part of the work, or all of it, leaves nothing out.
+        (
+            "a newer release branch",
+            &[("v2.4", "HEAD~2"), ("release/x", "HEAD~1")],
+            "v2.4",
+            "v2.4",
+            "b.md c.md notes.md",
+        ),
+        (
+            "main with the work in it",
+            &[("main", "HEAD"), ("v2.4", "HEAD~1")],
+            "v2.4",
+            "v2.4",
+            WORK,
+        ),
+        // The branch that is checked out is the project's own.
+        ("work", &[("work", "HEAD~1")], "work", "work", WORK),
+        // Without a branch there, and for main, it is as it was.
+        (
+            "no origin/HEAD",
+            &[("main", "HEAD~2"), ("v2.4", "HEAD~1")],
+            "",
+            "main",
+            "b.md c.md notes.md",
+        ),
+        (
+            "one that is gone",
+            &[("main", "HEAD~2")],
+            "v2.4",
+            "main",
+            "b.md c.md notes.md",
+        ),
+        (
+            "main",
+            &[("main", "HEAD~2"), ("release/x", "HEAD~1")],
+            "main",
+            "release/x",
+            WORK,
+        ),
+    ] {
+        let (d, tree) = checkout("base", "echo \"$*\" >.git/chosen");
+        git(&tree, &["checkout", "-q", "-b", "work"]);
+        for file in ["b.md", "c.md"] {
+            fs::write(tree.join(file), "x\n").unwrap();
+            git(&tree, &["add", file]);
+            git(&tree, &["commit", "-q", "-m", file]);
+        }
+        git(&tree, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        for (branch, at) in refs {
+            let to = format!("refs/remotes/origin/{branch}");
+            git(&tree, &["update-ref", &to, at]);
+        }
+        if !head.is_empty() {
+            let to = format!("refs/remotes/origin/{head}");
+            git(&tree, &["symbolic-ref", "refs/remotes/origin/HEAD", &to]);
+        }
+        let (rc, said, err) = run(&d, &tree, &["--changed"]);
+        assert_eq!(rc, Some(0), "{name}: {said}{err}");
+        assert!(
+            said.contains(&format!(" on origin/{base}: ")),
+            "{name}: {said}"
+        );
+        let chosen = fs::read_to_string(tree.join(".git/chosen")).unwrap();
+        // The test that the stub selects stands before the paths.
+        let chosen = chosen.trim_end().strip_prefix("test/a_test.sh ");
+        assert_eq!(chosen, Some(changed), "{name}");
+    }
+}
+
+/// A project's branch that shares no commit with the work is no reason to
+/// measure from another one: everything runs.
+#[test]
+fn a_named_branch_without_a_common_commit_asks_for_the_whole_gate() {
+    let (d, tree) = checkout("apart", "");
+    git(&tree, &["checkout", "-q", "--orphan", "other"]);
+    git(&tree, &["commit", "-q", "-m", "apart"]);
+    git(&tree, &["update-ref", "refs/remotes/origin/v2.4", "HEAD"]);
+    git(&tree, &["checkout", "-q", "main"]);
+    let to = "refs/remotes/origin/v2.4";
+    git(&tree, &["symbolic-ref", "refs/remotes/origin/HEAD", to]);
+    let (rc, said, err) = run(&d, &tree, &["--changed"]);
+    assert_eq!(rc, Some(0), "{said}{err}");
+    let whole = "note  the full gate: there is no merge base with origin/v2.4\n";
+    assert!(said.contains(whole), "{said}");
 }

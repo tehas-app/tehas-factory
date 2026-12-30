@@ -38,7 +38,10 @@
 # stop at the first failure, TEHAS_VERIFY_STOP=0 makes none.
 #
 # The branch the work targets is TEHAS_VERIFY_BASE when it is set. Otherwise
-# it is the one of origin/main, origin/refactor/* and origin/release/* whose
+# it is the branch that origin/HEAD names, where that is there and is not main:
+# a cycle's clone names the project's branch so, and no other is looked at, for
+# one that already holds part of the work would leave that part out. Else it is
+# the one of origin/main, origin/refactor/* and origin/release/* whose
 # merge base with HEAD is the newest, the current branch's own remote branch
 # left out, and origin/main when none is newer. It reads only local refs.
 #
@@ -236,21 +239,27 @@ mode=${mode#--}
 mode=${mode:-plain}
 
 target_ref() {
-  local r own best=origin/main best_mb mb
+  local r to own best=origin/main best_mb mb
   if [ -n "${TEHAS_VERIFY_BASE:-}" ]; then
     echo "$TEHAS_VERIFY_BASE"
     return
   fi
   own=origin/$(git symbolic-ref -q --short HEAD)
   best_mb=$(git merge-base HEAD origin/main 2>/dev/null)
-  while read -r r; do
+  # origin/HEAD comes first, and not at all where its branch is gone.
+  while read -r r to; do
+    if [ "$r" = origin/HEAD ]; then
+      [ "${to:-origin/main}" = origin/main ] && continue
+      echo "$to"
+      return
+    fi
     [ "$r" = "$own" ] && continue
     mb=$(git merge-base HEAD "$r" 2>/dev/null) || continue
     # Newer: the merge base so far is an ancestor of this one.
     if [ -z "$best_mb" ] || { [ "$mb" != "$best_mb" ] && git merge-base --is-ancestor "$best_mb" "$mb"; }; then
       best=$r best_mb=$mb
     fi
-  done < <(git for-each-ref --format='%(refname:short)' refs/remotes/origin/refactor/ refs/remotes/origin/release/ 2>/dev/null)
+  done < <(git for-each-ref --format='%(refname:lstrip=2) %(symref:lstrip=2)' refs/remotes/origin/HEAD refs/remotes/origin/refactor/ refs/remotes/origin/release/ 2>/dev/null)
   echo "$best"
 }
 base_ref=
@@ -557,18 +566,21 @@ nextest_run() {
   return "$rc"
 }
 # Each long step writes its status to a file when it ends, so a step ended
-# from outside is one without the file.
+# from outside is one without the file. It is moved there whole: a step ended
+# while it writes leaves none either.
+status() { echo "$2" >"$tmp/$1.new" && mv "$tmp/$1.new" "$tmp/$1.rc"; }
 tests_job() {
   local rc=0
   watch_gate
   export TMPDIR=$cargo_tmp
+  [ -z "$cargo_most" ] || export NEXTEST_TEST_THREADS=$cargo_most RUST_TEST_THREADS=$cargo_most
   if [ "$nextest" = 0 ]; then
     cargo test --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/cargo" 2>&1 || rc=$?
-    echo "$rc" >"$tmp/cargo.rc"
+    status cargo "$rc"
     return "$rc"
   fi
   nextest_run || rc=$?
-  echo "$rc" >"$tmp/cargo.rc"
+  status cargo "$rc"
   [ "$rc" = 0 ] || [ "$stop" = 0 ] || return "$rc"
   local doc=0
   cargo test --doc --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/doc" 2>&1 || doc=$?
@@ -577,7 +589,7 @@ tests_job() {
     doc=0
     touch "$tmp/doc.none"
   fi
-  echo "$doc" >"$tmp/doc.rc"
+  status doc "$doc"
   [ "$rc" = 0 ] && [ "$doc" = 0 ]
 }
 # The shell tests' scratch in memory, where the machine has the room: they
@@ -618,12 +630,13 @@ shell_job() {
   local rc=0
   watch_gate
   export TMPDIR=$shell_tmp
+  [ -z "$shell_most" ] || export TEHAS_TEST_JOBS=$shell_most
   if [ "$changed" = 0 ]; then
     scripts/test.sh >"$tmp/shell" 2>&1 || rc=$?
   else
     scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/shell" 2>&1 || rc=$?
   fi
-  echo "$rc" >"$tmp/shell.rc"
+  status shell "$rc"
   # 3 of a change: its paths hold no test file and nothing to lint.
   [ "$rc" = 0 ] || { [ "$changed" = 1 ] && [ "$rc" = 3 ]; }
 }
@@ -660,20 +673,50 @@ watch_gate() { # a job's first step
 # The workspace's tests run with a TMPDIR of their own, which must be empty
 # after them.
 cargo_pid="" shell_pid="" cargo_tmp=$work/cargo-tmp
+cargo_runs=0 shell_runs=0
+! has cargo || [ "$cargo_wanted" = 0 ] || [ "$no_runner" = 1 ] || ! runs "$cargo_step" || cargo_runs=1
+[ "$changed" = 1 ] && [ "${#tests[@]}" = 0 ] && [ "${#paths[@]}" = 0 ] || ! runs "$shell_step" || shell_runs=1
+# No more tests at once than their scratch has room for. In a cycle's
+# container /tmp is in memory, half of the container's, and the two steps
+# filled it: a test that finds no room is red for no fault of the change
+# (tehas-app/tehas-factory#6151). Where both write to one file system each has
+# half of it. The figure of one test is in MiB, a part more than was measured
+# in memory with 4 at once: 1,292 of the workspace's tests, 1,552 of the shell's.
+unasked() { # [memory]: what a runner takes that is told no number: the CPUs of its cgroup, and of the shell tests two a GiB of its memory
+  local n quota period group=${TEHAS_VERIFY_CGROUP:-/sys/fs/cgroup} bytes # another folder for its test
+  n=$(nproc)
+  read -r quota period 2>/dev/null <"$group/cpu.max" && [[ $quota =~ ^[0-9]+$ ]] && quota=$(((quota + period - 1) / period)) && [ "$quota" -lt "$n" ] && n=$quota
+  [ -n "${1:-}" ] && read -r bytes 2>/dev/null <"$group/memory.max" && [[ $bytes =~ ^[0-9]+$ ]] && bytes=$((bytes / 536870912)) && [ "$bytes" -lt "$n" ] && n=$bytes
+  echo "$((n > 0 ? n : 1))"
+}
+asked() { # number [memory]
+  if [[ $1 =~ ^[1-9][0-9]*$ ]]; then echo "$1"; else unasked "${2:-}"; fi
+}
+most() { # MiB-of-one scratch asked: a lower number, or none where the room is enough
+  local asked=$3 free n
+  free=$(df --output=avail -k "$2" 2>/dev/null | tail -n 1)
+  [[ $free =~ ^[0-9]+$ ]] || return 0
+  n=$((free / 1024 / share / $1))
+  [ "$n" -ge "$asked" ] || echo "$((n > 0 ? n : 1))"
+}
+share=1 cargo_most="" shell_most=""
+[ "$cargo_runs$shell_runs" != 11 ] || [ "$(stat -c %d "$work")" != "$(stat -c %d "$shell_tmp")" ] || share=2
+[ "$cargo_runs" = 0 ] || cargo_most=$(most 350 "$work" "$(asked "${NEXTEST_TEST_THREADS:-${RUST_TEST_THREADS:-}}")")
+[ "$shell_runs" = 0 ] || shell_most=$(most 450 "$shell_tmp" "$(asked "${TEHAS_TEST_JOBS:-}" memory)")
+[ -z "$cargo_most" ] || echo "note  $work has room for the scratch of $cargo_most of the workspace's tests at once"
+[ -z "$shell_most" ] || echo "note  $shell_tmp has room for the scratch of $shell_most shell tests at once"
 # A process group for each job: bash's job control gives it one.
 set -m
-if has cargo && [ "$cargo_wanted" = 1 ] && [ "$no_runner" = 0 ] && runs "$cargo_step"; then
+if [ "$cargo_runs" = 1 ]; then
   mkdir -p "$cargo_tmp"
   tests_job </dev/null &
   cargo_pid=$!
   groups+=("$cargo_pid") roots+=("$cargo_pid")
 fi
-if [ "$changed" = 0 ] || [ "${#tests[@]}" -gt 0 ] || [ "${#paths[@]}" -gt 0 ]; then
-  if runs "$shell_step"; then
-    shell_job </dev/null &
-    shell_pid=$!
-    groups+=("$shell_pid") roots+=("$shell_pid")
-  fi
+if [ "$shell_runs" = 1 ]; then
+  shell_job </dev/null &
+  shell_pid=$!
+  groups+=("$shell_pid") roots+=("$shell_pid")
 fi
 set +m
 if [ "$stop" = 1 ] && [ "${#groups[@]}" = 2 ]; then
@@ -856,6 +899,9 @@ if [ "${#left[@]}" -gt 0 ]; then
   fi
   printf -v why '%s; ' "${left[@]}"
   echo "note  $stopped, not run: ${why%; }"
+fi
+if [ "$failed" = 1 ] && grep -qsF 'No space left on device' "$tmp/cargo" "$tmp/doc" "$tmp/shell"; then
+  echo "note  a test found no space left on the device, so a red above may be of that and not of the change: the tests' scratch is $work${memory:+ and $memory}"
 fi
 keep_log
 exit "$failed"

@@ -11,7 +11,7 @@
     "acorn": "8.17.0"
   },
   "overrides": {
-    "tar": "8.1.6",
-    "minimatch": "11.0.10"
+    "tar": "8.2.3",
+    "minimatch": "11.0.25"
   }
 }

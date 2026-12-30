@@ -14,6 +14,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tehas_core::home::{Home, State};
+use tehas_core::log_line;
 use tehas_core::verb::{Plans, Verb};
 
 /// The script the turn's unit runs, plan_launch's: the turn's lock held
@@ -83,7 +84,7 @@ impl Writer {
                 ));
                 return Then::End(1);
             }
-            log.push(format!("skip #{n}: {what}: {}", text(f, "line")));
+            log.push(log_line::skip(n, format!("{what}: {}", text(f, "line"))));
             return Then::Go;
         }
         log.push(format!(
@@ -257,7 +258,7 @@ impl Writer {
             if turns >= self.host.plan_max_turns {
                 let _ = std::fs::remove_file(&file);
                 let max = self.host.plan_max_turns;
-                self.plan_end(n, &format!("This planning session reached its limit of {max} turns and was ended. Apply `tehas:plan` to start a new one."), false, false, log);
+                self.plan_end(n, &crate::decide::limit_reached(max), false, false, log);
                 return self.go(Then::Go);
             }
             let next = (turns + 1).to_string();

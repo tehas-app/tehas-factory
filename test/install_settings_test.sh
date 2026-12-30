@@ -157,14 +157,14 @@ t_contains "$t_out" "nothing was installed"
 t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" ! -path '*/.config/tehas/env' | wc -l)" 0
 rm -f "$home/.config/tehas/env"
 
-t_case "the product's session model must be listed too"
-instance
-mkdir -p "$th/repos/widget/.pi" && echo '{"version": 1, "autoMerge": true}' >"$th/repos/widget/.pi/work.json"
-echo '{"defaultProvider":"test-provider","defaultModel":"missing-model"}' >"$th/repos/widget/.pi/settings.json"
+t_case "the product's session model must be listed too where Pi trusts every project, and only there"
+instance && echo '{"defaultProjectTrust": "always"}' >"$TEHAS_INSTANCE_DIR/settings.json"
+p=$th/repos/widget && mkdir -p "$p/.pi" && echo '{"version": 1, "autoMerge": true}' >"$p/.pi/work.json" && echo '{"defaultProvider":"test-provider","defaultModel":"missing-model"}' >"$p/.pi/settings.json"
+git init -q "$p" && git -C "$p" add -A && git -C "$p" -c user.name=t -c user.email=t@t commit -qm p && git -C "$p" update-ref refs/remotes/origin/main HEAD && git -C "$p" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "does not list the product's session model test-provider/missing-model"
-echo '{"defaultProvider":"test-provider","defaultModel":"session-model"}' >"$th/repos/widget/.pi/settings.json"
+rm "$TEHAS_INSTANCE_DIR/settings.json"
 t_run "$install"
 t_eq "$t_rc" 0
 t_contains "$t_out" "cycles do not merge without TEHAS_CYCLE_MERGE=1 in"

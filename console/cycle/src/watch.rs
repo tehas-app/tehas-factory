@@ -918,22 +918,16 @@ impl Watch<'_> {
         if self.oom_id.is_empty() {
             return;
         }
-        let out = Command::new("timeout")
-            .args(["-k", "5", &self.g.stop_wait.to_string(), "journalctl"])
-            .args(["-k", "-q", "-o", "cat", "--no-pager"])
-            .args(["--since", &format!("@{started}")])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        if let Ok(o) = out {
-            let log = String::from_utf8_lossy(&o.stdout);
+        let mut cmd = Command::new("journalctl");
+        cmd.args(["-k", "-q", "-o", "cat", "--no-pager"])
+            .args(["--since", &format!("@{started}")]);
+        let wait = Duration::from_secs(self.g.stop_wait);
+        if let Some(log) = call::read_grace(cmd, wait, Duration::from_secs(5)).answer() {
             let n = kills_in(&log, &self.oom_id);
-            if o.status.success() && n > self.ooms {
+            if n > self.ooms {
                 self.ooms = n;
             }
-            if o.status.success() {
-                self.oom_names = killed_names(&log, &self.oom_id);
-            }
+            self.oom_names = killed_names(&log, &self.oom_id);
         }
     }
 
@@ -1070,6 +1064,8 @@ fn start_console(g: &Given, out: &Path, started: i64, console_now: &Path) -> Opt
         (started - 5).to_string(),
         "--now".into(),
         console_now.to_string_lossy().into_owned(),
+        "--parent".into(),
+        std::process::id().to_string(),
     ];
     for name in tehas_core::mask::host_names(&g.models, &g.email) {
         args.extend(["--private".to_string(), name]);

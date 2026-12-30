@@ -7,7 +7,6 @@
 use super::*;
 use std::path::PathBuf;
 use std::process::Command;
-use tehas_core::testing::GIT_BIN;
 
 /// A source repository whose one commit holds `files` and, when given,
 /// a `.gitattributes` of `attributes`, cloned with the `-c` settings of
@@ -47,12 +46,11 @@ fn fresh_on(
     args.extend(["src", "c"]);
     let config = dir.path().join("host.gitconfig");
     std::fs::write(&config, host).expect("a config");
-    let made = Command::new(GIT_BIN)
+    let made = tehas_core::testing::git()
         .arg("-C")
         .arg(dir.path())
         .args(&args)
         .env("GIT_CONFIG_GLOBAL", &config)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("EMAIL", tehas_core::testing::EMAIL)
         .output()
         .expect("git runs");
@@ -189,12 +187,10 @@ fn the_index_marks_and_each_kind_of_entry_are_read_as_git_reads_them() {
     std::os::unix::fs::symlink(&moved, c.join("sub")).expect("a link");
     let blob = git(&c, &["rev-parse", "HEAD:both.txt"]);
     git(&c, &["update-index", "--force-remove", "both.txt"]);
-    let mut info = Command::new(GIT_BIN)
+    let mut info = tehas_core::testing::git()
         .arg("-C")
         .arg(&c)
         .args(["update-index", "--index-info"])
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .stdin(std::process::Stdio::piped())
         .spawn()
         .expect("git runs");

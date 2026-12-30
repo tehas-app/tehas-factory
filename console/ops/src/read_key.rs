@@ -981,6 +981,13 @@ fn became(folder: &ReadFolder, now: i64, id: Option<&str>, failed: &Failed) -> S
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What another program does while a removal is at work: once, right before the
+    /// removal writes its own list.
+    static MEANWHILE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 /// [`remove`]; `aside` is where a log that cannot be read is kept.
 fn take_out(
     folder: &ReadFolder,
@@ -1077,6 +1084,8 @@ fn take_out(
     // Where there was no list and none is due, none is made: a folder with a
     // list and no time is one that came back from an older day.
     if is_due || (all && !had_none) {
+        #[cfg(test)]
+        MEANWHILE.take().into_iter().for_each(|act| act());
         let mut saved = read_keys::save(&locked, &mut store);
         // To take a file away needs no room, and no list is no key. An old list
         // opens nothing either, beside a log that has not its keys.

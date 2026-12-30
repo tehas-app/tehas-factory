@@ -323,7 +323,7 @@ mod tests {
 
     /// Each label name quoted in the code of `file` before its tests.
     fn named_in(file: &str, out: &mut Vec<String>) {
-        let code = file.split("#[cfg(test)]").next().unwrap_or_default();
+        let code = tehas_core::testing::product_code(file);
         for (at, _) in code.match_indices("\"tehas:") {
             let rest = &code[at + 1..];
             let len = "tehas:".len()

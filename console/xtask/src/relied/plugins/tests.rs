@@ -128,3 +128,41 @@ fn entries_that_do_not_read_are_refused() {
         assert!(why.starts_with(says), "{why}");
     }
 }
+
+/// The samples that an industry can hold its own comparison to as well. Each lays
+/// members over our entry on both sides, null for one that is left out, and
+/// names the lists that differ.
+#[test]
+fn the_samples_differ_as_they_say() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Samples {
+        api: u64,
+        cases: Vec<Case>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Case {
+        name: String,
+        then: serde_json::Map<String, serde_json::Value>,
+        now: serde_json::Map<String, serde_json::Value>,
+        differ: Vec<String>,
+    }
+    const SAMPLES: &str = include_str!("../../../../../api/plugins-lists.sample.json");
+    let samples: Samples = serde_json::from_str(SAMPLES).unwrap();
+    assert_eq!(samples.api, 1);
+    let mut named = BTreeSet::new();
+    for case in samples.cases {
+        let side = |members: serde_json::Map<String, serde_json::Value>| {
+            let ours = parse_defaults(OURS.as_bytes()).unwrap().entries.remove(0);
+            let mut entry = serde_json::to_value(ours.entry).unwrap();
+            entry.as_object_mut().unwrap().extend(members);
+            serde_json::from_value::<Entry>(entry).unwrap()
+        };
+        let (then, now) = (side(case.then), side(case.now));
+        assert_eq!(lists(&[&then], &[&now]), case.differ, "{}", case.name);
+        named.extend(case.differ);
+    }
+    let all = ["git_root", "operations", "origins", "reach", "token_shapes"];
+    assert_eq!(named, all.map(str::to_string).into());
+}

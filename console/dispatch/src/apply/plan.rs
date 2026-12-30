@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use tehas_core::credit::{Credit, Credited, GrantLabel};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
+use tehas_core::log_line;
 use tehas_core::plan::{
     carries_update, checked, holds_whole, is_refusal, made, refusal_document, says_refusal,
     text_of, text_over, Refused, APPLY_READY, WHY_MAX,
@@ -521,7 +522,7 @@ impl Writer {
             let lock = self.st(n, ".lock");
             let Ok(Some(mine)) = tehas_core::lock::try_lock(&lock) else {
                 if !self.said_refused(n, log) {
-                    log.push(format!("skip #{n}: a planning turn holds its lock now, so the container tehas-plan-{n} was kept; the turn that was cut off is finished after it"));
+                    log.push(log_line::skip(n, format!("a planning turn holds its lock now, so the container tehas-plan-{n} was kept; the turn that was cut off is finished after it")));
                 }
                 return;
             };
@@ -812,7 +813,7 @@ impl Writer {
             ],
             std::time::Duration::from_secs(30),
         );
-        match r.ok() {
+        match r.whole() {
             true => r.out.lines().next().unwrap_or("").to_string(),
             false => String::new(),
         }
@@ -1914,7 +1915,10 @@ impl Writer {
         match self.issue_state(n) {
             Some(tehas_ports::TicketState::Closed(_)) => true,
             Some(tehas_ports::TicketState::Open) => {
-                log.push(format!("skip #{n}: its issue reads open now, so {kept}"));
+                log.push(log_line::skip(
+                    n,
+                    format!("its issue reads open now, so {kept}"),
+                ));
                 false
             }
             None => {

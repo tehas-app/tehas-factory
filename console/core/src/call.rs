@@ -43,9 +43,55 @@ pub struct Ran {
     pub unread: bool,
 }
 
+/// What stands behind the name of a program that could not be started.
+const NOT_STARTED: &str = " could not be run";
+
 impl Ran {
+    fn of(program: &str, ended: Option<Ended>) -> Ran {
+        let Some(ended) = ended else {
+            return Ran {
+                status: None,
+                out: String::new(),
+                err: format!("{program}{NOT_STARTED}"),
+                truncated: false,
+                unread: false,
+            };
+        };
+        let text = |stream: &Stream| String::from_utf8_lossy(&stream.bytes).into_owned();
+        Ran {
+            status: ended.status,
+            out: text(&ended.out),
+            err: text(&ended.err),
+            truncated: ended.out.over,
+            unread: !ended.out.read || !ended.err.read,
+        }
+    }
+
     pub fn ok(&self) -> bool {
         self.status == Some(0)
+    }
+
+    /// Whether it ended well and was read to its end.
+    pub fn whole(&self) -> bool {
+        self.ok() && !self.unread
+    }
+
+    /// What it printed, where it is whole.
+    pub fn answer(self) -> Option<String> {
+        self.whole().then_some(self.out)
+    }
+
+    /// [`Ran::answer`] as `$(...)` of a shell gives it, without the ends of line
+    /// behind it.
+    pub fn printed(self) -> Option<String> {
+        let mut said = self.answer()?;
+        said.truncate(said.trim_end_matches('\n').len());
+        Some(said)
+    }
+
+    /// Whether there was no such program, or it could not be started.
+    pub fn not_started(&self) -> bool {
+        self.status.is_none() && self.out.is_empty() && self.err.ends_with(NOT_STARTED)
     }
 }
 
@@ -174,6 +220,35 @@ pub fn run_full(
     )
 }
 
+/// A command that its caller made, run to its end or its bound.
+pub fn read(cmd: Command, bound: Duration) -> Ran {
+    read_grace(cmd, bound, GRACE)
+}
+
+/// The same with the grace its caller gives.
+pub fn read_grace(cmd: Command, bound: Duration, grace: Duration) -> Ran {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let caps = Caps {
+        bound,
+        grace,
+        ceiling: None,
+    };
+    Ran::of(&program, run_read(cmd, None, caps))
+}
+
+/// [`read`] for a command that a person waits for at a terminal: it stays in the group
+/// of who asks, so a Ctrl-C ends it too. At its bound the program alone is ended, and
+/// what it left running is not.
+pub fn read_beside(mut cmd: Command, bound: Duration) -> Ran {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let caps = Caps {
+        bound,
+        grace: GRACE,
+        ceiling: None,
+    };
+    Ran::of(&program, run_in(&mut cmd, None, caps, false))
+}
+
 /// The times and the cap of one capped run, riding together: the bound, the
 /// grace between TERM and KILL, and the ceiling on the bytes of the answer
 /// when there is one.
@@ -202,23 +277,7 @@ fn run_capped(
     for (k, v) in extra {
         cmd.env(k, v);
     }
-    let Some(ended) = run_read(cmd, input, caps) else {
-        return Ran {
-            status: None,
-            out: String::new(),
-            err: format!("{} could not be run", program.display()),
-            truncated: false,
-            unread: false,
-        };
-    };
-    let text = |stream: &Stream| String::from_utf8_lossy(&stream.bytes).into_owned();
-    Ran {
-        status: ended.status,
-        out: text(&ended.out),
-        err: text(&ended.err),
-        truncated: ended.out.over,
-        unread: !ended.out.read || !ended.err.read,
-    }
+    Ran::of(&program.display().to_string(), run_read(cmd, input, caps))
 }
 
 /// What a stream of a program gave: as much as is kept, whether there was more, and
@@ -228,6 +287,7 @@ pub(crate) struct Stream {
     pub bytes: Vec<u8>,
     pub over: bool,
     pub read: bool,
+    closed: bool,
 }
 
 /// How a program ended, as [`wait`] says it, and what it printed.
@@ -247,8 +307,12 @@ pub(crate) fn run_read(mut cmd: Command, input: Option<&str>, caps: Caps) -> Opt
     // A group of its own, as run_grace_env: a program that starts another one
     // leaves it holding the pipes when it goes, so the group is signalled
     // rather than the child alone.
+    run_in(cmd.process_group(0), input, caps, true)
+}
+
+/// `cmd` run and read, `leads` a group of its own or not.
+fn run_in(cmd: &mut Command, input: Option<&str>, caps: Caps, leads: bool) -> Option<Ended> {
     let mut child = cmd
-        .process_group(0)
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -271,8 +335,10 @@ pub(crate) fn run_read(mut cmd: Command, input: Option<&str>, caps: Caps) -> Opt
     }
     let began = Instant::now();
     let out = Reading::of(child.stdout.take(), caps.ceiling);
-    let err = Reading::of(child.stderr.take(), None);
-    let status = wait(&mut child, caps.bound, caps.grace, true);
+    let err = Reading::of(child.stderr.take(), Some(MOST_ERR));
+    let status = wait(&mut child, caps.bound, caps.grace, leads);
+    // One that did not heed the TERM: its group has had it, and its grace.
+    let forced = began.elapsed() >= caps.bound.saturating_add(caps.grace);
     let read_by = |end: Duration| {
         while !(out.ended() && err.ended()) {
             let left = end.saturating_sub(began.elapsed());
@@ -284,24 +350,36 @@ pub(crate) fn run_read(mut cmd: Command, input: Option<&str>, caps: Caps) -> Opt
         true
     };
     let group = format!("-{}", child.id());
-    let killed = caps.bound.saturating_add(caps.grace);
-    let in_time = began.elapsed() < caps.bound;
+    let mut whole = [true; 2];
     if !read_by(caps.bound) {
+        // What a helper that is ended had still to say is not known, on the
+        // stream that it held.
+        whole = [out.ended(), err.ended()];
+        let mut killed = caps.bound.saturating_add(caps.grace);
         // A program that ran out of its time has had the TERM.
-        if in_time {
+        if leads && status.is_some() && !forced {
+            killed = began.elapsed().saturating_add(caps.grace);
             signal("-TERM", &group);
         }
-        if !read_by(killed) {
+        if leads && !read_by(killed) {
             signal("-KILL", &group);
             read_by(began.elapsed() + KILLED);
         }
     }
+    let taken = |reading: &Reading, whole: bool| {
+        let mut stream = reading.taken();
+        stream.read &= whole;
+        stream
+    };
     Some(Ended {
         status,
-        out: out.taken(),
-        err: err.taken(),
+        out: taken(&out, whole[0]),
+        err: taken(&err, whole[1]),
     })
 }
+
+/// The most that is kept of what a program says on its standard error.
+const MOST_ERR: u64 = 4 << 20;
 
 /// How long the streams of a group that was killed may take to end.
 const KILLED: Duration = Duration::from_secs(1);
@@ -324,9 +402,13 @@ impl Reading {
         self.1.is_finished()
     }
 
-    /// What it has read by now.
+    /// What it has read by now. What still comes is dropped.
     fn taken(&self) -> Stream {
-        std::mem::take(&mut locked(&self.0))
+        let closed = Stream {
+            closed: true,
+            ..Stream::default()
+        };
+        std::mem::replace(&mut locked(&self.0), closed)
     }
 }
 
@@ -346,6 +428,9 @@ fn drain(from: &mut impl Read, most: Option<u64>, to: &Mutex<Stream>) {
             Ok(0) => return locked(to).read = true,
             Ok(n) => {
                 let mut to = locked(to);
+                if to.closed {
+                    continue;
+                }
                 let kept = n.min(most - to.bytes.len());
                 to.bytes.extend_from_slice(&part[..kept]);
                 to.over |= kept < n;
@@ -753,7 +838,9 @@ mod tests {
         let drained = |mut from: Box<dyn Read>, most| {
             let to = Mutex::new(Stream::default());
             drain(&mut from, most, &to);
-            let Stream { bytes, over, read } = to.into_inner().unwrap();
+            let Stream {
+                bytes, over, read, ..
+            } = to.into_inner().unwrap();
             (String::from_utf8(bytes).unwrap(), over, read)
         };
         let said = |s: &str, over, read| (s.to_string(), over, read);
@@ -872,14 +959,12 @@ mod tests {
     fn a_call_comes_back_whatever_its_program_left_running() {
         for (script, status, unread) in [
             // The program ended well, and its helper heeds a TERM or does not.
-            ("sleep 20 & echo out; exit 3", Some(3), false),
-            (
-                "(trap '' TERM; sleep 20) & echo out; exit 3",
-                Some(3),
-                false,
-            ),
+            ("sleep 20 & echo out; exit 3", Some(3), true),
+            // One that ends in time is read whole.
+            ("(sleep 0.3; echo out) & exit 3", Some(3), false),
+            ("(trap '' TERM; sleep 20) & echo out; exit 3", Some(3), true),
             // The program ran out of time and its helper did not go with it.
-            ("(trap '' TERM; sleep 20) & echo out; sleep 20", None, false),
+            ("(trap '' TERM; sleep 20) & echo out; sleep 20", None, true),
             // A helper in a session of its own gets no signal.
             ("setsid sleep 7 & echo out", Some(0), true),
         ] {
@@ -897,6 +982,162 @@ mod tests {
             assert_eq!((r.status, r.out.as_str()), (status, "out\n"), "{script}");
             assert_eq!(r.unread, unread, "{script}");
         }
+    }
+
+    /// A helper is asked to end before it is ended, and has the grace for it.
+    #[test]
+    fn a_helper_gets_a_term_and_the_grace() {
+        let trap = "trap 'sleep 0.5; echo left; exit' TERM";
+        let script = format!("({trap}; echo out; while :; do sleep 0.1; done) & exit 0");
+        let second = Duration::from_secs(1);
+        let r = run_full("bash", &a(&["-c", &script]), None, second, 5 * second, &[]);
+        assert_eq!((r.status, r.out.as_str()), (Some(0), "out\nleft\n"));
+    }
+
+    /// One that does not heed it is ended by force: it does no more after the call.
+    #[test]
+    fn a_helper_that_ignores_the_term_is_killed() {
+        let d = crate::testdir::TestDir::new("call-helper");
+        let file = d.join("writes");
+        let at = file.display();
+        let script = format!("(trap '' TERM; while echo x >>'{at}'; do sleep 0.05; done) & exit 0");
+        let ms = Duration::from_millis(500);
+        let r = run_full("bash", &a(&["-c", &script]), None, ms, ms, &[]);
+        assert_eq!((r.status, r.unread), (Some(0), true));
+        let size = || std::fs::metadata(&file).unwrap().len();
+        let written = size();
+        assert!(written > 0);
+        std::thread::sleep(ms);
+        assert_eq!(size(), written, "the helper lives on");
+    }
+
+    /// One grace is all: a program that had to be ended by force has used it up, also
+    /// for a helper that nobody reaches.
+    #[test]
+    fn a_program_that_ignores_the_term_gives_its_helper_no_second_grace() {
+        let script = "trap '' TERM; setsid sleep 30 & while :; do sleep 0.1; done";
+        let (bound, grace) = (Duration::from_millis(300), Duration::from_secs(4));
+        let began = Instant::now();
+        let r = run_full("bash", &a(&["-c", script]), None, bound, grace, &[]);
+        assert_eq!((r.status, r.unread), (Some(137), true));
+        assert!(began.elapsed() < 2 * grace, "{:?}", began.elapsed());
+    }
+
+    /// Errors that were not read to their end count as well.
+    #[test]
+    fn errors_that_a_helper_holds_are_unread() {
+        let script = "setsid sleep 5 >/dev/null & echo out";
+        let ms = Duration::from_millis(300);
+        let r = run_full("bash", &a(&["-c", script]), None, ms, ms, &[]);
+        assert_eq!(
+            (r.status, r.out.as_str(), r.unread),
+            (Some(0), "out\n", true)
+        );
+    }
+
+    /// Each stream is told by itself: the one that no helper held was read whole.
+    #[test]
+    fn the_stream_that_no_helper_held_was_read_to_its_end() {
+        for (script, read) in [
+            ("sleep 5 >/dev/null & echo out; echo err >&2", (true, false)),
+            (
+                "sleep 5 2>/dev/null & echo out; echo err >&2",
+                (false, true),
+            ),
+            ("sleep 5 & echo out; echo err >&2", (false, false)),
+            ("echo out; echo err >&2", (true, true)),
+        ] {
+            let mut cmd = Command::new("bash");
+            cmd.args(["-c", script]);
+            let caps = Caps {
+                bound: Duration::from_millis(500),
+                grace: Duration::from_secs(5),
+                ceiling: None,
+            };
+            let ended = run_read(cmd, None, caps).unwrap();
+            assert_eq!(ended.out.bytes, b"out\n", "{script}");
+            assert_eq!(ended.err.bytes, b"err\n", "{script}");
+            assert_eq!((ended.out.read, ended.err.read), read, "{script}");
+        }
+    }
+
+    /// A command that stays beside its caller is in the caller's group, and ends by its
+    /// bound all the same. What it left running holds the call no longer than that.
+    #[test]
+    fn a_command_beside_its_caller_shares_its_group_and_ends_in_time() {
+        let sh = |script: &str| {
+            let mut cmd = Command::new("bash");
+            cmd.args(["-c", script]);
+            cmd
+        };
+        let group = "ps -o pgid= -p $$ | tr -d ' '";
+        let long = Duration::from_secs(60);
+        let own = Command::new("ps")
+            .args(["-o", "pgid=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        let own = String::from_utf8(own.stdout).unwrap();
+        let beside = read_beside(sh(group), long).printed();
+        assert_eq!(beside.as_deref(), Some(own.trim()));
+        assert_ne!(read(sh(group), long).printed(), beside);
+        let ms = Duration::from_millis(400);
+        for script in [
+            "exec sleep 30",
+            "setsid sleep 3 & echo half",
+            "sleep 3 & echo half",
+        ] {
+            let began = Instant::now();
+            assert_eq!(read_beside(sh(script), ms).answer(), None, "{script}");
+            assert!(began.elapsed() < Duration::from_secs(2), "{script}");
+        }
+    }
+
+    /// An answer is what a program said that ended well and was read to its end.
+    #[test]
+    fn an_answer_is_whole_or_none() {
+        let said = |program: &str, script: &str| {
+            let mut cmd = Command::new(program);
+            cmd.args(["-c", script]);
+            let ms = Duration::from_millis(400);
+            read_grace(cmd, ms, ms)
+        };
+        for (script, answer) in [
+            ("echo out", Some("out\n")),
+            ("printf 'a\\nb\\n\\n'", Some("a\nb\n\n")),
+            ("echo out; exit 3", None),
+            ("setsid sleep 3 & echo out", None),
+            ("echo out; sleep 3", None),
+        ] {
+            let ran = said("bash", script);
+            assert!(!ran.not_started(), "{script}");
+            assert_eq!(ran.answer().as_deref(), answer, "{script}");
+            let printed = said("bash", script).printed();
+            assert_eq!(printed.as_deref(), answer.map(str::trim_end), "{script}");
+        }
+        assert!(said("/nonexistent/bash", "").not_started());
+    }
+
+    /// Nothing is kept of a stream once the call has come back.
+    #[test]
+    fn a_stream_that_was_taken_is_kept_no_more() {
+        use std::io::Write;
+        let (from, mut to) = std::io::pipe().unwrap();
+        let reading = Reading::of(Some(from), None);
+        to.write_all(b"said").unwrap();
+        let began = Instant::now();
+        let hung = || began.elapsed() > Duration::from_secs(60);
+        while locked(&reading.0).bytes.len() < 4 {
+            assert!(!hung(), "what was said is not read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(reading.taken().bytes, b"said");
+        to.write_all(b"more").unwrap();
+        drop(to);
+        while !reading.ended() {
+            assert!(!hung(), "the end is not read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(locked(&reading.0).bytes.is_empty());
     }
 
     #[test]

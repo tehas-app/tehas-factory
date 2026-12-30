@@ -3106,8 +3106,8 @@ and promise nothing** until the release that ships the feature
   and `missing` keep it shut until `tehas read confirm`, and `clock` until the
   system calls its clock synchronised. A reader that cannot connect asks here
   whether the port is shut for that.
-- `checks.read` of the health file: `on`, `ends`, `reason` and `closed`.
-  `installed` and `answers` are not there yet (tehas-app/tehas-factory#5939).
+- `checks.read` of the health file: `on`, `installed`, `answers`, `ends`,
+  `reason` and `closed`.
 - `state` of a key in what `tehas read-key list --json` prints: `good`, `ended`,
   `unknown`, `removed` or `closed`. Only `good` is good, and a reader takes a
   key with a word that it does not know as not good.
@@ -3229,7 +3229,7 @@ The command loads no settings, so it has no 78.
 | Status | When |
 | --- | --- |
 | 0 | The lines of the issue's console file printed |
-| 1 | There is no console file of that issue |
+| 1 | There is no console file of that issue, or the system has no home for the account and `HOME` is not set: then it shows nothing |
 | 64 | A bad argument, or neither `TEHAS_HOME` nor `HOME` is set. It loads no settings, so there is no 78 |
 
 ### tehas history
@@ -3427,7 +3427,7 @@ it, in the constants of `exit::remote`:
 | Status | When |
 | --- | --- |
 | 0 | The cycle is stopped and its leftovers are gone, or there was nothing to do |
-| 1 | The cycle still holds its lock, a finish of the issue is at work, a stop or a removal failed, the number is not an issue (a pull request's, or no item's), the label could not be read or taken off, `needs-human-attention` could not be put on, or the state store could not be read or written |
+| 1 | systemd or docker did not answer, the cycle still holds its lock, a process that is no cycle of the issue holds it, a finish of the issue is at work, a stop or a removal failed, the number is not an issue (a pull request's, or no item's), the label could not be read or taken off, `needs-human-attention` could not be put on, or the state store could not be read or written |
 | 64 | No issue number, one that is not a positive number, or an argument it does not know |
 | 78 | The settings are missing or malformed, or the state store is not installed or cannot be used |
 

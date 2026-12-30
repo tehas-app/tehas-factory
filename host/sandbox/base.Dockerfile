@@ -210,6 +210,10 @@ RUN db=$(mktemp -d) \
 # lockfile have to name the version there; npm ci then refuses any package whose
 # hash is not the lockfile's. parallel-web-cli keeps its install script, which
 # fetches its binary; the others run none.
+# Pi is asked once, with no network and the words of a cycle's child, whether it
+# leaves the settings of a project alone that nobody trusted: a cycle rests on it,
+# and a later Pi could have another default. Told to trust, it has to show them,
+# or the question proves nothing.
 COPY --from=npm pi/package.json pi/package-lock.json /opt/npm/pi/
 COPY --from=npm ctx7/package.json ctx7/package-lock.json /opt/npm/ctx7/
 COPY --from=npm parallel-web-cli/package.json parallel-web-cli/package-lock.json /opt/npm/parallel-web-cli/
@@ -239,6 +243,13 @@ RUN --mount=type=bind,source=.devcontainer/Dockerfile,target=/tmp/upstream.Docke
  && mkdir /tmp/no-node && printf '#!/bin/sh\nexit 97\n' >/tmp/no-node/node && chmod 755 /tmp/no-node/node \
  && { PATH=/tmp/no-node:$PATH pi --version >/dev/null || { echo "base: pi does not start with another node first on PATH" >&2; exit 1; }; } \
  && rm -rf /tmp/no-node \
+ && t=/tmp/trust && mkdir -p $t/home/.pi/agent $t/repo/.pi \
+ && printf '{"providers":{"x":{"baseUrl":"http://127.0.0.1:9","api":"openai-completions","apiKey":"x","models":[{"id":"m"}]}}}' >$t/home/.pi/agent/models.json \
+ && printf '{"enabledModels":["of-the-project-*"]}' >$t/repo/.pi/settings.json \
+ && takes() { (cd $t/repo && echo '{"type":"get_state"}' | HOME=$t/home timeout 60 pi --mode rpc --no-extensions -e builtin:mcp --no-session --offline --provider x --model m "$@" 2>&1) | grep -q of-the-project; } \
+ && if takes; then echo "base: pi $PI_VERSION takes the settings of a project that nobody trusted" >&2; exit 1; fi \
+ && { takes --approve || { echo "base: pi $PI_VERSION does not show whose settings it takes: mend this check" >&2; exit 1; }; } \
+ && rm -rf $t \
  && rm -rf /root/.npm
 
 ENV PI_ENSEMBLE_DIR=/opt/pi-rukas

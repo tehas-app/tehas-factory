@@ -1,12 +1,13 @@
 //! `xtask gh-lines` over a made-up pi-rukas and the real table, with a
 //! stand-in for tehas-forge: what stops, what is named, and that nothing it
-//! cannot measure passes.
+//! cannot measure passes. The stand-in asks no socket. A cycle runs these tests
+//! where a true one is, so the command is told a place of the test's own.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use super::told;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{write_exe, GIT_BIN};
+use tehas_core::testing::write_exe;
 
 const FACE: &str = "#!/bin/sh\n\
     case \"$*\" in\n\
@@ -46,7 +47,7 @@ impl Rukas {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(self.dir.join("clone"))
             .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
@@ -59,20 +60,13 @@ impl Rukas {
     }
 
     fn lines(&self, commit: &str, unknown: &str) -> (i32, String) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
-            .args(["gh-lines", "--root"])
-            .arg(root)
-            .arg("--source")
-            .arg(self.dir.join("clone"))
-            .args(["--commit", commit, "--face"])
-            .arg(self.face())
-            .args(["--unknown", unknown])
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stdout).into_owned();
-        let said = said + &String::from_utf8_lossy(&out.stderr);
-        (out.status.code().unwrap(), said)
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let clone = self.dir.join("clone").display().to_string();
+        let face = self.face().display().to_string();
+        let line = ["--root", root, "--source", &clone, "--commit", commit];
+        let line = [&line[..], &["--face", &face, "--unknown", unknown]].concat();
+        let told = told(&line, &self.dir.join("forge.sock"));
+        (told.code.into(), told.out + &told.err)
     }
 
     fn head(&self, unknown: &str) -> (i32, String) {
@@ -196,6 +190,18 @@ fn what_cannot_be_measured_is_no_pass_for_a_beta_either() {
     stopped(known.head("name"), "No such file");
 }
 
+/// Where the socket is, a true tehas-forge would do what it is asked.
+#[test]
+fn nothing_is_measured_beside_a_socket_that_would_hear_it() {
+    let known = Rukas::of("socket", KNOWN);
+    let socket = known.dir.join("forge.sock");
+    std::fs::write(&socket, "").unwrap();
+    let (code, said) = known.head("name");
+    let why = format!("{} is here, and a line would be made", socket.display());
+    let want = format!("gh-lines: not measured, and that is no pass: {why}");
+    assert_eq!((code, said), (1, want));
+}
+
 #[test]
 fn what_is_no_line_is_named_and_stops_nothing() {
     let text = "say(\"gh pr view failed: no\");\nsay(\"use `gh issue create` there\");\n\
@@ -231,6 +237,22 @@ fn a_line_left_out_is_named_and_so_is_an_entry_that_no_place_has() {
     let (code, said) = at("a.ts");
     assert_eq!(code, 1, "{said}");
     assert!(idle(&said, "work-queue-cap.ts"), "{said}");
+}
+
+/// `gh api {}` names no path, so its entry stands for the places that were read.
+#[test]
+fn one_more_place_of_a_line_that_names_nothing_is_not_known() {
+    let of = |places: usize| {
+        let text = KNOWN.to_string() + &"run(\"gh\", [\"api\", path]);\n".repeat(places);
+        Rukas::new("held", "extension/src/lean/ci-deps.ts", &text).head("stop")
+    };
+    let (code, said) = of(2);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("a person has read them: 2\n"), "{said}");
+    let (code, said) = of(3);
+    assert_eq!(code, 1, "{said}");
+    let more = "ci-deps.ts:4: gh api {} (a person has read 2 places of it";
+    assert!(said.contains(more), "{said}");
 }
 
 #[test]

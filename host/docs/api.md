@@ -1962,7 +1962,8 @@ exits 1.
 | `next` | Where to read on from: the file's name, the attempt of the cycle the file is of (the `attempt` of the issue's row in `live/running.json`, running or last, and 0 when no row gives one) and the byte after the last whole line given, as `<name>:<attempt>:<byte>`. Keep it as it is and give it back as `--after` |
 | `continued` | With `--after` only: `true` when the lines follow the place the cursor named, `false` when they start the file over |
 
-Exit 0 when it printed; 1 when there is no console file of that issue; 64 on
+Exit 0 when it printed; 1 when there is no console file of that issue, or
+no home of the account is known; 64 on
 an argument it does not know, or when neither `TEHAS_HOME` nor `HOME` is
 set. It loads no settings, so there is no 78: the
 address is a home, not an instance.
@@ -2260,6 +2261,9 @@ written, and still: treat all of it as public. The console is
 served only where the instance sets `TEHAS_SITE_CONSOLE=on`; without it its
 name answers 404 like a name the list does not hold ([The live console on
 the site](/host#the-live-console-on-the-site)).
+The home of the factory's account stands in the JSON files as `~`, and the factory's folder as `~/tehas`. In the console
+files each letter of it is an `x`, each digit a `0` and each letter that is not ASCII a `_`,
+as in `/xxxx/xx/notes` for a path below it: that is the home and no fault.
 
 | Name | Written by | Read by |
 | --- | --- | --- |

@@ -11,11 +11,9 @@ use crate::caps;
 use crate::start::{is_record, record_value};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
 use tehas_core::call;
@@ -59,12 +57,6 @@ fn list_unread(why: &tehas_ports::Outcome) -> String {
     )
 }
 
-fn status_of(s: std::process::ExitStatus) -> i32 {
-    s.code()
-        .or_else(|| s.signal().map(|n| 128 + n))
-        .unwrap_or(127)
-}
-
 /// Why a verb gave no answer. Said on the issue, so it names no host path.
 #[derive(Debug, PartialEq)]
 pub enum NoAnswer {
@@ -100,33 +92,24 @@ fn ask(home: &Path, verb: &str, args: &[String]) -> Result<Value, NoAnswer> {
 
 fn ask_within(home: &Path, verb: &str, args: &[String], secs: u64) -> Result<Value, NoAnswer> {
     let bin = attach(home).ok_or(NoAnswer::NotInstalled)?;
-    let (mut reader, writer) = std::io::pipe().map_err(|_| NoAnswer::NotRun)?;
-    let child = {
-        let mut cmd = Command::new("timeout");
-        cmd.args(["-k", "2", &secs.to_string()])
-            .arg(&bin)
-            .arg(verb)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(writer.try_clone().map_err(|_| NoAnswer::NotRun)?)
-            .stderr(writer);
-        // The child holds no token: the environment is closed, as the
-        // fetch start's is, so no name of the caller rides the start. It
-        // is marked as the cycle's own, so it rides the cycles' socket.
-        tehas_core::attach_env::close(&mut cmd);
-        cmd.env(CYCLE_MARK, Socket::Cycle.name());
-        cmd.spawn()
-    };
-    let mut child = child.map_err(|_| NoAnswer::NotRun)?;
-    let mut out = String::new();
-    let _ = reader.read_to_string(&mut out);
-    let status = child.wait().map_err(|_| NoAnswer::NotRun)?;
-    // timeout's own statuses: 124 after TERM, 137 after the KILL of -k.
-    match status_of(status) {
-        0 => {}
-        124 | 137 => return Err(NoAnswer::TimedOut),
-        rc => return Err(NoAnswer::Exited(rc)),
+    let mut cmd = Command::new(&bin);
+    cmd.arg(verb).args(args);
+    // The child holds no token: the environment is closed, as the
+    // fetch start's is, so no name of the caller rides the start. It
+    // is marked as the cycle's own, so it rides the cycles' socket.
+    tehas_core::attach_env::close(&mut cmd);
+    cmd.env(CYCLE_MARK, Socket::Cycle.name());
+    let ran = call::read_grace(cmd, Duration::from_secs(secs), Duration::from_secs(2));
+    if ran.not_started() {
+        return Err(NoAnswer::NotRun);
     }
+    match ran.status {
+        Some(0) if !ran.unread => {}
+        // 137 is one that had to be ended by force, and with 124 a program says so itself.
+        None | Some(0 | 124 | 137) => return Err(NoAnswer::TimedOut),
+        Some(rc) => return Err(NoAnswer::Exited(rc)),
+    }
+    let out = ran.out + &ran.err;
     let line = out.trim_end_matches('\n');
     if line.contains('\n') {
         return Err(NoAnswer::Unusable);
@@ -202,9 +185,10 @@ fn take_within(
     for line in ran.err.lines().filter(|line| !line.is_empty()) {
         eprintln!("{}", tehas_core::mask::mask(line));
     }
-    // A call that outlived its bound was stopped by it: the refusal names the
-    // repository, the verb and the seconds waited on.
-    if ran.status.is_none() {
+    // A call that outlived its bound was stopped by it, and one whose answer was
+    // not read to its end has none: the refusal names the repository, the verb
+    // and the seconds waited on.
+    if ran.status.is_none() || (ran.ok() && ran.unread) {
         return Err(format!(
             "the issue's files could not be checked (attach: {verb} of {repo} gave no answer \
              within {secs} seconds)"
@@ -565,16 +549,9 @@ pub fn image_labels(image: &str) -> String {
 
 /// A docker that does not answer is as one that does not say.
 fn inspect(image: &str, format: &str) -> Option<String> {
-    let out = Command::new("timeout")
-        .args([
-            "-k", "2", "10", "docker", "image", "inspect", "--format", format, image,
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    out.ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format", format, image]);
+    call::read_grace(cmd, Duration::from_secs(10), Duration::from_secs(2)).answer()
 }
 
 /// Whether a `tehas.rukas.polyfills` label names the issue-comments polyfill.
@@ -1618,6 +1595,10 @@ mod tests {
     fn a_program_that_does_not_answer_in_time_is_told_from_one_that_answers_wrong() {
         let d = with_program("slow", "sleep 5");
         assert_eq!(ask_within(&d, "changed", &[], 1), Err(NoAnswer::TimedOut));
+        // Nor is it an answer while a program that it started may still say more.
+        let said = r#"sleep 20 & echo '{"api":1,"ok":true,"verb":"changed"}'"#;
+        let d = with_program("held", said);
+        assert_eq!(ask_within(&d, "changed", &[], 1), Err(NoAnswer::TimedOut));
         for (body, no) in [
             ("exit 124", NoAnswer::TimedOut),
             ("exit 3", NoAnswer::Exited(3)),
@@ -1746,6 +1727,21 @@ printf '%s\n' '{"api":1,"ok":true,"verb":"issue"}'
         );
     }
 
+    /// A fetch whose program answered while another still holds its output has not
+    /// answered.
+    #[test]
+    fn a_fetch_that_is_not_read_to_its_end_is_no_answer() {
+        let _held = crate::testenv::hold();
+        let d = scratch("held-child");
+        let bin = d.join("attach");
+        let said = r#"{"api":1,"ok":true,"verb":"issue"}"#;
+        let script = format!("#!/bin/sh\nsetsid sleep 4 &\necho '{said}'\n");
+        tehas_core::testing::write_exe(&bin, script).unwrap();
+        let got = take_within(&bin, "issue", &["7", "dir"], "{}", "1", 1);
+        let why = got.expect_err("half an answer was taken");
+        assert!(why.contains("gave no answer within 1 seconds"), "{why}");
+    }
+
     /// The cycle's checker is started marked as the cycle's, by both
     /// roads, the verbs that fetch nothing and the fetch: it rides the
     /// cycles' socket of the host and counts with the cycles, never the
@@ -1824,10 +1820,7 @@ printf '{"api":1,"ok":true,"verb":"%s"}\n' "$1"
                 continue;
             }
             let text = fs::read_to_string(path).expect("the source reads");
-            let body = text
-                .split("#[cfg(test)]\nmod tests")
-                .next()
-                .unwrap_or_default();
+            let body = tehas_core::testing::product_code(&text);
             for closer in closers {
                 closed.extend(body.matches(closer).map(|_| format!("{name}: {closer}")));
             }

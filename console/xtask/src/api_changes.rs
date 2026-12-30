@@ -64,6 +64,12 @@ pub fn check(root: &Path, tag: &str, published: Option<&str>) -> (u8, String) {
     if code == 2 {
         return (code, text);
     }
+    if let Some(gone) = published.and_then(|list| without_tag(root, tag, list)) {
+        eprintln!(
+            "api-changes: {gone} is published and this checkout has no tag of it: fetch the tags"
+        );
+        return (2, String::new());
+    }
     let rev = format!("refs/tags/{tag}");
     let said = requires::held_at(root, tag, &rev).and_then(|_| relied::held_at(root, tag, &rev));
     match said {
@@ -77,6 +83,18 @@ pub fn check(root: &Path, tag: &str, published: Option<&str>) -> (u8, String) {
             }
         }
     }
+}
+
+/// A final of the minor of `tag` before it that `published` names and that has no
+/// tag here: what an industry carries of it cannot be looked up.
+fn without_tag<'a>(root: &Path, tag: &str, published: &'a str) -> Option<&'a str> {
+    let (x, y, z, ..) = notes::key(tag)?;
+    let tags = notes::git(root, &["tag", "--list", "v*"]).unwrap_or_default();
+    published.lines().find(|t| {
+        let before =
+            notes::key(t).is_some_and(|(a, b, c, stage, _)| (a, b, stage) == (x, y, 3) && c < z);
+        before && !tags.lines().any(|have| have == *t)
+    })
 }
 
 /// What is said of the public names of `tag`, and the status:

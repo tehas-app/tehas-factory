@@ -130,7 +130,7 @@ fn the_install_s_git_runs_no_hook_of_the_checkout() {
     let (work, ran) = (h.join("product"), h.join("hook-ran"));
     let hooks = work.join(".git/hooks");
     let made = h.sh(&format!(
-        "cd '{}' && export GIT_CONFIG_GLOBAL=/dev/null && git init -q -b trunk up &&
+        "cd '{}' && export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null && git init -q -b trunk up &&
         git -C up -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one &&
         git clone -q up product && git -C product remote set-url origin far:up &&
         git -C product remote set-head origin -d",
@@ -144,7 +144,7 @@ fn the_install_s_git_runs_no_hook_of_the_checkout() {
     )
     .unwrap();
     let env = format!(
-        "export GIT_CONFIG_GLOBAL=/dev/null TEHAS_WORK_REPO='{}'
+        "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null TEHAS_WORK_REPO='{}'
         export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='url.{}/.insteadOf' GIT_CONFIG_VALUE_0=far:
         export GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='{}'\"
         names_upstream() {{ return 1; }}

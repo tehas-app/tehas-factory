@@ -28,8 +28,8 @@ pub const WORK_TIMEOUT_MAX: u64 = 25200;
 /// checks a cycle's names against the members its image lists, so a role
 /// pi-rukas drops is refused there; one it adds is usable once it is added
 /// here. All six lens reviewers are one role, CODE_REVIEW_SPECIALIST. The
-/// project manager is the session: its model is the product's
-/// .pi/settings.json.
+/// project manager is the session: its model is the instance's,
+/// PI_ENSEMBLE_SUBAGENT_MODEL.
 pub const ROLES: [&str; 5] = [
     "DEVELOPER",
     "OPS",

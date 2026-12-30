@@ -25,10 +25,11 @@ use tehas_core::hold::{Held, Report, Why, HELD_ACCOUNT, HELD_PARKED, HELD_TEXT_M
 use tehas_core::hold_reads::HoldAsk;
 use tehas_core::kinds::Kind;
 use tehas_core::label_pins::{BLOCKED_BY, BLOCKED_MARKER};
+use tehas_core::log_line;
 use tehas_core::session_credit::HeldBy;
 
-mod action;
-mod clean;
+pub(crate) mod action;
+pub(crate) mod clean;
 mod comment_gone;
 mod covered;
 mod ended;
@@ -50,7 +51,7 @@ pub use action::{
 pub(crate) use clean::{iso, quiet_due, quiet_why, Due, QUIET_ASKS};
 pub(crate) use flow::in_flow;
 pub(crate) use note::{in_window, window_order};
-pub(crate) use plan::{held_by_hand, waits_behind};
+pub(crate) use plan::{held_by_hand, limit_reached, waits_behind};
 use refine_gone::REFINE;
 pub(crate) use retry::refresh_why;
 
@@ -329,7 +330,7 @@ impl Choice {
 
 /// The label of a park, which a start that has no restart of its own takes
 /// off with its other labels.
-pub(super) const ATTENTION: &str = "needs-human-attention";
+pub(crate) const ATTENTION: &str = "needs-human-attention";
 
 /// `remove` takes the park's label off too, when the issue carries it.
 pub(super) fn unpark(remove: &mut Vec<String>, labels: &[String]) {
@@ -502,6 +503,8 @@ pub struct Decision {
     pub exit: i32,
     pub log: Vec<String>,
     pub actions: Vec<Action>,
+    /// What a dry poll said and did not do, in order: none of it is applied.
+    pub would: Vec<Action>,
     /// live/dispatch.json, without its time. A dry run writes none. The keys
     /// and the hold's words are tehas-core's, so the readers of the file name
     /// them by the same type the writer does.
@@ -573,6 +576,31 @@ impl Decision {
     pub fn may_apply(&self, i: usize) -> bool {
         self.exit == 0 || self.actions.get(i).is_some_and(Action::ends_with_reason)
     }
+
+    /// Every action goes, and with each the lines in which a dry poll said it. What was
+    /// logged of the reads stays.
+    fn take_back(&mut self) {
+        self.actions.clear();
+        self.would.clear();
+        self.picked.clear();
+        let log = std::mem::take(&mut self.log);
+        for step in std::mem::take(&mut self.plan) {
+            match step {
+                PlanStep::Act(_) | PlanStep::Would(..) => {}
+                PlanStep::Say(l) => {
+                    self.plan.push(PlanStep::Say(self.log.len()));
+                    self.log.push(log[l].clone());
+                }
+                other => self.plan.push(other),
+            }
+        }
+    }
+
+    /// Whether a dry poll says the action at `i` of `would`: only what the real one
+    /// would carry out.
+    pub fn may_say(&self, i: usize) -> bool {
+        self.exit == 0 || self.would.get(i).is_some_and(Action::ends_with_reason)
+    }
 }
 
 /// The most issues one poll holds for a read the site may have failed
@@ -619,6 +647,9 @@ pub fn decide_held(
 pub enum PlanStep {
     /// Log the line at this index of `log`.
     Say(usize),
+    /// Log the line at the first index, with which a dry poll says the action at the
+    /// second one, of `would`.
+    Would(usize, usize),
     /// Apply the action at this index of `actions`.
     Act(usize),
     SweepLocks,
@@ -800,6 +831,8 @@ struct Poll<'a> {
     plan_closed: Vec<u64>,
     /// Where rules 6 and 7 began, as the line and the action, once they did.
     cand_from: Option<(usize, usize)>,
+    /// The refresh request that was dropped since `cand_from`, and why.
+    refresh_dropped: Option<(u64, String)>,
     /// The issues of rule 7's order, refreshes left out, and those of them the
     /// rules came to before the room ran out.
     cand_order: Vec<u64>,
@@ -882,6 +915,7 @@ impl<'a> Poll<'a> {
             plan_busy: None,
             plan_closed: Vec::new(),
             cand_from: None,
+            refresh_dropped: None,
             cand_order: Vec::new(),
             cand_seen: Vec::new(),
             no_room: false,
@@ -911,8 +945,10 @@ impl<'a> Poll<'a> {
     }
 
     fn log(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        debug_assert!(log_line::is_formed(&line), "{line}");
         self.d.plan.push(PlanStep::Say(self.d.log.len()));
-        self.d.log.push(line.into());
+        self.d.log.push(line);
     }
 
     /// The issue waits: its text as the site holds it could not be read.
@@ -920,7 +956,7 @@ impl<'a> Poll<'a> {
     fn text_waits(&mut self, n: u64, line: Option<String>) {
         if !self.text_unread.contains(&n) {
             self.text_unread.push(n);
-            self.log(line.unwrap_or_else(|| format!("wait #{n}: its text could not be read")));
+            self.log(line.unwrap_or_else(|| log_line::wait(n, "its text could not be read")));
         }
     }
 
@@ -980,10 +1016,43 @@ impl<'a> Poll<'a> {
         end
     }
 
-    /// An action, in its place among the poll's lines.
+    /// The one way from a decision to something done: an action, in its place
+    /// among the poll's lines. A dry poll does nothing and says what it would do.
+    /// No rule asks for itself whether the poll is dry before it acts, for a
+    /// write that a dry poll keeps to itself is one nobody expects.
     fn act(&mut self, a: Action) {
+        let lines = a.would();
+        self.act_or_say(a, lines);
+    }
+
+    /// The same, where the rule has words for the reason: `would` in front of what
+    /// the action says itself.
+    fn act_as(&mut self, a: Action, would: impl Into<String>) {
+        let lines = a.would_as(would.into());
+        self.act_or_say(a, lines);
+    }
+
+    fn act_or_say(&mut self, a: Action, would: Vec<String>) {
+        if self.dry {
+            for line in would {
+                self.log(line);
+                self.d.plan.pop();
+                let step = PlanStep::Would(self.d.log.len() - 1, self.d.would.len());
+                self.d.plan.push(step);
+            }
+            self.d.would.push(a);
+            return;
+        }
         self.d.plan.push(PlanStep::Act(self.d.actions.len()));
         self.d.actions.push(a);
+    }
+
+    /// A line of something this poll does: a dry one does not, and says what it
+    /// would do where it acts.
+    fn log_done(&mut self, line: impl Into<String>) {
+        if !self.dry {
+            self.log(line);
+        }
     }
 
     /// The line the poll logs when a label change fails: the flags it
@@ -1072,7 +1141,7 @@ impl<'a> Poll<'a> {
             .known
             .iter()
             .filter_map(|(n, k)| match k {
-                known::Known::Unread(why) => Some(format!("skip #{n}: it could not be read this poll ({why}): nothing of it is started, stopped, removed, finished or written to")),
+                known::Known::Unread(why) => Some(log_line::skip(n, format!("it could not be read this poll ({why}): nothing of it is started, stopped, removed, finished or written to"))),
                 _ => None,
             })
             .collect();
@@ -1082,20 +1151,20 @@ impl<'a> Poll<'a> {
     }
 
     /// The net: a decision that names an unread issue in an action is
-    /// replaced by the end of the poll, with no action.
+    /// replaced by the end of the poll, with no action. A dry poll takes back what
+    /// it said it would do.
     fn net(&mut self) {
         let Some(n) = self
             .d
             .actions
             .iter()
+            .chain(&self.d.would)
             .filter_map(Action::issue)
             .find(|n| self.unread(*n))
         else {
             return;
         };
-        self.d.actions.clear();
-        self.d.plan.retain(|p| !matches!(p, PlanStep::Act(_)));
-        self.d.picked.clear();
+        self.d.take_back();
         self.log(format!("ERROR: the decision named #{n}, which could not be read this poll, so the poll acts on nothing"));
         self.d.exit = 1;
     }
@@ -1120,9 +1189,8 @@ impl<'a> Poll<'a> {
             return false;
         }
         if self.dry {
-            self.log(format!(
-                "skip #{n}: read-only, and this host started it before: remove state/read-only/{n}.json to start it again"
-            ));
+            self.log(log_line::skip(n, format!("read-only, and this host started it before: remove state/read-only/{n}.json to start it again"
+            )));
         }
         true
     }
@@ -1577,12 +1645,6 @@ impl<'a> Poll<'a> {
             }
         }
         for n in cleared {
-            if self.dry {
-                self.log(format!(
-                    "would say on #{n}: its tehas:blocked hold has cleared"
-                ));
-                continue;
-            }
             self.act(Action::Say {
                 issue: n,
                 say: "Every issue the `tehas:blocked` marker names is closed, so the hold has cleared. Tehas takes `tehas:blocked` off when the cycle starts. Leave it on until then: it is what asks for the start when `tehas:ready` is not on.".into(),
@@ -1648,9 +1710,8 @@ impl<'a> Poll<'a> {
                 Ok(()) => Some(at),
                 Err(ended) => {
                     let why = ended_words(n, &(n, ended));
-                    self.log(format!(
-                        "skip #{n}: the host approved it at {at}, but {why}, and `tehas start {n} --clear` takes the host's back"
-                    ));
+                    self.log(log_line::skip(n, format!("the host approved it at {at}, but {why}, and `tehas start {n} --clear` takes the host's back"
+                    )));
                     None
                 }
             },
@@ -1659,9 +1720,8 @@ impl<'a> Poll<'a> {
                 None
             }
             HostText::Changed => {
-                self.log(format!(
-                    "skip #{n}: its title or text changed since the host approved it at {at}; run `tehas start {n}` again to approve it"
-                ));
+                self.log(log_line::skip(n, format!("its title or text changed since the host approved it at {at}; run `tehas start {n}` again to approve it"
+                )));
                 None
             }
         }
@@ -1805,10 +1865,7 @@ impl<'a> Poll<'a> {
             );
         } else if limit_state == LimitState::Unreadable {
             why = Some(Why::Limit);
-            hold = format!(
-                "holding: the limit cannot be read: nothing starts until it is set again or cleared ({}/state/limit.json)",
-                c.home
-            );
+            hold = "holding: the limit cannot be read: nothing starts until it is set again or cleared (tehas limit)".into();
         } else if matches!(limit_room, Some(r) if r <= 0) {
             why = Some(Why::Limit);
             // A drain is a limit of no cycles at once which no clock ends: it
@@ -2166,9 +2223,11 @@ impl<'a> Poll<'a> {
 impl<'a> Poll<'a> {
     /// deny_label: the label came from an account outside the list.
     fn deny(&mut self, verb: &str, n: u64, label: &str, who: &str) {
-        self.log(format!(
-            "{verb} #{n}: {label} was applied by '{}', not an allowed account",
-            or_unknown(who)
+        let who = or_unknown(who);
+        self.log(log_line::held(
+            verb,
+            n,
+            format!("{label} was applied by '{who}', not an allowed account"),
         ));
     }
 
@@ -2281,7 +2340,7 @@ impl<'a> Poll<'a> {
                 Ok(Choice::Wait)
             }
             Some(Err(())) => {
-                self.log(format!("wait #{n}: its approval could not be read"));
+                self.log(log_line::wait(n, "its approval could not be read"));
                 Ok(Choice::Wait)
             }
             // No start on record to follow: this one is the first.
@@ -2356,9 +2415,12 @@ impl<'a> Poll<'a> {
             if account_refusal(why, &who) {
                 return Ok(Some(stranger(or_unknown(&who).to_string(), false, label)));
             }
-            self.log(format!(
-                "wait #{n}: {}, so {label} chooses no driver this poll",
-                refusal_words(why)
+            self.log(log_line::wait(
+                n,
+                format!(
+                    "{}, so {label} chooses no driver this poll",
+                    refusal_words(why)
+                ),
             ));
             return Ok(Some(Choice::Wait));
         }
@@ -2378,10 +2440,9 @@ impl<'a> Poll<'a> {
     /// nothing: the start waits rather than run a driver nobody chose.
     fn default_driver(&mut self, n: u64) -> Choice {
         let Raw::Text(body) = self.text(n).raw else {
-            let line = format!(
-                "wait #{n}: its text could not be read, and TEHAS_DRIVER=lean chooses the driver by its {} block",
+            let line = log_line::wait(n, format!("its text could not be read, and TEHAS_DRIVER=lean chooses the driver by its {} block",
                 text::SPEC_INFO
-            );
+            ));
             self.text_waits(n, Some(line));
             return Choice::Wait;
         };
@@ -2410,19 +2471,15 @@ impl<'a> Poll<'a> {
         if ask != "tehas:blocked" && has(labels, "tehas:blocked") {
             off.push("tehas:blocked");
         }
-        if self.dry {
-            self.log(format!(
-                "would take {} off #{n}: {dry_line}",
-                off.join(" and ")
-            ));
-            return;
-        }
         let names = format!("`{}`", off.join("` and `"));
-        self.act(Action::Label(
-            LabelChange::new(n, &off, Self::label_fail(n, &off, &[])).say(format!(
-                "Tehas took {names} off this issue and started nothing: {why}"
-            )),
-        ));
+        self.act_as(
+            Action::Label(
+                LabelChange::new(n, &off, Self::label_fail(n, &off, &[])).say(format!(
+                    "Tehas took {names} off this issue and started nothing: {why}"
+                )),
+            ),
+            format!("would take {} off #{n}: {dry_line}", off.join(" and ")),
+        );
     }
 
     /// spec_ok: the last hold of a lean start. The driver reads only the
@@ -2447,7 +2504,7 @@ impl<'a> Poll<'a> {
             return Ok(true);
         }
         let why = text::no_spec_said(ask);
-        self.log(format!("skip #{n}: {why}"));
+        self.log(log_line::skip(n, &why));
         self.refuse_start(
             n,
             ask,
@@ -2479,7 +2536,7 @@ impl<'a> Poll<'a> {
                 None
             }
             Some(Err(())) => {
-                self.log(format!("wait #{n}: its approval could not be read"));
+                self.log(log_line::wait(n, "its approval could not be read"));
                 None
             }
             Some(Ok(record)) => Some(record.is_some_and(|r| r.names_lean)),
@@ -2506,19 +2563,20 @@ impl<'a> Poll<'a> {
     /// lean_deny: the log line of a choice of driver that does not count.
     fn lean_deny(&mut self, n: u64, s: &Stranger) {
         if s.building {
-            self.log(format!("skip #{n}: {LEAN} asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"));
+            self.log(log_line::skip(n, format!("{LEAN} asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off")));
         } else if s.both {
-            self.log(format!("skip #{n}: it carries both {LEAN} and {CLASSIC}; {CLASSIC} has been refused since 2.4, so nothing starts until it comes off"));
+            self.log(log_line::skip(n, format!("it carries both {LEAN} and {CLASSIC}; {CLASSIC} has been refused since 2.4, so nothing starts until it comes off")));
         } else if s.record_classic {
-            self.log(format!("skip #{n}: the approval on record names driver {classic}, which has been refused since 2.4; nothing starts until the approval is raised again", classic = tehas_core::driver::CLASSIC_WORD));
+            self.log(log_line::skip(n, format!("the approval on record names driver {classic}, which has been refused since 2.4; nothing starts until the approval is raised again", classic = tehas_core::driver::CLASSIC_WORD)));
         } else if s.unknown_record {
-            self.log(format!("skip #{n}: the approval on record names a driver this tehas does not know; nothing starts until the approval is raised again"));
+            self.log(log_line::skip(n, "the approval on record names a driver this tehas does not know; nothing starts until the approval is raised again"));
         } else if s.classic {
-            self.log(format!("skip #{n}: {CLASSIC} asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off"));
+            self.log(log_line::skip(n, format!("{CLASSIC} asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off")));
         } else if s.off {
             let (who, label) = (&s.who, s.label);
-            self.log(format!(
-                "skip #{n}: {label} was taken off by '{who}', not an allowed account"
+            self.log(log_line::skip(
+                n,
+                format!("{label} was taken off by '{who}', not an allowed account"),
             ));
         } else {
             self.deny("skip", n, s.label, &s.who);
@@ -2568,8 +2626,9 @@ impl<'a> Poll<'a> {
     /// The line of an issue that waits, for who changed its text is not
     /// known, and what a person does then.
     fn unjudged(&mut self, n: u64, when: &str, out: &str) {
-        self.log(format!(
-            "skip #{n}: its text was changed by '{UNKNOWN_ACTOR}' {when}; {out}"
+        self.log(log_line::skip(
+            n,
+            format!("its text was changed by '{UNKNOWN_ACTOR}' {when}; {out}"),
         ));
     }
 
@@ -2607,8 +2666,9 @@ impl<'a> Poll<'a> {
             }
         };
         if let Some(stale) = stale {
-            self.log(format!(
-                "skip #{n}: its text was changed by '{stale}' after {what}; {again} to approve it"
+            self.log(log_line::skip(
+                n,
+                format!("its text was changed by '{stale}' after {what}; {again} to approve it"),
             ));
             self.uncounted_change(n, "an edit", &stale, &format!("; or {again}"));
             return Ok(Since::Changed);
@@ -2666,9 +2726,12 @@ impl<'a> Poll<'a> {
     fn approval(&mut self, n: u64, label: &str) -> Step<Result<(String, String), Option<String>>> {
         let ev = self.events(n)?;
         if let LabelState::Unlabeled { actor, .. } = label_state(&ev, label) {
-            self.log(format!(
-                "skip #{n}: {label} was taken off by '{}' since it was applied",
-                or_unknown(&actor)
+            self.log(log_line::skip(
+                n,
+                format!(
+                    "{label} was taken off by '{}' since it was applied",
+                    or_unknown(&actor)
+                ),
             ));
             return Ok(Err(None));
         }
@@ -2677,9 +2740,9 @@ impl<'a> Poll<'a> {
             Credit::Not(why) => {
                 let who = self.refused_by(n, label, &ev);
                 if !account_refusal(why, &who) {
-                    self.log(format!(
-                        "skip #{n}: {label} grants nothing: {}",
-                        refusal_words(why)
+                    self.log(log_line::skip(
+                        n,
+                        format!("{label} grants nothing: {}", refusal_words(why)),
                     ));
                     if why == Refused::Transferred {
                         self.moved_off(n, label);
@@ -2714,10 +2777,6 @@ impl<'a> Poll<'a> {
     /// every poll. The poll asks no history for a move yet, so no label
     /// comes off this way today.
     fn moved_off(&mut self, n: u64, label: &str) {
-        if self.dry {
-            self.log(format!("would take {label} off #{n}"));
-            return;
-        }
         let why = refusal_words(Refused::Transferred);
         self.act(Action::Label(
             LabelChange::new(n, &[label], Self::label_fail(n, &[label], &[]))
@@ -2818,23 +2877,20 @@ impl<'a> Poll<'a> {
     }
 
     fn plan_refused(&mut self, n: u64, why: &str) -> Planned {
-        self.log(format!(
-            "skip #{n}: tehas:ready from the bot starts nothing: {why}"
+        self.log(log_line::skip(
+            n,
+            format!("tehas:ready from the bot starts nothing: {why}"),
         ));
         self.plan_taken_off(n, why)
     }
 
     /// The bot's label and the record it stood on go, and the issue says why.
     fn plan_taken_off(&mut self, n: u64, why: &str) -> Planned {
-        if self.dry {
-            self.log(format!("would take tehas:ready off #{n}"));
-        } else {
-            self.act(Action::Label(
-                LabelChange::new(n, &["tehas:ready"], Self::label_fail(n, &["tehas:ready"], &[]))
-                    .say(format!("Tehas took `tehas:ready` off this issue and started nothing: {why}. Read it, and an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to build it.")),
-            ));
-            self.act(Action::PlanStartDrop(n));
-        }
+        self.act(Action::Label(
+            LabelChange::new(n, &["tehas:ready"], Self::label_fail(n, &["tehas:ready"], &[]))
+                .say(format!("Tehas took `tehas:ready` off this issue and started nothing: {why}. Read it, and an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to build it.")),
+        ));
+        self.act(Action::PlanStartDrop(n));
         Planned::Refused
     }
 
@@ -2858,12 +2914,6 @@ impl<'a> Poll<'a> {
     }
 
     fn clear(&mut self, n: u64, label: &str, by: &str, say: bool) {
-        if self.dry {
-            self.log(format!(
-                "would take {label} off #{n}: it was applied by '{by}'"
-            ));
-            return;
-        }
         let mut off = LabelChange::new(n, &[label], Self::label_fail(n, &[label], &[])).log(
             format!("clear #{n}: {label} off, applied by '{by}' who may not authorise work here"),
         );
@@ -2877,7 +2927,10 @@ impl<'a> Poll<'a> {
         if say {
             off = off.say(format!("Tehas took `{label}` off this issue. It was applied by `{by}`, an account that may not authorise work in this factory, so nothing was started and the issue is not queued. To ask again, an account named in `TEHAS_ALLOWED_LABELERS` applies `{label}`."));
         }
-        self.act(Action::Label(off));
+        self.act_as(
+            Action::Label(off),
+            format!("would take {label} off #{n}: it was applied by '{by}'"),
+        );
     }
 
     /// links_ok: whether the issue's native blocked-by links let it start.
@@ -2899,8 +2952,9 @@ impl<'a> Poll<'a> {
         } else {
             format!("{open} blockers are open")
         };
-        self.log(format!(
-            "wait #{n}: a blocked-by link holds it: {count}{unseen}"
+        self.log(log_line::wait(
+            n,
+            format!("a blocked-by link holds it: {count}{unseen}"),
         ));
         false
     }
@@ -2958,7 +3012,7 @@ impl<'a> Poll<'a> {
         if why.is_empty() {
             return Ok(true);
         }
-        self.log(format!("wait #{n}: tehas:blocked holds it: {why}"));
+        self.log(log_line::wait(n, format!("tehas:blocked holds it: {why}")));
         Ok(false)
     }
 
@@ -3024,15 +3078,17 @@ impl<'a> Poll<'a> {
             "open" => Ok(true),
             "pr" => {
                 self.work_refused.push(n);
-                self.log(format!(
-                    "skip #{n}: it is a pull request, not an issue the factory works on"
+                self.log(log_line::skip(
+                    n,
+                    "it is a pull request, not an issue the factory works on",
                 ));
                 Ok(false)
             }
             "closed" => {
                 self.work_refused.push(n);
-                self.log(format!(
-                    "skip #{n}: it is closed, and a closed issue is never taken"
+                self.log(log_line::skip(
+                    n,
+                    "it is closed, and a closed issue is never taken",
                 ));
                 Ok(false)
             }
@@ -3086,10 +3142,11 @@ impl<'a> Poll<'a> {
     /// retry tick of a park has its own hold in `holds_on_pr_tick`, which
     /// takes the box off instead of a label and keeps the wording the same.
     fn holds_on_pr(&mut self, n: u64, ask: &str, url: &str) {
-        self.log(format!(
-            "skip #{n}: pull request {url} is open and closes it"
+        self.log(log_line::skip(
+            n,
+            format!("pull request {url} is open and closes it"),
         ));
-        if !self.dry && ask != HOST {
+        if ask != HOST {
             self.act(Action::Label(
                 LabelChange::new(n, &[ask], Self::label_fail(n, &[ask], &[]))
                     .say(format!("Tehas took `{ask}` off this issue and started nothing: {url} is open and closes it. Merge or close that pull request, then apply `tehas:ready` if work is still needed.")),
@@ -3139,28 +3196,26 @@ impl<'a> Poll<'a> {
         };
         let hidden = sum.map_or(0, |s| s.unseen);
         let unseen = self.waits_unseen(n, hidden);
-        self.log(format!(
-            "skip #{n}: it is an epic with {open} {word} open, and an epic is never started{unseen}"
+        self.log(log_line::skip(
+            n,
+            format!("it is an epic with {open} {word} open, and an epic is never started{unseen}"),
         ));
         // A host start has no label of its own: a label that is only named
         // `host` stays on and is not talked about.
         if ask == HOST || !has(labels, ask) {
             return false;
         }
-        if self.dry {
-            self.log(format!("would take {ask} off #{n}: it is an epic"));
+        // Beside a sub-issue it cannot see the comment counts none.
+        let has = if hidden > 0 {
+            "open sub-issues".to_string()
         } else {
-            // Beside a sub-issue it cannot see the comment counts none.
-            let has = if hidden > 0 {
-                "open sub-issues".to_string()
-            } else {
-                format!("{open} {word} open")
-            };
-            let say = format!("Tehas took `{ask}` off this issue and started nothing. It has {has}, so it is an epic: a plan, not a change. An epic is never started. {}", self.epic_said(n, ask, open > hidden as f64, hidden > 0));
-            self.act(Action::Label(
-                LabelChange::new(n, &[ask], Self::label_fail(n, &[ask], &[])).say(say),
-            ));
-        }
+            format!("{open} {word} open")
+        };
+        let say = format!("Tehas took `{ask}` off this issue and started nothing. It has {has}, so it is an epic: a plan, not a change. An epic is never started. {}", self.epic_said(n, ask, open > hidden as f64, hidden > 0));
+        self.act_as(
+            Action::Label(LabelChange::new(n, &[ask], Self::label_fail(n, &[ask], &[])).say(say)),
+            format!("would take {ask} off #{n}: it is an epic"),
+        );
         false
     }
 
@@ -3564,23 +3619,26 @@ impl<'a> Poll<'a> {
     /// A read of the epic that failed takes nothing off and starts nothing:
     /// the issue keeps the millwright's label, and the next poll asks again.
     fn epic_waits(&mut self, n: u64, label: &str, epic: u64) {
-        self.log(format!(
-            "skip #{n}: {label} from the millwright waits: its epic #{epic} could not be read this poll"
+        self.log(log_line::skip(
+            n,
+            format!(
+                "{label} from the millwright waits: its epic #{epic} could not be read this poll"
+            ),
         ));
     }
 
     /// An epic that its history has ready, without the label: nothing says how
     /// it came off, so nothing begins, and nothing is taken off either.
     fn epic_off(&mut self, n: u64, label: &str, epic: u64) {
-        self.log(format!(
-            "skip #{n}: {label} from the millwright waits: its epic #{epic} does not carry `{READY}`, and its history does not say who took it off; `{READY}` put on #{epic} or #{n} again by an allowed account starts it"
-        ));
+        self.log(log_line::skip(n, format!("{label} from the millwright waits: its epic #{epic} does not carry `{READY}`, and its history does not say who took it off; `{READY}` put on #{epic} or #{n} again by an allowed account starts it"
+        )));
     }
 
     /// The same for the issue's own label: nothing says that it was taken off.
     fn part_waits(&mut self, n: u64, label: &str, why: &str) {
-        self.log(format!(
-            "skip #{n}: {label} from the millwright waits: {why}"
+        self.log(log_line::skip(
+            n,
+            format!("{label} from the millwright waits: {why}"),
         ));
     }
 
@@ -3594,9 +3652,7 @@ impl<'a> Poll<'a> {
         match self.s.issues.get(&n).map(|i| &i.approval) {
             Some(Some(Ok(None))) => {}
             Some(Some(Err(()))) => {
-                self.log(format!(
-                    "skip #{n}: tehas:ready from the millwright waits: its approvals on the state store could not be read"
-                ));
+                self.log(log_line::skip(n, "tehas:ready from the millwright waits: its approvals on the state store could not be read"));
                 return Ok(Some(None));
             }
             None | Some(None) => {
@@ -3669,19 +3725,18 @@ impl<'a> Poll<'a> {
         if files <= max {
             return Ok(true);
         }
-        self.log(format!("skip #{n}: its body names {files} files, more than TEHAS_SIZE_MAX_FILES ({max}), and one cycle does not make that many changes"));
+        self.log(log_line::skip(n, format!("its body names {files} files, more than TEHAS_SIZE_MAX_FILES ({max}), and one cycle does not make that many changes")));
         if ask == HOST || !has(labels, ask) {
             return Ok(false);
         }
-        if self.dry {
-            self.log(format!("would take {ask} off #{n} and add needs-human-attention: its body names {files} files, more than TEHAS_SIZE_MAX_FILES ({max})"));
-        } else {
-            self.act(Action::Label(
+        self.act_as(
+            Action::Label(
                 LabelChange::new(n, &[ask], Self::label_fail(n, &[ask], &["needs-human-attention"]))
                     .put_on(&["needs-human-attention"])
                     .say(format!("Tehas took `{ask}` off this issue, put `needs-human-attention` on it and started nothing. Its body names {files} files, more than the {max} of `TEHAS_SIZE_MAX_FILES`, so one cycle would be asked for too many changes at once. Narrow this issue to the part of it one cycle can make, or split it into issues of that size, and apply `tehas:ready` again to start one of them.")),
-            ));
-        }
+            ),
+            format!("would take {ask} off #{n} and put needs-human-attention on it: its body names {files} files, more than TEHAS_SIZE_MAX_FILES ({max})"),
+        );
         Ok(false)
     }
 
@@ -3793,9 +3848,9 @@ impl<'a> Poll<'a> {
         let park = match park {
             Ok(p) => p,
             Err(e) if e.rc == 1 => {
-                self.log(format!(
-                    "skip #{n}: its park on record could not be read ({})",
-                    e.word
+                self.log(log_line::skip(
+                    n,
+                    format!("its park on record could not be read ({})", e.word),
                 ));
                 return Ok(true);
             }
@@ -3862,7 +3917,7 @@ impl<'a> Poll<'a> {
         // A develop timeout on the same text twice offers no retry and asks
         // nothing: only a new text releases it.
         if p.question.is_none() && cap == "child-timeout:develop" {
-            if !p.told && !self.dry {
+            if !p.told {
                 self.act(Action::ParkTold {
                     issue: n,
                     say: format!("Not started: the last cycle ran out of time in develop twice on this text, so it offers no retry: {}.", tehas_core::hold::HELD_PARKED_EDIT),
@@ -3882,7 +3937,7 @@ impl<'a> Poll<'a> {
             ));
             return Ok(false);
         }
-        if !p.told && !self.dry {
+        if !p.told {
             self.act(Action::ParkTold {
                 issue: n,
                 say: format!("Not started: the last cycle parked on `{cap}` and the issue text has not changed since. Edit the body, or reply to the park comment with the word of one of its retries."),
@@ -4080,12 +4135,11 @@ impl<'a> Poll<'a> {
     /// The millwright's tehas:ready comes off, and the issue says why. `epic`
     /// is the approved epic whose approval does not cover the issue's text.
     fn millwright_refused(&mut self, n: u64, why: &str, epic: Option<u64>) {
-        self.log(format!(
-            "skip #{n}: tehas:ready from the millwright starts nothing: {why}"
+        self.log(log_line::skip(
+            n,
+            format!("tehas:ready from the millwright starts nothing: {why}"),
         ));
-        if self.dry {
-            self.log(format!("would take tehas:ready off #{n}"));
-        } else {
+        {
             let (covers, again) = match epic {
                 None => ("", String::new()),
                 Some(p) => (
@@ -4140,7 +4194,7 @@ impl<'a> Poll<'a> {
             want_refresh,
             ..
         } = room;
-        self.cand_from = Some((self.d.log.len(), self.d.actions.len()));
+        self.asks_from_here();
         let ready = self.ready()?;
         let (ranked, only) = self.ranked(&ready);
         let mut order: Vec<(char, u64)> = Vec::new();
@@ -4184,7 +4238,7 @@ impl<'a> Poll<'a> {
             if kind == 'x' && only {
                 self.cand_seen.push(n);
                 if !self.running(n) {
-                    self.log(format!("wait #{n}: {NOT_IN_ORDER}"));
+                    self.log(log_line::wait(n, NOT_IN_ORDER));
                 }
                 continue;
             }
@@ -4214,18 +4268,9 @@ impl<'a> Poll<'a> {
             return Ok(());
         }
         let starts = std::mem::take(&mut self.starts);
-        if !self.dry {
-            self.act_gates(self.d.picked[0]);
-        }
+        self.act_gates(self.d.picked[0]);
         for (n, st) in starts {
-            if self.dry {
-                self.log(format!(
-                    "would run a cycle for #{n} ({} by {})",
-                    st.verb, st.starter
-                ));
-            } else {
-                self.act_start(n, st);
-            }
+            self.act_start(n, st, None);
         }
         Ok(())
     }
@@ -4241,8 +4286,9 @@ impl<'a> Poll<'a> {
     fn lane_full(&mut self, n: u64, picked: i64) {
         let slots = self.c.refresh_slots;
         let taken = slots - self.lane_free() + picked;
-        self.log(format!(
-            "wait #{n}: the refresh lane is full ({taken} of {slots})"
+        self.log(log_line::wait(
+            n,
+            format!("the refresh lane is full ({taken} of {slots})"),
         ));
     }
 
@@ -4253,13 +4299,14 @@ impl<'a> Poll<'a> {
     /// to.
     fn start_of(&mut self, n: u64, labels: &[String]) -> Step<Option<Start>> {
         if self.plan_open(n) || has(labels, "tehas:planning") {
-            self.log(format!(
-                "skip #{n}: a planning session is open on it; end it first"
+            self.log(log_line::skip(
+                n,
+                "a planning session is open on it; end it first",
             ));
             return Ok(None);
         }
         if self.running(n) {
-            self.log(format!("wait #{n}: its cycle is still running"));
+            self.log(log_line::wait(n, "its cycle is still running"));
             return Ok(None);
         }
         if self.read_only_ran(n) || self.refine_holds(n, labels) {
@@ -4267,9 +4314,7 @@ impl<'a> Poll<'a> {
         }
         let (ask, host) = match self.ask(n, labels) {
             Ask::Unknown => {
-                self.log(format!(
-                    "skip #{n}: its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"
-                ));
+                self.log(log_line::skip(n, "its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"));
                 return Ok(None);
             }
             Ask::Host(h) => (HOST, Some(h)),
@@ -4460,7 +4505,7 @@ impl<'a> Poll<'a> {
                     &format!("a comment by {who} holds it since the plan was asked for"),
                 );
             }
-            _ => self.log(format!("skip #{n}: {}", ended_words(n, &ended))),
+            _ => self.log(log_line::skip(n, ended_words(n, &ended))),
         }
         false
     }
@@ -4514,8 +4559,9 @@ impl<'a> Poll<'a> {
     }
 
     /// The start of a cycle as an action: what start_cycles records and
-    /// changes.
-    fn act_start(&mut self, n: u64, st: Start) {
+    /// changes. `why` is what a dry poll says of it in place of who asked.
+    fn act_start(&mut self, n: u64, st: Start, why: Option<String>) {
+        let why = why.unwrap_or_else(|| format!("{} by {}", st.verb, st.starter));
         // What the approval binds: the sums and links of the text this poll
         // read, which the record is written from.
         let t = self.text(n);
@@ -4528,7 +4574,7 @@ impl<'a> Poll<'a> {
         } else {
             format!("start #{n} ({} by {})", st.verb, st.starter)
         };
-        self.act(Action::Start(Box::new(CycleStart {
+        let start = Action::Start(Box::new(CycleStart {
             issue: n,
             by: st.starter,
             how: st.how,
@@ -4543,7 +4589,8 @@ impl<'a> Poll<'a> {
             links: text::link_list(body),
             last_edit: LastEdit::of(&t),
             extra: st.extra,
-        })));
+        }));
+        self.act_as(start, format!("would run a cycle for #{n} ({why})"));
     }
 }
 
@@ -4721,6 +4768,42 @@ mod apply_tests {
         };
         let applied: Vec<usize> = (0..4).filter(|&i| d.may_apply(i)).collect();
         assert_eq!(applied, vec![2, 3]);
+        // And a dry poll says no more of them.
+        let dry = Decision {
+            would: d.actions.clone(),
+            actions: Vec::new(),
+            ..d
+        };
+        let said: Vec<usize> = (0..4).filter(|&i| dry.may_say(i)).collect();
+        assert_eq!(said, vec![2, 3]);
+    }
+
+    /// The harm: a dry poll says that it acts on nothing, and the line of an act it
+    /// took back stands above.
+    #[test]
+    fn the_lines_of_an_act_go_with_it_whatever_they_begin_with() {
+        let log = [
+            "would is no act",
+            "may write on #8",
+            "would say on #8",
+            "a read",
+        ];
+        let mut d = Decision {
+            log: log.map(String::from).to_vec(),
+            would: vec![Action::PlanPost(8)],
+            plan: vec![
+                PlanStep::Say(0),
+                PlanStep::Would(1, 0),
+                PlanStep::Would(2, 0),
+                PlanStep::SweepLocks,
+                PlanStep::Say(3),
+            ],
+            ..Decision::default()
+        };
+        d.take_back();
+        assert_eq!(d.log, ["would is no act", "a read"]);
+        let left = [PlanStep::Say(0), PlanStep::SweepLocks, PlanStep::Say(1)];
+        assert_eq!((d.plan.as_slice(), d.would.len()), (left.as_slice(), 0));
     }
 }
 

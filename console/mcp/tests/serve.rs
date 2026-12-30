@@ -11,7 +11,6 @@ use std::time::Duration;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::GIT_BIN;
 use tehas_core::time::iso;
 use tehas_ports::fake::{FakeSite, World};
 
@@ -1259,6 +1258,21 @@ fn a_served_log_masks_the_values_given_as_sums() {
     );
 }
 
+/// The harm: a secret below the home, set after the cycle began, stands open in the
+/// answer, for the file of a console names the home in its shape.
+#[test]
+fn a_served_log_masks_a_value_whose_home_is_named_in_its_shape() {
+    let home = std::env::var("HOME").unwrap();
+    let value = format!("{home}/keys/Hq7vNc3Xs9Jd2Wr5TbLp");
+    let text = tehas_core::served::Folders::of_env().in_shape(&format!("one\nuses {value}.\n"));
+    assert!(!text.contains(&home), "{text}");
+    let line = tehas_core::mask::sums_line_of(std::slice::from_ref(&value), &[3; 16]);
+    assert_eq!(
+        served_text("shape", &text, &[], Some(("TEHAS_MCP_MASK", &line))),
+        "one\nuses ***.\n"
+    );
+}
+
 // A private key across lines served through the tool: its header and footer
 // are plain text of their own and its body lines are plain base64 of their
 // own, so the line-by-line rule of the old reader saw none of them. The
@@ -1608,11 +1622,9 @@ fn served_decisions_mask_the_private_names_given() {
 fn the_git_tools_are_served_to_a_full_key_with_a_checkout() {
     let repo = TestDir::new("mcp-serve-checkout");
     let git = |args: &[&str]| {
-        let ok = Command::new(GIT_BIN)
+        let ok = tehas_core::testing::git()
             .args(args)
             .current_dir(&*repo)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_AUTHOR_NAME", "Ada")
             .env("GIT_AUTHOR_EMAIL", "ada@example.org")
             .env("GIT_COMMITTER_NAME", "Ada")
@@ -1717,13 +1729,13 @@ fn a_checkout_that_is_no_whole_repository_is_78() {
 fn a_handshake_asks_the_fetch_socket_for_a_fetch() {
     use std::io::Read;
     let repo = TestDir::new("mcp-serve-fetch");
-    let ok = Command::new(GIT_BIN)
+    let ok = tehas_core::testing::git()
         .args(["init", "-q", "-b", "main"])
         .current_dir(&*repo)
         .status()
         .unwrap()
         .success()
-        && Command::new(GIT_BIN)
+        && tehas_core::testing::git()
             .args([
                 "-c",
                 "user.name=A",
@@ -1736,8 +1748,6 @@ fn a_handshake_asks_the_fetch_socket_for_a_fetch() {
                 "one",
             ])
             .current_dir(&*repo)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .status()
             .unwrap()
             .success();

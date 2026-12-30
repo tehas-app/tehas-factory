@@ -341,7 +341,7 @@ mod tests {
     fn features_starts_with_the_words_of_the_last_tag_that_pinned_them() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = tehas_core::testing::git()
                 .arg("-C")
                 .arg(root)
                 .args(args)

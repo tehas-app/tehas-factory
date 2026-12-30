@@ -4,6 +4,7 @@
 //! and says it.
 
 use super::known::{Known, Reason};
+use tehas_core::log_line;
 
 /// Why the millwright may not answer this session's question, empty when it may.
 fn millwright_why(c: &Settings, view: Option<&PlanView>) -> String {
@@ -51,8 +52,13 @@ use serde_json::Value;
 use tehas_core::credit::{Credit, Ended, EndedOn, GrantLabel};
 use tehas_core::session_credit::{self, Opened};
 
+/// What a session is told that had all its turns.
+pub(crate) fn limit_reached(max: u64) -> String {
+    format!("This planning session reached its limit of {max} turns and was ended. Apply `tehas:plan` to start a new one.")
+}
+
 /// The label that asks for a planning session.
-const PLAN: &str = tehas_core::label_pins::GRANTING[1];
+pub(super) const PLAN: &str = tehas_core::label_pins::GRANTING[1];
 
 fn digits(v: Option<&Given>) -> Option<String> {
     let s = match v? {
@@ -141,20 +147,17 @@ impl Poll<'_> {
                         "planning #{n} waits: its own turn has not run yet, and now {why}"
                     ));
                 } else if self.waited_turn_goes(&s) {
-                    if self.dry {
-                        self.log(format!("would run the planning turn of #{n} that waited"));
-                    } else {
-                        self.act(Action::PlanCollect(n));
-                    }
-                }
-            } else if self.dry {
-                if s.rc {
-                    self.log(format!("would post the planning turn of #{n} that ended"));
-                } else {
-                    self.log(format!("would report the cut-off planning turn of #{n}"));
+                    self.act_as(
+                        Action::PlanCollect(n),
+                        format!("would run the planning turn of #{n} that waited"),
+                    );
                 }
             } else {
-                self.act(Action::PlanCollect(n));
+                let would = match s.rc {
+                    true => format!("would post the planning turn of #{n} that ended"),
+                    false => format!("would report the cut-off planning turn of #{n}"),
+                };
+                self.act_as(Action::PlanCollect(n), would);
             }
             fresh.push(n);
         }
@@ -163,11 +166,8 @@ impl Poll<'_> {
             if fresh.contains(&n) {
                 continue;
             }
-            if self.dry {
-                self.log(format!("would post the waiting planning turn of #{n}"));
-            } else {
-                self.act(Action::PlanPost(n));
-            }
+            let would = format!("would post the waiting planning turn of #{n}");
+            self.act_as(Action::PlanPost(n), would);
             fresh.push(n);
         }
         // A session that refines asks and answers nothing: it ends.
@@ -224,9 +224,6 @@ impl Poll<'_> {
         self.log(format!(
             "planning #{n} ended: {why} while its turn waited, so the turn does not run"
         ));
-        if self.dry {
-            return false;
-        }
         let [planning, _] = AT_WORK;
         self.act(Action::PlanClose {
             issue: n,
@@ -274,11 +271,7 @@ impl Poll<'_> {
             self.log(line);
             return Ok(());
         }
-        if self.dry {
-            self.log(would);
-            return Err(End(0));
-        }
-        self.act(Action::PlanTurn { issue: n, turn });
+        self.act_as(Action::PlanTurn { issue: n, turn }, would);
         Err(End(0))
     }
 
@@ -299,12 +292,8 @@ impl Poll<'_> {
                 },
                 Known::Missing | Known::Unread(_) => continue,
             };
-            // A dry run closes nothing: the session stays open for the rules
-            // after this one.
-            if !self.dry {
-                self.act(Action::PlanClose { issue: n, why });
-                self.plan_closed.push(n);
-            }
+            self.act(Action::PlanClose { issue: n, why });
+            self.plan_closed.push(n);
         }
     }
 
@@ -336,7 +325,7 @@ impl Poll<'_> {
                 }
                 Err((on, Ended::Unread(unread))) => {
                     let (unread, on) = (refusal_words(unread), of_epic(n, on));
-                    self.log(format!("skip #{n}: the millwright's answer waits: whether {READY} was taken off{on} or a comment holds it since the session was opened could not be read: {unread}; a person's own answer goes on"));
+                    self.log(log_line::skip(n, format!("the millwright's answer waits: whether {READY} was taken off{on} or a comment holds it since the session was opened could not be read: {unread}; a person's own answer goes on")));
                     return false;
                 }
             }
@@ -347,17 +336,16 @@ impl Poll<'_> {
         if listed(&view.refused, &id) {
             return false;
         }
-        self.log(format!(
-            "skip #{n}: the millwright's answer runs no turn: {why}"
+        self.log(log_line::skip(
+            n,
+            format!("the millwright's answer runs no turn: {why}"),
         ));
-        if !self.dry {
-            self.act(Action::PlanNote {
-                issue: n,
-                kind: NoteKind::MillwrightRefused,
-                id,
-                say: format!("Tehas did not take the millwright's reply as an answer: {why}. A person answers this question."),
-            });
-        }
+        self.act(Action::PlanNote {
+            issue: n,
+            kind: NoteKind::MillwrightRefused,
+            id,
+            say: format!("Tehas did not take the millwright's reply as an answer: {why}. A person answers this question."),
+        });
         false
     }
 
@@ -395,9 +383,7 @@ impl Poll<'_> {
             return Ok(());
         }
         if *row == PlanRow::None {
-            if !self.dry {
-                self.plan_end(n, "The record of this planning session is gone from the host, so it cannot continue. Apply `tehas:plan` to start a new one.");
-            }
+            self.plan_end(n, "The record of this planning session is gone from the host, so it cannot continue. Apply `tehas:plan` to start a new one.");
             return Ok(());
         }
         let open = match row {
@@ -407,16 +393,18 @@ impl Poll<'_> {
         let wanted = open.map_or("", |p| p.comment_id.as_str());
         let answered = Given::said(ans.comment.as_ref());
         if wanted != answered {
-            self.log(format!(
-                "skip #{n}: the question answered is not the one this session is waiting on"
+            self.log(log_line::skip(
+                n,
+                "the question answered is not the one this session is waiting on",
             ));
             return Ok(());
         }
         let mut speaker = "The operator";
         if !millwright_said.is_empty() {
             let Some(p) = open else {
-                self.log(format!(
-                    "skip #{n}: its planning session on record could not be read"
+                self.log(log_line::skip(
+                    n,
+                    "its planning session on record could not be read",
                 ));
                 return Ok(());
             };
@@ -463,17 +451,16 @@ impl Poll<'_> {
                 || (i.checked_add(1) == Some(boxes) && choice.is_empty());
             if ends {
                 if !millwright_said.is_empty() {
-                    self.log(format!("skip #{n}: the millwright's answer runs no turn: it would end the session, which only a person may"));
+                    self.log(log_line::skip(n, "the millwright's answer runs no turn: it would end the session, which only a person may"));
                     return Ok(());
                 }
-                if !self.dry {
-                    self.plan_end(n, &format!("Planning session ended by {by}."));
-                }
+                self.plan_end(n, &format!("Planning session ended by {by}."));
                 return Ok(());
             }
             if choice.is_empty() {
-                self.log(format!(
-                    "skip #{n}: the choice made matches no option on record"
+                self.log(log_line::skip(
+                    n,
+                    "the choice made matches no option on record",
                 ));
                 return Ok(());
             }
@@ -502,6 +489,12 @@ impl Poll<'_> {
             log: format!("planning #{n} continues (answer from {from})"),
             reply: (!reply_id.is_empty()).then_some(reply_id),
         };
+        let max = self.c.plan_max_turns;
+        if open.is_some_and(|p| p.view.turns >= max) {
+            let next = Box::new(turn);
+            let would = format!("would end the planning session of #{n}: it had its {max} turns");
+            return self.begin_turn(n, would, Turn::Over { next, max });
+        }
         let would = format!("would run a planning turn for #{n} (answer from {from})");
         self.begin_turn(n, would, turn)
     }
@@ -633,9 +626,12 @@ impl Poll<'_> {
             // Asked last: the comments are read for work that begins now.
             if let Some((p, at, millwright)) = epic_at {
                 if let Err(ended) = self.epic_unheld(n, p, &at) {
-                    self.log(format!(
-                        "skip #{n}: {PLAN} from the millwright starts nothing: {}",
-                        ended_words(n, &ended)
+                    self.log(log_line::skip(
+                        n,
+                        format!(
+                            "{PLAN} from the millwright starts nothing: {}",
+                            ended_words(n, &ended)
+                        ),
                     ));
                     if let (_, Ended::Held(_)) = ended {
                         self.clear_unauthorised(n, PLAN, &millwright);
@@ -691,8 +687,9 @@ impl Poll<'_> {
                 Ok(Some((g, said)))
             }
             super::EpicPart::Refused(why) => {
-                self.log(format!(
-                    "skip #{n}: {PLAN} from the millwright starts nothing: {why}"
+                self.log(log_line::skip(
+                    n,
+                    format!("{PLAN} from the millwright starts nothing: {why}"),
                 ));
                 self.clear_unauthorised(n, PLAN, millwright);
                 Ok(None)

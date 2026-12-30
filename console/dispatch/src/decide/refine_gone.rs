@@ -5,6 +5,7 @@
 
 use super::{has, Action, Poll, BLOCKED, READY};
 use crate::snapshot::PlanList;
+use tehas_core::log_line;
 
 /// The label. It is of no table: an issue may carry it all the same.
 pub(crate) const REFINE: &str = "tehas:refine";
@@ -23,10 +24,6 @@ impl Poll<'_> {
                 continue;
             }
             let say = format!("`{REFINE}` starts nothing. {INSTEAD} While `{REFINE}` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.");
-            if self.dry {
-                self.log(format!("would say on #{n}: {say}"));
-                continue;
-            }
             self.act(Action::RefineSaid { issue: n, say });
         }
     }
@@ -35,19 +32,17 @@ impl Poll<'_> {
     pub(super) fn refine_holds(&mut self, n: u64, labels: &[String]) -> bool {
         let holds = has(labels, REFINE);
         if holds {
-            self.log(format!(
-                "skip #{n}: it carries {REFINE}, so until a person takes the label off no cycle starts on it by {READY}, {BLOCKED} or tehas start, or again after an outage"
-            ));
+            self.log(log_line::skip(n, format!("it carries {REFINE}, so until a person takes the label off no cycle starts on it by {READY}, {BLOCKED} or tehas start, or again after an outage"
+            )));
         }
         holds
     }
 
     /// The end of a session that refines `n`, whose turn is over.
     pub(super) fn refine_over(&mut self, n: u64) {
-        if self.dry {
-            self.log(format!("would end the planning session that refines #{n}"));
-        } else {
-            self.act(Action::PlanPost(n));
-        }
+        self.act_as(
+            Action::PlanPost(n),
+            format!("would end the planning session that refines #{n}"),
+        );
     }
 }

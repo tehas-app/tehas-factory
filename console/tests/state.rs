@@ -1064,7 +1064,7 @@ u=$!
 exec 8>'{f}'
 for _ in $(seq 1200); do
   compgen -G '{d}/../.tehas-incoming-*' >/dev/null && break
-  read -r -t 0.1 <> <(:) || true
+  sleep 0.1
 done
 compgen -G '{d}/../.tehas-incoming-*' >/dev/null && echo there || echo none
 kill -TERM "$u"

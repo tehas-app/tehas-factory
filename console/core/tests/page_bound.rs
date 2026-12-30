@@ -1,7 +1,7 @@
 //! The work vetting does on a plugin's pages at the view's cap (512 KiB)
 //! is bounded: each shape the sixth and seventh reviews found slow or
 //! large, and their mixes, is vetted on a thread of the default 2 MiB
-//! stack in under 1 s in a release build (`cargo test --release -p
+//! stack in under 1 s of processor time in a release build (`cargo test --release -p
 //! tehas-core --features parsers --test page_bound`) and in under 256 MiB
 //! more than the test held before. A debug build is held to the memory
 //! bound and to 7 seconds. A page of NUL bytes, an error of the
