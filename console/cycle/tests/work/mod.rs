@@ -361,6 +361,7 @@ c=$T/home/tehas/logs; b=7; rm -f "$c"/work-$b-*.jsonl.err
 says2() { echo "{\"schemaVersion\":5,\"buildCommit\":null,\"exitCode\":10,\"issues\":[{\"issue\":7,\"status\":\"$1\",\"cap\":\"${2:-}\",\"failedStep\":\"develop\",\"branch\":\"feature/issue-7-x\",\"steps\":[{\"step\":\"explore\"},{\"step\":\"develop\"}],\"usage\":{\"input\":5,\"output\":2,\"cacheRead\":1,\"turns\":3,\"dispatches\":2,\"byRole\":{}},\"failure\":${3:-null},\"exitCode\":10}]}"; }
 says() { says2 "$1" "${2:-}"; }
 progress() { printf "%s\n" "$1" >&2; }
+looked() { rm -f "$live"; for _ in $(seq 2400); do [ ! -s "$live" ] || return 0; "$nap" 0.05; done; }
 "#;
 
 /// The runner's machine-readable flag, named once.
@@ -941,14 +942,22 @@ impl World {
     }
 
     /// What the container of the cycle does: a bash body after the helpers
-    /// `says`, `says2` and `progress`. "" is one line of progress and an end.
+    /// `says`, `says2`, `progress` and `looked`. "" is one line of progress and an
+    /// end. `looked` waits until the watch has written the list of the running
+    /// cycles anew, two minutes at most. The watch writes it once before its first
+    /// look and then in each look, after it has read the container's counts:
+    /// `looked; looked` waits for a look.
     pub fn container(&self, body: &str) {
         let body = if body.is_empty() {
             "progress cycle; exit 0"
         } else {
             body
         };
-        self.fs("container.sh", format!("{CONTAINER_HEAD}{body}\n"));
+        let live = self.live.join("running.json");
+        self.fs(
+            "container.sh",
+            format!("live='{}'\n{CONTAINER_HEAD}{body}\n", live.display()),
+        );
     }
 
     /// Makes the container go on, after what it does already, until the console
