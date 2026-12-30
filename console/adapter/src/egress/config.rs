@@ -44,6 +44,7 @@ use x509_cert::Certificate;
 pub(crate) mod app;
 pub(crate) mod mint;
 mod narrow;
+pub mod requests;
 pub(crate) mod send;
 pub(crate) mod signin;
 

@@ -5247,7 +5247,7 @@ fn the_published_component_narrows_the_changes_by_marks_and_numbers() {
 /// staged component over its own route table, the vetted reach and the
 /// host's gate. A document no law answers by its name stops the law.
 mod large {
-    use super::super::person_laws::laws::{run, run_at, NOT_TAKEN};
+    use super::super::person_laws::laws::{run, run_at, NOT_KNOWN, NOT_TAKEN};
     use super::super::pinworld_laws::{staged, tree_reach};
     use super::*;
 
@@ -5468,6 +5468,79 @@ mod large {
             );
             assert_eq!(got, Some(Err(want)), "{refused:?}");
             assert_eq!(sent.len(), 2, "one question each");
+        }
+    }
+
+    /// The poll's question: the open issues that carry any of the factory's marks.
+    /// Of a gateway that knows it, one question by label brings them. One older
+    /// than the release refuses it: the call then ends in the word that the
+    /// caller reads as an unknown query, and nothing else is asked for it. The
+    /// same question without marks is one that such a gateway knows, and it is
+    /// answered.
+    #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+    fn the_published_component_asks_the_open_work_by_label_and_behind_an_older_gateway_without() {
+        use tehas_ports::{Outcome, Passing};
+        const BY_LABEL: &str = "OpenWorkEventsChangesCountedMarked";
+        const EVERY: &str = "OpenWorkEventsChangesCounted";
+        // Of a ticket with marks the component asks the history of them too.
+        const BACK: &str = include_str!("../../tests/fixtures/recorded/issue-7/history-back.json");
+        let dir = staged();
+        // Three open issues, and issue 7 is ready.
+        let mut page: serde_json::Value =
+            serde_json::from_str(super::super::answer_tests::QUEUE).expect("the fixture reads");
+        let ticket = &mut page["data"]["repository"]["issues"]["nodes"][1];
+        assert_eq!(ticket["number"], 7);
+        // The label that the recorded history of issue 7 names third.
+        let history: serde_json::Value = serde_json::from_str(BACK).expect("the fixture reads");
+        let ready = &history["data"]["repository"]["issue"]["events"]["nodes"][2]["label"]["name"];
+        assert!(ready.is_string(), "the history names a label there");
+        ticket["labels"] =
+            serde_json::json!({"totalCount": 1, "nodes": [{"id": "L_1", "name": ready}]});
+        let page: &str = page.to_string().leak();
+        let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+        ask.history_by_kind = vec![
+            (HappenedKind::Marked, Window::Whole(ALL_MAX)),
+            (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
+        ];
+        ask.changes = Some((ChangeStates::Open, Window::Last(n32(20))));
+        let mut by_label = ask.clone();
+        by_label.filter.carrying_any = Mark::closed();
+        by_label.filter.carrying_any.retain(|m| *m != Mark::Epic);
+        let denied = &*403.to_string().leak();
+        let unknown = Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::Maybe,
+        };
+        for (answer, want) in [
+            ((BY_LABEL, "200", page), Ok(1)),
+            ((BY_LABEL, denied, NOT_KNOWN), Err(unknown)),
+        ] {
+            let older = want.is_err();
+            let (mut first, mut second) = (None, None);
+            let (sent, refused, _) = run(
+                &dir,
+                &[
+                    answer,
+                    (EVERY, "200", page),
+                    ("IssueEventsLast", "200", BACK),
+                ],
+                tree_reach(),
+                false,
+                |a| {
+                    let mut h = Site::board(a, &full(), C).expect("the board opens");
+                    let count = |w: tehas_ports::OpenWork| w.items.items().len();
+                    first = Some(h.open_work(&by_label, b(50)).map(count));
+                    if older {
+                        second = Some(h.open_work(&ask, b(50)).map(count));
+                    }
+                },
+            );
+            assert_eq!(first, Some(want), "{refused:?}");
+            assert_eq!(second, older.then_some(Ok(3)), "{refused:?}");
+            // The question by label once, whether it is answered or refused, the
+            // one without marks after a refusal alone, and the history.
+            assert_eq!(sent.len(), 2 + usize::from(older), "{sent:?}");
         }
     }
 

@@ -1814,6 +1814,32 @@ fn the_name_of_the_account_commits_and_else_the_bot() {
     }
 }
 
+/// Where the account's settings ask for signed commits, no signer is asked: one that
+/// needs a person would end the run.
+#[test]
+fn a_finish_signs_nothing_whatever_the_settings_of_the_account_say() {
+    let w = World::new("signs");
+    w.kept("feature/issue-7", &[("a.txt", "x\n")]);
+    w.remote_commit("other.md", "later\n", "later");
+    let git = nameless_git(&w.dir);
+    let (signer, asked) = (w.dir.join("signer"), w.dir.join("asked"));
+    let text = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", asked.display());
+    write_exe(&signer, text).unwrap();
+    let settings = format!(
+        "[commit]\ngpgSign = true\n[tag]\ngpgSign = true\n[gpg]\nprogram = {}\n",
+        signer.display()
+    );
+    fs::create_dir(w.dir.join("no-home")).unwrap();
+    fs::write(w.dir.join("no-home/.gitconfig"), settings).unwrap();
+    let got = finish(&w.plan(), &mut w.live(&git), &mut w.ports());
+    assert_eq!(got.why, "");
+    assert!(!asked.exists(), "the signer was asked");
+    assert_eq!(
+        w.remote_log("finish/issue-7"),
+        vec!["one", "later", "the change"]
+    );
+}
+
 /// A call that was ended at its time is no word on what it was asked.
 #[test]
 fn a_call_that_ran_out_of_its_time_says_so() {

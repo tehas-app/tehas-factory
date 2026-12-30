@@ -253,6 +253,12 @@ fn a_patch_with_another_plugin_passes_and_says_whether_industry_goes_first() {
     // Of vX.Y.0 itself and of another minor nothing is asked.
     let of = |tag: &str| relied::held_at(&r.dir, tag, "HEAD").unwrap().len();
     assert_eq!(["v2.4.0", "v2.5.0", "v2.4.11"].map(of), [0, 0, 1]);
+    // A final that is published and has no tag here is no final with the same lists.
+    // One of another minor, or a later one, is not asked for.
+    let finals = "v2.4.0\nv2.4.1\nv2.4.2\nv2.4.3\nv2.3.7\nv2.4.30\n";
+    assert_eq!(check(&r.dir, "v2.4.10", Some(finals)).0, 0);
+    r.git(&["tag", "-d", "v2.4.2"]);
+    assert_eq!(check(&r.dir, "v2.4.10", Some(finals)), (2, String::new()));
     fs::remove_file(r.dir.join(PLUGINS_DEFAULT)).unwrap();
     let (code, text) = tagged("v2.4.11");
     assert_eq!(code, 1, "{text}");

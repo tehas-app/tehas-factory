@@ -23,7 +23,9 @@
 # filters and checked by name in the log. So do the laws of a foreign node,
 # over the staged documents and over the staged component, and the law of a
 # limit, which a call answers with its time, and the law of a list the site
-# refuses, which the component asks again in smaller pages, and the law of a
+# refuses, which the component asks again in smaller pages, and the law of the
+# open work asked by label, also behind an industry that does not know that
+# question (tehas-app/tehas-factory#6108), and the law of a
 # ticket beside a change whose tickets are not all given, and the law of a
 # ticket with more changes than its first page gives. A law absent by
 # name is named on the error stream and falls the step
@@ -152,6 +154,7 @@ for law in "$agent" "$memory" \
   host::plugin_laws_tests::large::the_published_component_searches_the_plain_words_of_a_title \
   host::plugin_laws_tests::large::the_published_component_asks_a_refused_list_in_smaller_pages \
   host::plugin_laws_tests::large::the_published_component_behind_an_older_gateway_keeps_the_first_answer \
+  host::plugin_laws_tests::large::the_published_component_asks_the_open_work_by_label_and_behind_an_older_gateway_without \
   host::plugin_laws_tests::large::the_published_component_reads_a_ticket_beside_a_change_whose_tickets_are_not_all_given \
   host::plugin_laws_tests::large::the_published_component_reads_a_ticket_past_the_first_page_of_its_changes \
   "$person::the_added_part_goes_whole_under_the_person" \

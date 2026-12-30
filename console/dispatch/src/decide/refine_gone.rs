@@ -5,6 +5,7 @@
 
 use super::{has, Action, Poll, BLOCKED, READY};
 use crate::snapshot::PlanList;
+use tehas_core::log_line;
 
 /// The label. It is of no table: an issue may carry it all the same.
 pub(crate) const REFINE: &str = "tehas:refine";
@@ -35,9 +36,8 @@ impl Poll<'_> {
     pub(super) fn refine_holds(&mut self, n: u64, labels: &[String]) -> bool {
         let holds = has(labels, REFINE);
         if holds {
-            self.log(format!(
-                "skip #{n}: it carries {REFINE}, so until a person takes the label off no cycle starts on it by {READY}, {BLOCKED} or tehas start, or again after an outage"
-            ));
+            self.log(log_line::skip(n, format!("it carries {REFINE}, so until a person takes the label off no cycle starts on it by {READY}, {BLOCKED} or tehas start, or again after an outage"
+            )));
         }
         holds
     }

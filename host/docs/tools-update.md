@@ -35,7 +35,10 @@ An industry passes on the questions of the factory release it was made with,
 and of every release before that. It refuses one it does not know, so a factory
 that is newer than its industry can read no issue.
 
-- To move forward, update the industry first, then the factories behind it.
+- To move forward, update the industry first, then the factories behind it. An
+  industry of 2.4 or later takes a factory to a later patch of its own minor
+  without a patch of its own, unless one of three things holds
+  ([Withdrawing a plugin version](/tools-releases#withdrawing-a-plugin-version)).
 - To go back, take the factories back first, then the industry.
 
 `tehas update` holds to the first of these. With the new version on the host

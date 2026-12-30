@@ -30,6 +30,7 @@ use tehas_core::credit::{Credit, GrantLabel};
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::Home;
 use tehas_core::issue_pull::is_change_of;
+use tehas_core::log_line;
 use tehas_core::time::from_iso;
 use tehas_core::units;
 use tehas_core::verb::Verb;
@@ -647,14 +648,15 @@ impl Writer {
             Err((w, line)) => {
                 return match w.as_str() {
                     "refused" => {
-                        log.push(format!("skip #{n}: {line}, so nothing starts"));
+                        log.push(log_line::skip(n, format!("{line}, so nothing starts")));
                         Then::Skipped
                     }
                     "used" => {
                         let at = text(a, "at");
                         let at = if at.is_empty() { "now" } else { at };
-                        log.push(format!(
-                            "skip #{n}: its approval of {at} started a cycle already"
+                        log.push(log_line::skip(
+                            n,
+                            format!("its approval of {at} started a cycle already"),
                         ));
                         Then::Skipped
                     }
@@ -1484,9 +1486,7 @@ impl Writer {
     fn still_held(&self, n: u64, log: &mut Vec<String>) -> bool {
         let holds = held(&Home::new(&self.home).cycle_note(n, Note::Lock));
         if holds {
-            log.push(format!(
-                "skip #{n}: a cycle still holds its lock, so it is not marked and nothing starts; the next poll looks again"
-            ));
+            log.push(log_line::skip(n, "a cycle still holds its lock, so it is not marked and nothing starts; the next poll looks again"));
         }
         holds
     }

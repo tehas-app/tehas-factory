@@ -821,6 +821,49 @@ fn a_head_that_does_not_say_which_industry_it_needs_is_not_tagged_even_dry() {
     assert_eq!(r.tags(), "v0.1.0");
 }
 
+/// The tag command holds a patch to the list of vX.Y.0, on its branch.
+#[test]
+fn a_patch_that_changes_what_an_industry_relies_on_is_not_tagged_even_dry() {
+    let r = Remote::new();
+    let needs = "{\"api\": 1, \"industry\": \"v2.4.0\"}\n";
+    let list = |store: u64| {
+        let text = format!("{{\"package\": [\"api\"], \"store\": {store}}}\n");
+        r.write("up/console/xtask/relied-on.json", &text);
+    };
+    r.write("up/api/requires.json", needs);
+    list(39);
+    r.commit("what an industry reads");
+    let text = "## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n\n\
+        ## v2.4.1\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone.\n";
+    r.changelog(text);
+    let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
+    up(&["tag", "v2.4.0"]);
+    up(&[
+        "push",
+        "--quiet",
+        "origin",
+        "v2.4.0",
+        "main:refs/heads/v2.4",
+    ]);
+    r.published
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .insert(0, "v2.4.0".to_string());
+    let patch = ["--patch", "--branch", "v2.4", "--dry-run"];
+    let (code, heard) = r.tag(&patch);
+    assert_eq!(code, 0, "{heard}");
+    list(40);
+    up(&["commit", "--quiet", "-am", "a step of the store"]);
+    up(&["push", "--quiet", "origin", "main:refs/heads/v2.4"]);
+    let (code, heard) = r.tag(&patch);
+    assert_eq!(code, 1, "{heard}");
+    says(
+        &heard,
+        "v2.4.1 changes what it relies on since v2.4.0: store: `39` is gone; store: `40` is new; nothing was tagged",
+    );
+}
+
 #[test]
 fn a_head_with_unparsable_default_entries_is_not_tagged_even_dry() {
     let r = Remote::new();
@@ -3862,7 +3905,7 @@ fn shipped(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// `text` without its items for tests alone, which stand at a line's start.
-fn without_tests(text: &str) -> String {
+pub(crate) fn without_tests(text: &str) -> String {
     let mut parts = text.split("\n#[cfg(test)]\n");
     let mut kept = parts.next().unwrap_or_default().to_string();
     for part in parts {
