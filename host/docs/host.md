@@ -1513,6 +1513,27 @@ Cycles that run side by side know nothing of each other:
   person's call too, and nothing moves what is in them: a manual session starts
   a new history in `~/tehas/dev/<name>.state/sessions`, and so does a cycle.
 
+### The model key in a container
+
+A cycle, a planning turn and a `tehas dev` session call the model themselves, so
+their container is given the key of each endpoint that `models.json` names, as the
+variable `TEHAS_MODEL_KEY_<NAME>`. Everything in a container runs as one user. So
+what runs there can read the key: the agents, the project's gates and tests, and the
+packages they load. The same holds for the cycle's own token of the adapter's app,
+which reaches the product repository alone and lasts an hour. The container that
+installs the product's dependencies before a cycle, and the gates of
+`tehas check-product --sandbox`, are given neither.
+
+What to do:
+
+- Give each factory a key of its own, which opens the model and nothing else.
+- Set a limit and a budget for it where the key is made. tehas sets none.
+- Set `TEHAS_EGRESS=on`, so that a container reaches only the hosts of
+  [the list below](#where-a-container-may-connect). The code host and the package
+  registries are on it, so it narrows where a key can go and does not replace the limit.
+- To change a key, make a new one, put it in `~/.config/tehas/env` and revoke the
+  old one. A cycle that runs keeps the key it started with.
+
 ### Where a container may connect
 
 By default a container is on Docker's default bridge and can connect to any
@@ -2287,7 +2308,7 @@ in the logs, within [its limits](#what-the-mask-reads).
 | What an agent can do as the bot        | With the narrowed token: push the branch, open and edit pull requests, and read issues. Its `gh issue create`, `edit` and `comment` go through the host, by forge.sock or the relay, which comments only on the cycle's own issue and on issues the cycle created, edits only issues it created during that cycle, never sets labels, assignees or state, refuses any text with `<!-- tehas:` in it, and allows 50 writes a cycle. The relay is a host channel under the rule that a container's mounts and variables are not widened ([the relay](/adapter-app#the-relay-is-a-security-channel)). So a comment is the factory's question only if the host has its id on record in `~/tehas/state`, which no cycle or planning container is given, and an answer counts only by who gave it |
 | Where an agent's conversation is kept  | In the container's own sessions directory: `~/tehas/work/<name>-<issue>.state/sessions` for a cycle, `~/tehas/dev/<name>.state/sessions` for a manual session. No other container reads or writes it, and a cycle's goes with its workspace |
 | Does the token enter the cycle         | No container is given a token as a variable. Every agent in a cycle's container, and the push check before it, signs from the two files of the cycle's credential folder: the token and the name git sends with it. The folder is kept fresh in `~/tehas/state/adapter-cycle` and given to the container read-only; the token is a second installation token of the app, for the product repository only, with Contents and Pull requests write, Issues read and Metadata read, narrowed to that (#1814). git runs the helper `/usr/local/bin/tehas-git-credential` with the one origin of the vetted entry, and the helper answers from those two files and nothing else. The cycle acts as the app's `<slug>[bot]`. Without the folder no cycle starts; with a token in it and no name beside it the host completes the folder where it stands: the name, known on the host without an ask, goes in beside the kept token and the cycle starts. Only a token past its time is minted anew. Neither the app's own installation token nor its `~/tehas/state/github` reaches a cycle. Issues are read-only for it, so a cycle cannot label an issue or comment on one with this token. A planning turn and a manual session sign the same way from `~/tehas/state/adapter-session` (read-only). A manual session started with `tehas dev --disposable --login <login>` is given none of these: it acts as that person, with the token its caller keeps in `~/tehas/state/adapter-logins/<login>` (read-only). pi-rukas pushes the branch and opens the pull request from inside, as the app's `<slug>[bot]`. Agent code can do anything the token can. So do the model endpoints' tokens that `models.json` names, as `TEHAS_MODEL_KEY_*`: Pi sends them. Agent code can read them and call the endpoints with them |
-| What else enters the container         | `PI_ENSEMBLE_*` settings, the bot's git name and email, the host aliases. Not the rest of the host environment                          |
+| What else enters the container         | The keys of the model endpoints that `models.json` names, as `TEHAS_MODEL_KEY_<NAME>` ([below](#the-model-key-in-a-container)), `PI_ENSEMBLE_*` settings, the bot's git name and email, the host aliases, and with `TEHAS_EGRESS=on` the proxy's address. Not the rest of the host environment |
 | Host paths mounted                     | The cycle's own workspace, `~/tehas/work/<name>-<issue>`, at the same path in every container; its own transcripts, `~/.pi/agent/ensemble-runs/issue-<issue>`; its own state directory, `~/tehas/work/<name>-<issue>.state` (read-write); its own `models.json` from that directory, `mcp.json`, Pi's `settings.json` (read-only). Only the last two are the same host file in every container; nothing one container writes is mounted for another |
 | Not reachable from the container       | The Docker socket, SSH keys, `~/.config/tehas`, the platform checkout, the product checkout, the instance directory                     |
 | What the host runs from the workspace  | Nothing but the cleaner's one bounded `git rev-parse` of a worktree's gitdir, which reads no config of the tree and takes nothing from it. Every other git the host runs is in the product checkout, which no container has written. It reads three files of the workspace, as data: the product's `.pi/settings.json`, for the retry line of the cycle's log, and the runner's record of the attempt, `.pi/work-state/<issue>.json` or `.pi/lean-state/<issue>.json`. Each only as a plain file with no link on the way, and only up to a size bound. A cycle's outcome is the runner's result, from its standard output |
