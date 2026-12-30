@@ -29,10 +29,11 @@ use std::fs;
 use std::io;
 use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
+use tehas_core::call;
 use tehas_ports::{Actor, Caller, Depth, Outcome, Relation, Scope, Site, TicketKey, Tickets};
 use tehas_ports::{Attachment, AttachmentId, Blueprints, Cite, Ref, Unread};
 
@@ -278,7 +279,12 @@ impl Net for Children<'_> {
     }
 
     fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
-        sniffed(&run_attach(self.program, "sniff", &[file.to_string()])?)
+        sniffed(&run_attach(
+            self.program,
+            "sniff",
+            &[file.to_string()],
+            ASK_WAIT,
+        )?)
     }
 }
 
@@ -309,47 +315,46 @@ fn fetch_in(port: &mut Port, link: &str, file: &str, most: i64) -> i32 {
     }
 }
 
+/// How long one verb that fetches nothing may take.
+const ASK_WAIT: Duration = Duration::from_secs(60);
+
 /// One verb that fetches nothing, for a child that holds nothing: only
-/// PATH, to find timeout and the program. Its answer is the one line it
-/// printed, once that says api 1, ok and the verb; [`sniffed`] reads the
-/// fields from it.
-fn run_attach(program: &str, verb: &str, args: &[String]) -> Result<String, Failure> {
+/// PATH. Its answer is the one line it printed within `wait`, once that
+/// says api 1, ok and the verb; [`sniffed`] reads the fields from it.
+fn run_attach(
+    program: &str,
+    verb: &str,
+    args: &[String],
+    wait: Duration,
+) -> Result<String, Failure> {
     if !tehas_core::file::runnable(Path::new(program)) {
         return Err(Failure {
             word: "absent",
             why: format!("attach: absent: {program} is not an executable file"),
         });
     }
-    let mut child = Command::new("timeout");
-    child
-        .args(["-k", "2", "60", program, verb])
-        .args(args)
-        .env_clear()
-        .stdin(Stdio::null());
+    let mut child = Command::new(program);
+    child.arg(verb).args(args).env_clear();
     if let Ok(path) = std::env::var("PATH") {
         child.env("PATH", path);
     }
-    let (rc, out) = match child.output() {
-        Ok(o) => {
-            let rc = o
-                .status
-                .code()
-                .unwrap_or(128 + o.status.signal().unwrap_or(0));
-            let mut text = o.stdout;
-            text.extend(o.stderr);
-            (rc, text)
-        }
-        Err(e) => (127, format!("timeout: {e}").into_bytes()),
+    let ran = call::read_grace(child, wait, Duration::from_secs(2));
+    let rc = match ran.status {
+        None if ran.not_started() => 127,
+        // One that was not read to its end ran out of its time as well.
+        None => 124,
+        Some(0) if ran.unread => 124,
+        Some(rc) => rc,
     };
-    let text = String::from_utf8_lossy(&out);
-    let text = text.trim_end_matches('\n');
+    let out = ran.out + &ran.err;
+    let text = out.trim_end_matches('\n');
     if rc == 0 && !text.contains('\n') {
         let answer: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         if answer["api"] == 1 && answer["ok"] == true && answer["verb"] == verb {
             return Ok(text.to_string());
         }
     }
-    Err(failed(verb, rc, &out))
+    Err(failed(verb, rc, out.as_bytes()))
 }
 
 /// The line a log is told, as the shell cut it: the first line, in bytes,
@@ -383,8 +388,8 @@ pub fn failed_for_test(rc: i32, out: &[u8]) -> Failure {
 }
 
 #[cfg(test)]
-pub fn run_attach_for_test(program: &str) -> Result<String, Failure> {
-    run_attach(program, "sniff", &[])
+pub fn run_attach_for_test(program: &str, wait: Duration) -> Result<String, Failure> {
+    run_attach(program, "sniff", &[], wait)
 }
 
 /// What `attach sniff` answered of a file: its size, its sum and the image

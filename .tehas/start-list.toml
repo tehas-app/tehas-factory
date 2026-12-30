@@ -20,7 +20,7 @@
 "console/core/src/attach_env.rs" = { count = 1, why = "the closed start of the checker's child: the room's environment is cleared and only the standing names ride the run: tehas-app/tehas-factory#5486" }
 "console/core/src/call.rs" = { count = 3, why = "the run roads themselves, and the kill of a call that ran out of its bound" }
 "console/core/src/clock.rs" = { count = 1, why = "timedatectl says whether the clock is synchronised, bounded at 5 seconds and with fixed words" }
-"console/core/src/egress.rs" = { count = 1, why = "timeout bounds the egress probe" }
+"console/core/src/egress.rs" = { count = 1, why = "docker and the egress probe, by the run road of call.rs" }
 "console/core/src/file.rs" = { count = 1, why = "id says who owns a file" }
 "console/core/src/finish_folder.rs" = { count = 1, why = "the end of a container that a killed finish left, bounded, by the name of its folder" }
 "console/core/src/git_call.rs" = { count = 5, why = "the one place that starts git on the host, with the hooks and the monitor of a checkout turned off" }
@@ -28,7 +28,7 @@
 "console/core/src/models.rs" = { count = 1, why = "curl asks the host's endpoint for its model list" }
 "console/core/src/plugin/apart.rs" = { count = 1, why = "the program starts itself again to parse a plugin's code, so code that ends the parser ends no command" }
 "console/core/src/plugin/exec.rs" = { count = 1, why = "a plugin's hook runs as a child of its own" }
-"console/core/src/plugin/supervise.rs" = { count = 1, why = "timeout bounds a supervised host's call" }
+"console/core/src/plugin/supervise.rs" = { count = 1, why = "systemctl says how a unit of a plugin's host stands, by the run road of call.rs" }
 "console/core/src/sandbox.rs" = { count = 5, why = "timeout, id and the mounts stand the sandbox, and docker says whether an image carries the credential helper of git" }
 "console/core/src/token_ask.rs" = { count = 2, why = "the one asker of the token command, its open and its cleared road, tehas-app/tehas-factory#5237" }
 "console/core/src/slice.rs" = { count = 2, why = "timeout and nproc bound a slice's work" }
@@ -51,7 +51,7 @@
 "console/dispatch/src/read/run.rs" = { count = 1, why = "the dispatcher's one import of core's run roads, in a group and given on to its modules: the store, the tehas programs beside it and the host's own tools ride them" }
 "console/front/src/main.rs" = { count = 1, why = "the front execs the program it was given" }
 "console/ops/src/account.rs" = { count = 1, why = "id names the account's owner" }
-"console/ops/src/clean.rs" = { count = 7, why = "docker and fuser take a clean's levers" }
+"console/ops/src/clean.rs" = { count = 6, why = "docker and fuser take a clean's levers" }
 "console/ops/src/edge.rs" = { count = 1, why = "docker answers the edge's questions" }
 "console/ops/src/github.rs" = { count = 2, why = "curl mints and openssl signs on the App's direct road; the read lender now asks through the holder's kept token, its start of the command lives in the asker" }
 "console/ops/src/ids.rs" = { count = 1, why = "the record's child host: the adapter's program answers the logins; where none stands the record refuses and starts no gh (tehas-app/tehas-factory#5522)" }
