@@ -8,7 +8,8 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::time::Duration;
 
 /// Counts the bytes held and the most held since the last reset; past
 /// 1 GiB it gives no more, so a page that would take the machine's memory
@@ -46,13 +47,17 @@ pub const CAP: usize = 512 * 1024;
 /// at install, or working out their policies when a refresh swaps its
 /// view in. A dev build has tehas-core optimised, but not the parsers it
 /// uses, so it is slower than a release build: 0.6 seconds for the slowest
-/// page, and 1.8 with tehas-core unoptimised too.
+/// page, and 1.8 with tehas-core unoptimised too. It is processor time.
 pub const TIME: Duration = if cfg!(debug_assertions) {
     Duration::from_secs(7)
 } else {
     Duration::from_secs(1)
 };
 pub const MEMORY: usize = 256 << 20;
+/// How long the work may take by the clock on the wall. It ends work that
+/// hangs and says nothing of its speed, so it is far more than a busy machine
+/// needs.
+const HANGS: Duration = Duration::from_secs(300);
 
 /// `head`, then `unit` as often as the page stays within `cap`, then `tail`.
 pub fn fill(head: &str, unit: &str, tail: &str, cap: usize) -> String {
@@ -272,22 +277,35 @@ pub fn nuls(cap: usize, place: &str) -> String {
     fill(head, "\0", tail, cap)
 }
 
-/// What `f` gives, the time it took and the most memory it held beyond
-/// what was held before, on a thread of the default 2 MiB stack.
+/// The processor time this thread has used so far. A thread that waits for a
+/// processor uses none, so a busy machine adds nothing to what a law reads.
+fn processor_time() -> Duration {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
+    let nanos = stat.split(' ').next().and_then(|n| n.parse().ok());
+    Duration::from_nanos(nanos.expect("a count of nanoseconds"))
+}
+
+/// What `f` gives, the processor time it took and the most memory it held
+/// beyond what was held before, on a thread of the default 2 MiB stack. The
+/// work is `f`'s own thread's: what it gave to another would not be counted.
 pub fn measured<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> (T, Duration, usize) {
-    std::thread::Builder::new()
+    let (works, ended) = channel::<()>();
+    let work = std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(move || {
+            let _works = works;
             let before = HELD.load(Ordering::SeqCst);
             PEAK.store(before, Ordering::SeqCst);
-            let start = Instant::now();
+            let start = processor_time();
             let got = f();
-            let took = start.elapsed();
+            let took = processor_time() - start;
             (got, took, PEAK.load(Ordering::SeqCst) - before)
         })
-        .unwrap()
-        .join()
-        .unwrap()
+        .unwrap();
+    // The channel closes when the thread is through, or has panicked.
+    let hung = ended.recv_timeout(HANGS) == Err(RecvTimeoutError::Timeout);
+    assert!(!hung, "the work did not end within {HANGS:?}");
+    work.join().unwrap()
 }
 
 /// The pages of one file each.
