@@ -14,6 +14,12 @@
 # that can start gh or call GitHub's API by curl, Rust and shell, each with
 # its count and why, checked the same way. It is to be empty by the end of
 # 2.2: each place goes to the adapter, and its line leaves with it.
+#
+# The reads list, [reads] at the end, names the places of these Rust files
+# that read what a program prints, each with its count of lines and why it does
+# not wait for a program that was left behind, or which ticket cures it:
+# tehas-app/tehas-factory#6106. The shared reads of console/core/src/call.rs
+# and git_call.rs are not in it: a new read goes through them.
 
 "console/adapter-api/src/child.rs" = { count = 1, why = "the child host starting itself: the adapter's program as the child of the instance's repository" }
 "console/attach/src/take.rs" = { count = 2, why = "timeout bounds a download and cp carries its bytes into place" }
@@ -94,3 +100,37 @@
 "console/ops/src/github.rs" = { count = 2, why = "curl mints the App's token at GitHub's API and openssl signs the JWT it is minted with, the App's direct road: tehas-app/tehas-factory#5658" }
 "host/sandbox/forge-install" = { count = 6, why = "the image's build puts tehas-forge beside the kit's gh and asks both for their version, with no call to a code host: tehas-app/tehas-factory#5825" }
 "host/sandbox/forge-switch" = { count = 2, why = "gh in a container: the kit's, or tehas-forge under that name where TEHAS_GH says so, and a cycle's pr ready and its two reads of a branch passed on to the kit's: tehas-app/tehas-factory#5825" }
+
+[reads]
+"console/adapter-api/src/child.rs" = { count = 1, why = "one line, the ready line of the child host, waited for with a time limit" }
+"console/core/src/file.rs" = { count = 1, why = "id prints one number and starts no other program" }
+"console/core/src/models.rs" = { count = 2, why = "curl starts no other program" }
+"console/core/src/plugin/apart.rs" = { count = 1, why = "tehas itself, read by the frame with a time limit, and its whole group is ended" }
+"console/core/src/plugin/exec.rs" = { count = 2, why = "NOT CURED: the git and the gate step of a plugin run under timeout, and what they say on standard error is read until the last holder is gone: tehas-app/tehas-factory#6244; the other is git cat-file, read by the length it names" }
+"console/core/src/plugin/gitcall.rs" = { count = 1, why = "git reads the local clone with fixed settings and starts no other program" }
+"console/core/src/sandbox.rs" = { count = 2, why = "id, and git that asks the local checkout: neither leaves a program running" }
+"console/core/src/slice.rs" = { count = 1, why = "nproc starts no other program" }
+"console/cycle/src/attended.rs" = { count = 1, why = "read on a thread of its own, which is waited for with a time limit once the client has ended" }
+"console/cycle/src/finish/cmd.rs" = { count = 2, why = "read on threads of their own, which are waited for with a time limit" }
+"console/cycle/src/host_git.rs" = { count = 4, why = "read under a watch that ends the whole group of git at its time limit" }
+"console/cycle/src/index.rs" = { count = 2, why = "mktemp, and git that asks the local checkout: neither leaves a program running" }
+"console/cycle/src/prepare.rs" = { count = 2, why = "id, and the clean of tehas itself for the scratch folder: neither leaves a program running" }
+"console/cycle/src/watch.rs" = { count = 1, why = "the clock that a test puts in the place of the host's" }
+"console/ops/src/account.rs" = { count = 1, why = "id starts no other program" }
+"console/ops/src/clean.rs" = { count = 3, why = "fuser, ps and date start no other program" }
+"console/ops/src/github.rs" = { count = 3, why = "curl and openssl start no other program" }
+"console/ops/src/instance_file.rs" = { count = 1, why = "bash reads a file and runs nothing of it" }
+"console/ops/src/plugin/vet.rs" = { count = 1, why = "the operator's program, which a person waits for at a terminal" }
+"console/ops/src/read_serve.rs" = { count = 2, why = "the probe of tehas-read starts no other program; the container's output is read for as long as the server runs, by right" }
+"console/ops/src/settings.rs" = { count = 1, why = "nproc starts no other program" }
+"console/ops/src/setup.rs" = { count = 4, why = "steps of a setup, which a person waits for at a terminal, and git that asks the local checkout" }
+"console/ops/src/setup/product.rs" = { count = 1, why = "git asks the local checkout; a filter that the checkout names, which its status can run, it waits for itself" }
+"console/ops/src/update/push.rs" = { count = 1, why = "NOT CURED: the push that an update tries is read until the last holder of its output is gone: tehas-app/tehas-factory#6243" }
+"console/ops/src/update/release.rs" = { count = 1, why = "minisign starts no other program" }
+"console/plugin/src/gate/catalog.rs" = { count = 1, why = "git reads a local repository" }
+"console/src/plan/start.rs" = { count = 1, why = "tehas-cycle says the limits of a container and starts nothing that stays" }
+"console/src/platform.rs" = { count = 1, why = "git asks the local checkout" }
+"console/src/preview/build.rs" = { count = 4, why = "git asks local repositories; the archive goes to docker and is not read here" }
+"console/src/preview/sweep.rs" = { count = 1, why = "git asks a local repository" }
+"console/src/product.rs" = { count = 2, why = "id, mktemp, and git that asks the local checkout; in a partial clone, which tehas never makes, git show would fetch" }
+"console/src/state.rs" = { count = 1, why = "tar unpacks a file; gzip, which it starts for a packed one, it waits for itself" }
