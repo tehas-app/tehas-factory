@@ -497,6 +497,19 @@ fn no_agents_md_and_a_gate_of_comments_only_each_named() {
     assert_eq!(v["failures"].as_array().unwrap().len(), 2);
 }
 
+/// The host's settings of Pi, with this word on projects nobody was asked
+/// about, or with none.
+fn host_trusts(w: &World, trust: Option<&str>) {
+    let home = w.sh("printf %s \"$HOME\"");
+    let agent = Path::new(home.out.trim()).join(".pi/agent");
+    assert!(agent.starts_with(w.t()), "a home of the test's own");
+    fs::create_dir_all(&agent).unwrap();
+    let text = trust.map_or("{}".to_string(), |word| {
+        format!("{{\"defaultProjectTrust\": \"{word}\"}}")
+    });
+    fs::write(agent.join("settings.json"), text).unwrap();
+}
+
 #[test]
 fn an_uncommitted_file_decides_nothing() {
     let w = host();
@@ -508,7 +521,7 @@ fn an_uncommitted_file_decides_nothing() {
 }
 
 #[test]
-fn a_product_model_the_instance_lists_passes_one_it_does_not_list_fails() {
+fn a_product_model_the_instance_does_not_list_fails_only_where_a_cycle_reads_it() {
     let w = host();
     product(
         &w,
@@ -529,15 +542,25 @@ fn a_product_model_the_instance_lists_passes_one_it_does_not_list_fails() {
         ]
         .concat(),
     );
-    let r = check(&w, &[]);
-    assert_eq!(r.rc, 3);
-    has(
-        &r.out,
-        &format!(
-            "FAIL  model    .pi/settings.json names lab/small, which {}/models.json does not list",
-            w.t().join("instance").display()
-        ),
+    let words = format!(
+        ".pi/settings.json names lab/small, which {}/models.json does not list",
+        w.t().join("instance").display()
     );
+    for trust in [None, Some("ask"), Some("always")] {
+        host_trusts(&w, trust);
+        let r = check(&w, &[]);
+        if trust == Some("always") {
+            assert_eq!(r.rc, 3, "{}", r.out);
+            has(&r.out, &format!("FAIL  model    {words}"));
+        } else {
+            assert_eq!(r.rc, 0, "{trust:?}: {}", r.out);
+            has(
+                &r.out,
+                &format!("note  model    {words}. No cycle reads that file"),
+            );
+            assert_eq!(json_at(&result(&w), "/failures"), "[]");
+        }
+    }
 }
 
 #[test]
@@ -614,7 +637,7 @@ fn golden_every_line_of_a_run_that_fails_each_check_and_the_result_file() {
 ok    default  cycles start from origin/main
 FAIL  agents   no AGENTS.md: tehas init-product proposes one
 FAIL  gate     no command in .pi/verify-cmd: tehas init-product proposes one
-FAIL  model    .pi/settings.json is not valid JSON
+note  model    .pi/settings.json is not valid JSON. No cycle reads that file, so none is held up: it counts for tehas dev, in a project that a person has trusted
 ok    install  no lockfile and no .pi/install-cmd: nothing to install"
     );
     let text = result(&w);
@@ -631,8 +654,7 @@ ok    install  no lockfile and no .pi/install-cmd: nothing to install"
   \"ok\": false,
   \"failures\": [
     \"no AGENTS.md: tehas init-product proposes one\",
-    \"no command in .pi/verify-cmd: tehas init-product proposes one\",
-    \".pi/settings.json is not valid JSON\"
+    \"no command in .pi/verify-cmd: tehas init-product proposes one\"
   ],
   \"sandbox\": null
 }"
@@ -678,7 +700,7 @@ fn golden_the_settings_of_a_model_read_as_jq_reads_them() {
     let r = check(&w, &[]);
     has(
         &r.out.replace(&w.t().display().to_string(), "@T"),
-        "FAIL  model    .pi/settings.json names a/b/7, which @T/instance/models.json does not list",
+        "note  model    .pi/settings.json names a/b/7, which @T/instance/models.json does not list",
     );
 }
 
