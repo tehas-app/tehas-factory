@@ -1221,8 +1221,8 @@ mod tests {
     #[test]
     fn rollback_tokens_line_separates_paths_when_the_home_has_a_space() {
         let home = PathBuf::from("/home/tehas user");
-        let one = home.join("state/github");
-        let two = home.join("state/adapter-cycle");
+        let one = Home::new(&home).token_dir(TokenDir::App);
+        let two = Home::new(&home).token_dir(TokenDir::Cycle);
         assert_eq!(
             rollback_tokens_line("could not place state", std::slice::from_ref(&one)),
             "could not place state; could not put back the tokens /home/tehas user/state/github"
