@@ -433,7 +433,7 @@ field read-stop.latestOutcome
 field read-stop.message
 field read-stop.oomKills
 field read-stop.outcome
-field read-stop.provider
+field read-stop.providerOutage
 field read-stop.reason
 field read-stop.result
 field read-stop.sig

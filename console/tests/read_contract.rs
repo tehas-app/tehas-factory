@@ -22,8 +22,8 @@ use tehas_core::read_keys::Right;
 use tehas_ports::events::FaultClass;
 
 /// A route by the schema of its answer: the right it needs, the tool with the
-/// same facts, the tool's fields that the answer has not, and the list or
-/// object it calls by another name. Its address is in api/surface-2.4.txt,
+/// same facts, the tool's fields that the answer has not, and the field at the
+/// top that it calls by another name. Its address is in api/surface-2.4.txt,
 /// which console/tests/surface.rs holds to the document.
 struct Route {
     answer: &'static str,
@@ -57,7 +57,11 @@ const ROUTES: &[Route] = &[
         renamed: Some(("session", "run")),
         ..same("read-run", "runs", "factory_session")
     },
-    same("read-stop", "runs", "factory_park"),
+    // `providerOutage` is what a run calls it too; the tool keeps its own name.
+    Route {
+        renamed: Some(("provider", "providerOutage")),
+        ..same("read-stop", "runs", "factory_park")
+    },
     Route {
         less: &["gzipBytes"],
         ..same("read-log", "logs", "factory_log")
@@ -529,7 +533,13 @@ fn the_full_samples_are_what_the_tools_print() {
         ("decisions", "read-decisions"),
         ("park", "read-stop"),
     ] {
-        let printed = read(&format!("console/mcp/tests/fixtures/golden/{golden}.json"));
+        let mut printed = read(&format!("console/mcp/tests/fixtures/golden/{golden}.json"));
+        let route = ROUTES.iter().find(|r| r.answer == sample).unwrap();
+        if let Some((was, is)) = route.renamed {
+            let (was, is) = (format!("\n  \"{was}\":"), format!("\n  \"{is}\":"));
+            assert_eq!(printed.matches(&was).count(), 1, "{golden}: {was}");
+            printed = printed.replacen(&was, &is, 1);
+        }
         assert_eq!(
             read(&format!("api/{sample}.sample.json")),
             printed,

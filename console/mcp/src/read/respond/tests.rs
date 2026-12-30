@@ -298,6 +298,26 @@ fn each_route_gives_the_facts_of_its_tool() {
     same(&sent.replace('.', "%2E"), "factory_events", after);
     let stop = same("/v1/issues/7/stop", "factory_park", json!({"issue": 7}));
     assert_eq!(stop["step"], "develop");
+    // One field has the name that a run has for it; the tool keeps its own.
+    let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
+        "started": iso(now() - 600), "outcome": "parked", "lastStep": "develop",
+        "providerOutage": true, "logs": []});
+    world.put_runs(30, &iso(now()), &[run]);
+    let got = ask(&world, &get("/v1/issues/7/stop", &key));
+    let mut ours: Value = serde_json::from_str(&got.body).unwrap();
+    let args = json!({"issue": 7});
+    let Output::Json(theirs) =
+        tools::call(&world.factory.dirs, "factory_park", &args.into()).unwrap()
+    else {
+        panic!("factory_park gave a file");
+    };
+    assert!(ours.get("provider").is_none(), "{ours}");
+    ours["provider"] = ours
+        .as_object_mut()
+        .unwrap()
+        .remove("providerOutage")
+        .unwrap();
+    assert_eq!((&ours["provider"], &ours), (&json!(true), &theirs));
     // A log's folder that is away is not the runs' failure.
     std::fs::remove_dir_all(&world.factory.dirs.logs).unwrap();
     same("/v1/issues/7/stop", "factory_park", json!({"issue": 7}));

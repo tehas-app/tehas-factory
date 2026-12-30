@@ -213,8 +213,13 @@ fn json_the_version_the_release_the_repository_and_the_features() {
         .filter(|l| l.starts_with("| `features` |"))
         .collect::<Vec<_>>()
         .join("\n");
+    // The line of `features` alone: `flags` names some of the words too.
+    let example = page
+        .lines()
+        .find(|l| l.trim_start().starts_with("\"features\": ["))
+        .expect("the example has its features on one line");
     for word in raw(".features[]", o).lines() {
-        has(&page, &format!("\"{word}\""));
+        has(example, &format!("\"{word}\""));
         has(&row, &format!("`{word}` ("));
     }
     // The guide to updating from 0.30.x names the old words to say what

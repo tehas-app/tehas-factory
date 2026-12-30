@@ -113,7 +113,7 @@
       ],
       "type": "string"
     },
-    "provider": {
+    "providerOutage": {
       "description": "True when a model provider outage stopped it.",
       "type": "boolean"
     },

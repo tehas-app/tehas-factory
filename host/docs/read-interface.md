@@ -45,7 +45,9 @@ On the host, as the tehas user:
    systemctl --user enable --now tehas-read.service
    ```
 
-3. Make a key for one reader, with the rights that it needs and no more. It is given once. This
+3. Make a key for one reader, with the rights that it needs and no more. `logs` gives whole logs,
+   and `runs` gives the reason why a run stopped with lines from its result log; both are
+   masked. The key is given once. This
    puts it into a new file that only you can read, and not into the history of the shell. A
    `key.txt` that is there already would keep its old rights, so remove it first:
 

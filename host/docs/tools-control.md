@@ -759,7 +759,8 @@ it does not ask whether the interface is on.
 - **`make`** prints the key once. Only the SHA-256 of its secret is kept.
   `--rights` is one or more of `status`, `events`, `runs` and `logs`, with
   commas between. None includes another. `logs` is the free text of the models
-  and their tools: give it to a reader that needs it. `--days` is 1 to 365, 90
+  and their tools: give it to a reader that needs it. `runs` gives pieces of that too: the
+  reason why a run stopped comes with lines from the result log of the run, masked. `--days` is 1 to 365, 90
   when left out. When the answer cannot be written, the new key is taken out
   again and the command does not end 0.
 - **A name belongs to one reader.** It is 1 to 64 lower-case letters, digits,

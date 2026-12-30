@@ -2361,9 +2361,9 @@ building, and a shipped feature's word in `features`.
 `"building": true`. `api/commands.txt` marks a command of a building feature
 `building=<feature>` at the end of its row, and a flag of one that a public
 command gains `--flag:building=<feature>`: neither is on the surface until
-the feature ships. From 2.4 the open surface list holds the planned names of
-`read-interface` too, each on a comment line that begins with `# building=<feature>`:
-it says what is coming and is not on the surface. The last rows of
+the feature ships. The open surface list can
+hold the planned names of such a feature too, each on a comment line that begins with
+`# building=<feature>`: it says what is coming and is not on the surface. The last rows of
 `api/commands.txt` are no commands of tehas: they are `TEHAS_GH`,
 the variable that says which program `gh` is in the container of a cycle or a
 planning turn, and the `gh` commands that `tehas-forge` answers under that name.

@@ -533,7 +533,8 @@ call.
 
 The server of [the read interface](/read-interface). `tehas-read.service` runs the
 command. Two steps switch it on: `TEHAS_READ_SERVER=on` in `~/.config/tehas/env`, and
-`systemctl --user enable --now tehas-read.service`.
+`systemctl --user enable --now tehas-read.service`. **Nobody has tried to break into it
+yet:** read [who may reach the port until then](/read-interface) before you take them.
 
 While the setting is off or unset, the command removes a container left running,
 starts nothing and exits 0, so the unit stays stopped. A server that runs reads the
