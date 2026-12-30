@@ -38,7 +38,10 @@
 # stop at the first failure, TEHAS_VERIFY_STOP=0 makes none.
 #
 # The branch the work targets is TEHAS_VERIFY_BASE when it is set. Otherwise
-# it is the one of origin/main, origin/refactor/* and origin/release/* whose
+# it is the branch that origin/HEAD names, where that is there and is not main:
+# a cycle's clone names the project's branch so, and no other is looked at, for
+# one that already holds part of the work would leave that part out. Else it is
+# the one of origin/main, origin/refactor/* and origin/release/* whose
 # merge base with HEAD is the newest, the current branch's own remote branch
 # left out, and origin/main when none is newer. It reads only local refs.
 #
@@ -236,21 +239,27 @@ mode=${mode#--}
 mode=${mode:-plain}
 
 target_ref() {
-  local r own best=origin/main best_mb mb
+  local r to own best=origin/main best_mb mb
   if [ -n "${TEHAS_VERIFY_BASE:-}" ]; then
     echo "$TEHAS_VERIFY_BASE"
     return
   fi
   own=origin/$(git symbolic-ref -q --short HEAD)
   best_mb=$(git merge-base HEAD origin/main 2>/dev/null)
-  while read -r r; do
+  # origin/HEAD comes first, and not at all where its branch is gone.
+  while read -r r to; do
+    if [ "$r" = origin/HEAD ]; then
+      [ "${to:-origin/main}" = origin/main ] && continue
+      echo "$to"
+      return
+    fi
     [ "$r" = "$own" ] && continue
     mb=$(git merge-base HEAD "$r" 2>/dev/null) || continue
     # Newer: the merge base so far is an ancestor of this one.
     if [ -z "$best_mb" ] || { [ "$mb" != "$best_mb" ] && git merge-base --is-ancestor "$best_mb" "$mb"; }; then
       best=$r best_mb=$mb
     fi
-  done < <(git for-each-ref --format='%(refname:short)' refs/remotes/origin/refactor/ refs/remotes/origin/release/ 2>/dev/null)
+  done < <(git for-each-ref --format='%(refname:lstrip=2) %(symref:lstrip=2)' refs/remotes/origin/HEAD refs/remotes/origin/refactor/ refs/remotes/origin/release/ 2>/dev/null)
   echo "$best"
 }
 base_ref=
@@ -557,7 +566,9 @@ nextest_run() {
   return "$rc"
 }
 # Each long step writes its status to a file when it ends, so a step ended
-# from outside is one without the file.
+# from outside is one without the file. It is moved there whole: a step ended
+# while it writes leaves none either.
+status() { echo "$2" >"$tmp/$1.new" && mv "$tmp/$1.new" "$tmp/$1.rc"; }
 tests_job() {
   local rc=0
   watch_gate
@@ -565,11 +576,11 @@ tests_job() {
   [ -z "$cargo_most" ] || export NEXTEST_TEST_THREADS=$cargo_most RUST_TEST_THREADS=$cargo_most
   if [ "$nextest" = 0 ]; then
     cargo test --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/cargo" 2>&1 || rc=$?
-    echo "$rc" >"$tmp/cargo.rc"
+    status cargo "$rc"
     return "$rc"
   fi
   nextest_run || rc=$?
-  echo "$rc" >"$tmp/cargo.rc"
+  status cargo "$rc"
   [ "$rc" = 0 ] || [ "$stop" = 0 ] || return "$rc"
   local doc=0
   cargo test --doc --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/doc" 2>&1 || doc=$?
@@ -578,7 +589,7 @@ tests_job() {
     doc=0
     touch "$tmp/doc.none"
   fi
-  echo "$doc" >"$tmp/doc.rc"
+  status doc "$doc"
   [ "$rc" = 0 ] && [ "$doc" = 0 ]
 }
 # The shell tests' scratch in memory, where the machine has the room: they
@@ -625,7 +636,7 @@ shell_job() {
   else
     scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/shell" 2>&1 || rc=$?
   fi
-  echo "$rc" >"$tmp/shell.rc"
+  status shell "$rc"
   # 3 of a change: its paths hold no test file and nothing to lint.
   [ "$rc" = 0 ] || { [ "$changed" = 1 ] && [ "$rc" = 3 ]; }
 }

@@ -7,9 +7,10 @@ use serde_json::Value;
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
+use tehas_core::call;
 
 const NOT_INSTALLED: &str =
     "the issue's files could not be checked (the attachment checker is not installed)";
@@ -49,34 +50,52 @@ fn word(doc: &Value, key: &str) -> String {
     }
 }
 
+/// Why there is no answer of the checker's `verb`, which ended with `rc`.
+fn unchecked(verb: &str, rc: i32) -> String {
+    let how = match rc {
+        124 => format!("gave no answer in {} minutes", FETCH_WAIT.as_secs() / 60),
+        _ => format!("exited {rc}"),
+    };
+    format!("the issue's files could not be checked (attach: {verb} {how})")
+}
+
 // What stops the start, or nothing, from what `attach issue` ended with.
 fn take_said(rc: i32, out: &str) -> Option<String> {
     let doc = (rc == 0).then(|| answer(out, "issue")).flatten();
     let Some(doc) = doc else {
-        return Some(format!(
-            "the issue's files could not be checked (attach: issue exited {rc})"
-        ));
+        return Some(unchecked("issue", rc));
     };
     Some(word(&doc, "why")).filter(|why| !why.is_empty())
 }
 
-// curl's own words go to the caller's terminal.
+/// How long the fetch of a session's files may take, all of them.
+const FETCH_WAIT: Duration = Duration::from_secs(600);
+
+/// How the checker ended and what it printed. 124 is one that did not answer in
+/// `wait`. It stays in the caller's group, so who stops the command at a terminal
+/// stops the fetch, and the next command does not meet it. What it said beside its
+/// answer goes to the caller's terminal.
+fn fetched(cmd: Command, wait: Duration) -> (i32, String) {
+    let ran = call::read_beside(cmd, wait);
+    let rc = match ran.status {
+        None if ran.not_started() => 127,
+        None => 124,
+        Some(0) if ran.unread => 124,
+        Some(rc) => rc,
+    };
+    eprint!("{}", ran.err);
+    (rc, ran.out)
+}
+
 fn take(bin: &Path, issue: &str, dir: &str, approved: &str) -> Result<(), String> {
     let mut cmd = tehas_core::attach_env::start(bin);
     cmd.args(["issue", issue, dir, "--approved", approved, "--record", ""])
         .args(["--repo", &var("TEHAS_REPO")])
         .arg("--attach")
         .arg(bin)
-        .args(["--images", &or("TEHAS_WORK_IMAGES", "1")])
-        .stdin(Stdio::null())
-        .stderr(Stdio::inherit());
-    let done = cmd.output();
-    let (rc, out) = done.map_or((127, Vec::new()), |o| {
-        let rc = o.status.code();
-        let rc = rc.unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
-        (rc, o.stdout)
-    });
-    take_said(rc, &String::from_utf8_lossy(&out)).map_or(Ok(()), Err)
+        .args(["--images", &or("TEHAS_WORK_IMAGES", "1")]);
+    let (rc, out) = fetched(cmd, FETCH_WAIT);
+    take_said(rc, &out).map_or(Ok(()), Err)
 }
 
 fn empty_manifest(issue: &str) -> String {
@@ -178,9 +197,7 @@ pub fn issue_images(issue: &str, dir: &str, approved: &str) -> Result<(), String
 fn answer_said(rc: i32, out: &str) -> Result<(String, String), String> {
     let doc = (rc == 0).then(|| answer(out, "answer")).flatten();
     let Some(doc) = doc else {
-        return Err(format!(
-            "the issue's files could not be checked (attach: answer exited {rc})"
-        ));
+        return Err(unchecked("answer", rc));
     };
     match word(&doc, "why") {
         why if why.is_empty() => Ok((word(&doc, "new"), word(&doc, "left"))),
@@ -208,16 +225,9 @@ pub fn answer_images(dir: &str, text: &str, id: &str) -> Result<(String, String)
     let mut cmd = tehas_core::attach_env::start(&bin);
     cmd.args(["answer", dir, text, id, "--attach"])
         .arg(&bin)
-        .args(["--images", &or("TEHAS_WORK_IMAGES", "1")])
-        .stdin(Stdio::null())
-        .stderr(Stdio::inherit());
-    let done = cmd.output();
-    let (rc, out) = done.map_or((127, Vec::new()), |o| {
-        let rc = o.status.code();
-        let rc = rc.unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
-        (rc, o.stdout)
-    });
-    answer_said(rc, &String::from_utf8_lossy(&out))
+        .args(["--images", &or("TEHAS_WORK_IMAGES", "1")]);
+    let (rc, out) = fetched(cmd, FETCH_WAIT);
+    answer_said(rc, &out)
 }
 
 fn label_said(line: &str) -> String {
@@ -232,17 +242,10 @@ fn label_said(line: &str) -> String {
 pub fn reads_images(image: &str) -> String {
     const LABELS: &str =
         r#"{{index .Config.Labels "tehas.rukas"}}|{{index .Config.Labels "tehas.rukas.images"}}"#;
-    let line = Command::new("docker")
-        .args(["image", "inspect", "--format", LABELS, image])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map_or(String::new(), |o| {
-            String::from_utf8_lossy(&o.stdout).into_owned()
-        });
-    label_said(&line)
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format", LABELS, image]);
+    let line = call::read(cmd, call::SITE_BOUND).answer();
+    label_said(&line.unwrap_or_default())
 }
 
 // One line that is an answer of `said`, and nothing on standard error.
@@ -262,22 +265,42 @@ fn said_text(out: &[u8], err: &[u8]) -> Option<String> {
 pub fn said(dir: &str, what: &str, reads: &str) -> Option<String> {
     let bin = program()?;
     let home = or("TEHAS_HOME", &format!("{}/tehas", var("HOME")));
-    let mut cmd = Command::new("timeout");
-    cmd.args(["-k", "2", "60"])
-        .arg(bin)
-        .args(["said", dir, what, "--reads", reads])
-        .args(["--build", &format!("{home}/sandbox/build.sh")])
-        .stdin(Stdio::null());
+    let mut cmd = Command::new(bin);
+    cmd.args(["said", dir, what, "--reads", reads])
+        .args(["--build", &format!("{home}/sandbox/build.sh")]);
     // The child holds no token: its environment is the closed list, as
     // every other start of this program gives it.
     tehas_core::attach_env::close(&mut cmd);
-    let done = cmd.output().ok().filter(|o| o.status.success())?;
-    said_text(&done.stdout, &done.stderr)
+    let ran = call::read_grace(cmd, Duration::from_secs(60), Duration::from_secs(2));
+    if !ran.ok() || ran.unread {
+        return None;
+    }
+    said_text(ran.out.as_bytes(), ran.err.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fetch ends by its time, also when the checker left a program that holds
+    /// what it says.
+    #[test]
+    fn a_fetch_that_does_not_end_is_cut_off() {
+        let sh = |script: &str, ms| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            fetched(cmd, Duration::from_millis(ms))
+        };
+        assert_eq!(sh("exec sleep 30", 300).0, 124);
+        assert_eq!(sh("setsid sleep 3 & echo said", 300).0, 124);
+        assert_eq!(sh("echo said; exit 3", 60_000), (3, "said\n".to_string()));
+        assert_eq!(sh("echo said", 60_000), (0, "said\n".to_string()));
+        let none = Command::new("/no/such/checker");
+        assert_eq!(fetched(none, Duration::from_secs(1)).0, 127);
+        let late =
+            "the issue's files could not be checked (attach: issue gave no answer in 10 minutes)";
+        assert_eq!(take_said(124, "").as_deref(), Some(late));
+    }
 
     #[test]
     fn a_reply_gives_its_new_files_or_stops_the_turn() {
@@ -406,7 +429,7 @@ printf '%s\n' 'ANSWER'
             .env("TEHAS_ATTACH_SAY", &say)
             .env_remove("GH_TOKEN")
             .env_remove(tehas_core::sandbox::CYCLE_TOKEN)
-            .stdin(Stdio::null());
+            .stdin(std::process::Stdio::null());
         for (name, value) in envs {
             cmd.env(name, value);
         }

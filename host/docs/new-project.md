@@ -32,7 +32,7 @@ are on; pi-rukas reads the rest of it.
 | `.pi/worktree-setup`                                     | POSIX `sh` script run in each new worktree with no arguments and no environment: install dependencies. Must exit 0. Run as `sh .pi/worktree-setup`, so its first line and its mode are not read: a bash script fails there | If a bare checkout cannot run the gates |
 | `.pi/work.json`                                          | The lean driver's settings: whether its cycles ask to merge, its gates, its budgets. Lean reads it, and the host reads `autoMerge`. See [`.pi/work.json`](#the-lean-drivers-settings) | Yes, with `verify.test`: without it lean stops at its setup check |
 | `.pi/install-cmd`                                        | The install of the product's dependencies, run at the root of the cycle's clone before the cycle, in place of the one tehas finds from the lockfiles (below). Same format as the gate                              | Only when the lockfiles cannot tell it  |
-| `.pi/settings.json`                                      | Provider and model of the session, when they are not the instance's                                                                                                                                              | Optional                                |
+| `.pi/settings.json`                                      | Provider and model of a session of `tehas dev`; a cycle does not read it                                                                                                                                              | Optional                                |
 | `.agents/skills/`                                        | Project skills: short instructions plus scripts for things agents get wrong                                                                                                                                      | Optional                                |
 
 Dependencies need no file. Before a cycle starts, `tehas work` installs them in
@@ -76,6 +76,15 @@ hand in a clean checkout.
 
 You do not have to write them first: [step 4](#4-the-products-files) checks
 them and proposes the missing ones in a pull request.
+
+Start no cycle while the branch that cycles start from is red: a red gate there
+hides what a change breaks, since the lean driver may take the red of a change
+for that of the branch. Set
+[`TEHAS_BRANCH_CHECK`](/tools#instance-settings) to the check of that branch,
+and no cycle starts while it failed. It reads the project's CI alone. A test
+that is red only in a cycle, with its sandbox image and the last
+`TEHAS_CLONE_DEPTH` commits, shows with
+[`tehas check-product --sandbox`](#6-prove-the-gates-in-the-sandbox).
 
 A repository with no gate is caught before any model time is spent. `tehas
 work` reads `.pi/verify-cmd` at the commit the cycle's clone was made at; when
@@ -203,7 +212,8 @@ below says.
 - `autoMerge`, default `false`, asks that lean may merge its own pull request.
   The factory has to allow it too, with `TEHAS_CYCLE_MERGE=on` in its
   `instance.env`. Without either, a green run waits in `tehas:awaiting-merge`
-  for a person.
+  for a person. Protect the branch first:
+  [before a cycle may merge](#before-a-cycle-may-merge).
 - `verify.fast` and `verify.full` are shell commands run from the repository
   root, fast first. With the file there, lean does not read `.pi/verify-cmd`.
   `tehas work` still asks for `.pi/verify-cmd`, `package.json` or `Cargo.toml`
@@ -226,6 +236,35 @@ below says.
 
 A file that does not parse, or holds a field lean refuses, stops the run: it is
 not defaulted. The full reference is pi-rukas's `docs/configuration.md`.
+
+### Before a cycle may merge
+
+Only the protection of the branch at the code host holds a merge back
+([the host](/host#secrets-and-trust) has the details). So protect the branch that cycles start
+from before you set `autoMerge` and `TEHAS_CYCLE_MERGE`:
+
+1. On GitHub, make a ruleset or a branch protection rule for that branch. Require a pull
+   request before merging, and **require status checks to pass**.
+2. Name the checks that have to pass: those of the project's own CI that run on every pull
+   request. One that does not report on a pull request holds it open.
+3. Leave the factory's app off the list of those who may bypass the rule.
+
+To have a person look at each change too, require a review of the kind that the same page
+names. The merge then stays with a person.
+
+**See that it is so.** These print the names of the required checks, the first those of
+rulesets and the second those of a branch protection rule:
+
+```
+gh api repos/<owner>/<name>/rules/branches/<branch> \
+  --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
+gh api repos/<owner>/<name>/branches/<branch> \
+  --jq '.protection.required_status_checks.contexts[]?'
+```
+
+At least one of them has to name your checks. When both print nothing, no check is required,
+also where GitHub calls the branch protected: a rule can hold other things alone, such as
+the deletion of the branch. Neither shows who may bypass a rule: that stands on the rule's own page.
 
 ## The install
 
@@ -511,8 +550,10 @@ falls back to the first entry. A model needs only its `id`: `install.sh` fills
 `name` (the id), `input` (`["text"]`), `reasoning` (false) and a cost of zero,
 and gives a provider with no `compat` today's (`supportsDeveloperRole` and
 `supportsReasoningEffort` false). A key you give is kept. The session model is
-`PI_ENSEMBLE_SUBAGENT_MODEL` under `_PROVIDER`, unless the product's
-`.pi/settings.json` names another; that one must be listed too. An endpoint
+`PI_ENSEMBLE_SUBAGENT_MODEL` under `_PROVIDER`. A model that the product's
+`.pi/settings.json` names is not used by a cycle: Pi takes that file only of a
+project that a person has trusted, as in `tehas dev`. Only where the instance's
+own `settings.json` trusts every project does it count, and must be listed too. An endpoint
 that takes a key gets `"apiKey": "$TEHAS_MODEL_KEY_MAIN"` and the token in
 `~/.config/tehas/env`, never in `models.json`. A second endpoint for the same
 models goes in `backupBaseUrl`: see

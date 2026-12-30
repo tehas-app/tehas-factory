@@ -8,7 +8,19 @@
 //! are read; a line it marks `unstable` gives no entry.
 
 use serde_json::Value;
+use std::path::Path;
+use std::sync::OnceLock;
 use tehas_core::mask::{is_format, mask, KeyState};
+use tehas_core::served::Folders;
+
+/// The folders that this console names to nobody, see [`written_to`].
+static FOLDERS: OnceLock<Folders> = OnceLock::new();
+
+/// The console is written to `file`, `<home>/live/<name>`, which anyone may be
+/// served: from here on no entry names that home or the account's.
+pub fn written_to(file: &Path) {
+    FOLDERS.get_or_init(|| Folders::of_file(file));
+}
 
 /// One entry of the console: who speaks, what they said and, when the line
 /// carried a time, the second of the UTC day it was said.
@@ -94,7 +106,11 @@ fn clip(s: &str, chars: usize, lines: usize) -> String {
 // would be written. The file's key state masks it, so a key printed over
 // several entries is masked in each.
 fn start(keys: &mut KeyState, s: &str, chars: usize, lines: usize) -> String {
-    let text = clip(&keys.mask_entry(s), chars, lines);
+    let masked = keys.mask_entry(s);
+    // Behind the mask, which knows its values by the text as it was, and before the
+    // cut, which would leave a piece of a name. The mask took the returns out.
+    let named = |folders: &Folders| folders.in_shape(&masked);
+    let text = clip(&FOLDERS.get().map_or(masked.clone(), named), chars, lines);
     if text.ends_with("[...]") {
         // The cut gives the file a line the mask never read: the state is
         // moved past it too, so a later seed counts every file line.

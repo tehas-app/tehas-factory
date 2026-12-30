@@ -4,18 +4,15 @@ use std::process::Command;
 use tehas_core::plugin::narrow::{HOPS, LEFT_OUT, LINK_MAX};
 use tehas_core::sum::sha256_hex;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::GIT_BIN;
 
 const TOKEN: &str = "ghp_narrowviewtesttoken0000000000000000";
 const HOOK: &str = "echo the hook ran";
 
 fn git_in(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(repo)
         .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")

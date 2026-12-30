@@ -46,7 +46,7 @@
     "exit": 0,
     "nothing": true,
     "log": [
-     "would label #12 epic: its title starts with an epic marker"
+     "would put epic on #12: its title starts with an epic marker"
     ]
    },
    "dry": true

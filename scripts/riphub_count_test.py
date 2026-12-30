@@ -25,6 +25,10 @@ assert _spec is not None and _spec.loader is not None
 c = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(c)
 
+# What is made here has none of the machine's settings of git: a signature, a hook or a
+# filter that they name.
+os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
 FIELDS = (["pullRequest", "databaseId", "MILESTONED_EVENT", "[bot]"], ["createdAt", "pageInfo"])
 HEADER = "package\tcount\tticket\twhy\n"
 

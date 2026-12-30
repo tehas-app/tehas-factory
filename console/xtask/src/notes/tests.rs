@@ -166,11 +166,10 @@ impl Repo {
     }
 
     fn git(&self, a: &[&str]) {
-        let o = Command::new("git")
+        let o = tehas_core::testing::git()
             .current_dir(&*self.dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(a)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap();
         assert!(o.status.success(), "git {a:?}");

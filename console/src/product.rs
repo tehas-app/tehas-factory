@@ -36,6 +36,9 @@ use tehas_core::file::{read_regular, write_below, Temp};
 use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
+use tehas_core::sandbox::{
+    asks_for_merges, cycles_read_the_product_settings, CYCLE_MERGE, WORK_FILE,
+};
 use tehas_core::settings::load::Vars;
 use tehas_core::{exit, sandbox, slice, time};
 use tehas_ops::setup::{the_factory_git, FactoryGit};
@@ -220,6 +223,10 @@ impl Run {
     fn pass(&self, name: &str, words: &str) {
         say(&format!("ok    {name:<8} {words}"));
     }
+    /// What a person has to look at: no check, so nothing of it is written.
+    fn remark(&self, name: &str, words: &str) {
+        say(&format!("note  {name:<8} {words}"));
+    }
     fn fail(&mut self, name: &str, words: String) {
         say(&format!("FAIL  {name:<8} {words}"));
         self.failures.push(words);
@@ -285,26 +292,27 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
         } else {
             run.pass("gate", &format!(".pi/verify-cmd: {quick}"));
         }
-        let lean = if in_commit(&repo, head, LEAN_FILE) {
-            let file = read(git(&repo).args(["show", &format!("{head}:{LEAN_FILE}")]));
-            lean_checks(&file.unwrap_or_default())
-        } else {
-            Ok(Vec::new())
-        };
+        let work = in_commit(&repo, head, WORK_FILE).then(|| {
+            read(git(&repo).args(["show", &format!("{head}:{WORK_FILE}")])).unwrap_or_default()
+        });
+        let lean = work.as_deref().map_or(Ok(Vec::new()), lean_checks);
         match &lean {
             Ok(checks) => {
                 for check in checks {
-                    let words = format!("{LEAN_FILE} {}: {}", check.name, check.shown());
+                    let words = format!("{WORK_FILE} {}: {}", check.name, check.shown());
                     run.pass("gate", &words);
                 }
             }
-            Err(words) => run.fail("gate", format!("{LEAN_FILE}{words}")),
+            Err(words) => run.fail("gate", format!("{WORK_FILE}{words}")),
         }
         let settings = read(git(&repo).args(["show", &format!("{head}:.pi/settings.json")]));
         let models = fs::read_to_string(&models_file).ok();
         match model_check(settings.as_deref(), models.as_deref(), &models_file) {
             Ok(words) => run.pass("model", &words),
-            Err(words) => run.fail("model", words),
+            Err(words) if cycles_read_the_product_settings(&sandbox::host_settings()) => {
+                run.fail("model", words);
+            }
+            Err(words) => run.remark("model", &format!("{words}. No cycle reads that file, so none is held up: it counts for tehas dev, in a project that a person has trusted")),
         }
         let install = install::steps(&repo, head);
         match &install {
@@ -320,6 +328,11 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
                     run.pass("install", &step.line());
                 }
             }
+        }
+        let on = std::env::var(CYCLE_MERGE).is_ok_and(|value| value == "1");
+        if on && work.as_deref().is_some_and(asks_for_merges) {
+            let branch = branch.as_deref().unwrap_or_default();
+            run.remark("merge", &format!("a cycle may merge into {branch}: {CYCLE_MERGE} is on and {WORK_FILE} asks for it. Not checked: whether {branch} requires status checks, and tehas looks at none before a merge. The tehas manual has two commands that show them, `/new-project#before-a-cycle-may-merge` on the factory's docs server"));
         }
         // A file lean refuses stops every cycle: no other command stands in for it.
         if let (true, Ok(mut checks)) = (sandbox, lean) {
@@ -440,15 +453,12 @@ fn model_check(
     }
 }
 
-/// The file lean, the driver of every cycle, has its checks from.
-const LEAN_FILE: &str = ".pi/work.json";
-
 /// The commands of that file a cycle runs, in the order it runs them.
 const LEAN_CHECKS: [&str; 2] = ["verify.fast", "verify.full"];
 
 /// One command of the gates.
 struct Check {
-    /// Its name in `LEAN_FILE`, or nothing for a command of a file of its own.
+    /// Its name in `WORK_FILE`, or nothing for a command of a file of its own.
     name: &'static str,
     command: String,
 }
@@ -588,7 +598,7 @@ fn container(
 // them.
 // <dir> holds the clone and the worktree of it the gates run in, as a cycle has
 // them.
-// them. The commands of LEAN_FILE leave their name in <dir>/gate as they start,
+// them. The commands of WORK_FILE leave their name in <dir>/gate as they start,
 // so a failure can say which it was.
 fn gates_run(dir: &str, image: &str, user: &str, limits: &[String], gates: &Gates) -> Vec<String> {
     let mut script = String::new();
@@ -630,7 +640,7 @@ fn last_gate(dir: &str, gates: &Gates) -> Option<(String, String)> {
     }
     let named = |check: &&Check| !check.name.is_empty() && check.name == left;
     let check = gates.checks.iter().find(named)?;
-    Some((format!("{} of {LEAN_FILE}", check.name), check.shown()))
+    Some((format!("{} of {WORK_FILE}", check.name), check.shown()))
 }
 
 // The container of the product's install, at the root of the clone.

@@ -834,10 +834,7 @@ mod tests {
     /// write or any call.
     #[test]
     fn the_poll_runs_one_pass_behind_the_one_stop() {
-        let program = include_str!("main.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .expect("the program part, before the laws");
+        let program = tehas_core::testing::product_code(include_str!("main.rs"));
         let body = program
             .split("fn main(")
             .nth(1)

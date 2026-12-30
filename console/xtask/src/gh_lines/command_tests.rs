@@ -4,11 +4,10 @@
 //! where a true one is, so the command is told a place of the test's own.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::told;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{write_exe, GIT_BIN};
+use tehas_core::testing::write_exe;
 
 const FACE: &str = "#!/bin/sh\n\
     case \"$*\" in\n\
@@ -48,7 +47,7 @@ impl Rukas {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(self.dir.join("clone"))
             .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
@@ -238,6 +237,22 @@ fn a_line_left_out_is_named_and_so_is_an_entry_that_no_place_has() {
     let (code, said) = at("a.ts");
     assert_eq!(code, 1, "{said}");
     assert!(idle(&said, "work-queue-cap.ts"), "{said}");
+}
+
+/// `gh api {}` names no path, so its entry stands for the places that were read.
+#[test]
+fn one_more_place_of_a_line_that_names_nothing_is_not_known() {
+    let of = |places: usize| {
+        let text = KNOWN.to_string() + &"run(\"gh\", [\"api\", path]);\n".repeat(places);
+        Rukas::new("held", "extension/src/lean/ci-deps.ts", &text).head("stop")
+    };
+    let (code, said) = of(2);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("a person has read them: 2\n"), "{said}");
+    let (code, said) = of(3);
+    assert_eq!(code, 1, "{said}");
+    let more = "ci-deps.ts:4: gh api {} (a person has read 2 places of it";
+    assert!(said.contains(more), "{said}");
 }
 
 #[test]

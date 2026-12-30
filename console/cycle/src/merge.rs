@@ -938,10 +938,8 @@ pub fn model(env: impl Fn(&str) -> String) -> Option<(String, String)> {
 mod tests {
     use super::*;
     use crate::attended::tests::{docker, LASTS};
-    use std::process::Command;
     use std::sync::atomic::Ordering;
     use tehas_core::testdir::TestDir;
-    use tehas_core::testing::GIT_BIN;
 
     /// No stop comes.
     static NO: AtomicBool = AtomicBool::new(false);
@@ -950,7 +948,7 @@ mod tests {
 
     fn run(dir: &Path, args: &[&str]) -> String {
         let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(dir)
             .args(who)
@@ -1405,7 +1403,7 @@ mod tests {
         fn given(&self, args: &[&str], text: &[u8]) -> String {
             let list = self.dir.path().join("list");
             fs::write(&list, text).unwrap();
-            let out = Command::new(GIT_BIN)
+            let out = tehas_core::testing::git()
                 .arg("-C")
                 .arg(self.repo())
                 .args(args)

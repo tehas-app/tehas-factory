@@ -30,9 +30,10 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
+use tehas_core::call;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::Home;
 #[cfg(test)]
@@ -163,14 +164,9 @@ pub fn network_fault(network: &str) -> Option<String> {
 }
 
 pub fn docker(args: &[&str]) -> Option<String> {
-    let out = Command::new("docker")
-        .args(args)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let mut cmd = Command::new("docker");
+    cmd.args(args);
+    call::read(cmd, call::SITE_BOUND).answer()
 }
 
 /// `console preview network`: `preview` took its own word off the arguments.

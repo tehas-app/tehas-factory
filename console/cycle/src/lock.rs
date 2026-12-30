@@ -69,24 +69,7 @@ pub fn hand_down(f: &File) -> Result<(), String> {
 /// Whether a descriptor of this process holds the lock of `path`: one this
 /// process inherited, as tehas work does from tehasbot cycle.
 pub fn held_here(path: &Path) -> bool {
-    held_in(path, Path::new("/proc/self"))
-}
-
-fn held_in(path: &Path, proc: &Path) -> bool {
-    let Ok(want) = fs::metadata(path) else {
-        return false;
-    };
-    let Ok(fds) = fs::read_dir(proc.join("fd")) else {
-        return false;
-    };
-    fds.flatten().any(|fd| {
-        let same = fs::metadata(fd.path())
-            .is_ok_and(|m| m.is_file() && m.dev() == want.dev() && m.ino() == want.ino());
-        same && fs::read_to_string(proc.join("fdinfo").join(fd.file_name())).is_ok_and(|info| {
-            info.lines()
-                .any(|l| l.starts_with("lock:") && l.contains(" FLOCK "))
-        })
-    })
+    tehas_core::lock::held_in_process(path, Path::new("/proc/self"))
 }
 
 #[cfg(test)]

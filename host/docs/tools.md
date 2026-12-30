@@ -197,7 +197,7 @@ one of such a feature's own settings.
 | `TEHAS_DRIVER`                 | `lean`                                   | The driver an approved start runs. Lean has been the only driver since 2.4, so the setting keeps its name and chooses nothing: an empty value and `lean` load and every start runs lean (`work-lean`), and a line of `classic` stops every command with 78 and says the lean driver has been the only driver since 2.4: take the line out. `tehas:lean` from an allowed account keeps its name and binds the driver in the start's record; `tehas:classic` starts nothing until a person of `TEHAS_ALLOWED_LABELERS` takes it off. A retry keeps the driver its approval record binds. Anything else stops every command with 78. See [Choosing the driver](/operating#choosing-the-driver) |
 | `TEHAS_LEAN`                   | `on`                                     | The lean driver has been the only driver since 2.4, so this switch is on: `tehas:lean`, `TEHAS_DRIVER=lean` and `tehas work --driver lean` run lean. Leave the line out or set it to `on`. A line that says `off` stops every command with 78 and says lean is the only driver since 2.4: take the line out. Anything but `on`, `off`, `1` or `0` stops every command with 78 |
 | `TEHAS_READ_ONLY`              | `off`                                    | `on` writes nothing to the code host: every write of the host and of a cycle's container is refused and said, and the dispatcher keeps its starts on the host (see [read-only](/operating#read-only)). Anything but `on`, `off`, `1` or `0` stops every command with 78 |
-| `TEHAS_CYCLE_MERGE`            | `off`                                    | `on` lets a cycle merge its own pull request where the repository asks for it too, with `"autoMerge": true` in `.pi/work.json` (see [the lean driver's settings](/new-project#the-lean-drivers-settings)). Off, every green pull request waits for a person. On, the host reads right before each merge whether a hold stands on the issue, its epic or the pull request, and one that is held, or of which that cannot be read, or whose cycle's `gh` is not `tehas-forge`, waits for a person too. A change counts from the next start. Anything but `on`, `off`, `1` or `0` stops every command with 78 |
+| `TEHAS_CYCLE_MERGE`            | `off`                                    | `on` lets a cycle merge its own pull request where the repository asks for it too, with `"autoMerge": true` in `.pi/work.json` (see [the lean driver's settings](/new-project#the-lean-drivers-settings)). Off, every green pull request waits for a person. Protect the branch with required checks before you switch it on: [before a cycle may merge](/new-project#before-a-cycle-may-merge). On, the host reads right before each merge whether a hold stands on the issue, its epic or the pull request, and one that is held, or of which that cannot be read, or whose cycle's `gh` is not `tehas-forge`, waits for a person too. A change counts from the next start. Anything but `on`, `off`, `1` or `0` stops every command with 78 |
 | `TEHAS_CODE_HOST`              | `github`                                 | The code host the factory works with. This release builds `github` alone. Missing or empty means `github`. Any other value stops every command with 78 |
 | `TEHAS_ISSUES`                 | `github`                                 | Where the factory's issues, the technical design a cycle works from, come from. This release builds `github` alone, the code host's own issues. Missing or empty means `github`. Any other value stops every command with 78 |
 | `TEHAS_TICKETS`                | `github`                                 | The ticket tracker the factory works with. This release builds `github` alone, the code host's own issues. Missing or empty means `github`. Any other value stops every command with 78 |
@@ -372,7 +372,7 @@ first line that is not empty or a comment is the command. Run them by hand
 from the root of a clone of the product. For the example product:
 
 ```
-scripts/verify.sh --changed  # developer's: the lint, format and lints, then shellcheck and the tests of what the change touched; stops at the first failure
+scripts/verify.sh --changed  # by hand: the lint, format and lints, then shellcheck and the tests of what the change touched; stops at the first failure
 scripts/verify.sh            # fast: the lint, the workspace's format and lints (rustfmt, clippy), the build of tehas-core without the parsers and of the half of tehas-adapter-api that callers link, shellcheck, the shell tests, the workspace's tests, and the front page's tests where node is
 scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, cargo or node fails rather than being skipped
 ```
@@ -427,7 +427,9 @@ a law that cannot run fail with its reason, as any value but 0 does:
 TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test gate_real_laws
 ```
 
-`.pi/verify-cmd-fast` is `scripts/verify.sh --changed`. pi-rukas tells a
+`.pi/verify-cmd-fast` is `scripts/verify.sh --changed`, for the classic driver
+alone: the lean driver reads `.pi/work.json`, and its builder checks as
+`AGENTS.md` says. The classic driver tells a
 cycle's developer to run that command and not `.pi/verify-cmd`, and its driver
 runs it and then `.pi/verify-cmd` on every tree it gates: each worktree, the
 consolidated tree and the base commit. So the whole gate still runs before a

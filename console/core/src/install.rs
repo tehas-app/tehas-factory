@@ -4,9 +4,9 @@
 //! place of the detection. check-product and a cycle run the script of the
 //! steps in the sandbox, at the root of their clone, before the gate.
 
-use crate::git_call::{self, At};
+use crate::git_call;
 use std::collections::HashSet;
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// The seconds an install may take, in a cycle and in check-product: a cold
 /// package cache on a slow link.
@@ -143,20 +143,8 @@ pub fn named(text: &str) -> Option<Step> {
 }
 
 fn git_out(repo: &str, args: &[&str]) -> Option<String> {
-    let timed = |git: &str| {
-        let mut cmd = Command::new("timeout");
-        cmd.args(["-k", "10", "60", git]);
-        cmd
-    };
-    let out = git_call::by(timed, At::Checkout(repo.as_ref()))
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let ran = git_call::run(repo.as_ref(), args, Duration::from_secs(60));
+    ran.ok().then_some(ran.out)
 }
 
 /// The steps of <rev> in <repo>: what .pi/install-cmd names, or else what the

@@ -2571,4 +2571,4 @@ mod pages;
 mod riphub;
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

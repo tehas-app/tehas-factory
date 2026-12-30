@@ -82,6 +82,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
+use tehas_core::call;
 use tehas_core::cycle_notes::Note;
 use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State, TokenDir};
@@ -759,17 +760,10 @@ fn first_line(said: &str, default: &str) -> String {
 /// What docker printed on standard output, its trailing newlines cut, when it
 /// answered 0. Bounded as the shell bounded it, standard error dropped.
 fn docker_list(args: &[&str]) -> Option<String> {
-    let o = bounded("30", "600", "docker")
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    o.status.success().then(|| {
-        String::from_utf8_lossy(&o.stdout)
-            .trim_end_matches('\n')
-            .to_string()
-    })
+    let mut cmd = Command::new("docker");
+    cmd.args(args);
+    let said = call::read_grace(cmd, Duration::from_secs(600), Duration::from_secs(30)).answer()?;
+    Some(said.trim_end_matches('\n').to_string())
 }
 
 /// The tag and the id of a "<tag> <id>" line.
@@ -780,28 +774,27 @@ fn tag_and_id(line: &str) -> (&str, &str) {
 
 /// The size and creation time docker gives each of <ids>, from one
 /// `docker image inspect` for all of them. An id docker does not answer for is
-/// absent: docker still prints the others when one is gone, so its status is
-/// not read.
+/// absent: docker still prints the others when one is gone and ends with 1. One
+/// that was cut off says nothing of any.
 fn image_facts(ids: &[&str]) -> HashMap<String, (u64, String)> {
-    let mut facts = HashMap::new();
     if ids.is_empty() {
+        return HashMap::new();
+    }
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format"])
+        .arg("{{.Id}} {{.Size}} {{.Created}}")
+        .args(ids);
+    let (wait, grace) = (Duration::from_secs(600), Duration::from_secs(30));
+    facts_said(&call::read_grace(cmd, wait, grace))
+}
+
+/// The facts in what docker `ran`.
+fn facts_said(ran: &call::Ran) -> HashMap<String, (u64, String)> {
+    let mut facts = HashMap::new();
+    if ran.unread || !matches!(ran.status, Some(0 | 1)) {
         return facts;
     }
-    let Ok(o) = bounded("30", "600", "docker")
-        .args([
-            "image",
-            "inspect",
-            "--format",
-            "{{.Id}} {{.Size}} {{.Created}}",
-        ])
-        .args(ids)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return facts;
-    };
-    for line in String::from_utf8_lossy(&o.stdout).lines() {
+    for line in ran.out.lines() {
         let mut f = line.splitn(3, ' ');
         let (Some(id), Some(size)) = (f.next(), f.next()) else {
             continue;
@@ -816,28 +809,12 @@ fn image_facts(ids: &[&str]) -> HashMap<String, (u64, String)> {
 /// ("<tag> <id>") names: what a sandbox build and this run must not remove.
 /// None when docker would not say.
 fn images_held(lines: &str) -> Option<Vec<String>> {
-    let ps = Command::new("docker")
-        .args(["ps", "-aq", "--no-trunc"])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !ps.status.success() {
-        return None;
-    }
-    let ids = String::from_utf8_lossy(&ps.stdout).into_owned();
+    let ids = docker_list(&["ps", "-aq", "--no-trunc"])?;
     let mut held = Vec::new();
     if !ids.trim().is_empty() {
-        let inspect = Command::new("docker")
-            .args(["inspect", "--format", "{{.Image}}"])
-            .args(ids.split_whitespace())
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        if !inspect.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&inspect.stdout);
-        let text = text.trim_end_matches('\n');
+        let mut args = vec!["inspect", "--format", "{{.Image}}"];
+        args.extend(ids.split_whitespace());
+        let text = docker_list(&args)?;
         if !text.is_empty() {
             held.extend(text.split('\n').map(String::from));
         }
@@ -1497,19 +1474,14 @@ impl Run {
         if !dotgit.is_file() {
             return Err(2);
         }
-        let timeout = which("timeout")
-            .filter(|t| t.len() > 1 && t.starts_with('/'))
-            .ok_or(2u8)?;
         let works = &self.works;
         let found = Cell::new(true);
         let start = |git: &str| {
             let git = which(git).filter(|g| g.len() > 1 && g.starts_with('/'));
             found.set(git.is_some());
-            // With no git the command is `timeout` alone, which starts nothing.
-            let mut cmd = Command::new(&timeout);
-            cmd.args(["-k", "5", "30"])
-                .args(git)
-                .env_clear()
+            // With no git the command is a program that is not there.
+            let mut cmd = Command::new(git.as_deref().unwrap_or("/nonexistent"));
+            cmd.env_clear()
                 .env("PATH", "/usr/bin:/bin")
                 .env("HOME", "/nonexistent")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1521,16 +1493,10 @@ impl Run {
         if !found.get() {
             return Err(2);
         }
-        let asked = ask
-            .args(["rev-parse", "--absolute-git-dir"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|_| 2u8)?;
-        let mut gitdir = String::from_utf8_lossy(&asked.stdout)
-            .trim_end_matches('\n')
-            .to_string();
-        if !asked.status.success() {
+        ask.args(["rev-parse", "--absolute-git-dir"]);
+        let asked = call::read(ask, Duration::from_secs(30));
+        let mut gitdir = asked.out.trim_end_matches('\n').to_string();
+        if !asked.ok() {
             let text = fs::read(&dotgit).unwrap_or_default();
             let first = text.split(|c| *c == b'\n').next().unwrap_or(b"");
             gitdir = String::from_utf8_lossy(first.strip_prefix(b"gitdir: ").unwrap_or(b""))
@@ -2286,6 +2252,29 @@ impl Run {
 mod tests {
     use super::*;
     use tehas_core::testdir::TestDir;
+
+    /// An image that is gone takes the others' facts from nobody; an answer that was
+    /// cut off, or that another program may go on with, has none.
+    #[test]
+    fn the_facts_of_images_are_whole_or_none() {
+        let said = |script: &str, wait| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let grace = Duration::from_millis(300);
+            facts_said(&call::read_grace(cmd, Duration::from_millis(wait), grace))
+        };
+        let one = [("sha256:a".to_string(), (5, "2026-12-01".to_string()))];
+        let line = "echo 'sha256:a 5 2026-12-01'";
+        for whole in [line.to_string(), format!("{line}; exit 1")] {
+            assert_eq!(said(&whole, 60_000), HashMap::from(one.clone()), "{whole}");
+        }
+        for cut in [
+            format!("{line}; exec sleep 30"),
+            format!("setsid sleep 3 & {line}"),
+        ] {
+            assert_eq!(said(&cut, 500), HashMap::new(), "{cut}");
+        }
+    }
 
     #[test]
     fn the_help_names_the_command_a_cycle_cleans_with() {

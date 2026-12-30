@@ -131,6 +131,24 @@ fn finishes(w: &World) -> usize {
 }
 
 #[test]
+fn a_dry_run_says_the_finish_of_a_failed_push_and_leaves_its_record() {
+    let (w, served, world) = stopped("push", true, "the site was busy", true);
+    w.t_ended(7, "alice", "approved", &[]);
+    let before = read_record(&w);
+    let r = w.dispatch(&["--dry-run"]);
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "would finish #7 on its own, try 1 of 3, which may open its pull request, and say there what came of it: its push failed on the code host's side (the site was busy)",
+    );
+    assert_eq!(w.calls("fake-finish"), "");
+    assert!(replies(&w).is_empty() && said_of(&world, 7).is_empty());
+    assert_eq!(read_record(&w), before);
+    no_pinned_tool_ran(&w);
+}
+
+#[test]
 fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
     let (w, served, world) = stopped("push", true, "HTTP 502", true);
     // The finished cycle ran on alice's proven approval: what the poll's

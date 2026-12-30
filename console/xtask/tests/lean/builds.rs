@@ -74,7 +74,7 @@ fn head_base_head(name: &str, head: &str, base: &str, shared: bool) -> [Option<i
     let d = workspace(name, base);
     let at = d.join("head");
     let git = |args: &[&str]| {
-        let mut c = Command::new("git");
+        let mut c = tehas_core::testing::git();
         c.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
         assert_eq!(ran(c.args(args).current_dir(&at)).0, Some(0), "{args:?}");
     };

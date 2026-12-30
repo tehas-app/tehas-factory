@@ -213,12 +213,46 @@ fn a_child_that_gives_no_answer_says_which_failure_as_the_shell_read_it() {
 
 #[test]
 fn a_program_that_is_not_there_is_absent() {
-    let f = run_attach_for_test("/no/such/attach").unwrap_err();
+    let f = run_attach_for_test("/no/such/attach", LONG).unwrap_err();
     assert_eq!(f.word, "absent");
     assert_eq!(
         f.why,
         "attach: absent: /no/such/attach is not an executable file"
     );
+}
+
+/// Longer than any answer of these tests takes.
+const LONG: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A checker that hangs, or that leaves a program holding what it says, ran out of its
+/// time; one that cannot be started did not.
+#[test]
+fn a_checker_out_of_its_time_is_told_from_one_that_does_not_start() {
+    let d = TestDir::new("attach-time");
+    let program = d.join("attach");
+    let second = std::time::Duration::from_secs(1);
+    let answer = r#"echo '{"api":1,"ok":true,"verb":"sniff"}'"#;
+    for (text, word, rc, wait) in [
+        (
+            "#!/bin/sh\nexec sleep 30\n".to_string(),
+            "timeout",
+            124,
+            second,
+        ),
+        (
+            format!("#!/bin/sh\nsleep 30 &\n{answer}\n"),
+            "timeout",
+            124,
+            second,
+        ),
+        ("#!/no/such/program\n".to_string(), "", 127, LONG),
+    ] {
+        tehas_core::testing::write_exe(&program, &text).unwrap();
+        let f = run_attach_for_test(program.to_str().unwrap(), wait).unwrap_err();
+        assert_eq!(f.word, word, "{text}");
+        let why = format!("attach: sniff exited {rc}: ");
+        assert!(f.why.starts_with(&why), "{text}: {}", f.why);
+    }
 }
 
 /// The child that reads a fetched file is given PATH and nothing else of
@@ -233,7 +267,7 @@ fn the_child_that_reads_a_file_holds_no_environment_of_ours() {
     )
     .unwrap();
     assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
-    let got = run_attach_for_test(program.to_str().unwrap());
+    let got = run_attach_for_test(program.to_str().unwrap(), LONG);
     assert!(got.is_ok(), "{:?}", got.err());
 }
 

@@ -600,7 +600,7 @@ mod tests {
         let d = tehas_core::testdir::TestDir::new("platform-programs");
         std::env::set_var("EMAIL", tehas_core::testing::EMAIL);
         let run = |at: &str, args: &[&str]| {
-            let done = Command::new(tehas_core::testing::GIT_BIN)
+            let done = tehas_core::testing::git()
                 .arg("-C")
                 .arg(d.join(at))
                 .args(["-c", "user.name=t"])

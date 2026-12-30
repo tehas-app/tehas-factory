@@ -18,8 +18,8 @@ use tehas_core::events::{label_actor, label_state, Events, LabelState};
 use tehas_core::log_line;
 use tehas_core::units;
 
-pub(super) const RUNNING: &str = "tehas:running";
-const PLANNING: &str = "tehas:planning";
+pub(crate) const RUNNING: &str = "tehas:running";
+pub(super) const PLANNING: &str = "tehas:planning";
 const AWAITING: &str = super::flow::IN_FLOW[1];
 
 /// How long after its cycle's end a lost running mark may still land, in
@@ -123,13 +123,10 @@ impl Poll<'_> {
             if self.unread(n) {
                 continue;
             }
-            if self.dry {
-                self.log(format!(
-                    "would end #{n} as lost: its record is open and no cycle holds its lock"
-                ));
-                continue;
-            }
-            self.act(Action::Lost { issue: n, attempt });
+            self.act_as(
+                Action::Lost { issue: n, attempt },
+                format!("would end #{n} as lost: its record is open and no cycle holds its lock"),
+            );
         }
     }
 
@@ -164,17 +161,14 @@ impl Poll<'_> {
             };
             let due = quiet_due(asks, r.asked, now);
             let unit = units::cycle(n);
-            if self.dry {
-                match due {
-                    Due::Stop => self.log(format!("would stop {unit}: {why}")),
-                    Due::Again => self.log(format!("would ask {unit} to stop again: {why}")),
-                    Due::Line => self.log(format!(
-                        "would say that {unit} needs a person and ask no more: {why}"
-                    )),
-                    Due::Wait => {}
-                }
-                continue;
-            }
+            let would = match due {
+                Due::Stop => Some(format!("would stop {unit}: {why}")),
+                Due::Again => Some(format!("would ask {unit} to stop again: {why}")),
+                Due::Line => Some(format!(
+                    "would say that {unit} needs a person and ask no more: {why}"
+                )),
+                Due::Wait => None,
+            };
             // The line is the one the store's answer is expected to give:
             // apply decides from the answer, as the bash does, and logs that,
             // on this poll's clock.
@@ -191,12 +185,16 @@ impl Poll<'_> {
                 },
                 Due::Wait => QuietDue::Wait,
             };
-            self.act(Action::Quiet {
+            let quiet = Action::Quiet {
                 issue: n,
                 said_for: heard,
                 now,
                 due,
-            });
+            };
+            match would {
+                Some(line) => self.act_as(quiet, line),
+                None => self.act(quiet),
+            }
         }
     }
 
@@ -264,12 +262,11 @@ impl Poll<'_> {
                 };
                 (why, text)
             };
-            if self.dry {
-                self.log(format!("would stop tehas-cycle@{n}.service: {text}"));
-                continue;
-            }
-            self.log(format!("stop #{n}: {text}"));
-            self.act(Action::StopDone { issue: n, why });
+            self.log_done(format!("stop #{n}: {text}"));
+            self.act_as(
+                Action::StopDone { issue: n, why },
+                format!("would stop tehas-cycle@{n}.service: {text}"),
+            );
             self.stopped.push(n);
         }
         Ok(())
@@ -297,13 +294,11 @@ impl Poll<'_> {
             if self.running(n) || self.stopped.contains(&n) || self.unread(n) {
                 continue;
             }
-            if !self.dry {
-                self.act(Action::Reap {
-                    name: format!("tehas-work-{n}"),
-                    why: format!("no cycle holds the lock of #{n}"),
-                    lock: n,
-                });
-            }
+            self.act(Action::Reap {
+                name: format!("tehas-work-{n}"),
+                why: format!("no cycle holds the lock of #{n}"),
+                lock: n,
+            });
             if i.closed {
                 // The closed list may be cut: the mark comes off only an
                 // issue its own read answered closed, and apply reads the
@@ -314,18 +309,18 @@ impl Poll<'_> {
                 let line = format!(
                     "clear #{n}: it is closed, marked tehas:running, and no cycle holds its lock"
                 );
-                if self.dry {
-                    self.log(format!("would {line}"));
-                } else {
-                    self.act(Action::Label(
+                let would = format!("would {line}");
+                self.act_as(
+                    Action::Label(
                         LabelChange::new(
                             n,
                             &[RUNNING],
                             format!("WARN: label change on #{n} failed"),
                         )
                         .reread(RUNNING, Some(line)),
-                    ));
-                }
+                    ),
+                    would,
+                );
                 continue;
             }
             let Some(work) = self.s.issues.get(&n).and_then(|i| i.work.clone()) else {
@@ -353,19 +348,16 @@ impl Poll<'_> {
                 continue;
             }
             if let Some(change) = self.waits_for_merge(n, &labels) {
-                match self.dry {
-                    true => self.log(format!(
+                self.act_as(
+                    Action::Label(change),
+                    format!(
                         "would clear #{n}: its cycle ended and its pull request waits for a merge"
-                    )),
-                    false => self.act(Action::Label(change)),
-                }
+                    ),
+                );
                 continue;
             }
             let line = format!("park #{n}: it is marked tehas:running and no cycle holds its lock");
-            if self.dry {
-                self.log(format!("would {line}"));
-                continue;
-            }
+            let would = format!("would {line}");
             let Some(host) = self.s.hostname.clone() else {
                 self.need("hostname");
                 continue;
@@ -383,23 +375,27 @@ impl Poll<'_> {
             let retry = "To retry, apply `tehas:ready`. If it is on the issue already, nothing more is needed.";
             let unclaimed = self.s.issues.get(&n).is_some_and(|i| i.unclaimed_comment);
             if unclaimed && ended.is_none() {
-                self.act(Action::Label(
-                    change.put_on(&[ATTENTION]).reread(RUNNING, Some(line)),
-                ));
+                self.act_as(
+                    Action::Label(change.put_on(&[ATTENTION]).reread(RUNNING, Some(line))),
+                    would,
+                );
                 self.tell_ready(n, super::comment_gone::UNCLAIMED);
                 continue;
             }
             let Some(end) = ended else {
-                self.act(Action::Label(
-                    change
-                        .put_on(&[ATTENTION])
-                        .reread(RUNNING, Some(line))
-                        .say(format!("Tehas found this issue marked `tehas:running` with no cycle behind it on `{host}`: the cycle ended without changing the label, or never started. {look} {retry}")),
-                ));
+                self.act_as(
+                    Action::Label(
+                        change
+                            .put_on(&[ATTENTION])
+                            .reread(RUNNING, Some(line))
+                            .say(format!("Tehas found this issue marked `tehas:running` with no cycle behind it on `{host}`: the cycle ended without changing the label, or never started. {look} {retry}")),
+                    ),
+                    would,
+                );
                 continue;
             };
             let said = format!("{} {look}", ended::said(&end.line, &host));
-            self.act(match &end.park {
+            let park = match &end.park {
                 // Its question stands on the issue and says the end.
                 Some(p) if p.question.is_some() => Action::Label(
                     change
@@ -413,7 +409,8 @@ impl Poll<'_> {
                         .reread(RUNNING, Some(line))
                         .say(format!("{said} {retry}")),
                 ),
-            });
+            };
+            self.act_as(park, would);
         }
         Ok(())
     }
@@ -485,20 +482,17 @@ impl Poll<'_> {
             let line = format!(
                 "park #{n}: it is marked tehas:planning and no planning session is open on it"
             );
-            if self.dry {
-                self.log(format!("would {line}"));
-                continue;
-            }
+            let would = format!("would {line}");
             let Some(host) = self.s.hostname.clone() else {
                 self.need("hostname");
                 continue;
             };
-            self.act(Action::Label(
+            self.act_as(Action::Label(
                 LabelChange::new(n, &[PLANNING], format!("WARN: label change on #{n} failed"))
                     .put_on(&[ATTENTION])
                     .reread(PLANNING, Some(line))
                     .say(format!("Tehas found this issue marked `tehas:planning` with no planning session behind it on `{host}`: the session never started, or it ended without taking the label off. The log is `~/tehas/logs/dispatch.log` there. To plan it, apply `tehas:plan`.")),
-            ));
+            ), would);
         }
     }
 
@@ -578,23 +572,20 @@ impl Poll<'_> {
                         self.log(format!("WARN: the label events of #{pr} could not be read, so its mark of a refresh stays this poll"));
                         continue;
                     };
-                    let (who, _) = label_actor(&ev, "tehas:refreshing");
+                    let (who, _) = label_actor(&ev, super::action::REFRESHING);
                     if account(&who) == account(bot) {
                         continue;
                     }
                     format!("it was applied by '{}', not by tehas", or_unknown(&who))
                 }
             };
-            if self.dry {
-                self.log(format!(
-                    "would take tehas:refreshing off pull request #{pr}: {why}"
-                ));
-                continue;
-            }
-            self.act(Action::Unmark {
-                pr,
-                log: format!("clear pull request #{pr}: tehas:refreshing off, {why}"),
-            });
+            self.act_as(
+                Action::Unmark {
+                    pr,
+                    log: format!("clear pull request #{pr}: tehas:refreshing off, {why}"),
+                },
+                format!("would take tehas:refreshing off pull request #{pr}: {why}"),
+            );
         }
         Ok(())
     }
@@ -643,15 +634,14 @@ impl Poll<'_> {
                 _ => continue,
             };
             count += 1;
-            if self.dry {
-                self.log(format!("would remove {line}"));
-            } else {
-                self.act(Action::Sweep {
+            self.act_as(
+                Action::Sweep {
                     issue: n,
                     log: format!("removed {line}"),
                     why,
-                });
-            }
+                },
+                format!("would remove {line}"),
+            );
         }
     }
 }

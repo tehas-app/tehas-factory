@@ -20,7 +20,7 @@ use std::sync::{mpsc, Arc, Once};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tehas_core::features::TEST_VAR;
-use tehas_core::home::Socket;
+use tehas_core::home::{Socket, State};
 use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder, Written};
 use tehas_core::read_front::{Caller, LINE, SOCKET};
 use tehas_core::read_keys;
@@ -107,7 +107,12 @@ impl Host {
 
     /// The program install.sh puts in the home.
     fn front(&self, body: &str) {
-        let text = format!("#!/bin/bash\nT='{}'\n{body}\n", self.0.t().display());
+        // The health run's question is no start.
+        let asked = "[ \"$1\" != probe ] || exit 1";
+        let text = format!(
+            "#!/bin/bash\n{asked}\nT='{}'\n{body}\n",
+            self.0.t().display()
+        );
         write_exe(self.0.home.join("libexec/tehas-read"), text).unwrap();
     }
 
@@ -231,6 +236,10 @@ fn the_secret_values_reach_the_container_as_sums_by_name_and_are_counted() {
     );
     host.0.env("SOME_MODEL_TOKEN", token);
     let run = host.starts();
+    // The files are named for the health run, and nothing of what is in them.
+    let masked = fs::read_to_string(host.0.at().state(State::ReadMasked)).unwrap();
+    has(&masked, ".pi/agent/models.json");
+    lacks(&masked, literal);
     let sums = host.seen("mask.seen");
     assert_eq!(sums.split(' ').count(), none + 2);
     has(&run.out, &format!("hides {} secret values", none + 1));
@@ -478,7 +487,7 @@ fn the_setting_is_read_in_one_place() {
             .filter(|file| **file != root.join("xtask/src/relied/tests.rs"))
             .filter(|file| {
                 let text = fs::read_to_string(file).unwrap();
-                let product = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                let product = tehas_core::testing::product_code(&text);
                 let is_code = |line: &&str| !line.trim_start().starts_with("//");
                 product
                     .lines()
@@ -592,6 +601,28 @@ fn an_address_that_is_none_is_78_and_a_program_or_a_pin_that_is_missing_is_1() {
     fs::remove_dir(host.door()).unwrap();
     host.refuses(1, "run install.sh");
     assert!(host.door().is_dir());
+}
+
+/// The harm: the server that runs has the old mask, a second start that ended at once
+/// has written down the new settings, and nobody is told.
+#[test]
+fn a_start_that_ends_leaves_what_the_server_before_it_wrote_down() {
+    let host = Host::new("read-serve-again");
+    let known = || fs::read_to_string(host.0.at().state(State::ReadMasked)).ok();
+    fs::write(host.at("left"), "").unwrap();
+    host.refuses(1, "could not remove the container tehas-read");
+    assert_eq!(known(), None);
+    fs::remove_file(host.at("left")).unwrap();
+    host.starts();
+    let first = known();
+    assert!(first.is_some());
+    host.own(".pi/agent/models.json", "{\"providers\": {}}");
+    fs::write(host.at("left"), "").unwrap();
+    host.refuses(1, "could not remove the container tehas-read");
+    assert_eq!(known(), first);
+    fs::remove_file(host.at("left")).unwrap();
+    host.starts();
+    assert_ne!(known(), first);
 }
 
 /// The harm: a container that was left serves the port in place of the new one,
@@ -951,6 +982,7 @@ impl Both {
             cpus: "1".to_string(),
             private: vec![],
             sums: tehas_core::mask::sums_line_of(&[], &[7; 16]),
+            settings: Default::default(),
         };
         let docker = self.host.at("bin").join(DOCKER_BIN).display().to_string();
         let at = self.at;

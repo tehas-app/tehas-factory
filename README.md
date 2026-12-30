@@ -126,7 +126,7 @@ more than one repository from one host.
 ## Working on tehas
 
 ```
-scripts/verify.sh --changed  # only what the change can affect; the gate a cycle's developer runs
+scripts/verify.sh --changed  # only what the change can affect; by hand, not in a cycle (AGENTS.md, Verify)
 scripts/verify.sh            # the lint, shellcheck, the shell tests, the workspace's tests, the front page's tests where node is
 scripts/verify.sh --full     # plus the workspace's format and lints (rustfmt, clippy); a missing node fails
 ```

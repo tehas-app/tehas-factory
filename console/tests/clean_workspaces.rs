@@ -193,34 +193,32 @@ fn the_question_for_the_gitdir_of_a_worktree_is_pinned_and_has_an_environment_of
     assert_eq!(names.into_iter().collect::<Vec<_>>(), own);
 }
 
-/// A program that `PATH` finds by a path of the folder the cleaner stands in is not
+/// A git that `PATH` finds by a path of the folder the cleaner stands in is not
 /// started: the tree is not dated then, and stays.
 #[test]
-fn a_git_or_a_timeout_that_is_not_found_by_a_whole_path_is_not_asked() {
-    for program in [tehas_core::testing::GIT_BIN, "timeout"] {
-        let h = Host::new("wt-relative");
-        h.workspace(7);
-        let wt = h.worktree("", "");
-        age(&[h.ws("-7")]);
-        let here = h.t("/here");
-        mkdir(&here);
-        let ran = h.t("/ran");
-        let text = format!(
-            "#!/bin/sh\necho \"$*\" >>'{ran}'\nexec '{}' \"$@\"\n",
-            which(program)
-        );
-        tehas_core::testing::write_exe(format!("{here}/{program}"), text).unwrap();
-        // The same folder, by a path that does not begin at the root.
-        let up = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
-        let rest = std::env::var("PATH").unwrap();
-        let path = format!("{up}{}:{}:{rest}", &here[1..], h.t("/bin"));
-        h.set_env(&[&format!("PATH={path}")]);
-        h.clean(&[]);
-        there(format!("{wt}/console/target"));
-        // The cleaner's other questions have a time bound too.
-        let said = std::fs::read_to_string(&ran).unwrap_or_default();
-        assert!(!said.contains(&wt), "{program}: {said}");
-    }
+fn a_git_that_is_not_found_by_a_whole_path_is_not_asked() {
+    let program = tehas_core::testing::GIT_BIN;
+    let h = Host::new("wt-relative");
+    h.workspace(7);
+    let wt = h.worktree("", "");
+    age(&[h.ws("-7")]);
+    let here = h.t("/here");
+    mkdir(&here);
+    let ran = h.t("/ran");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >>'{ran}'\nexec '{}' \"$@\"\n",
+        which(program)
+    );
+    tehas_core::testing::write_exe(format!("{here}/{program}"), text).unwrap();
+    // The same folder, by a path that does not begin at the root.
+    let up = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
+    let rest = std::env::var("PATH").unwrap();
+    let path = format!("{up}{}:{}:{rest}", &here[1..], h.t("/bin"));
+    h.set_env(&[&format!("PATH={path}")]);
+    h.clean(&[]);
+    there(format!("{wt}/console/target"));
+    let said = std::fs::read_to_string(&ran).unwrap_or_default();
+    assert!(!said.contains(&wt), "{said}");
 }
 
 #[test]

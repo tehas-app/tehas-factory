@@ -108,6 +108,7 @@ use tehas_core::queue_lists::{
     listed, slim, AWAITING, CLOSED_AT, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED,
 };
 use tehas_core::retry::{passing, Budget};
+use tehas_core::served::Folders;
 use tehas_core::time;
 use tehas_ops::operator::operator_site_once;
 use tehas_ports::{
@@ -787,6 +788,8 @@ fn with_read_only(s: J, starts: Option<Vec<StartRecord>>) -> J {
 
 fn put(live: &Path, file: &J) -> Result<(), String> {
     let text = format!("{}\n", file.pretty());
+    // Anyone is served this file.
+    let text = Folders::of_this_run(live.parent().unwrap_or(live)).hidden(&text);
     write_atomic(
         &live.join("status.json"),
         text.as_bytes(),
@@ -2886,5 +2889,18 @@ mod tests {
         let got = read_closed(&site, d.path(), At::new(0), At::new(0));
         assert_eq!(got, (Some(Vec::new()), None));
         assert_eq!(site.requests(), 2);
+    }
+
+    /// The harm: anyone is served the file, and it names the folder that the factory
+    /// stands in.
+    #[test]
+    fn the_written_status_names_no_folder_of_the_factory() {
+        let home = temp("home-in-status");
+        let live = Home::new(&*home).live_dir();
+        fs::create_dir(&live).unwrap();
+        let said = J::Str(format!("could not read {}/x", home.display()));
+        put(&live, &obj(vec![("why", said)])).unwrap();
+        let file = fs::read_to_string(live.join("status.json")).unwrap();
+        assert!(file.contains("\"could not read ~/tehas/x\""), "{file}");
     }
 }
