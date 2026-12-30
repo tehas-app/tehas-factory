@@ -1507,8 +1507,8 @@ pub(super) mod tests {
             let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
             assert_eq!(s.state, Word::Refused);
             assert_eq!(
-                s.refusal,
-                Some(format!(
+                s.refusal.as_deref(),
+                Some(&*format!(
                     "\"{at}\": a .gitattributes file, which would change the files the build is given"
                 ))
             );

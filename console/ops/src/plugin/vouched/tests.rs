@@ -59,6 +59,17 @@ fn a_file_industry_pushed_as_this_account_mode_600_is_read() {
     assert_ne!(blessing, Blessing::none(), "the set is held");
 }
 
+/// A value in the refused set is in no line of the update.
+#[test]
+fn a_value_in_a_refused_set_is_masked() {
+    let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+    let set = entry_with("/obeya/tag", &format!("\"{token}\""));
+    let (dir, uid) = with("vouched-masked", &set, 0o600);
+    let said = finding(&dir, uid).expect("refused");
+    assert!(!said.contains(&token[4..20]), "{said}");
+    assert!(said.contains("***"), "{said}");
+}
+
 #[test]
 fn no_file_vouches_for_nothing_and_says_nothing() {
     let dir = TestDir::new("vouched-none");

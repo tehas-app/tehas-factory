@@ -1105,6 +1105,18 @@ fn an_image_that_gives_no_answer_or_not_json_stops_the_cycle() {
 }
 
 #[test]
+fn an_answer_that_another_program_still_holds_past_the_wait_stops_the_cycle() {
+    let w = world("held-answer");
+    caps_fresh(&w);
+    w.env("TEHAS_CAPS_WAIT", "2");
+    w.fs("caps-held", "");
+    let r = w.work7();
+    caps_refused(&w, &r);
+    has(&r.out, "gave no --capabilities answer (exit 124)");
+    assert_eq!(refused(&w), "caps-unreadable 124");
+}
+
+#[test]
 fn names_in_the_answer_are_not_run_as_patterns_beyond_their_own_characters() {
     let w = world("patterns");
     caps_fresh(&w);

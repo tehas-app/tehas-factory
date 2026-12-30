@@ -698,6 +698,21 @@ fn an_answer_that_is_not_an_image_id_puts_none_on_record_nor_a_commit_that_is_no
 }
 
 #[test]
+fn an_image_id_that_was_cut_off_is_none_and_the_cycle_runs_the_tag() {
+    let w = World::new("host-image-held");
+    w.fresh();
+    w.under_cycle();
+    w.env("TEHAS_STOP_WAIT", "2");
+    w.fs("image.inspect", format!("{} {COMMIT40}\n", image_id()));
+    w.fs("image-held", "");
+    w.work7();
+    assert!(w.row(&["cycle-show", "7"])["cycle"]["image"].is_null());
+    let run = w.cycle_args();
+    assert!(run.contains(&w.image), "{run:?}");
+    assert!(!run.contains(&image_id()), "{run:?}");
+}
+
+#[test]
 fn run_on_its_own_tehas_work_puts_nothing_on_a_cycles_record() {
     let w = World::new("host-image-by-hand");
     w.fresh();

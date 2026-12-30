@@ -892,10 +892,16 @@ echo Avail; echo $((free * 1048576))"#,
 
     #[test]
     fn a_run_starts_with_room_or_from_empty_or_not_at_all() {
-        assert!(matches!(step_on_a_disk(22, 120), (true, true, _)));
-        let (ok, stays, said) = step_on_a_disk(21, 24);
+        assert!(matches!(step_on_a_disk(30, 120), (true, true, _)));
+        let (ok, stays, said) = step_on_a_disk(29, 40);
         assert!(ok && !stays, "{said}");
-        assert!(said.contains("21 GiB free, under 22"), "{said}");
+        assert!(said.contains("29 GiB free, under 30"), "{said}");
+        let (ok, _, said) = step_on_a_disk(29, 29);
+        assert!(!ok, "{said}");
+        assert!(
+            said.contains("has 29 GiB free for the build and a run needs 30"),
+            "{said}"
+        );
         let (ok, _, said) = step_on_a_disk(3, 16);
         assert!(!ok, "{said}");
         let error = "::error title=the runner has no room::runner runner-a has 16 GiB free";

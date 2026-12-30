@@ -95,9 +95,9 @@ impl Sender {
         }
     }
 
-    /// The words that start it for `workspace`, for the shell that git gives
-    /// them to. git puts the folder it is to read behind them.
-    pub(super) fn words(&self, workspace: &Path) -> String {
+    /// The words that start it for `workspace` with the host's `docker`, for the
+    /// shell that git gives them to. git puts the folder it is to read behind them.
+    pub(super) fn words(&self, docker: &str, workspace: &Path) -> String {
         match self {
             Sender::Container(c) => {
                 let run = SendRun {
@@ -107,7 +107,10 @@ impl Sender {
                     image: &c.image,
                     seconds: BOUND.as_secs(),
                 };
-                shell(&send_run(&run, &SENDS))
+                let mut words = send_run(&run, &SENDS);
+                // It is the first word, by its bare name.
+                words[0] = docker.to_string();
+                shell(&words)
             }
             #[cfg(test)]
             Sender::Plain => plain(),
@@ -129,6 +132,7 @@ pub(super) fn plain() -> String {
 mod tests {
     use super::*;
     use std::process::Command;
+    use tehas_core::sandbox::DOCKER;
 
     fn sandbox() -> Sandbox {
         Sandbox {
@@ -143,7 +147,7 @@ mod tests {
     #[test]
     fn each_word_comes_through_the_shell_as_it_is() {
         let at = "/h/it's $(touch x) `y`; *-7";
-        let line = Sender::Container(sandbox()).words(Path::new(at));
+        let line = Sender::Container(sandbox()).words(DOCKER, Path::new(at));
         let out = Command::new("sh")
             .args(["-c", &format!("printf '%s\\n' {line}")])
             .output()

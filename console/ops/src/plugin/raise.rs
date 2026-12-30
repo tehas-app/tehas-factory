@@ -645,7 +645,7 @@ mod tests {
             said.came.push(update::Came {
                 name: "a".to_string(),
                 commit: commit.to_string(),
-                refusal,
+                refusal: refusal.map(tehas_core::plugin::state::Refusal::of),
             });
             said
         };

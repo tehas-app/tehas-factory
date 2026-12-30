@@ -27,7 +27,7 @@ use serde_json::Value;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +40,7 @@ use tehas_core::sandbox::{
     asks_for_merges, cycles_read_the_product_settings, CYCLE_MERGE, WORK_FILE,
 };
 use tehas_core::settings::load::Vars;
-use tehas_core::{exit, sandbox, slice, time};
+use tehas_core::{call, exit, sandbox, slice, time};
 use tehas_ops::setup::{the_factory_git, FactoryGit};
 
 const HEAD: &str = "tehas/init-product";
@@ -688,30 +688,20 @@ fn installed(
     steps: &[Step],
 ) -> Result<(), Vec<String>> {
     let wait = install::WAIT.to_string();
-    let child = Command::new("timeout")
-        .args(["-k", "10", &wait, "docker"])
+    let mut run = Command::new("timeout");
+    run.args(["-k", "10", &wait, "docker"])
         .args(install_run(dir, image, user, limits, steps))
         .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else {
+        .stdout(Stdio::inherit());
+    let mut lacking = Vec::new();
+    let Ok(rc) = call::errors_until_its_end(&mut run, |line| {
+        eprintln!("{line}");
+        lacking.extend(install::missing(line));
+    }) else {
         return Err(vec![
             "docker could not be started for the install".to_string()
         ]);
     };
-    let mut lacking = Vec::new();
-    if let Some(err) = child.stderr.take() {
-        for line in io::BufReader::new(err).split(b'\n').map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&line);
-            eprintln!("{line}");
-            lacking.extend(install::missing(&line));
-        }
-    }
-    let Ok(status) = child.wait() else {
-        return Err(vec!["the install could not be waited for".to_string()]);
-    };
-    let rc = status.code().unwrap_or(127);
     if rc == 0 {
         return Ok(());
     }

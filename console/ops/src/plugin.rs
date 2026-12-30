@@ -44,11 +44,11 @@ use std::path::{Path, PathBuf};
 use tehas_core::features::AdapterPin;
 use tehas_core::jq::{obj, J};
 use tehas_core::plugin::enablement::Enablement;
-use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::state::{Refusal, State, Word};
 use tehas_core::plugin::version_pin::{self, Record};
 use tehas_core::plugin::vetted::{Blessing, VettedList};
 use tehas_core::plugin::{self, Pin};
-use tehas_core::text::{coded, hidden, ignorable};
+use tehas_core::text::{coded, hidden, ignorable, masked_seen};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
@@ -325,7 +325,7 @@ pub struct Row {
     /// TEHAS_PLUGINS, installed on its own.
     annex: Option<String>,
     /// Why the plugin does not stand embedded. None: it stands embedded.
-    standing_why: Option<String>,
+    standing_why: Option<Refusal>,
     /// The version it is pinned at. None: it is pinned at a commit, or
     /// TEHAS_PLUGINS does not name it.
     version: Option<Versioned>,
@@ -446,7 +446,7 @@ pub fn rows(
                 vetted_serial: None,
                 external: false,
                 annex: None,
-                standing_why: Some(ON_ITS_OWN.to_string()),
+                standing_why: Some(Refusal::of(ON_ITS_OWN)),
                 version,
                 kind: Kind::Plugin,
             }
@@ -504,7 +504,11 @@ fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
                     state.manifest_sha256 = Some(held.manifest_sha256);
                     (state, Some(held.package_sha256), None)
                 }
-                Err(why) => (State::refused(&pin.commit, why.clone()), None, Some(why)),
+                Err(why) => {
+                    let state = State::refused(&pin.commit, &*why);
+                    let why = state.refusal.clone();
+                    (state, None, why)
+                }
             };
             Row {
                 pin,
@@ -573,7 +577,7 @@ fn adapter_row(
         external,
         off: None,
         annex: None,
-        standing_why: Some(RUN_BY_THE_HOST.to_string()),
+        standing_why: Some(Refusal::of(RUN_BY_THE_HOST)),
         version: None,
         kind: Kind::Adapter(pinned.ok()),
     }
@@ -1078,7 +1082,7 @@ pub fn json(rows: &[Row]) -> J {
                     "refusal",
                     match &r.off {
                         Some(why) => J::str(why),
-                        None => text_or_null(&r.state.refusal),
+                        None => r.state.refusal.as_deref().map_or(J::Null, J::str),
                     },
                 ),
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
@@ -1098,7 +1102,10 @@ pub fn json(rows: &[Row]) -> J {
                         None => "embedded",
                     }),
                 ),
-                ("standing_why", text_or_null(&r.standing_why)),
+                (
+                    "standing_why",
+                    r.standing_why.as_deref().map_or(J::Null, J::str),
+                ),
                 ("last_run", r.last.as_ref().map_or(J::Null, last_json)),
                 ("tokens_today", J::int(r.tokens_today as i64)),
             ]);
@@ -1638,14 +1645,15 @@ const SHOWN_MAX: usize = 48;
 /// A text a reason copies, as tehas-core's readers show it: quoted, every
 /// character that does not print escaped, the zero width space and joiners
 /// `hidden` lets through among them, and cut so that at most
-/// [`SHOWN_MAX`] characters print, the last of them `…` when it is cut.
+/// [`SHOWN_MAX`] characters print, the last of them `…` when it is cut. It is
+/// masked before the cut, which could leave a part of a value that no mask knows.
 fn quoted(text: &str) -> String {
     quoted_to(text, SHOWN_MAX)
 }
 
 /// [`quoted`] with room for `max` characters.
 fn quoted_to(text: &str, max: usize) -> String {
-    let (pieces, over) = fit(text.chars(), max);
+    let (pieces, over) = fit(masked_seen(text).chars(), max);
     format!("\"{}{}\"", pieces.concat(), if over { "…" } else { "" })
 }
 
@@ -1666,7 +1674,7 @@ fn shown(text: &str, plain: bool) -> String {
 /// entry at fault is, with the `…` at its start. A path is up to 16
 /// folders deep.
 fn under(prefix: &str, path: &str) -> String {
-    let (mut pieces, over) = fit(path.chars().rev(), SHOWN_MAX);
+    let (mut pieces, over) = fit(masked_seen(path).chars().rev(), SHOWN_MAX);
     pieces.reverse();
     format!(
         "\"{prefix}/{}{}\"",
@@ -1736,6 +1744,26 @@ fn unruly(reason: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// The harm: a text is cut first, and the mask no longer knows what is left
+    /// of a value, its end without its start or its start alone.
+    #[test]
+    fn a_copied_text_is_masked_before_it_is_cut() {
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        let seen = |text: &str| (4..=token.len() - 8).any(|at| text.contains(&token[at..at + 8]));
+        for before in 0..60 {
+            for after in 0..60 {
+                let (front, back) = ("d/".repeat(before), "/e".repeat(after));
+                let text = format!("{front}{token}{back}");
+                for shown in [quoted(&text), quoted_to(&text, 20), under("p", &text)] {
+                    assert!(!seen(&shown), "{before} {after}: {shown}");
+                }
+            }
+        }
+        let long = "a-path-of-a-plugin/".repeat(4);
+        assert_eq!(quoted("dist/x.js"), "\"dist/x.js\"");
+        assert!(quoted(&long).ends_with("…\"") && under("p", &long).starts_with("\"p/…"));
+    }
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
 
@@ -1823,7 +1851,7 @@ mod tests {
             &none,
             &never,
             &no_record,
-            rows,
+            delivered(&instance, uid, gid),
         );
         assert_eq!(
             text(&held)[1],
@@ -1835,6 +1863,28 @@ mod tests {
             held_json["plugins"][1]["refusal"],
             "the plugins feature is off"
         );
+        // A kept refusal is masked in both lists, a plugin's and an adapter's.
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        // A character that is not seen does not keep the value from the mask.
+        let mut rows = rows;
+        let broken = format!("{}\u{200b}{}", &token[..9], &token[9..]);
+        for (r, token) in rows.iter_mut().zip([&token, &broken, &token]) {
+            r.state = State::refused(PIN, format!("no {token} here"));
+            r.standing_why = Some(Refusal::of(token));
+        }
+        rows[2].kind = Kind::Adapter(None);
+        for said in [text(&rows).join("\n"), json(&rows).dump()] {
+            let bare = said.replace([' ', '"'], "");
+            let refused = ["refused:***", "refusal:***"].map(|w| bare.matches(w).count());
+            assert_eq!(refused.iter().sum::<usize>(), 3, "{said}");
+            assert!(!said.contains(&token[4..20]), "{said}");
+        }
+        // The line of one that is off says its refusal beside, masked too.
+        let off = Some("the plugins feature is off");
+        let held = super::listed(off, &vars(&[]), &none, &never, &no_record, rows);
+        let said = text(&held).join("\n");
+        assert_eq!(said.matches("(refused: ***)").count(), 2, "{said}");
+        assert!(!said.contains(&token[4..20]), "{said}");
         // Not vouched for at all: nothing listed.
         std::fs::remove_file(instance.join("vouched.json")).unwrap();
         assert!(delivered(&instance, uid, gid).is_empty());
@@ -3235,7 +3285,7 @@ mod tests {
             external: false,
             off: None,
             annex: None,
-            standing_why: Some(ON_ITS_OWN.to_string()),
+            standing_why: Some(Refusal::of(ON_ITS_OWN)),
             version: None,
             kind: Kind::Plugin,
         };
@@ -3266,7 +3316,7 @@ mod tests {
             external,
             off: None,
             annex: None,
-            standing_why: Some(ON_ITS_OWN.to_string()),
+            standing_why: Some(Refusal::of(ON_ITS_OWN)),
             version: None,
             kind: Kind::Plugin,
         };

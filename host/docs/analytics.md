@@ -484,10 +484,10 @@ and the analytics for what they read themselves. A secret is found by its shape,
 or by its value: as it is, with other line ends (returns), or with the escapes
 of a JSON text, also of one inside another. One line of a value of several lines is
 not found when it stands alone. Neither is an encoded value: [what the mask does not
-catch](/host#what-the-mask-reads) is on the host's page. The branch, the pull
-request's address and the ids of the build are filtered to plain characters and
-not masked; of these the database keeps the pull request's number, the build's
-commit, and the build's version, which it masks. A word is given whole or not at
+catch](/host#what-the-mask-reads) is on the host's page. The branch and the pull
+request's address are filtered to plain characters and not masked; of these the
+database keeps the pull request's number. The build's commit is kept where it is one,
+and its version is masked. A word is given whole or not at
 all: one in which the mask hides something is `withheld`. In a failure cause what the
 mask hides is shown as `***`. A word, and a cause after that, is `withheld` when it
 holds a secret's value once both are filtered alike, also with spaces, tabs, line

@@ -13,7 +13,13 @@ use super::*;
 use crate::host_git::{MOST_BYTES, MOST_ENTRIES};
 use std::io::Read as _;
 use std::os::unix::fs::symlink;
-use tehas_core::sandbox::DOCKER;
+use tehas_core::testing::{tool_of_the_machine, DOCKER_BIN};
+
+/// The docker of this machine: these cases are about the real one, and a test program
+/// finds a stand-in that refuses under its name.
+fn docker() -> PathBuf {
+    tool_of_the_machine(DOCKER_BIN).expect("this machine has docker")
+}
 
 /// The container of a case, by a name of its own, on the image `image`.
 fn container(name: &str, image: &str) -> Live {
@@ -23,7 +29,8 @@ fn container(name: &str, image: &str) -> Live {
         name: format!("tehas-finish-case-{name}-{}", std::process::id()),
         build: "/h/sandbox/build.sh".to_string(),
     };
-    Live::on_path(&std::env::var("PATH").unwrap(), reader).unwrap()
+    let host = Live::on_path(&std::env::var("PATH").unwrap(), reader).unwrap();
+    host.with_docker(&docker())
 }
 
 fn image() -> String {
@@ -342,7 +349,7 @@ fn a_container_that_still_reads_is_ended_by_its_name() {
     let mut host = container("ended", &image());
     let name = format!("tehas-finish-case-ended-{}", std::process::id());
     let there = || {
-        let mut ask = Command::new(DOCKER);
+        let mut ask = Command::new(docker());
         ask.args([
             "ps",
             "--all",

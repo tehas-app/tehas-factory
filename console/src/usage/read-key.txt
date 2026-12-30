@@ -1,7 +1,6 @@
 tehas read-key: the keys of the read interface.
 
-The read interface answers programs that read this factory with plain JSON. It
-is still being built: the keys can be made, and nothing answers them yet.
+The read interface answers programs that read this factory with plain JSON.
 A key names what its reader may read and stops working on its end date. The
 key is shown once, by make, and only its hash is kept, in
 ~/tehas/read/keys.json. Keys can be made and taken out while the interface is

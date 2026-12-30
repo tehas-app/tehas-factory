@@ -1,0 +1,7 @@
+#!/bin/sh
+# First on the PATH of a test program that uses tehas_core::testing, under the names of
+# the tools of the machine: a test does not reach the real ones by name. One that wants an
+# answer has a stand-in of its own on its PATH; one about the real tool asks for it with
+# tool_of_the_machine().
+echo "${0##*/}: not for a test, which has a stand-in of its own on its PATH: $*" >&2
+exit 127
