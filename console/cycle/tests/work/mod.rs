@@ -269,14 +269,17 @@ exit 0"#;
 /// written to a cid file, refused when one is there already. What the
 /// container of a cycle does is `$T/container.sh`. The variables CAPS_RC,
 /// PUSH_RC, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
-/// rm-slow, stop-hangs and kill-hangs, change how a verb answers.
+/// caps-held, image-held, rm-slow, stop-hangs and kill-hangs, change how a verb
+/// answers.
 const DOCKER: &str = r#"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
 case " $* " in *" --capabilities "*)
   printf "%s\n" "$*" >>"$T/calls/docker.caps"
   [ ! -e "$T/caps.json" ] || cat "$T/caps.json"
+  [ ! -e "$T/caps-held" ] || command -p sleep 60 &
   exit "${CAPS_RC:-0}" ;;
 esac
 if [ "$1" = image ]; then
+  [ ! -e "$T/image-held" ] || command -p sleep 60 &
   case " $* " in *"{{.Id}}"*) cat "$T/image.inspect" ;; *"{{json .Config.Labels}}"*) cat "$T/image.labels" ;; *) cat "$T/image.label" ;; esac 2>/dev/null
   exit
 fi
