@@ -208,7 +208,9 @@ setting.
    the rest of the update goes on, and it exits 1 at the end. `tehas
    plugin` shows each plugin's state: `unbuilt`, `ready`, `refused` with
    why, or `off` with the reason its enablement record keeps, for a plugin
-   named on `TEHAS_PLUGINS_OFF`. Beside `ready` it names the parts that do not
+   named on `TEHAS_PLUGINS_OFF`. Where a plugin that is off was also
+   refused, the line says both: `off: <reason> (refused: <why>)`; `--json`
+   gives the off reason alone. Beside `ready` it names the parts that do not
    work yet, and says `on, but not working` where nothing does; `--json` says
    `ready` for both. Once `tehas update` or `tehas
    plugin disable` has applied the setting the host serves nothing of the
