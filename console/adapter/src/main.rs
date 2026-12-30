@@ -30,7 +30,7 @@
 // and stops with 78 (DS4 3.2). It stops with 78 as well when it cannot
 // take its own folder away at its end.
 
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -652,7 +652,10 @@ fn child(words: &[&str]) -> ! {
     }
     let (status, why) = ended(child_run(words));
     if let Some(why) = why {
-        eprintln!("tehas-adapter: {why}");
+        // Its caller reads out of the status whether the folder is gone, so
+        // a reason that nobody can take must not end the child with another:
+        // eprintln! panics there, which is 101.
+        let _ = writeln!(std::io::stderr(), "tehas-adapter: {why}");
     }
     exit(status)
 }
