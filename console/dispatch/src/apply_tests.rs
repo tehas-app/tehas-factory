@@ -4687,7 +4687,7 @@ fn the_reason_of_a_failed_turn_is_scrubbed_before_the_comment() {
     assert!(said.contains("<\\!--"));
 }
 
-const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+const TWO_LINES: &str = "first-half-4q17\nsecond-half-9z26";
 
 /// Whether this process has the made-up secret. One that has not runs the case
 /// again in a process of its own that does: the mask reads the environment once
@@ -4707,7 +4707,7 @@ fn has_two_lines(name: &str) -> bool {
 }
 
 fn holds_no_secret(said: &str) {
-    for piece in ["first-h", "4417", "second-h", "9026"] {
+    for piece in ["first-h", "4q17", "second-h", "9z26"] {
         assert!(!said.contains(piece), "{piece} is in {said}");
     }
 }

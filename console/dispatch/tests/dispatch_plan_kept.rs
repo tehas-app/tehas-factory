@@ -503,7 +503,7 @@ fn a_kept_plan_that_was_masked_already_is_written() {
 }
 
 /// A secret of two lines, known to the dispatcher by its value alone.
-const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+const TWO_LINES: &str = "first-half-4q17\nsecond-half-9z26";
 
 /// The plans that hold `secret`, whole and with the cut inside it, over an
 /// issue with a block and over one with none.
@@ -551,7 +551,7 @@ fn a_kept_plan_with_a_secret_of_two_lines_is_written_once() {
                 h.holds_the_plan(&case, &log);
             }
             assert!(!log.contains("was not checked before its write"), "{log}");
-            for piece in ["first-h", "4417", "second-h", "9026"] {
+            for piece in ["first-h", "4q17", "second-h", "9z26"] {
                 assert!(!h.wrote()[0].1.contains(piece), "{piece}: {}", case.name);
                 assert!(!log.contains(piece), "{piece}: {log}");
             }

@@ -17,7 +17,7 @@ const REPO: &str = "acme/widget";
 const TAG: &str = concat!("te", "has", ":");
 
 /// A made-up secret of the environment, which the mask reads once.
-const SECRET: &str = "first-half-4417\nsecond-half-9026";
+const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
 
 /// No text of a planned write reads as a marker or a used approval mark, and
 /// none holds the secret: the checks read what is posted.
@@ -31,7 +31,7 @@ fn holds_nothing(write: &Write) {
         assert!(!tehas_core::text::has_marker(text), "{text:?}");
         let mark = tehas_core::approval::used_mark_of(text.trim_start());
         assert_eq!(mark, None, "{text:?}");
-        assert!(!text.contains("4417"), "{text:?}");
+        assert!(!text.contains("4q17"), "{text:?}");
     }
 }
 

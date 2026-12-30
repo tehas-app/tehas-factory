@@ -12,12 +12,12 @@ use tehas_cycle::{
     runner, Facts,
 };
 
-const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+const TWO_LINES: &str = "first-half-4q17\nsecond-half-9z26";
 const SIGNS: &str = "Tr0ub4dor!&3x$zz9";
 /// One a step could be named by.
 const NAME: &str = "quiet-harbor-lantern";
 const PIECES: [&str; 8] = [
-    "bolt", "harbor", "first-h", "4417", "second-h", "9026", "Tr0ub", "zz9",
+    "bolt", "harbor", "first-h", "4q17", "second-h", "9z26", "Tr0ub", "zz9",
 ];
 
 /// One longer than what is read past the bound of a text for its own sake,
