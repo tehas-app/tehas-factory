@@ -43,5 +43,21 @@
     "ci": {
       "minutes": 300
     }
+  },
+  "lean": {
+    "protectedPaths": [
+      ".pi/",
+      "AGENTS.md",
+      "scripts/verify.sh",
+      "scripts/check-generic.sh",
+      "scripts/target-ref.sh",
+      "scripts/lean-roster.sh",
+      "scripts/lean-test.sh",
+      "scripts/lean-format.sh",
+      "scripts/select-tests.sh",
+      "console/xtask/lean/",
+      "scripts/architecture.py",
+      ".tehas/tehas.toml"
+    ]
   }
 }

@@ -179,6 +179,9 @@ jobs:
           # directory and names on its last line, lives where the artifact
           # step at the job's end can reach it after a red.
           TEHAS_VERIFY_LOGS: ${{ runner.temp }}/verify-logs
+          # The architecture test's base: the commit itself, so it checks the
+          # commit's counts and compares it with no other branch.
+          TEHAS_VERIFY_BASE: ${{ inputs.commit }}
         run: scripts/verify.sh
       - name: what the gate left out, by name and reason
         run: |

@@ -4,7 +4,8 @@
 #   scripts/verify.sh          the lint for the names of particular
 #                              installations and private addresses, the
 #                              ceilings on bash lines and on the shell
-#                              of test/, the workspace's format (rustfmt),
+#                              of test/, the architecture test of the
+#                              standard, the workspace's format (rustfmt),
 #                              the fuzz workspace's lock against its
 #                              manifests (metadata only), the lints (clippy),
 #                              the build of tehas-core without the parsers
@@ -21,7 +22,7 @@
 #                              the branch the work targets can affect,
 #                              uncommitted and untracked
 #                              files included: the name lint, the ceilings,
-#                              format and lints, then the checks
+#                              the architecture test, format and lints, then the checks
 #                              scripts/select-tests.sh names, the tests of
 #                              only the crates the change can affect among
 #                              them. It stops at the first step that fails.
@@ -44,6 +45,14 @@
 # the one of origin/main, origin/refactor/* and origin/release/* whose
 # merge base with HEAD is the newest, the current branch's own remote branch
 # left out, and origin/main when none is newer. It reads only local refs.
+# Every mode runs the architecture test (scripts/architecture.py) with --base
+# the merge base with that branch, on the files git would commit now, untracked
+# ones included. No merge base fails that step, and so does a standard the
+# script can neither fetch nor find in its cache: a check that could not look
+# is never a pass. Nor does a fetch that hangs pass: the step ends at
+# TEHAS_VERIFY_STANDARD_SECONDS (120 by default) and fails. A run at the
+# cache's last resolution, the standard unreachable, passes with the script's
+# warning on a note line under the step, and such a pass is not kept.
 #
 # Needs bash, git, jq, ps, shellcheck and cargo; --full also needs node. Without
 # cargo the gate fails, fast or full: the dispatcher's rules are Rust tests. A
@@ -55,7 +64,8 @@
 # check it did not run. The line of the name lint says what it did not check
 # by its own name, `the names in platform files`. No
 # network, no sandbox image, no product checkout: except that cargo fetches the
-# workspace's crates the first time it builds it. The workspace's tests run at
+# workspace's crates the first time it builds it, and the architecture test
+# fetches the public standard's line once per run (python3 runs it). The workspace's tests run at
 # the same time as the shell tests; each step's output is printed in the order
 # below. They run with cargo nextest, every test of every program in one pool,
 # where its version is the NEXTEST_VERSION of host/versions.env, and their
@@ -262,8 +272,7 @@ target_ref() {
   done < <(git for-each-ref --format='%(refname:lstrip=2) %(symref:lstrip=2)' refs/remotes/origin/HEAD refs/remotes/origin/refactor/ refs/remotes/origin/release/ 2>/dev/null)
   echo "$best"
 }
-base_ref=
-[ "$changed" = 0 ] || base_ref=$(target_ref)
+base_ref=$(target_ref)
 
 # A tree that passed is not checked again: the same files, tracked or not, in
 # the same mode, from the same merge base for --changed, with the same tools.
@@ -275,16 +284,24 @@ base_ref=
 # made on a toolchain without them says nothing about a run that needs them.
 # The pass is kept in the repository's git directory, so its worktrees share
 # it and hosts do not. A failure is never kept, nor a pass of a tree that
-# changed during the run. TEHAS_VERIFY_FRESH=1 runs every step.
+# changed during the run, nor a pass at a cached standard: the standard's
+# head is no file, so the key cannot hold it. TEHAS_VERIFY_FRESH=1 runs every step.
+# A copy of the index at <file>, every change and untracked file added to it:
+# the files git would commit now, the checkout's own index untouched.
+index_now() { # file
+  # -p: git rechecks a file not older than the index, so the copy keeps its time.
+  cp -p "$(git rev-parse --git-path index 2>/dev/null)" "$1" 2>/dev/null || return 1
+  GIT_INDEX_FILE=$1 git add -A 2>/dev/null
+}
+# The warning of a run at the cache's last resolution, the standard unreachable.
+stale='Warning: .* could not be reached; the checks ran at the last resolution'
 tree_key() {
   local idx=$tmp/index t
-  # -p: git rechecks a file not older than the index, so the copy keeps its time.
-  cp -p "$(git rev-parse --git-path index 2>/dev/null)" "$idx" 2>/dev/null || return 1
-  GIT_INDEX_FILE=$idx git add -A 2>/dev/null || return 1
+  index_now "$idx" || return 1
   {
     echo "${1:-plain}"
     GIT_INDEX_FILE=$idx git write-tree
-    [ "$changed" = 0 ] || { echo "base $base_ref" && git merge-base HEAD "$base_ref" 2>/dev/null; }
+    echo "base $base_ref" && git merge-base HEAD "$base_ref" 2>/dev/null
     # The list itself, which git add -A cannot see, and CI, which is no file.
     # A file and its contents cannot print the same line: a list whose first
     # line is '42' hashes to an object id, which is no 'names 42'.
@@ -309,7 +326,8 @@ if [ -z "${TEHAS_VERIFY_FRESH:-}" ] && key=$(tree_key "${1:-}") && [ -n "$key" ]
   fi
   TEHAS_VERIFY_FRESH=1 "$root/scripts/verify.sh" "$@" | tee "$tmp/lines"
   rc=${PIPESTATUS[0]}
-  if [ "$rc" = 0 ] && [ "$(tree_key "${1:-}")" = "$key" ] && mkdir -p "$kept"; then
+  if [ "$rc" = 0 ] && ! grep -q "^note  $stale" "$tmp/lines" &&
+    [ "$(tree_key "${1:-}")" = "$key" ] && mkdir -p "$kept"; then
     find "$kept" -type f -mtime +7 -delete 2>/dev/null
     cp "$tmp/lines" "$kept/.$key" && mv "$kept/.$key" "$kept/$key"
   fi
@@ -347,8 +365,9 @@ same_tree() {
 }
 
 # Why a step that ended 0 did not check everything it names, or empty when it
-# checked it all. Only the three steps that can under-check ask: the name
-# lint, which checks addresses alone without its list, and the shell step and
+# checked it all. Only the steps that can under-check ask: the name
+# lint, which checks addresses alone without its list, the architecture test
+# where no standard is enforced, and the shell step and
 # the browser step, whose runners say SKIPPED: <reason> in column 1 for a
 # check they did not run. The
 # step's own words stay in the log; the line gives the short reason.
@@ -356,6 +375,9 @@ report_skip() { # kind output-file
   case $1 in
     names)
       grep -q '^check-generic: no names list' "$2" && echo "no names list"
+      ;;
+    architecture)
+      grep -q '^Skipped: ' "$2" && echo "the repository names no standard it enforces"
       ;;
     shell)
       local reasons
@@ -408,25 +430,31 @@ runs() { # name
 }
 
 step() { # name command...
-  local name=$1 rc=0 why
+  local name=$1 rc=0 why note=
   shift
   runs "$name" || return 0
   "$@" >"$tmp/out" 2>&1 || rc=$?
   case $name in
     "the names in platform files") why=$(report_skip names "$tmp/out") ;;
+    "the architecture test"*)
+      why=$(report_skip architecture "$tmp/out")
+      note=$(grep -m 1 "^$stale" "$tmp/out")
+      ;;
     "shellcheck"* | "a plugin's view in a browser") why=$(report_skip shell "$tmp/out") ;;
     *) why= ;;
   esac
   report "$name" "$rc" "$tmp/out" "$why"
+  [ "$rc" != 0 ] || [ -z "$note" ] || echo "note  $note"
 }
 has() { command -v "$1" >/dev/null 2>&1; }
 
 # --changed: the paths the change touched and what scripts/select-tests.sh
 # makes of them. A selection that needs everything turns into the plain gate.
 cargo_wanted=1 tests=() nodes=() paths=() omitted=() crates=()
+base=$(git merge-base HEAD "$base_ref" 2>/dev/null)
 if [ "$changed" = 1 ]; then
   sel=
-  if ! base=$(git merge-base HEAD "$base_ref" 2>/dev/null); then
+  if [ -z "$base" ]; then
     sel="full there is no merge base with $base_ref"
   else
     mapfile -t touched < <({ git diff --name-only "$base" && git ls-files --others --exclude-standard; } | sort -u)
@@ -470,6 +498,40 @@ fi
 step "the names in platform files" scripts/check-generic.sh
 step "the bash under its ceiling (scripts/bash-lines.max)" scripts/check-bash-lines.sh
 step "the shell of test/ under its ceiling (scripts/test-lines.max)" scripts/check-test-lines.sh
+# Steps that are functions. architecture: the standard's checks over the files
+# git would commit now, read through a copy of the index, so an untracked file
+# counts and the checkout is untouched. fuzz_lock: the fuzz workspace is its own
+# workspace and nothing else builds it, so its lock is checked against its
+# manifests here, metadata only and no build, and a lock left stale by a merge
+# fails the gate instead of a campaign.
+# shellcheck disable=SC2329  # step below runs the name it is handed: that call is the use
+{
+  architecture() {
+    local idx=$tmp/architecture-index
+    [ -n "$base" ] || {
+      echo "no merge base of HEAD with $base_ref here: fetch it, or name a base that is here in TEHAS_VERIFY_BASE"
+      return 1
+    }
+    index_now "$idx" || {
+      echo "git could not copy the index and add the changes to it, so there is nothing to check"
+      return 1
+    }
+    # The script fetches the standard with no timeout of its own, and it is
+    # the standard's, the same in every repository, so the bound is here: a
+    # fetch that hangs ends at TEHAS_VERIFY_STANDARD_SECONDS, 120 by default,
+    # a failure. timeout signals the whole group, git's children too.
+    local secs=${TEHAS_VERIFY_STANDARD_SECONDS:-120} rc=0
+    GIT_INDEX_FILE=$idx timeout -k 5 "$secs" python3 -I scripts/architecture.py --base "$base" || rc=$?
+    case $rc in
+      124 | 137) echo "the architecture test did not end within $secs s: the fetch of the standard hangs, or the script does; a check that could not look is never a pass" ;;
+    esac
+    return "$rc"
+  }
+  fuzz_lock() {
+    cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+  }
+}
+step "the architecture test (scripts/architecture.py)" architecture
 # Format and lints run on every gate, not only --full: tehas setup's product
 # check runs --full, so a change that passed a shorter gate stopped setup on
 # every factory that builds tehas (#1468, #1473, and again on 2026-11-04). In CI or
@@ -484,13 +546,7 @@ elif [ "$strict" = 1 ]; then
 else
   echo "skip  the workspace's format (rustfmt is not installed)"
 fi
-# The fuzz workspace is its own workspace and nothing else builds it: its
-# lock is checked against its manifests here, metadata only and no build,
-# so a lock left stale by a merge fails the gate instead of a campaign.
-# shellcheck disable=SC2329  # step below runs the name it is handed: that call is the use
-fuzz_lock() {
-  cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
-}
+# The fuzz workspace's lock (fuzz_lock, above).
 if has cargo; then
   step "the fuzz workspace lock is current" fuzz_lock
 elif [ "$strict" = 1 ]; then
