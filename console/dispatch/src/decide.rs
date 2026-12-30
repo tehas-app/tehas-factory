@@ -1197,7 +1197,7 @@ impl<'a> Poll<'a> {
                 }
                 Some(types) if !types.contains(t) => {
                     return Err(self.fail(
-                        format!("ERROR: TEHAS_ISSUE_TYPES maps improvement to {t}, which is no issue type of {}'s owner: name one in {}/instance.env, or leave improvement out for the tehas:improvement label", c.repo, c.instance_dir),
+                        format!("ERROR: TEHAS_ISSUE_TYPES maps improvement to {}, which is no issue type of {}'s owner: name one in {}/instance.env, or leave improvement out for the tehas:improvement label", tehas_core::settings::failed_word(t, "a word"), c.repo, c.instance_dir),
                         78,
                     ))
                 }
@@ -2070,7 +2070,10 @@ impl<'a> Poll<'a> {
             }
             Check::Unreadable => (
                 None,
-                format!("the check {name} on {branch} could not be read: cycles start"),
+                format!(
+                    "the check {} on {branch} could not be read: cycles start",
+                    tehas_core::settings::failed_word(name, "of TEHAS_BRANCH_CHECK")
+                ),
             ),
             Check::StillRed(r) => {
                 let why = if r.cut {

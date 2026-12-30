@@ -878,8 +878,10 @@ fn an_image_built_from_a_release_newer_than_the_target_cached_is_current_and_one
     // and the image was built from it.
     w.home_file(w.at().state(State::RukasTarget),
         &format!(
-            "{{\"at\":{},\"follow\":\"release:0\",\"repo\":\"https://github.com/up/pi-rukas.git\",\"commit\":\"{b}\",\"what\":\"release v0.14.54\"}}\n",
-            tehas_core::time::now() - 60
+            "{{\"at\":{},\"follow\":\"{}\",\"repo\":\"{}\",\"commit\":\"{b}\",\"what\":\"release v0.14.54\"}}\n",
+            tehas_core::time::now() - 60,
+            tehas_core::sum::sha256_hex(b"release:0"),
+            tehas_core::sum::sha256_hex(b"https://github.com/up/pi-rukas.git")
         ),
     );
     w.stub(

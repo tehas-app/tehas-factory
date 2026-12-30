@@ -119,8 +119,14 @@ fn host_shape(given: &[(String, String)]) -> Vec<(String, J)> {
     shape
         .into_iter()
         .map(|(k, v)| {
-            let value = J::Str(safe_value(&k, &v));
-            (k, value)
+            // A wait has no rule: a word that is no number was put there by mistake.
+            let wait = k.ends_with("_WAIT") && !v.bytes().all(|b| b.is_ascii_digit());
+            let value = if wait {
+                "[withheld]".to_string()
+            } else {
+                safe_value(&k, &v)
+            };
+            (k, J::Str(value))
         })
         .collect()
 }
@@ -156,6 +162,8 @@ mod tests {
             ("TEHAS_WORK_TIMEOUT".to_string(), "600".to_string()),
             ("TEHAS_WORK_STALL".to_string(), "0".to_string()),
             ("TEHAS_SLICE_CONTAINERS".to_string(), "4".to_string()),
+            ("TEHAS_STOP_WAIT".to_string(), "hunter2hunter".to_string()),
+            ("TEHAS_CONSOLE_WAIT".to_string(), "20".to_string()),
             ("TEHAS_GITHUB_TOKEN".to_string(), "gh_secret".to_string()),
             ("PATH".to_string(), "/bin".to_string()),
         ];
@@ -169,7 +177,9 @@ mod tests {
                 "    \"PI_ENSEMBLE_NOT_A_SETTING\": \"x\"\n",
                 "  },\n",
                 "  \"host\": {\n",
+                "    \"TEHAS_CONSOLE_WAIT\": \"20\",\n",
                 "    \"TEHAS_SLICE_CONTAINERS\": \"4\",\n",
+                "    \"TEHAS_STOP_WAIT\": \"[withheld]\",\n",
                 "    \"TEHAS_WORK_STALL\": \"0\",\n",
                 "    \"TEHAS_WORK_TIMEOUT\": \"600\"\n",
                 "  },\n",

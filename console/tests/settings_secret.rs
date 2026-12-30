@@ -439,6 +439,64 @@ fn each_command_is_asked_with_each_setting_and_says_no_secret() {
     assert!(named > 100, "{named}: they were asked in vain");
 }
 
+/// What `tehas setup` is given, by an option or by the files that it fills in from: the
+/// refusal names what is wrong and not what was typed.
+#[test]
+fn setup_says_no_secret_that_it_refuses() {
+    let host = Host::new("settings-secret-setup");
+    let (uid, bash) = (uid(), "/usr/bin/bash");
+    let libexec = host.w.t().join("path").display().to_string();
+    let good = [
+        ("--repo", "acme/widget"),
+        ("--labelers", "alice"),
+        ("--endpoint", "https://models.example/v1"),
+    ];
+    let ask = |option: &str, value: &str, env: &[(&str, &str)]| {
+        let mut words = vec!["setup", "run", &libexec, &uid, bash, "--new-app"];
+        for (o, v) in good {
+            words.extend([o, if o == option { value } else { v }]);
+        }
+        if !good.iter().any(|(o, _)| *o == option) && !option.is_empty() {
+            words.extend([option, value]);
+        }
+        host.run(&words, env)
+    };
+    let signs = |secret: &str| format!("{secret}!{secret}");
+    for secret in secrets() {
+        for option in [
+            "--repo",
+            "--labelers",
+            "--endpoint",
+            "--provider",
+            "--model",
+            "--app-name",
+            "--app-owner",
+            "--upstream",
+            "--control-issue",
+        ] {
+            let said = ask(option, &signs(&secret), &[]);
+            assert!(said.rc != 0, "{option}: {}", said.out + &said.err);
+            let text = said.out + &said.err;
+            assert!(!holds(&text, &secret), "{option}: {text}");
+        }
+        for name in ["TEHAS_ADAPTER_APP_KEY", "TEHAS_ADAPTER_APP_ID"] {
+            let said = ask("", "", &[(name, &secret)]);
+            let text = said.out + &said.err;
+            assert!(!holds(&text, &secret), "{name}: {text}");
+        }
+        // From the file, with no option that stands before it.
+        for name in ["TEHAS_REPO", "TEHAS_ALLOWED_LABELERS"] {
+            host.settings(&format!("{name}='{}'", signs(&secret)));
+            let words = ["setup", "run", &libexec, &uid, bash];
+            let said = host.run(&words, &[]);
+            assert!(said.rc != 0, "{name}: {}", said.out + &said.err);
+            let text = said.out + &said.err;
+            assert!(!holds(&text, &secret), "{name}: {text}");
+        }
+        host.settings("");
+    }
+}
+
 /// What a person types after `config set` can be the value alone.
 #[test]
 fn config_set_says_no_word_that_holds_a_secret() {

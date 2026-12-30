@@ -245,7 +245,7 @@ pub fn read(home: &Path, g: &Given, out: &mut dyn Outside, now: i64) -> Option<J
             if g.follow.is_empty() {
                 J::Null
             } else {
-                J::str(g.follow.clone())
+                J::str(follow_said(&g.follow, target.is_some()))
             },
         ),
         ("target", text_or_null(target)),
@@ -299,6 +299,23 @@ fn ahead(follow: &str, image: Option<&str>, target: Option<&str>) -> bool {
     }
 }
 
+/// A setting as the file of the last question names it: by its sum, which tells whether it
+/// is still the one that was asked, and no more.
+fn asked(setting: &str) -> String {
+    tehas_core::sum::sha256_hex(setting.as_bytes())
+}
+
+/// What health says that the host follows: the setting, and its kind alone while no
+/// commit answers to it, for then the word behind the kind can be anything.
+fn follow_said(follow: &str, answered: bool) -> String {
+    match follow.split_once(':') {
+        Some((kind, word)) if !answered => {
+            format!("{kind}:{}", tehas_core::settings::failed_word(word, "?"))
+        }
+        _ => follow.to_string(),
+    }
+}
+
 /// The commit the host follows and what it is, asked upstream at most once an
 /// hour, and once more for an image on another commit than the answer kept
 /// (`image` in the file is the image the last question was asked for). An
@@ -316,8 +333,8 @@ fn target(
         .ok()
         .and_then(|t| J::parse(&t))
         .filter(|k| {
-            k.get("follow").as_str() == Some(g.follow.as_str())
-                && k.get("repo").as_str() == Some(g.repo.as_str())
+            k.get("follow").as_str() == Some(asked(&g.follow).as_str())
+                && k.get("repo").as_str() == Some(asked(&g.repo).as_str())
         });
     let kept_answer = kept.as_ref().and_then(|k| {
         let c = k.get("commit").as_str()?;
@@ -357,8 +374,8 @@ fn target(
         &file,
         &obj(vec![
             ("at", J::num(now as f64)),
-            ("follow", J::str(g.follow.clone())),
-            ("repo", J::str(g.repo.clone())),
+            ("follow", J::str(asked(&g.follow))),
+            ("repo", J::str(asked(&g.repo))),
             ("commit", commit),
             ("what", what),
             ("image", text_or_null(image.map(str::to_string))),
@@ -869,6 +886,28 @@ mod tests {
         let got = read(&d, &given(&format!("commit:{}", hex('b'))), &mut f, NOW).unwrap();
         assert_eq!(got.get("target").text(), hex('b'));
         assert!(got.get("targetVersion").is_null());
+    }
+
+    /// Harm: the word stood in health, which others read, though nothing answered to it.
+    #[test]
+    fn a_follow_that_nothing_answers_to_is_said_by_its_kind_and_kept_by_its_sum() {
+        let d = TestDir::new("rukas-unanswered");
+        let mut f = Fake::default();
+        let bad = given("branch:hunter2hunter");
+        let got = read(&d, &bad, &mut f, NOW).unwrap();
+        assert_eq!(got.get("follow").text(), "branch:?");
+        let file = fs::read_to_string(Home::new(&*d).state(State::RukasTarget)).unwrap();
+        assert!(!file.contains("hunter2"), "{file}");
+        assert!(!file.contains("up/pi-rukas"), "{file}");
+        // Within the hour the question is still known as the one that was asked.
+        let asked = f.asked.len();
+        read(&d, &bad, &mut f, NOW + 1).unwrap();
+        assert_eq!(f.asked.len(), asked);
+        assert_eq!(follow_said("branch:main", false), "branch:main");
+        assert_eq!(
+            follow_said("branch:a-long-name", true),
+            "branch:a-long-name"
+        );
     }
 
     #[test]

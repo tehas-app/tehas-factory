@@ -21,11 +21,12 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## v2.3.5 (2026-12-31)
 
-The fifth patch of tehas 2.3, a security fix: tehas no longer says the value of a setting that it refuses, for a secret can stand there by mistake. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.
+The fifth patch of tehas 2.3, a security fix: in many places tehas said the value of a setting that it refused or could not use, and a secret can stand there by mistake. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.
 
 ### Changes
 
-- No line in which tehas refuses the value of a setting, or cannot use it, says a secret that stands there. It names the setting, and a word in a list by its place, such as `word 2`. A value is quoted only when it is shorter than eight characters and plain, such as `10s`; an absolute path is said too, as is `TEHAS_HOME`, the folder of the installation, and the names of the repository, of the branch and of the sandbox image. Before, some of these lines quoted the value, and it stayed in the journal or in a log. So did the address of the product checkout's `origin`, with an account and a password in it, where that was not the repository of `TEHAS_REPO`.
+- Many lines said the value of a setting that tehas refused or could not use, and it stayed in the journal, in a log or on a page. They name the setting now, and a word in a list by its place, such as `word 2`. These are the reasons for which a setting is refused when it is loaded, a model that its endpoint does not offer, an issue type that the owner does not have, a check that cannot be read, an account that cannot be assigned, the folders and the repository that a command cannot use, and what `tehas setup` and `tehas config set` were given. The address of the product checkout's `origin` is said without the account and the password in it.
+- **What is still said:** a word shorter than eight characters; numbers and sizes, such as a time limit that is too long, and one of them, the free space at which a cycle stops, can stand in a comment on its issue; an absolute path and `TEHAS_HOME`; the names of the repository, of the release repository, of the branch and of the sandbox image; the release line or the branch of pi-rukas; the address and the commit of a plugin; an account by its login; and, in the record of a cycle and in the analytics, the model and the provider that it ran with. A value that keeps its rule and is refused later by another program can still stand in what that program says, such as the cause that pi-rukas gives for a failed cycle, and in a place that we missed. So put a secret only where its page says that it belongs.
 - `console settings valid`, which an industry asks before it writes a factory's settings, gives its reasons in the same words.
 
 ### Adopter action
@@ -34,13 +35,23 @@ The fifth patch of tehas 2.3, a security fix: tehas no longer says the value of 
 
 **It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.5`. The update starts the services anew by itself.
 
-**Then look once for a line that was written before.** The update changes none of them. As the factory's user, run
+**Then look once for a line that was written before.** The update changes none of them. Each search shows the whole line, with a secret that stands in it, so run it where nobody else sees your screen. As the factory's user, run
 
 ```
-old='is not valid: |no instance.env in |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not offer |could not assign |has no check named |TEHAS_HOST_ADDR is |PI_ENSEMBLE_IMAGE=|is not an absolute path: '
+old='is not valid: |TEHAS_ISSUE_TYPES maps |could not be read: cycles start|no instance.env in |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not offer |could not assign |has no check named |TEHAS_HOST_ADDR is |PI_ENSEMBLE_IMAGE=|is not an absolute path: '
 journalctl --user --no-pager | grep -E "$old"
 grep -rE "$old" ~/tehas/logs
 ```
+
+**If you know which secret stood in a wrong setting, look for it by itself.** This finds it in the files as well, and prints their names alone. Type or paste the secret when the first line waits; it is not shown:
+
+```
+read -rs secret
+grep -rlaF -f <(printf '%s\n' "$secret") ~/tehas/logs ~/tehas/live ~/tehas/state
+unset secret
+```
+
+`live/health.json`, `live/rukas.json`, `state/rukas-target` and `state/branch-check` are written anew by the first polls after the update and hold no such value then; `state/check-product.json` when `tehas check-product` runs again. The state store, `state/tehas.db`, and the analytics keep what each cycle ran with, and nothing takes a value out of them: make that secret anew.
 
 **Others can have read such a line.** The widest place is the factory's own pages: the name of a model that its endpoint did not offer stood there, for everybody who can open them, and in `tehas status`, as long as nothing started for it. If a key ever stood in the setting of a model (`PI_ENSEMBLE_SUBAGENT_MODEL` or `PI_ENSEMBLE_MODEL_<ROLE>`), make it anew without looking any further. The dispatcher's log is where `factory_events` of the MCP server takes its answers from, so an agent or a program that asks there was given the line too. And an industry that finds such a value in a factory's settings, at a create or an upgrade, says why in the journal of its own host. There, run
 

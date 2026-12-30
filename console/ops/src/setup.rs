@@ -152,7 +152,7 @@ fn the_units_folder(vars: &Vars) -> Result<(), Fail> {
     }
     Err(Bad(format!(
         "TEHAS_INSTANCE_DIR of this shell is {}, and the factory's units read {}: nothing was changed. Run setup again in a new login shell, or after unset TEHAS_INSTANCE_DIR. If the first folder is the right one, write its path in {}",
-        ours_dir.display(),
+        tehas_core::settings::folder("TEHAS_INSTANCE_DIR", &ours_dir.to_string_lossy()),
         theirs_dir.display(),
         pointer.display()
     )))
@@ -1835,7 +1835,7 @@ fn files_in(
         {
             say(&format!(
                 "--upstream {} needs --upstream-spki, --upstream-cert and --upstream-cert-key",
-                g.upstream
+                typed(&g.upstream)
             ));
             return Err(Fail::Usage);
         }
@@ -1896,7 +1896,7 @@ fn files_in(
         if let Some(not) = not {
             return Err(Bad(format!(
                 "the app's key: {} is not {not} (see {})",
-                app_key.display(),
+                tehas_core::settings::folder("TEHAS_ADAPTER_APP_KEY", &app_key.to_string_lossy()),
                 inst.display()
             )));
         }
@@ -1909,11 +1909,11 @@ fn files_in(
                 let taken = if key_parts {
                     format!(
                         "the app's key at {}, not at {}",
-                        left.key,
+                        tehas_core::settings::folder("TEHAS_ADAPTER_APP_KEY", &left.key),
                         app_key.display()
                     )
                 } else {
-                    format!("the app {}, not {kept_id}", left.id)
+                    format!("the app {}, not {}", typed(&left.id), typed(&kept_id))
                 };
                 return Err(Bad(format!(
                     "the shell tehas setup runs in has {0} set, and with it the factory would take {taken}: run unset {0} in that shell, then tehas setup again; no app was made and nothing was written",
@@ -1983,19 +1983,19 @@ fn files_in(
     if !is_repo(&g.repo) {
         return Err(Bad(format!(
             "the repository is owner/name, not: {}",
-            g.repo
+            typed(&g.repo)
         )));
     }
     if !is_logins(&g.labelers) {
         return Err(Bad(format!(
             "the labelers are logins separated by spaces, not: {}",
-            g.labelers
+            typed(&g.labelers)
         )));
     }
     if !is_endpoint(&g.endpoint) {
         return Err(Bad(format!(
             "the endpoint is an http or https address, not: {}",
-            g.endpoint
+            typed(&g.endpoint)
         )));
     }
     if g.endpoint.ends_with('/') {
@@ -2036,7 +2036,8 @@ fn files_in(
         } else if configured {
             if g.new_app {
                 say(&format!(
-                    "instance.env names the app {kept_id} and its key is at {}: it is checked, no new app is made",
+                    "instance.env names the app {} and its key is at {}: it is checked, no new app is made",
+                    typed(&kept_id),
                     app_key.display()
                 ));
             }
@@ -2045,7 +2046,8 @@ fn files_in(
             }
         } else if !kept_id.is_empty() {
             return Err(Bad(format!(
-                "instance.env names the app {kept_id}, and its key is not at {}: give --app-id {kept_id} --app-key-file <key>",
+                "instance.env names the app {}, and its key is not at {}: give --app-id <id> --app-key-file <key>",
+                typed(&kept_id),
                 app_key.display()
             )));
         } else if app_key.exists() {
@@ -2081,7 +2083,8 @@ fn files_in(
             }
             if !is_app_name(&name) {
                 return Err(Bad(format!(
-                    "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {name}; give --app-name"
+                    "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {}; give --app-name",
+                    typed(&name)
                 )));
             }
             Way::New { owner, name }
@@ -2204,7 +2207,7 @@ fn files_in(
             }
             let pick = ask("Which one (number)", false);
             if !is_number(&pick) {
-                return Err(Bad(format!("not a number from the list: {pick}")));
+                return Err(Bad(format!("not a number from the list: {}", typed(&pick))));
             }
             let n: usize = pick.parse().unwrap_or(usize::MAX);
             ids.get(n - 1)
@@ -2415,7 +2418,8 @@ fn files_in(
             .collect::<Vec<_>>()
             .join(", ");
         say(&format!(
-            "the adapter's app {kept_id} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept"
+            "the adapter's app {} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept",
+            typed(&kept_id)
         ));
         for dir in dirs {
             let kept = Home::new(&tehas_home).token_dir(dir);
@@ -6104,7 +6108,7 @@ mod tests {
         let lines = [id, "TEHAS_ADAPTER_APP_KEY=\"~/elsewhere.pem\""];
         let (end, _) = again_on_2_1("quoted-tilde", &lines, "elsewhere.pem", &[]);
         assert!(
-            end.contains("~/elsewhere.pem is not an absolute path"),
+            end.contains("TEHAS_ADAPTER_APP_KEY is not an absolute path"),
             "{end}"
         );
     }

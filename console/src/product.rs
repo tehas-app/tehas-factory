@@ -329,7 +329,12 @@ fn origin_mismatch(dir: &str, repo: &str, url: &str) -> Option<String> {
     }
     let found = if url.is_empty() { "nothing" } else { url };
     let found = tehas_core::text::address(found);
-    Some(format!("{dir} is a checkout of {found}, not of {repo}"))
+    let wanted = if tehas_core::settings::rules::is_repo(repo) {
+        repo
+    } else {
+        "the repository of TEHAS_REPO"
+    };
+    Some(format!("{dir} is a checkout of {found}, not of {wanted}"))
 }
 
 fn is_space(c: char) -> bool {
@@ -1372,6 +1377,10 @@ mod tests {
             "/r is a checkout of https://x/acme/other, not of acme/widget"
         );
         assert_eq!(said(""), "/r is a checkout of nothing, not of acme/widget");
+        assert_eq!(
+            origin_mismatch("/r", "hunter2hunter", "").unwrap(),
+            "/r is a checkout of nothing, not of the repository of TEHAS_REPO"
+        );
         assert_eq!(
             said("https://x/notacme/widget2"),
             "/r is a checkout of https://x/notacme/widget2, not of acme/widget"
