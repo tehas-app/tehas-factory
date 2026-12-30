@@ -437,7 +437,8 @@ pub fn from_env(own_uid: u32) -> Result<Config, String> {
 /// The setting `name` as the host reads it from its environment, `var`.
 /// The upstream and its pinned keys are read as they are, so their own
 /// reader refuses a value of spaces alone: read as unset, it would be the
-/// direct path. Every other setting of spaces alone is read as unset.
+/// direct path. Every other setting of spaces alone is read as unset, but
+/// for the socket directory, which [`sock_dir_laws::read`] refuses before.
 fn setting(var: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
     let value = var(name);
     if name == UPSTREAM || name == UPSTREAM_SPKI {
