@@ -78,6 +78,8 @@ fn nothing_given_of_a_text_holds_a_value_as_the_reader_has_it() {
     std::env::set_var("MADEUP_KIND_SECRET", KIND);
     // One that is also a word of the factory's own, which is no secret.
     std::env::set_var("MADEUP_OWN_SECRET", "runner-never-started");
+    // One with the folder of the account in it, which a served file has as `~`.
+    std::env::set_var("MADEUP_FOLDER_SECRET", "/nonexistent/keys-9026/4417-lamp");
     // One of which two letters are left, which tell of nothing.
     std::env::set_var("MADEUP_SIGNS_SECRET", "+a/=!b$%");
 
@@ -121,6 +123,16 @@ fn nothing_given_of_a_text_holds_a_value_as_the_reader_has_it() {
     }
     for ends in [" ", "", "\t", "\r\n", "\\n", "\n    "] {
         check(lines, &lines.replace('\n', ends), true);
+    }
+    // A value is asked in each form in which a served file can hold it, parted too.
+    let served = "~/keys-9026/4417-lamp";
+    check(served, served, true);
+    for (between, at) in BLANKS
+        .iter()
+        .flat_map(|b| (1..served.len()).map(move |at| (b, at)))
+    {
+        let parted = format!("{}{between}{}", &served[..at], &served[at..]);
+        check(served, &parted, true);
     }
     assert!(told > 20_000, "{told}");
 
