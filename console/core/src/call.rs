@@ -89,6 +89,18 @@ impl Ran {
         Some(said)
     }
 
+    /// The status as `timeout` in a shell gives it: 124 past the bound, and for one
+    /// that ended well and was not read to its end. One that did not start has 127, also
+    /// where it may not be executed, for which timeout has 126.
+    pub fn code(&self) -> i32 {
+        match self.status {
+            Some(0) if self.unread => 124,
+            Some(rc) => rc,
+            None if self.not_started() => 127,
+            None => 124,
+        }
+    }
+
     /// Whether there was no such program, or it could not be started.
     pub fn not_started(&self) -> bool {
         self.status.is_none() && self.out.is_empty() && self.err.ends_with(NOT_STARTED)
@@ -1021,6 +1033,21 @@ mod tests {
         let r = run_full("bash", &a(&["-c", script]), None, bound, grace, &[]);
         assert_eq!((r.status, r.unread), (Some(137), true));
         assert!(began.elapsed() < 2 * grace, "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn the_status_of_a_call_is_that_of_timeout() {
+        let sh = |script: &str, bound: u64| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            read_grace(cmd, Duration::from_secs(bound), Duration::from_secs(1)).code()
+        };
+        assert_eq!(sh("exit 0", 30), 0);
+        assert_eq!(sh("exit 3", 30), 3);
+        assert_eq!(sh("exec sleep 60", 1), 124);
+        assert_eq!(sh("sleep 60 & exit 0", 1), 124, "not read to its end");
+        assert_eq!(sh("sleep 60 & exit 3", 5), 3, "its own word stands");
+        assert_eq!(read(Command::new("/nonexistent"), GRACE).code(), 127);
     }
 
     /// Errors that were not read to their end count as well.

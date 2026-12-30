@@ -40,7 +40,7 @@
 "console/cycle/src/host_git.rs" = { count = 2, why = "a cycle's git over commits nobody has read, behind timeout and in its memory, and the kill of one that is stopped or past its bound, which the finish step uses too" }
 "console/cycle/src/index.rs" = { count = 4, why = "mktemp, timeout and docker keep a cycle's index" }
 "console/cycle/src/main.rs" = { count = 1, why = "the cycle's entry execs a program of the instance's root" }
-"console/cycle/src/prepare.rs" = { count = 8, why = "git and timeout ready a work tree" }
+"console/cycle/src/prepare.rs" = { count = 9, why = "git and timeout ready a work tree, and docker is asked by the run road of call.rs" }
 "console/cycle/src/renew.rs" = { count = 1, why = "the cycle's token renewer runs its token program again for the life of a cycle, so the token a container reads never runs out" }
 "console/cycle/src/sandbox.rs" = { count = 1, why = "timeout and sh run a cycle's steps confined" }
 "console/cycle/src/scratch.rs" = { count = 1, why = "df reads the free space on a run road" }
