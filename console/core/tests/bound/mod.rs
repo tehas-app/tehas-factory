@@ -277,7 +277,8 @@ pub fn nuls(cap: usize, place: &str) -> String {
     fill(head, "\0", tail, cap)
 }
 
-/// The processor time this thread has used so far. A thread that waits for a
+/// The processor time this thread has used so far, as `testing::processor_time`
+/// gives it, which the tests of tehas-core's own folder cannot reach. A thread that waits for a
 /// processor uses none, so a busy machine adds nothing to what a law reads.
 fn processor_time() -> Duration {
     let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
