@@ -390,6 +390,7 @@ step 3 of the cycle
 NOTICE
 mv "$now.new" "$now""#,
     );
+    w.container_waits_for_step("develop");
     // The view is published from the cycle's heartbeats.
     w.under_cycle();
     w.work7();
