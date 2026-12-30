@@ -1,15 +1,17 @@
+//! The hosts of `api/plugins-hosts` and of `api/plugins-signers` follow one
+//! rule: each case goes through both readers.
 use super::parse_signers;
+use crate::plugin::schema::api;
 use serde_json::json;
 
+/// Whether the reader of the hosts takes `host`, in the place of the one
+/// that the shipped file names.
 fn hosts_accepts(host: &str) -> bool {
-    let document = json!({
-        "api": 1,
-        "git": [{
-            "host": host,
-            "file": "https://raw.example/{owner}/{repo}/{commit}/{file}",
-        }],
-    });
-    tehas_plugin_manifest::hosts::parse(document.to_string().as_bytes()).is_ok()
+    let shipped = api("plugins-hosts").to_string();
+    let named = json!("github.com").to_string();
+    assert_eq!(shipped.matches(&named).count(), 1, "{shipped}");
+    let document = shipped.replace(&named, &json!(host).to_string());
+    tehas_plugin_manifest::hosts::parse(document.as_bytes()).is_ok()
 }
 
 fn signers_result(host: &str) -> Result<(), String> {
