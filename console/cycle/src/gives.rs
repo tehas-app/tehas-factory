@@ -185,9 +185,10 @@ fn take_within(
     for line in ran.err.lines().filter(|line| !line.is_empty()) {
         eprintln!("{}", tehas_core::mask::mask(line));
     }
-    // A call that outlived its bound was stopped by it: the refusal names the
-    // repository, the verb and the seconds waited on.
-    if ran.status.is_none() {
+    // A call that outlived its bound was stopped by it, and one whose answer was
+    // not read to its end has none: the refusal names the repository, the verb
+    // and the seconds waited on.
+    if ran.status.is_none() || (ran.ok() && ran.unread) {
         return Err(format!(
             "the issue's files could not be checked (attach: {verb} of {repo} gave no answer \
              within {secs} seconds)"
@@ -1724,6 +1725,21 @@ printf '%s\n' '{"api":1,"ok":true,"verb":"issue"}'
             "",
             "the child saw a planted name"
         );
+    }
+
+    /// A fetch whose program answered while another still holds its output has not
+    /// answered.
+    #[test]
+    fn a_fetch_that_is_not_read_to_its_end_is_no_answer() {
+        let _held = crate::testenv::hold();
+        let d = scratch("held-child");
+        let bin = d.join("attach");
+        let said = r#"{"api":1,"ok":true,"verb":"issue"}"#;
+        let script = format!("#!/bin/sh\nsetsid sleep 4 &\necho '{said}'\n");
+        tehas_core::testing::write_exe(&bin, script).unwrap();
+        let got = take_within(&bin, "issue", &["7", "dir"], "{}", "1", 1);
+        let why = got.expect_err("half an answer was taken");
+        assert!(why.contains("gave no answer within 1 seconds"), "{why}");
     }
 
     /// The cycle's checker is started marked as the cycle's, by both

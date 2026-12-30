@@ -190,7 +190,7 @@ fn cpus(of_host: u32) -> String {
 
 /// Docker's own count: this process may itself be bound to fewer.
 fn processors(docker: &str) -> Result<u32, Refused> {
-    mcp::stdout_of(Command::new(docker).args(["info", "--format", "{{.NCPU}}"]))
+    mcp::stdout_of(docker, &["info", "--format", "{{.NCPU}}"])
         .and_then(|count| count.trim().parse().ok())
         .filter(|count| *count > 0)
         .ok_or(failed(
@@ -357,14 +357,10 @@ fn quiet(docker: &str, words: &[&str]) -> bool {
 fn no_container(docker: &str) -> Result<(), Refused> {
     quiet(docker, &["rm", "-f", NAME]);
     let filter = format!("name=^/?{NAME}$");
-    let left = mcp::stdout_of(Command::new(docker).args([
-        "ps",
-        "-a",
-        "--filter",
-        &filter,
-        "--format",
-        "{{.Names}}",
-    ]));
+    let left = mcp::stdout_of(
+        docker,
+        &["ps", "-a", "--filter", &filter, "--format", "{{.Names}}"],
+    );
     match left.as_deref() {
         Some("") => Ok(()),
         Some(_) => Err(failed(format!("could not remove the container {NAME}"))),
