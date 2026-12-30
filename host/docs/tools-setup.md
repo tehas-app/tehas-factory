@@ -321,6 +321,12 @@ reads only what is committed there. One line per check, `ok` or `FAIL`:
 | `model`   | `.pi/settings.json`, when the product has one, names a model the instance's `models.json` lists |
 | `install` | One line per install a cycle runs before it starts: the first command of `.pi/install-cmd`, else one for each lockfile at the root or one directory down (see [the contract](/new-project#what-the-product-repository-must-provide)) |
 
+Where `TEHAS_CYCLE_MERGE` is on and `.pi/work.json` of that commit says
+`"autoMerge": true`, one line more, `note  merge`, says that a cycle may merge
+into that branch. It is no check and changes neither the exit status nor the
+result: whether the branch requires status checks is not looked at, and
+[before a cycle may merge](/new-project#before-a-cycle-may-merge) says how to see it.
+
 With `--sandbox` it then clones that commit into `~/tehas/tmp/<name>`, `<name>`
 the repository's name, and works in the sandbox image as this user and in the
 slice. It runs the installs at the root of the clone, then, in a worktree of the

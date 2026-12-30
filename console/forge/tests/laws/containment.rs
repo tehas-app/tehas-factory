@@ -354,14 +354,13 @@ fn the_program_has_the_dependencies_named_here_and_no_other() {
 }
 
 /// The sources that name the repository's word for a merge, each with why it
-/// may. One reads it to decide: the start of a cycle, on the branch the cycle
-/// starts from and before a container runs. One reads it to warn: an update,
-/// of an instance that has not allowed what its product asks. Two only write
-/// of it: the options a cycle's container is given, in their comment, and what
-/// `gh` says to a merge refused for want of it.
-const NAME_IT: [&str; 4] = [
+/// may. One holds the rule that reads it: for the start of a cycle, on the branch
+/// the cycle starts from and before a container runs, and for what check-product
+/// says. One reads it to warn: an update, of an instance that has not allowed what
+/// its product asks. One only writes of it: what `gh` says to a merge refused for
+/// want of it.
+const NAME_IT: [&str; 3] = [
     "core/src/sandbox.rs",
-    "cycle/src/prepare.rs",
     "forge/src/words.rs",
     "ops/src/update/findings.rs",
 ];

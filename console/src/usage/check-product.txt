@@ -24,6 +24,12 @@ set, since a cycle reads only what is committed there:
             and the others of tehas_core::install). Never a failure without
             --sandbox
 
+One line more, a note and no check, where TEHAS_CYCLE_MERGE is on and
+.pi/work.json there says "autoMerge": true:
+  merge     a cycle may merge into that branch. Whether the branch requires
+            status checks is not looked at; the manual says how to see it, in
+            /new-project#before-a-cycle-may-merge
+
 --sandbox clones that commit into $TEHAS_HOME/tmp/<name>, the
 repository name of TEHAS_REPO. The clone is made as a cycle's workspace is:
 that branch alone and TEHAS_CLONE_DEPTH commits of its history, with
