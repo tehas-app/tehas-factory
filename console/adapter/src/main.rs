@@ -18,7 +18,9 @@
 // Exit statuses: 0 when a fetch-only run found nothing to fetch, or when
 // a child ended with its caller; 64 for an argument that is none of
 // these, for a child started by root, and for a child whose environment
-// holds any setting of the service's names; 78 when a setting, a record
+// holds any setting of the service's names; 1 when an accept fails with
+// an error that cannot pass, so the unit's restart takes over; 78 when a
+// setting, a record
 // or a file the host reads is missing or malformed, before it binds a
 // socket or reads a spool (hard rule 2). A refused component is no
 // failure for the service: the host keeps serving and every call answers
@@ -423,14 +425,13 @@ fn child_threads(
             let servers = Arc::clone(&servers);
             let live = live.clone();
             std::thread::spawn(move || {
-                for stream in b.listener.incoming() {
-                    match stream {
-                        Ok(stream) => {
-                            child_accept(stream, &b, &want, &group, &make, &servers, &live)
-                        }
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(_) => return,
-                    }
+                let result = host::accept_loop(
+                    || b.listener.accept().map(|(stream, _)| stream),
+                    |stream| child_accept(stream, &b, &want, &group, &make, &servers, &live),
+                );
+                if let Err(e) = result {
+                    eprintln!("adapter: {} accept: {e}", b.socket.name());
+                    exit(1);
                 }
             })
         })
