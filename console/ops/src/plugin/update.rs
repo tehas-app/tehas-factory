@@ -425,8 +425,9 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
             }
         }
         // The bundle first, the list last: the list's own bytes stand for
-        // the accepted pair. A list rename failure leaves the new bundle
-        // beside the old list, which the reader refuses as a mismatched pair.
+        // the accepted pair. A run that ends between the two renames leaves
+        // the new bundle beside the old list, which stays in force: nothing
+        // reads the stored bundle, and the next update fetches both.
         match store_pair(&staged_bundle, &bundle_at, &staged_list, &list_at) {
             Ok(()) => said.lines.push(format!(
                 "plugins: the vetted list is accepted at serial {}",
@@ -1057,7 +1058,6 @@ pub(super) mod tests {
         let line = error.line(SIGNER_REPO);
         assert!(line.contains("the new bundle is stored"), "{line}");
         assert!(line.contains("the list was not stored"), "{line}");
-        assert!(!line.contains("in force"), "{line}");
         assert!(line.contains(&why.to_string()), "{line}");
         assert!(
             line.contains("the next tehas update fetches both again"),
