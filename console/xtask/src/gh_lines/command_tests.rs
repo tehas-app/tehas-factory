@@ -239,6 +239,22 @@ fn a_line_left_out_is_named_and_so_is_an_entry_that_no_place_has() {
     assert!(idle(&said, "work-queue-cap.ts"), "{said}");
 }
 
+/// `gh api {}` names no path, so its entry stands for the places that were read.
+#[test]
+fn one_more_place_of_a_line_that_names_nothing_is_not_known() {
+    let of = |places: usize| {
+        let text = KNOWN.to_string() + &"run(\"gh\", [\"api\", path]);\n".repeat(places);
+        Rukas::new("held", "extension/src/lean/ci-deps.ts", &text).head("stop")
+    };
+    let (code, said) = of(2);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("a person has read them: 2\n"), "{said}");
+    let (code, said) = of(3);
+    assert_eq!(code, 1, "{said}");
+    let more = "ci-deps.ts:4: gh api {} (a person has read 2 places of it";
+    assert!(said.contains(more), "{said}");
+}
+
 #[test]
 fn an_argument_it_does_not_know_is_a_usage_error() {
     let mut known = Rukas::of("usage", KNOWN);
