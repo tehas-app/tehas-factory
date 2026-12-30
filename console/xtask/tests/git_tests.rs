@@ -15,6 +15,11 @@
 //! `console/core/tests/start_list.rs` is another. Such a test sees to the
 //! machine's settings itself.
 //!
+//! Nor may a text name a commit of this repository's past, as `<commit>:<path>` does: a
+//! clone may hold only the last commits, as a work cycle's does (`TEHAS_CLONE_DEPTH`),
+//! and the test would be red there once the commit is out of them. What it wants of the past is
+//! a file beside it. A bare commit is not told from a sample's, and is not found.
+//!
 //! Nor is Python read. `scripts/api_changes_test.py` and `scripts/architecture_test.py`
 //! start git with the machine's settings and stay so here, for they are copies of the
 //! coding standard's: tehas-app/tehas-standard#230.
@@ -142,5 +147,82 @@ fn a_new_test_that_starts_git_itself_is_red() {
         let said = wrong(&[(new.to_string(), text.clone())]);
         let said = said.iter().filter(|l| l.contains(new)).count();
         assert_eq!(said, usize::from(found > 0), "{text}");
+    }
+}
+
+/// Whether this text names something of a commit: `<commit>:<path>`, `<commit>^` or
+/// `<commit>~`, the commit in 7 to 40 signs with a figure among them.
+fn names_past(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let word = word.trim_matches(|c: char| "\"'`(".contains(c));
+        let hex = |c: char| matches!(c, '0'..='9' | 'a'..='f');
+        let rest = word.trim_start_matches(hex);
+        let commit = &word[..word.len() - rest.len()];
+        let mut next = rest.chars();
+        let of_it = match next.next() {
+            Some('^' | '~') => true,
+            Some(':') => next
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '.'),
+            _ => false,
+        };
+        (7..=40).contains(&commit.len()) && commit.contains(|c: char| c.is_ascii_digit()) && of_it
+    })
+}
+
+/// The texts among `tokens` that name something of a commit.
+fn past(tokens: TokenStream) -> Vec<String> {
+    let mut found = Vec::new();
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => found.extend(past(group.stream())),
+            TokenTree::Literal(text) => {
+                let text = text.to_string();
+                let text = text.trim_start_matches(['b', 'c', 'r']).trim_matches('#');
+                if text.starts_with('"') && names_past(text) {
+                    found.push(text.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+#[test]
+fn no_test_reads_a_commit_of_the_past() {
+    let mut wrong = Vec::new();
+    for (file, text) in tree() {
+        // The samples of the test below.
+        if file == "console/xtask/tests/git_tests.rs" {
+            continue;
+        }
+        let tokens: TokenStream = text.parse().unwrap_or_else(|e| panic!("{file}: {e}"));
+        wrong.extend(past(tokens).iter().map(|t| format!("{file}: {t}")));
+    }
+    assert!(
+        wrong.is_empty(),
+        "a clone may hold only the last commits; lay a file beside the test:\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_text_that_names_a_commit_of_the_past_is_found() {
+    for (text, found) in [
+        (r#"["show", "8269fa29f:api/vetted-list.schema.json"]"#, true),
+        (r#""it reads 8269fa29f:api/a.json""#, true),
+        (r##"r#"it reads "8269fa29f^""#"##, true),
+        (r#"f(&["log", "8269fa2~3"])"#, true),
+        (r#""8269fa29f:.pi/work.json""#, true),
+        (r#""8269fa29f""#, false),
+        (r#""{commit}:api/a.json""#, false),
+        (r#""sha256:8269fa29f""#, false),
+        (r#""8269fa29f:12""#, false),
+        (r#""deadbeef:api""#, false),
+        ("// 8269fa29f:api/a.json", false),
+    ] {
+        let at = past(text.parse().unwrap());
+        assert_eq!(!at.is_empty(), found, "{text}: {at:?}");
     }
 }
