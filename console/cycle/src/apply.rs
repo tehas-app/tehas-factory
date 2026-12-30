@@ -30,6 +30,7 @@ use tehas_core::journal::settle::{self as rules, Settles, Told};
 use tehas_core::journal::{undoable, Found, Journal, Journaled, RowId, HELD};
 use tehas_core::owed::{self, Owed};
 use tehas_core::question::is_handoff_marker;
+use tehas_core::sandbox::{containers_of, containers_of_at_a_stop, DOCKER};
 use tehas_core::verb::Verb;
 use tehas_ports::{
     At, Blobs, Bound, ChangeNo, Depth, Mark, NoBlobs, Outcome, Receipt, Refusal, Sent as Passed,
@@ -1355,6 +1356,27 @@ pub struct How<'a> {
     pub settling: Settling<'a>,
     /// The workspace a tidy removes.
     pub workdir: String,
+    /// The workspace stays: see [`stays`].
+    pub stays: bool,
+}
+
+/// Why everything of `issue` stays at the end of its cycle, if it does: its
+/// workspace, the tree that a retry moved aside, its state, images, scratch and
+/// build output. The client of a container may be gone and the container not: it may
+/// still be at work in them, and the result it wrote before says how the cycle ended
+/// all the same. Asked once, before the first of them goes, and held for the whole
+/// end. The sweep of the poll takes them later.
+fn stays(docker: &str, issue: u64, signalled: bool) -> Option<String> {
+    let left = match signalled {
+        true => containers_of_at_a_stop(docker, issue),
+        false => containers_of(docker, issue),
+    };
+    match left {
+        None => Some("docker did not say whether its container is gone".into()),
+        Some(left) => {
+            (!left.is_empty()).then(|| format!("its container {} is still there", left.join(", ")))
+        }
+    }
 }
 
 /// What a report's writes left for its end.
@@ -1414,7 +1436,7 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
             Action::Tidy { remove, warn } => {
                 if !warn.is_empty() {
                     log(warn);
-                } else {
+                } else if !how.stays {
                     // Every path is tried, whichever of them fails.
                     let mut ok = true;
                     for p in remove {
@@ -1544,7 +1566,16 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     // what only its container wrote: the record is the only account of the
     // driver's own steps, and nothing else reads it later.
     keep_lean_state(home, &workdir, issue, facts.approved_lean());
-    clear_workspace(&workdir);
+    // A cycle that ran elsewhere left nothing here.
+    let stays = (!workdir.is_empty())
+        .then(|| stays(DOCKER, issue, s.signalled))
+        .flatten();
+    match &stays {
+        Some(why) => log(&format!(
+            "WARN: {why}, so all that #{issue} left on this host stays for the poll's sweep: {workdir} and what is beside it"
+        )),
+        None => clear_workspace(&workdir),
+    }
     let facts = match facts.checked() {
         Ok(f) => f,
         Err(e) => {
@@ -1604,6 +1635,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         again: gh.again,
         settling: Settling::of(s.signalled, s.stop.as_deref()),
         workdir: workdir.clone(),
+        stays: stays.is_some(),
     };
     let w = match ports {
         Ok(p) => write(home, &how, &mut r, &facts, p),
@@ -1627,6 +1659,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     a.status_cmd = s.status_cmd.clone();
     a.status_args = s.status_args.clone();
     a.workdir = workdir;
+    a.stays = stays.is_some();
     after::after(home, &a);
     Reported {
         rc: if on_record && fault_kept { 0 } else { 70 },
@@ -1641,9 +1674,33 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
 #[cfg(test)]
 mod tests {
     use super::{
-        carries_handoff, fs, reported, world, Duration, Handles, Home, Mark, Path, Start, State,
+        carries_handoff, fs, reported, stays, world, Duration, Handles, Home, Instant, Mark, Path,
+        Start, State,
     };
     use serde_json::json;
+
+    /// The whole stop of a cycle has 300 seconds, so a docker that hangs is waited
+    /// for less there than at the end of a cycle that ran out by itself.
+    #[test]
+    fn the_end_of_a_stopped_cycle_waits_seconds_for_a_docker_that_hangs() {
+        let d = tehas_core::testdir::TestDir::new("apply-docker-hangs");
+        let docker = d.join(tehas_core::testing::DOCKER_BIN);
+        tehas_core::testing::write_exe(&docker, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let began = Instant::now();
+        let why = stays(docker.to_str().unwrap(), 7, true);
+        let most: Duration = tehas_core::sandbox::LISTED_AT_A_STOP.iter().sum();
+        assert!(began.elapsed() < most + Duration::from_secs(2));
+        assert!(why.is_some_and(|why| why.contains("docker did not say")));
+        // One that answers is believed after a stop as at any other end.
+        for (name, there) in [("tehas-work-7", true), ("tehas-work-71", false)] {
+            let says = format!("#!/bin/sh\necho {name}\n");
+            tehas_core::testing::write_exe(&docker, says).unwrap();
+            for signalled in [true, false] {
+                let why = stays(docker.to_str().unwrap(), 7, signalled);
+                assert_eq!(why.is_some_and(|why| why.contains(name)), there, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn a_handoff_counts_only_by_its_marker_on_the_first_line() {
@@ -3110,6 +3167,7 @@ esac
             again: None,
             settling: h.settling(),
             workdir: h.dir.join("work").to_string_lossy().into_owned(),
+            stays: false,
         };
         let w = write(
             h.dir.path(),

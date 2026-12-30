@@ -137,6 +137,8 @@ pub struct After {
     pub forks: String,
     pub signalled: bool,
     pub workdir: String,
+    /// What the issue left stays: its container is not known to be gone.
+    pub stays: bool,
     pub console: String,
     pub status_cmd: String,
     pub status_args: Vec<String>,
@@ -349,7 +351,7 @@ pub fn after(home: &Path, a: &After) {
 /// Nothing builds in a kept workspace again, and the cycle still holds its
 /// lock. A cycle that ran elsewhere built nothing here.
 fn clean(home: &Path, a: &After) {
-    if a.workdir.is_empty() {
+    if a.workdir.is_empty() || a.stays {
         return;
     }
     let scratch = crate::scratch::dir(

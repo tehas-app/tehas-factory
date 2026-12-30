@@ -269,9 +269,14 @@ exit 0"#;
 /// written to a cid file, refused when one is there already. What the
 /// container of a cycle does is `$T/container.sh`. The variables CAPS_RC,
 /// PUSH_RC, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
-/// caps-held, image-held, rm-slow, stop-hangs and kill-hangs, change how a verb
-/// answers.
+/// caps-held, image-held, rm-slow, rm-fails, docker-silent, stop-hangs and kill-hangs,
+/// change how a verb answers. `$T/containers` holds the names of the containers that are
+/// there.
 const DOCKER: &str = r#"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
+if [ "$1" = ps ]; then
+  [ ! -e "$T/docker-silent" ] || exit 1
+  cat "$T/containers" 2>/dev/null; exit 0
+fi
 case " $* " in *" --capabilities "*)
   printf "%s\n" "$*" >>"$T/calls/docker.caps"
   [ ! -e "$T/caps.json" ] || cat "$T/caps.json"
@@ -324,7 +329,9 @@ case " $* " in
     [ -z "${INSTALL_SAYS:-}" ] || echo "$INSTALL_SAYS" >&2
     exit "${INSTALL_RC:-0}" ;;
   " rm -f "*)
-    [ ! -e "$T/rm-slow" ] || slow ;;
+    [ ! -e "$T/rm-slow" ] || slow
+    [ ! -e "$T/rm-fails" ] || { echo "cannot remove container" >&2; exit 1; }
+    [ ! -e "$T/containers" ] || { sed -i "/^$3\$/d" "$T/containers"; echo "$3"; } ;;
   " stop "*)
     [ ! -e "$T/stop-hangs" ] || exec "$(command -pv sleep)" 300
     kill "$(cat "$T/sleeper.pid" 2>/dev/null)" 2>/dev/null ;;

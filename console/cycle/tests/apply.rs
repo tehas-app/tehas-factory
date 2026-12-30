@@ -65,7 +65,8 @@ impl Host {
         fs::create_dir_all(Home::new(dir.path()).cycles_dir()).unwrap();
         exe(&dir.join("libexec/store"), STORE);
         exe(&dir.join("bin/gh"), GH);
-        exe(&dir.join("bin/docker"), "#!/bin/sh\nexit 1\n");
+        // It has no container, and no image.
+        exe(&dir.join("bin/docker"), "#!/bin/sh\n[ \"$1\" = ps ]\n");
         exe(&dir.join("bin/systemctl"), "#!/bin/sh\nexit 0\n");
         Host { dir }
     }

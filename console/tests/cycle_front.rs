@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{built, has, root, Run, Stand, World, SYSTEMCTL_BIN};
+use common::{built, has, root, Run, Stand, World, DOCKER_BIN, SYSTEMCTL_BIN};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -78,6 +78,52 @@ fn nothing_ran(w: &World, s: &Stand) {
         s.asked()
     );
     assert!(s.writes().is_empty(), "the run wrote: {:?}", s.writes());
+}
+
+/// The whole end of a cycle through the real programs: the report, and the real
+/// console that cleans after it. A container of the issue may be at work in all of
+/// this, so none of it goes until docker says that the container is gone. The start
+/// was refused, or the cycle ended with a pull request: it is the same.
+#[test]
+fn all_that_an_issue_left_stays_at_the_end_until_docker_says_that_its_container_is_gone() {
+    for (docker, stays) in [
+        ("exit 1", true),
+        ("[ \"$1\" != ps ] || echo tehas-work-7", true),
+        ("[ \"$1\" != ps ] || echo tehas-work-71", false),
+    ] {
+        for work in ["exit 78", "exit 10"] {
+            let (w, _s) = host("end-container");
+            w.env("TEHAS_CONSOLE_CMD", &w.console().display().to_string());
+            w.stub(DOCKER_BIN, docker);
+            w.stub("fake-work", work);
+            let works = w.home.join("work");
+            fs::create_dir_all(&works).unwrap();
+            fs::write(works.join(".tehas-workspaces"), "").unwrap();
+            let left = [
+                "widget-7/target/built",
+                "widget-7.before-retry/only-copy",
+                "widget-7.state/session",
+                "widget-7.images/1.png",
+            ];
+            for file in left {
+                let file = works.join(file);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "x").unwrap();
+            }
+            let r = front(&w);
+            assert_eq!(w.calls("fake-work"), "7\n", "{}", r.out);
+            for file in left {
+                assert_eq!(
+                    works.join(file).exists(),
+                    stays,
+                    "{docker}, {work}, {file}:\n{}",
+                    r.out
+                );
+            }
+            let said = "so all that #7 left on this host stays for the poll's sweep";
+            assert_eq!(r.out.contains(said), stays, "{}", r.out);
+        }
+    }
 }
 
 #[test]

@@ -170,9 +170,21 @@ under `state/cycles/<issue>.*`. A cycle's end clears these notes itself, so
 what is still there comes from a cycle that was killed before its end: the
 command names it on its error stream with the first line of each (the
 container id, the counts of out-of-memory kills and refused forks, the signal)
-before it removes it. A container under the cycle's name that outlived its
-client is removed with `docker rm -f`, and that is said too, as is a removal
-that failed for any reason but there being no such container.
+before it removes it.
+
+Before it touches anything of the issue, its scratch too, the command asks docker
+for the containers of the issue, the cycle's and that of a finish. One that
+outlived its client may still be at work in there. It is removed with `docker rm
+-f`, and that is said, as is a removal that failed. Until docker says that none is
+left, nothing is touched and the start stops with exit 78, saying what is still
+there or that docker did not answer. The dispatcher asks docker the same before it
+starts a cycle. Until the answer is that none is left it starts nothing and writes
+nothing on the issue, says so in its log, and looks again at the next poll.
+
+At the end of a cycle docker is asked once, before the first thing goes. Until it
+says that the containers of the issue are gone, all that the issue left stays: the
+workspace, `.before-retry`, `.state`, `.images`, the scratch and the build output.
+The end says so, and the poll's sweep takes them later.
 
 The workspace a stopped cycle left is moved to `<name>-<issue>.before-retry`.
 When one is already there, from the cycle before that, it is first renamed to
@@ -228,7 +240,7 @@ industry may be older than this version: upgrade the industry first, then apply
 | 4    | No cycle was started. On every start that finds the dispatcher's approval record, whatever the settings: the issue's body is not the body that record approved, its title is not the title it approved, the record cannot be read or is not of the shape tehas reads, the answer is a pull request or a closed issue, or the issue cannot be read for its text (within `TEHAS_TEXT_WAIT`); the issue is told which and that a fresh `tehas:ready` is needed. Under `tehasbot cycle` (`TEHAS_CYCLE_ATTEMPT`), also: no approval was used by this start and the store does not have it as a start by hand, the state store cannot be read, or the store refuses the image of the start (`cycle-image`: an attempt that is not the open one, a start that has ended, a lock not held, or a store that cannot be used), said as `its record on this host could not be updated as it started`. With `TEHAS_WORK_IMAGES=on`, also: an image the issue links could not be fetched, the issue could not be read for them, or a file is not the one first fetched for the approval |
 | 5    | A cycle for this issue is running already: its lock `~/tehas/state/cycles/<issue>.lock` is held. Nothing was moved and no container started |
 | 64   | The issue is not a number, or no bot token or no git identity; no cycle was started |
-| 78   | The instance settings are invalid, the state store is not installed (`~/tehas/libexec/store` or `~/tehas/state/tehas.db` is missing), `tehas.slice` is missing, has no memory limit, or cannot be used (the message names `sudo ./bootstrap.sh slice` or the reason), the image does not support what the cycle is given, a workaround in `TEHAS_RUKAS_WORKAROUNDS` has expired, or the product names no gate in `.pi/verify-cmd` and its commit holds neither `package.json` nor `Cargo.toml`; no cycle was started, nothing was pushed, and the clone made for the cycle is left in place. A refusal for the gate is said on the command's error stream only, which under the unit is `~/tehas/logs/dispatch-work-<issue>.log`: the issue gets no comment for it, because no cycle of that issue ever began |
+| 78   | The instance settings are invalid, the state store is not installed (`~/tehas/libexec/store` or `~/tehas/state/tehas.db` is missing), `tehas.slice` is missing, has no memory limit, or cannot be used (the message names `sudo ./bootstrap.sh slice` or the reason), the image does not support what the cycle is given, a workaround in `TEHAS_RUKAS_WORKAROUNDS` has expired, docker did not say that no container of the issue is left, or the product names no gate in `.pi/verify-cmd` and its commit holds neither `package.json` nor `Cargo.toml`; no cycle was started, nothing was pushed, and the clone made for the cycle is left in place. A refusal for the gate is said on the command's error stream only, which under the unit is `~/tehas/logs/dispatch-work-<issue>.log`: the issue gets no comment for it, because no cycle of that issue ever began |
 | 137  | The container was killed while the cycle was running, and the runner wrote no result: out of memory, or stopped from outside. The cycle is `killed` |
 | 143  | A `TERM`, `INT` or `HUP` came before the container started: the start ended after the command it was in, said as `stopped, not going on with the start`. No container started |
 

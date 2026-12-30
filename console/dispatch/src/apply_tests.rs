@@ -628,11 +628,14 @@ impl World {
         self.lines_of("calls.log")
     }
 
-    /// The docker calls and the ports' writes, without the journal's.
+    /// The docker calls and the ports' writes, without the journal's and the
+    /// question which containers there are.
     fn writes(&self) -> Vec<String> {
+        let list = format!("{} ps", tehas_core::testing::DOCKER_BIN);
         self.calls()
             .into_iter()
             .filter(|c| !c.starts_with("store journal-") && !c.starts_with("git "))
+            .filter(|c| !c.starts_with(&list))
             .collect()
     }
 
@@ -8857,6 +8860,50 @@ fn a_start_beside_a_held_lock_marks_nothing_and_waits() {
         let count = |what: &str| w.iter().filter(|c| c.contains(what)).count();
         let undone = count("approval-record 7 --undo");
         assert_eq!(count("store approval-record 7"), 2 * undone, "{w:?}");
+    }
+}
+
+/// Docker may answer at the next poll. Until it says that no container of the issue
+/// is left a start and a refresh write nothing, and a poll to which it says so starts.
+#[test]
+fn a_start_waits_for_a_poll_to_which_docker_says_that_no_container_is_left() {
+    let mut refresh = start_of(7, "refresh");
+    refresh["refresh_pr"] = json!(12);
+    for start in [start_of(7, "approved"), refresh] {
+        for (listed, why) in [
+            (None, "docker did not say whether a container of it is left"),
+            (
+                Some("tehas-work-7"),
+                "its container tehas-work-7 is still there",
+            ),
+            (
+                Some("tehas-finish-7-41"),
+                "its container tehas-finish-7-41 is still there",
+            ),
+        ] {
+            let mut t = world();
+            match listed {
+                Some(name) => fs::write(t.dir.join("containers"), format!("{name}\n")).unwrap(),
+                None => t.fail(tehas_core::testing::DOCKER_BIN, "ps"),
+            }
+            let a = t.apply(json!([start.clone()]));
+            assert_eq!(a.exit, None, "{:?}", a.log);
+            let said = format!("skip #7: {why}, so nothing starts; the next poll looks again");
+            assert!(a.log.contains(&said), "{:?}", a.log);
+            for sent in ["approval-record", "send ", "start 7"] {
+                assert!(
+                    !steps(&t)
+                        .iter()
+                        .any(|s| s.starts_with(sent) || s.contains(sent)),
+                    "{sent}: {:?}",
+                    steps(&t)
+                );
+            }
+            let _ = fs::remove_file(t.dir.join("fail-docker"));
+            fs::write(t.dir.join("containers"), "tehas-work-71\n").unwrap();
+            t.apply(json!([start.clone()]));
+            assert!(steps(&t).iter().any(|s| s == "start 7"), "{:?}", steps(&t));
+        }
     }
 }
 

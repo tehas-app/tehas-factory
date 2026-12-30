@@ -545,6 +545,43 @@ fn a_pull_request_closed_without_a_merge_parks_the_issue_without_the_retry_boxes
     }
 }
 
+/// The client of a container may be gone and the container not. It may be at work
+/// in the workspace, whatever its result said before.
+#[test]
+fn a_workspace_stays_at_the_end_while_its_container_is_not_known_to_be_gone() {
+    for (file, text, why) in [
+        (
+            "docker-silent",
+            "",
+            "docker did not say whether its container is gone",
+        ),
+        (
+            "containers",
+            "tehas-work-7\n",
+            "its container tehas-work-7 is still there",
+        ),
+        ("containers", "tehas-work-71\n", ""),
+    ] {
+        let mut w = World::new("res-container");
+        w.ended("merged", "done", "feature/x", "");
+        mark(&w);
+        workspaces(&w);
+        // It is there once the cycle has run, and was not at its start.
+        w.work_more(&format!("printf '%s' '{text}' >\"$T/{file}\""));
+        let world = merged_world("feature/x");
+        let _served = w.serves(&world);
+        let r = w.run7();
+        has(&notes(&world), "The change was merged");
+        assert_eq!(there(&w.workdir()), !why.is_empty(), "{}", r.out);
+        assert_eq!(there(&before_retry(&w)), !why.is_empty(), "{}", r.out);
+        if !why.is_empty() {
+            let at = w.workdir().display().to_string();
+            let said = format!("WARN: {why}, so all that #7 left on this host stays for the poll's sweep: {at} and what is beside it");
+            has(&r.out, &said);
+        }
+    }
+}
+
 #[test]
 fn a_workspace_that_cannot_be_removed_is_said_so() {
     let mut w = World::new("res-stuck");

@@ -250,6 +250,57 @@ fn a_kept_workspace_that_cannot_be_replaced_starts_no_cycle() {
     }
 }
 
+/// A container that outlived its cycle may still be at work in the workspace, so
+/// nothing of it is moved until docker says that none is left.
+#[test]
+fn a_retry_moves_nothing_until_the_containers_of_its_issue_are_gone() {
+    for (file, left, why) in [
+        (
+            "docker-silent",
+            "",
+            "docker did not say whether a container of #7 is left",
+        ),
+        (
+            "rm-fails",
+            "tehas-work-7",
+            "the container tehas-work-7 is still there",
+        ),
+        (
+            "rm-fails",
+            "tehas-finish-7-41",
+            "the container tehas-finish-7-41 is still there",
+        ),
+    ] {
+        let w = retried("host-left-container");
+        fs::write(w.ws.join("third.txt"), "third\n").unwrap();
+        // The scratch of the issue is the /tmp of a container that is still there.
+        let scratch = w.path("scratch");
+        w.minimal(&[&format!("TEHAS_SCRATCH_DIR={}", scratch.display())]);
+        let in_use = scratch.join("widget-7/in-use");
+        fs::create_dir_all(in_use.parent().unwrap()).unwrap();
+        fs::write(&in_use, "x").unwrap();
+        clear_docker(&w);
+        fs::write(w.path(file), "").unwrap();
+        fs::write(w.path("containers"), format!("{left}\n")).unwrap();
+        let r = w.work7();
+        assert_eq!(r.rc, 78, "{}", r.out);
+        let left_so = format!("{why}, so nothing of #7 was touched, not starting a cycle");
+        has(&r.out, &left_so);
+        let note = Home::new(&w.home).cycle_note(7, "refused");
+        assert_eq!(read(note).trim_end(), "container-left");
+        assert_eq!(read(w.ws.join("third.txt")), "third");
+        assert_eq!(read(kept(&w).join("second.txt")), "second");
+        assert!(in_use.exists(), "{}", r.out);
+        lacks(&w.calls(DOCKER_BIN), "work-lean");
+        // Docker answers again: what was left is ended, and the cycle starts.
+        fs::remove_file(w.path(file)).unwrap();
+        w.work7();
+        assert_eq!(read(kept(&w).join("third.txt")), "third");
+        assert!(!in_use.exists());
+        has(&w.calls(DOCKER_BIN), "work-lean");
+    }
+}
+
 #[test]
 fn a_commit_the_cycle_made_on_its_own_branch_does_not_reach_the_next_cycle() {
     let w = World::new("host-planted-commit");

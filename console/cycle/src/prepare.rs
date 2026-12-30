@@ -42,7 +42,7 @@ use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
 use tehas_core::models;
 use tehas_core::refresh::Request;
-use tehas_core::sandbox::{self, Identity, Kind, Paths, HANDOFF_SECONDS};
+use tehas_core::sandbox::{self, Identity, Kind, Paths, DOCKER, HANDOFF_SECONDS};
 use tehas_core::slice::{self, Load};
 use tehas_core::verb::{End, Verb};
 use tehas_core::{call, lock, opened_changes, time};
@@ -232,6 +232,8 @@ pub struct Check {
     pub console: String,
     /// The limits and the security options of the slice.
     pub words: Vec<String>,
+    /// How long docker may take to end a container that outlived its cycle.
+    pub stop_wait: u64,
     pub stop: Stop,
 }
 
@@ -321,6 +323,10 @@ fn scratch_path(p: &str) -> bool {
 /// cannot be read.
 pub const IDS_UNREADABLE: &str = "account-ids-unreadable";
 
+/// The note of a start that stopped because docker did not say that no container of
+/// the issue is left.
+const CONTAINER_LEFT: &str = "container-left";
+
 /// The words a park says of the note [`refuse`] left, or None when the text is
 /// not one. Only words the check wrote are said, each line checked again.
 pub fn refused_said(text: &str) -> Option<Refused> {
@@ -332,6 +338,9 @@ pub fn refused_said(text: &str) -> Option<Refused> {
             format!("`{file}` on the host cannot be read, so tehas work read nothing of the issue. The run log on the host has the line that says what to repair."),
             &format!("{file} cannot be read"),
         ));
+    }
+    if first == CONTAINER_LEFT {
+        return Some(Refused::of("Docker on the host did not say that every container of this issue is gone. One may still be at work in the workspace, so tehas work touched nothing of the issue. The run log on the host names the container, or says that docker did not answer. Once docker answers and none is left, the issue can start again.".into(), "docker did not say that every container of the issue is gone"));
     }
     if first == "tree-not-ours" {
         return Some(Refused::of("The directory that holds the workspaces exists and was not made by tehas, so tehas work did not touch it.".into(), "the directory of the workspaces is not tehas's"));
@@ -508,6 +517,18 @@ pub fn check(c: &Check) -> i32 {
             return 78;
         }
     };
+    // Before the first thing of the issue is touched: its scratch is the /tmp of a
+    // container that may still be there.
+    if let Err(why) = end_outlived(c.issue, c.stop_wait) {
+        eprintln!(
+            "tehas work: {why}, so nothing of #{} was touched, not starting a cycle",
+            c.issue
+        );
+        return refuse(c, CONTAINER_LEFT);
+    }
+    if c.stop.came() {
+        return STOPPED;
+    }
     if let Err(path) = scratch(c, &mut security) {
         return refuse(c, &format!("scratch-unmade {path}\n"));
     }
@@ -1398,6 +1419,32 @@ fn continued(state: &Value, tree: &str, branch: &str, depth: u32) -> Option<i32>
     Some(78)
 }
 
+/// Ends the containers of the issue that outlived the client that started them:
+/// this command holds the issue's lock, so no cycle and no finish owns one. Such a
+/// container would work on with the bot's token in the workspace that the start
+/// moves aside, and Docker would refuse its name. Err: why it is not known that
+/// none is left.
+fn end_outlived(issue: u64, wait: u64) -> Result<(), String> {
+    let there = || {
+        sandbox::containers_of(DOCKER, issue)
+            .ok_or_else(|| format!("{DOCKER} did not say whether a container of #{issue} is left"))
+    };
+    let outlived = there()?;
+    if outlived.is_empty() {
+        return Ok(());
+    }
+    for name in &outlived {
+        let words = [DOCKER, "rm", "-f", name].map(String::from);
+        if let Some(line) = removed_said(name, &read(10, wait, &words)) {
+            eprintln!("{line}");
+        }
+    }
+    match there()?.join(", ") {
+        left if left.is_empty() => Ok(()),
+        left => Err(format!("the container {left} is still there")),
+    }
+}
+
 /// The second step. Its exit status. What it moves aside is in `set`.
 pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
     let Some(mut state) = read_state(&t.file) else {
@@ -1674,16 +1721,6 @@ pub fn record(home: &Path, r: &Record) -> Result<Vec<String>, i32> {
     // it goes.
     for line in wipe_protocol(&file, r.issue) {
         eprintln!("{line}");
-    }
-    // A container under this name outlived the client that started it: this
-    // command holds the issue's lock, so no cycle owns it. It would work on with
-    // the bot's token, and Docker would refuse the name.
-    let words = ["docker", "rm", "-f", &r.name].map(String::from);
-    if let Some(line) = removed_said(&r.name, &read(10, r.stop_wait, &words)) {
-        eprintln!("{line}");
-    }
-    if r.stop.came() {
-        return Err(STOPPED);
     }
     // Inspected once: the id the record gets is the one the container runs.
     let seen = (!r.attempt.is_empty()).then(|| inspect(r)).flatten();

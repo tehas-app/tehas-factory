@@ -116,7 +116,20 @@ pub fn is_container_of(name: &str, issue: u64) -> bool {
 
 /// The containers of `issue` that docker has, None as [`containers`] says it.
 pub fn containers_of(docker: &str, issue: u64) -> Option<Vec<String>> {
-    let mut all = containers(docker)?;
+    of(issue, containers(docker))
+}
+
+/// The most that [`containers_of_at_a_stop`] takes: `bound` and `grace`.
+pub const LISTED_AT_A_STOP: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(1)];
+
+/// [`containers_of`] for the end of a cycle that was stopped, which has seconds.
+pub fn containers_of_at_a_stop(docker: &str, issue: u64) -> Option<Vec<String>> {
+    let [bound, grace] = LISTED_AT_A_STOP;
+    of(issue, containers_within(docker, bound, grace))
+}
+
+fn of(issue: u64, all: Option<Vec<String>>) -> Option<Vec<String>> {
+    let mut all = all?;
     all.retain(|name| is_container_of(name, issue));
     Some(all)
 }

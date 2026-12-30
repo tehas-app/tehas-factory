@@ -612,6 +612,15 @@ impl Writer {
             Some(line) => line.to_string(),
             None => format!("start #{n} ({} by {by})", text(a, "verb")),
         });
+        // Before anything is written: the start keeps its approval and its label for
+        // a poll to which docker answers. The cycle would refuse, and be a person's.
+        if let Some(why) = self.container_left(n) {
+            log.push(log_line::skip(
+                n,
+                format!("{why}, so nothing starts; the next poll looks again"),
+            ));
+            return Then::Skipped;
+        }
         let refresh_pr = a.get("refresh_pr").and_then(Value::as_u64);
         if let Some(pr) = refresh_pr {
             if self.still_held(n, log) {
@@ -1478,6 +1487,17 @@ impl Writer {
             return;
         }
         self.restore(n, recorded, false, log);
+    }
+
+    /// Why it is not known that no container of the issue is left, if it is not.
+    /// One that outlived its cycle may be at work in the workspace that a cycle
+    /// moves aside; the poll's reap ends it.
+    fn container_left(&self, n: u64) -> Option<String> {
+        match tehas_core::sandbox::containers_of(&self.docker, n) {
+            None => Some("docker did not say whether a container of it is left".to_string()),
+            Some(left) => (!left.is_empty())
+                .then(|| format!("its container {} is still there", left.join(", "))),
+        }
     }
 
     /// Whether a cycle of the issue holds its lock, said: it outlived its

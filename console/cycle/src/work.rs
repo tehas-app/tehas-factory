@@ -1056,6 +1056,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         caps_wait,
         console: console.clone(),
         words,
+        stop_wait,
         stop: stop.clone(),
     });
     if rc != 0 {
@@ -1508,6 +1509,9 @@ pub(crate) mod tests {
         // in one wait, and the renewer.
         let work =
             (s(STOP_WAIT) + STOP_KILL) * 2 + SETTLE + s(CONSOLE_WAIT) + RELAY_END_WAIT + s(5);
+        // The end asks docker once more whether the container is gone.
+        let [bound, grace] = tehas_core::sandbox::LISTED_AT_A_STOP;
+        let work = work + bound + grace;
         let worst = (work + crate::host::BUILT_WORST + crate::apply::stopped_worst()).as_secs();
         let read = |p: &str| {
             fs::read_to_string(format!("{}/../../{p}", env!("CARGO_MANIFEST_DIR"))).unwrap()
