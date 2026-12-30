@@ -372,7 +372,6 @@ fn a_poll_makes_the_links_of_the_snapshot_while_the_read_interface_is_on() {
     let file = w.home.join("mcp/links.json");
     w.status();
     assert!(!file.exists());
-    w.env(tehas_core::features::TEST_VAR, "read-interface");
     w.env("TEHAS_READ_SERVER", "on");
     let r = w.status();
     assert_eq!((r.rc, r.out.as_str()), (0, ""));

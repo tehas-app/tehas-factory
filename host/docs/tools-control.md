@@ -730,17 +730,20 @@ page. Only an account that can see the adapter's app can sign in: the app
 that owns it, an outside collaborator among them, gets GitHub's 404 page.
 See [the view and the sign-in](/plugins#the-view-and-the-sign-in).
 
-`tehas update` lists each view in the plugins menu: a ready plugin granted
-`menu`, or the bare v1 word `view`, is listed, and a `view:<id>` enters
-the menu only when `menu` is granted. Granted without `menu` it is still
-served behind the sign-in but is not listed. v1's `view`: for each plugin that is
-ready at its pin, has `view` granted and a `view` in its manifest, it
-lists the view `view` in `live/plugins.json` with the manifest's
-`view.label` and the URL
+`tehas update` lists a ready plugin granted `menu` or the bare v1 word
+`view` in the plugins menu when it has a view the menu may list. A
+`view:<id>` enters the menu only when `menu` is granted; granted without
+`menu` it is still served behind the sign-in but is not listed. For v1,
+a plugin that is ready at its pin, has `view` granted and a `view` in
+its manifest gets the view `view` listed in `live/plugins.json`, with
+the manifest's `view.label` as its label and the URL
 `https://plugin-<name>.<domain>/` (`plugin-<name>-<sub>.<domain>` with
 `TEHAS_EDGE_ONE_LEVEL=on`), opening in the dock
-([The plugins menu](/plugins#the-plugins-menu)). A plugin that goes or is
-refused leaves the menu, and so does every plugin while the feature is off.
+([The plugins menu](/plugins#the-plugins-menu)). A plugin with no view
+the menu may list has no entry: `menu` with no granted view, or bare
+`view` with no v1 panel and no other listed view. A plugin that goes or
+is refused leaves the menu, and so does every plugin while the feature
+is off.
 
 ## tehas read-key
 
