@@ -125,38 +125,64 @@ fn entries() -> impl Iterator<Item = (String, &'static str)> {
     all.flat_map(move |(why, lines)| lines.iter().map(move |l| (said(*l), *why)))
 }
 
+/// What the command says and ends with.
+struct Told {
+    code: u8,
+    out: String,
+    err: String,
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let told = told(&args, &Path::new(FORGE_DIR).join(FORGE_SOCKET));
+    if !told.out.is_empty() {
+        outln!("{}", told.out);
+    }
+    if !told.err.is_empty() {
+        eprintln!("{}", told.err);
+    }
+    ExitCode::from(told.code)
+}
+
+/// The command with these words, where a tehas-forge would ask `socket`: the
+/// container's one place, but for the tests, whose stand-in asks none.
+fn told(args: &[&str], socket: &Path) -> Told {
+    let failed = |code, err: String| Told {
+        code,
+        out: String::new(),
+        err,
+    };
     let ["--root", root, "--source", clone, "--commit", commit, "--face", face, "--unknown", unknown @ ("stop" | "name")] =
-        args[..]
+        *args
     else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(64);
+        return failed(64, USAGE.to_string());
     };
     // A bare name would be looked up in PATH.
     if !face.contains('/') {
-        eprintln!("{USAGE}\nxtask: gh-lines: --face is a path with a / in it");
-        return ExitCode::from(64);
+        let why = "xtask: gh-lines: --face is a path with a / in it";
+        return failed(64, format!("{USAGE}\n{why}"));
     }
     let ask = |words: &[String]| asked(face, words);
     let done = std::fs::read_to_string(Path::new(root).join(TABLE))
         .map_err(|e| format!("{TABLE}: {e}"))
         .and_then(|table| table::rows(&table).map_err(|why| format!("{TABLE}: {why}")))
         .and_then(|rows| {
-            sound(&ask)?;
+            sound(&ask, socket)?;
             measure(&rows, &files(clone, commit)?, &ask)
         });
     let found = match done {
         Ok(found) => found,
         Err(why) => {
-            eprintln!("gh-lines: not measured, and that is no pass: {why}");
-            return ExitCode::from(1);
+            return failed(
+                1,
+                format!("gh-lines: not measured, and that is no pass: {why}"),
+            );
         }
     };
-    outln!("{}", found.report(commit));
-    match found.unknown.is_empty() || unknown == "name" {
-        true => ExitCode::SUCCESS,
-        false => ExitCode::from(1),
+    Told {
+        code: u8::from(!found.unknown.is_empty() && unknown != "name"),
+        out: found.report(commit),
+        err: String::new(),
     }
 }
 
@@ -214,8 +240,7 @@ const OUTSIDE: i32 = 64;
 
 /// Whether the program is tehas-forge, with nothing behind it that would do
 /// what it is asked, and refuses what is no line.
-fn sound(ask: Ask<'_>) -> Result<(), String> {
-    let socket = Path::new(FORGE_DIR).join(FORGE_SOCKET);
+fn sound(ask: Ask<'_>, socket: &Path) -> Result<(), String> {
     if socket.exists() {
         return Err(format!(
             "{} is here, and a line would be made",
@@ -418,5 +443,7 @@ pub(crate) fn measure(
     Ok(found)
 }
 
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod tests;

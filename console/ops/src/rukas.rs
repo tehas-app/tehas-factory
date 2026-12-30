@@ -668,8 +668,17 @@ mod tests {
             up.display()
         );
         git(&here, &["config", "core.sshCommand", &program]);
-        // git itself takes them.
-        git(&here, &["ls-remote", &url]);
+        // git itself takes them, but for a program for ssh that the environment
+        // names, as the gate of a lean cycle does: that one goes first.
+        let ssh = ["GIT_SSH_COMMAND", "GIT_SSH"];
+        let mut itself = Command::new("env");
+        itself.args(ssh.map(|name| format!("--unset={name}")));
+        itself
+            .arg(tehas_core::testing::GIT_BIN)
+            .args(["ls-remote", &url]);
+        itself.current_dir(&here);
+        let took = itself.stdin(Stdio::null()).output().expect("git runs");
+        assert!(took.status.success(), "{took:?}");
         assert!(marker.exists(), "the fixture's program does not run");
         fs::remove_file(&marker).unwrap();
 
@@ -679,6 +688,8 @@ mod tests {
                 .args(["--exact", "rukas::tests::the_child_asks_upstream"])
                 .arg("--nocapture")
                 .env("LAW_RUKAS_UPSTREAM", &url)
+                .env_remove(ssh[0])
+                .env_remove(ssh[1])
                 .envs(vars.iter().copied())
                 .current_dir(&here)
                 .stdin(Stdio::null())
