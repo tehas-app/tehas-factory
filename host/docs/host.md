@@ -1039,8 +1039,9 @@ Pi's defaults give up after about 80 s. These values keep trying for at least
 dispatcher does not count model slots before it starts a cycle: how busy the
 model is changes faster than a poll.
 
-A product's own `.pi/settings.json` is merged over it, so a product can change
-these for its cycles. `tehas work` writes the values in effect to the cycle's
+A product's own `.pi/settings.json` does not change these for its cycles: Pi
+takes that file only of a project that a person has trusted, and a cycle has
+nobody to ask. `tehas work` writes the values in effect to the cycle's
 preflight log and prints them:
 
 ```
@@ -2290,7 +2291,7 @@ in the logs, within [its limits](#what-the-mask-reads).
 | What else enters the container         | `PI_ENSEMBLE_*` settings, the bot's git name and email, the host aliases. Not the rest of the host environment                          |
 | Host paths mounted                     | The cycle's own workspace, `~/tehas/work/<name>-<issue>`, at the same path in every container; its own transcripts, `~/.pi/agent/ensemble-runs/issue-<issue>`; its own state directory, `~/tehas/work/<name>-<issue>.state` (read-write); its own `models.json` from that directory, `mcp.json`, Pi's `settings.json` (read-only). Only the last two are the same host file in every container; nothing one container writes is mounted for another |
 | Not reachable from the container       | The Docker socket, SSH keys, `~/.config/tehas`, the platform checkout, the product checkout, the instance directory                     |
-| What the host runs from the workspace  | Nothing but the cleaner's one bounded `git rev-parse` of a worktree's gitdir, which reads no config of the tree and takes nothing from it. Every other git the host runs is in the product checkout, which no container has written. It reads three files of the workspace, as data: the product's `.pi/settings.json`, for the retry line of the cycle's log, and the runner's record of the attempt, `.pi/work-state/<issue>.json` or `.pi/lean-state/<issue>.json`. Each only as a plain file with no link on the way, and only up to a size bound. A cycle's outcome is the runner's result, from its standard output |
+| What the host runs from the workspace  | Nothing but the cleaner's one bounded `git rev-parse` of a worktree's gitdir, which reads no config of the tree and takes nothing from it. Every other git the host runs is in the product checkout, which no container has written. It reads three files of the workspace, as data: the product's `.pi/settings.json`, for the retry line of the cycle's log and only where the host's settings of Pi trust every project, and the runner's record of the attempt, `.pi/work-state/<issue>.json` or `.pi/lean-state/<issue>.json`. Each only as a plain file with no link on the way, and only up to a size bound. A cycle's outcome is the runner's result, from its standard output |
 | The indexing container                 | `tehas index` runs the indexer, not an agent: a clone of the product read-only, and `~/tehas/state/index` to write, which no other container is given; no network, no token, no capabilities and `no-new-privileges` |
 | The network                            | Not restricted by default: the container reaches the code host, the model endpoint and whatever else the host can route to. With `TEHAS_EGRESS=on`, only the hosts of the egress proxy's list, through the proxy. See [Where a container may connect](#where-a-container-may-connect) |
 | Merging                                | The token can merge where the repository lets it, and a cycle that was told to merge does. Asked through the host, a cycle's merge goes through only where the instance and the repository both allow it, and only of the cycle's own pull request into the branch it started from; a program that uses the token itself passes none of that. The host looks at no checks and no reviews: only the protection rule of the branch, below, holds a merge back. The dispatcher never merges |
