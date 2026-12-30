@@ -717,6 +717,19 @@ mod tests {
         assert!(compare(&[], None, C).granted());
     }
 
+    /// The shortest secret that the mask holds has eight letters: a word of seven is said,
+    /// and one of eight is not, alone and behind the front of a grant.
+    #[test]
+    fn a_refused_grant_of_eight_letters_is_named_by_its_place() {
+        let why = |word: &str| grants(&format!("{} {word}", "a".repeat(40))).unwrap_err();
+        for front in ["", "action:", "view:"] {
+            assert!(why(&format!("{front}Abcdefg")).contains("Abcdefg"));
+            let long = why(&format!("{front}Abcdefgh"));
+            assert!(!long.contains("Abc"), "{long}");
+            assert!(long.starts_with("grant 1"), "{long}");
+        }
+    }
+
     #[test]
     fn grants_for_another_commit_grant_nothing() {
         let g = grants(&format!("{D} view")).unwrap();

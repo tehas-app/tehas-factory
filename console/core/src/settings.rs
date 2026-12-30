@@ -288,6 +288,14 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn a_failed_word_is_said_below_the_length_of_a_secret_and_by_letters_alone() {
+        assert_eq!(failed_word("Abcdefg", "word 2"), "Abcdefg");
+        for word in ["Abcdefgh", "Abcdefghi", "", "abc4", "a-b", "\u{e9}t\u{e9}"] {
+            assert_eq!(failed_word(word, "word 2"), "word 2", "{word}");
+        }
+    }
+
+    #[test]
     fn a_repository_is_owner_and_name_under_the_ceiling() {
         let wide = format!("acme/{}", "w".repeat(REPO_PART_MAX));
         let wider = format!("acme/{}", "w".repeat(REPO_PART_MAX + 1));
