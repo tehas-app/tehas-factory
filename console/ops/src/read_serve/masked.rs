@@ -20,7 +20,7 @@ use tehas_core::mask;
 const AGAIN: &str = "restart the unit tehas-read.service";
 
 /// Each file that is there, with its last change.
-type Changes = BTreeMap<PathBuf, String>;
+pub type Changes = BTreeMap<PathBuf, String>;
 
 fn changes(files: &[PathBuf]) -> Changes {
     let change = |file: &PathBuf| match fs::metadata(file) {
@@ -32,11 +32,16 @@ fn changes(files: &[PathBuf]) -> Changes {
     files.iter().filter_map(of).collect()
 }
 
-/// Written before the mask is made: a file that changes in between is then said to
+/// Taken before the mask is made: a file that changes in between is then said to
 /// have changed, and not passed over. What the unit's shell loaded into the
 /// environment was read a moment before, and a change in that moment is not seen.
-pub(super) fn note(home: &Home, account: &Path, instance: &Path) -> io::Result<()> {
-    let text = serde_json::to_vec(&changes(&mask::sources(account, instance)))?;
+pub(super) fn now(account: &Path, instance: &Path) -> Changes {
+    changes(&mask::sources(account, instance))
+}
+
+/// Written when no server before this one is left, for it is this one's.
+pub(super) fn note(home: &Home, settings: &Changes) -> io::Result<()> {
+    let text = serde_json::to_vec(settings)?;
     let path = home.state(State::ReadMasked);
     path.parent().map_or(Ok(()), fs::create_dir_all)?;
     write_atomic(&path, &text, 0o600, &Temp::Pid)
@@ -59,8 +64,7 @@ pub(crate) fn health(home: &Home, account: &Path, instance: &Path) -> Option<Str
             "it is not known with which settings the read server started: {AGAIN}"
         ));
     };
-    let now = changes(&mask::sources(account, instance));
-    let has_changed = now
+    let has_changed = now(account, instance)
         .iter()
         .any(|(file, change)| then.get(file) != Some(change));
     has_changed.then(|| {
@@ -99,7 +103,7 @@ mod tests {
         assert!(why()
             .unwrap()
             .starts_with("it is not known with which settings"));
-        let start = || note(&home, &account, &instance).unwrap();
+        let start = || note(&home, &now(&account, &instance)).unwrap();
         start();
         assert_eq!(why(), None);
         // A file moved to its place keeps the time at which it was written.

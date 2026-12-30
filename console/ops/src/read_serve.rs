@@ -20,7 +20,7 @@
 mod book;
 pub(crate) mod keeper;
 pub mod look;
-pub(crate) mod masked;
+pub mod masked;
 pub mod switch;
 pub(crate) mod tidy;
 
@@ -89,6 +89,8 @@ pub struct Run {
     pub private: Vec<String>,
     /// The sums of the secret values it hides: by name, never an argument.
     pub sums: String,
+    /// The files that both were made from, as they were then.
+    pub settings: masked::Changes,
 }
 
 /// The four folders that the container reads, by their names in the home.
@@ -316,10 +318,9 @@ fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
     if fs::symlink_metadata(&read).is_err() {
         mcp::snapshot_dir(&read).map_err(failed)?;
     }
-    // What the health run compares the files with, see `masked`.
+    // Before the mask is made, see `masked`.
     let set = |name: &str| PathBuf::from(env::var(name).unwrap_or_default());
-    masked::note(&Home::new(home), &set("HOME"), &set("TEHAS_INSTANCE_DIR"))
-        .map_err(|e| failed(format!("could not write what the mask is made from: {e}")))?;
+    let settings = masked::now(&set("HOME"), &set("TEHAS_INSTANCE_DIR"));
     let (private, sums) = mcp::masked().map_err(failed)?;
     say(&format!(
         "the read server hides {} secret values and {} names of this host",
@@ -333,6 +334,7 @@ fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
         cpus: cpus(processors(docker)?),
         private,
         sums,
+        settings,
     })
 }
 
@@ -564,6 +566,9 @@ fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8,
     no_container(docker)?;
     // Before anybody can find the server: what one before it said is no longer so.
     keeper::note(&Home::new(&run.home), time::now(), None);
+    // Nor earlier: a start that ends before this leaves the server before it running.
+    masked::note(&Home::new(&run.home), &run.settings)
+        .map_err(|e| failed(format!("could not write what the mask is made from: {e}")))?;
     let mut front = start_front(run, listen)?;
     let client = Command::new(docker)
         .args(run_args(run))
