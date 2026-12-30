@@ -1163,27 +1163,32 @@ fn first_json_of(text: &[u8]) -> Option<serde_json::Value> {
 }
 
 /// The provider and agent retry and timeout a container's Pi runs with, as one
-/// line for the cycle's log: the host's settings.json that a container is
-/// mounted under the product's own .pi/settings.json in <host>, merged the way
-/// Pi merges them. A value neither sets is Pi's default.
+/// line for the cycle's log: those of the host's settings.json, which a
+/// container is given. Pi takes the product's own .pi/settings.json in <host>
+/// only of a project that is trusted, and a cycle has nobody to ask: so it counts
+/// here, merged the way Pi merges it, only where the host's file says that every
+/// project is trusted. A value that is not set is Pi's default.
 pub fn retry_line(host: &str) -> String {
     let global = format!("{}/settings.json", agent_dir());
     if !std::path::Path::new(&global).is_file() {
         return format!("provider retry: unknown, {global} is missing");
     }
-    let (project, text) = match project_settings(host) {
-        Ok(Some(text)) => (format!("{host}/.pi/settings.json"), text),
-        Ok(None) => ("/dev/null".to_string(), Vec::new()),
+    let not_json = |file: &str| format!("provider retry: unknown, {file} is not JSON");
+    let Some(g) = first_json(&global).filter(|g| g.is_object()) else {
+        return not_json(&global);
+    };
+    if g["defaultProjectTrust"] != "always" {
+        return retry_fields(&g).unwrap_or_else(|| not_json(&global));
+    }
+    let project = format!("{host}/.pi/settings.json");
+    let text = match project_settings(host) {
+        Ok(text) => text.unwrap_or_default(),
         Err(why) => return format!("provider retry: unknown, {why}"),
     };
-    let not_json = || format!("provider retry: unknown, {global} or {project} is not JSON");
-    let (Some(g), Some(p)) = (first_json(&global), first_json_of(&text)) else {
-        return not_json();
+    let Some(p) = first_json_of(&text).filter(|p| p.is_object()) else {
+        return not_json(&project);
     };
-    if !g.is_object() || !p.is_object() {
-        return not_json();
-    }
-    retry_fields(&merged(g, p)).unwrap_or_else(not_json)
+    retry_fields(&merged(g, p)).unwrap_or_else(|| not_json(&format!("{global} or {project}")))
 }
 
 /// The line of retry_line from the merged settings; None when a key on a

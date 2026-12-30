@@ -1178,9 +1178,15 @@ fn the_cycles_log_names_the_provider_retry_its_pi_runs_with() {
 }
 
 #[test]
-fn the_products_own_pi_settings_json_is_merged_over_the_hosts_as_pi_merges_them() {
+fn the_products_own_pi_settings_json_counts_only_where_the_host_trusts_every_project() {
     let w = world("retry-merge");
     let prod = w.path("prod");
+    let host = fs::read_to_string(w.path("home/.pi/agent/settings.json")).unwrap();
+    let trust = |word: &str| {
+        let mut settings: serde_json::Value = serde_json::from_str(&host).unwrap();
+        settings["defaultProjectTrust"] = word.into();
+        w.fs("home/.pi/agent/settings.json", settings.to_string());
+    };
     w.fs(
         "prod/.pi/settings.json",
         "{\"retry\":{\"provider\":{\"maxRetries\":2}},\"httpIdleTimeoutMs\":120000}\n",
@@ -1190,12 +1196,22 @@ fn the_products_own_pi_settings_json_is_merged_over_the_hosts_as_pi_merges_them(
         env!("CARGO_BIN_EXE_tehas-cycle"),
         prod.display()
     );
+    // Pi reads no file of a project that nobody has trusted, whatever it holds.
+    let own = "provider retry: timeoutMs=600000 maxRetries=8 maxRetryDelayMs=60000 httpIdleTimeoutMs=unset agentMaxRetries=10 agentBaseDelayMs=5000 agentMaxDelayMs=120000";
+    assert_eq!(w.sh(&retry).out, own);
+    for word in ["ask", "never"] {
+        trust(word);
+        assert_eq!(w.sh(&retry).out, own, "{word}");
+    }
+    trust("always");
     let r = w.sh(&retry);
     assert_eq!(r.out, "provider retry: timeoutMs=600000 maxRetries=2 maxRetryDelayMs=60000 httpIdleTimeoutMs=120000 agentMaxRetries=10 agentBaseDelayMs=5000 agentMaxDelayMs=120000");
     w.fs("prod/.pi/settings.json", "{\"retry\":\n");
     let r = w.sh(&retry);
     has(&r.out, "provider retry: unknown");
-    has(&r.out, "is not JSON");
+    has(&r.out, "prod/.pi/settings.json is not JSON");
+    trust("ask");
+    assert_eq!(w.sh(&retry).out, own);
     w.rm("home/.pi/agent/settings.json");
     let r = w.sh(&retry);
     assert_eq!(
