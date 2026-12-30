@@ -429,7 +429,7 @@ pub fn liveness(home: &Path, on: &str, addr: &str, port: u16, bound: Duration) -
 /// Where the published port is reached from this host: TEHAS_HOST_ADDR, the
 /// loopback when it is empty, and the loopback too for an address of every
 /// interface, which is no address to connect to.
-fn probe_addr(addr: &str, port: u16) -> Option<SocketAddr> {
+pub(crate) fn probe_addr(addr: &str, port: u16) -> Option<SocketAddr> {
     let host = addr.trim_start_matches('[').trim_end_matches(']');
     match host.parse::<IpAddr>() {
         Ok(ip) if ip == IpAddr::V4(Ipv4Addr::UNSPECIFIED) => {
