@@ -72,6 +72,16 @@ pub fn folder(name: &str, value: &str) -> String {
     }
 }
 
+/// The file that a line sends a person to, from the folder of the instance: its path, or
+/// the name of the setting where that holds no path.
+pub fn instance_file(dir: &str) -> String {
+    match dir {
+        "" => "?/instance.env".to_string(),
+        path if path.starts_with('/') => format!("{path}/instance.env"),
+        _ => "the instance.env of TEHAS_INSTANCE_DIR".to_string(),
+    }
+}
+
 fn is_short(word: &str) -> bool {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
     !word.is_empty() && word.len() < crate::secret::SHORTEST_SECRET && word.bytes().all(plain)
@@ -91,9 +101,8 @@ pub fn require(names: &[&str]) -> Result<(), u8> {
     let get = |name: &str| env::var_os(name).map_or(String::new(), |v| v.to_string_lossy().into());
     match first_unset(names, get) {
         Some(name) => {
-            let dir = get("TEHAS_INSTANCE_DIR");
-            let dir = if dir.is_empty() { "?" } else { &dir };
-            eprintln!("tehas: {name} is not set (see {dir}/instance.env)");
+            let file = instance_file(&get("TEHAS_INSTANCE_DIR"));
+            eprintln!("tehas: {name} is not set (see {file})");
             Err(exit::SETTINGS)
         }
         None => Ok(()),
@@ -186,15 +195,20 @@ pub fn checkout() -> Result<(), String> {
 /// checkout with the three names it reads given, so a case needs no
 /// environment of its own.
 fn checkout_at(dir: &str, repo: &str, instance: &str) -> Result<(), String> {
+    let wanted = if rules::is_repo(repo) {
+        repo
+    } else {
+        "the repository of TEHAS_REPO"
+    };
     if dir.is_empty() || !Path::new(dir).join(".git").is_dir() {
         let shown = if dir.is_empty() {
             "(unset)".to_string()
         } else {
             folder("TEHAS_WORK_REPO", dir)
         };
-        let instance = if instance.is_empty() { "?" } else { instance };
+        let file = instance_file(instance);
         return Err(format!(
-            "tehas: no product checkout at {shown}: clone {repo} there, or set TEHAS_WORK_REPO in {instance}/instance.env"
+            "tehas: no product checkout at {shown}: clone {wanted} there, or set TEHAS_WORK_REPO in {file}"
         ));
     }
     let url = git_line(dir, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
@@ -205,7 +219,8 @@ fn checkout_at(dir: &str, repo: &str, instance: &str) -> Result<(), String> {
     }
     let url = if url.is_empty() { "nothing" } else { url };
     Err(format!(
-        "tehas: {dir} is a checkout of {}, not of {repo}",
+        "tehas: {} is a checkout of {}, not of {wanted}",
+        folder("TEHAS_WORK_REPO", dir),
         crate::text::address(url)
     ))
 }
@@ -232,13 +247,13 @@ fn branch_at(set: &str, dir: &str, instance: &str) -> Result<String, String> {
     let name = name.strip_prefix("origin/").unwrap_or(&name);
     if name.is_empty() {
         let shown = if dir.is_empty() {
-            "the product checkout"
+            "the product checkout".to_string()
         } else {
-            dir
+            folder("TEHAS_WORK_REPO", dir)
         };
-        let instance = if instance.is_empty() { "?" } else { instance };
+        let file = instance_file(instance);
         return Err(format!(
-            "tehas: the default branch of {shown} is unknown: run install.sh, or set TEHAS_BRANCH in {instance}/instance.env"
+            "tehas: the default branch of {shown} is unknown: run install.sh, or set TEHAS_BRANCH in {file}"
         ));
     }
     Ok(name.to_string())
@@ -570,6 +585,24 @@ mod tests {
         let dir = said(&at.path().display().to_string());
         assert_eq!(branch_at("", &dir, "/i"), Ok("main".to_string()));
         assert_eq!(branch_at("release", &dir, "/i"), Ok("release".to_string()));
+    }
+
+    /// Harm: a secret in one of these settings stood in the line, and so in a log.
+    #[test]
+    fn a_line_names_the_setting_of_a_folder_or_repository_that_cannot_be_used() {
+        assert_eq!(instance_file(""), "?/instance.env");
+        assert_eq!(instance_file("/i"), "/i/instance.env");
+        let bad = "hunter2hunter";
+        let file = "the instance.env of TEHAS_INSTANCE_DIR";
+        assert_eq!(instance_file(bad), file);
+        assert_eq!(
+            branch_at("", bad, bad),
+            Err(format!("tehas: the default branch of TEHAS_WORK_REPO is unknown: run install.sh, or set TEHAS_BRANCH in {file}"))
+        );
+        assert_eq!(
+            checkout_at(bad, bad, bad),
+            Err(format!("tehas: no product checkout at TEHAS_WORK_REPO: clone the repository of TEHAS_REPO there, or set TEHAS_WORK_REPO in {file}"))
+        );
     }
 
     #[test]

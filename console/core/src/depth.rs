@@ -21,7 +21,7 @@ const READ_WAIT: &str = "60";
 /// the setting: an unset or malformed value never falls back to full history.
 pub fn from_env() -> Result<u32, String> {
     let dir = env::var("TEHAS_INSTANCE_DIR").unwrap_or_default();
-    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    let file = crate::settings::instance_file(&dir);
     let Ok(value) = env::var(SETTING) else {
         return Err(format!("tehas: {SETTING} is not set (see {file})"));
     };

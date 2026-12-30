@@ -25,7 +25,7 @@ The fifth patch of tehas 2.3, a security fix: tehas no longer says the value of 
 
 ### Changes
 
-- No line in which tehas refuses the value of a setting, or cannot use it, says a secret that stands there. It names the setting, and a word in a list by its place, such as `word 2`. A value is quoted only when it is shorter than eight characters and plain, such as `10s`; an absolute path is said too, and the names of the repository, of the branch and of the sandbox image. Before, some of these lines quoted the value, and it stayed in the journal or in a log. So did the address of the product checkout's `origin`, with an account and a password in it, where that was not the repository of `TEHAS_REPO`.
+- No line in which tehas refuses the value of a setting, or cannot use it, says a secret that stands there. It names the setting, and a word in a list by its place, such as `word 2`. A value is quoted only when it is shorter than eight characters and plain, such as `10s`; an absolute path is said too, as is `TEHAS_HOME`, the folder of the installation, and the names of the repository, of the branch and of the sandbox image. Before, some of these lines quoted the value, and it stayed in the journal or in a log. So did the address of the product checkout's `origin`, with an account and a password in it, where that was not the repository of `TEHAS_REPO`.
 - `console settings valid`, which an industry asks before it writes a factory's settings, gives its reasons in the same words.
 
 ### Adopter action
@@ -37,7 +37,7 @@ The fifth patch of tehas 2.3, a security fix: tehas no longer says the value of 
 **Then look once for a line that was written before.** The update changes none of them. As the factory's user, run
 
 ```
-old='is not valid: |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not offer |could not assign |has no check named |TEHAS_HOST_ADDR is |PI_ENSEMBLE_IMAGE=|is not an absolute path: '
+old='is not valid: |no instance.env in |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not offer |could not assign |has no check named |TEHAS_HOST_ADDR is |PI_ENSEMBLE_IMAGE=|is not an absolute path: '
 journalctl --user --no-pager | grep -E "$old"
 grep -rE "$old" ~/tehas/logs
 ```

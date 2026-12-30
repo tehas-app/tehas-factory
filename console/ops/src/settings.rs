@@ -436,7 +436,7 @@ fn follow_refusal(vars: &Vars) -> Option<String> {
         ),
     };
     let dir = vars.text("TEHAS_INSTANCE_DIR");
-    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    let file = tehas_core::settings::instance_file(&dir);
     Some(format!(
         "tehas: PI_RUKAS_FOLLOW={follow} follows {why}; set PI_RUKAS_FOLLOW={set}, or drop the line to follow the pin this release carries (see {file})"
     ))
@@ -447,7 +447,7 @@ fn follow_refusal(vars: &Vars) -> Option<String> {
 pub(crate) fn refusal(names: &[&str], vars: &Vars) -> Option<String> {
     let bad = load::bad(vars);
     let dir = vars.text("TEHAS_INSTANCE_DIR");
-    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    let file = tehas_core::settings::instance_file(&dir);
     names.iter().find_map(|name| {
         if vars.text(name).trim_matches(' ').is_empty() {
             return Some(format!("tehas: {name} is not set (see {file})"));

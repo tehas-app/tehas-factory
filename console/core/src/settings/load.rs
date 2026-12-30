@@ -1358,7 +1358,8 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     let file = instance.file(kept::INSTANCE_ENV).display().to_string();
     let Some(text) = host.read(&file) else {
         return Err(format!(
-            "no instance.env in {dir} (run tehas setup, or copy instances/example and fill it in)"
+            "no instance.env in {} (run tehas setup, or copy instances/example and fill it in)",
+            super::folder("TEHAS_INSTANCE_DIR", &dir)
         ));
     };
     sweep(vars);

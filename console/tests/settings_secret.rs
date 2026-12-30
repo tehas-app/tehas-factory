@@ -291,6 +291,154 @@ fn no_refusal_of_a_setting_says_a_secret_in_it() {
     }
 }
 
+/// Each command of the program, with words that bring it as far as its settings: asked
+/// with nothing loaded before it but what a poll would give it.
+const COMMANDS: &str = "\
+check-product | clean image | disk | epics | tickets | flags | init-product | dev
+rukas follow | rukas target release:1.0 https://github.com/o/r | sandbox status
+preview --repo o/r --max 1 | settings load @U | settings require @U | settings checkout
+settings branch | settings required | settings words TEHAS_LEAN | settings rules --json
+settings valid TEHAS_LEAN on | setup check | slice room 0 | health | ids | label 1
+state check | status | shipped | tidy | plan 1 | top | usage | update findings @U
+update release | update checkout | update wait
+tehas status | tehas disk | tehas state check | tehas limit 1 | tehas order
+tehas blockers | tehas preview | tehas start 1 | tehas phase 1 | tehas question 1
+tehas answer 1 --file /dev/null | tehas pause | tehas analytics | tehas top
+tehas console | tehas api snapshot | tehas labels | tehas plugin list
+tehas host-message | tehas remote status | tehas resume | tehas drain | tehas history
+tehas export | tehas stop | tehas freeze | tehas thaw | tehas dev | tehas dev-login
+tehas mcp | tehas version | tehas wake | tehas epics | tehas github writes
+tehasbot health | tehasbot status | tehasbot mcp | tehasbot adapter-token
+tehasbot github-token | tehasbot git-credential get | tehasbot github-writes
+run tehas check-product | run tehas init-product | run tehas plan 1 | run tehas work 1
+run tehas index | run tehas config list | run tehas plugin list | run tehas status
+run tehasbot cycle 1 | run tehasbot push-probe | run tehasbot plugin-gate
+run tehasbot clean --dry-run | run tehasbot dispatch | run tehasbot preview
+run tehasbot refresh --pr 1 | front tehas status";
+
+/// What may be said of a setting that no command can use, with the reason.
+const SAID: [(&str, &str, &str); 2] = [
+    // The folder that the whole program lives in: every path that a line names begins with it.
+    ("", "TEHAS_HOME", "the folder of the installation"),
+    // Any word can be a branch, and this is the command's whole answer.
+    ("settings branch", "TEHAS_BRANCH", "the answer itself"),
+];
+
+/// The commands that the sources of the program know, in the words that start them.
+fn in_the_sources() -> Vec<String> {
+    let read = |file: &str| fs::read_to_string(root().join("console").join(file)).unwrap();
+    // The text of one function: from its first line to the bracket that ends it.
+    let body = |file: &str, begins: &str| {
+        let text = read(file);
+        let at = text
+            .find(begins)
+            .unwrap_or_else(|| panic!("{file}: no {begins}"));
+        let end = text[at..].find("\n}\n").unwrap();
+        text[at..at + end].to_string()
+    };
+    // The words in quotes before the arrow of each arm of a match.
+    let arms = |text: &str, front: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        for line in text.lines().map(str::trim) {
+            let Some(rest) = line.strip_prefix(front).filter(|_| line.contains("=>")) else {
+                continue;
+            };
+            let first = rest.split("=>").next().unwrap();
+            out.extend(first.split('"').next().map(str::to_string));
+        }
+        out
+    };
+    let mut out = arms(&body("src/main.rs", "\nfn main() -> ExitCode {"), "Some(\"");
+    for (of, begins, front) in [
+        ("tehas", "pub fn tehas(given", "\""),
+        ("tehasbot", "pub fn tehasbot(given", "Some(\""),
+    ] {
+        let words = arms(&body("src/commands.rs", begins), front);
+        out.extend(words.iter().map(|word| format!("{of} {word}")));
+    }
+    for of in ["tehas", "tehasbot"] {
+        let words = arms(
+            &body("src/run.rs", "\nfn command("),
+            &format!("[\"{of}\", \""),
+        );
+        out.extend(words.iter().map(|word| format!("run {of} {word}")));
+    }
+    let words = arms(&body("ops/src/settings.rs", "\npub fn main(given"), "[\"");
+    out.extend(words.iter().map(|word| format!("settings {word}")));
+    assert!(out.len() > 85, "{}: {out:?}", out.len());
+    out
+}
+
+/// A command that reads its settings by itself has no load before it that refuses them.
+/// Each command is asked with each setting of the release holding a made-up secret. One
+/// that is new is a red here: write it into [`COMMANDS`].
+#[test]
+fn each_command_is_asked_with_each_setting_and_says_no_secret() {
+    let uid = uid();
+    let commands: Vec<&str> = COMMANDS.split(['|', '\n']).map(str::trim).collect();
+    for word in in_the_sources() {
+        // These two start the others.
+        let starts = |c: &&str| *c == word || c.starts_with(&format!("{word} "));
+        assert!(
+            commands.iter().any(starts),
+            "`console {word}` is asked by no test what it says of a refused setting"
+        );
+    }
+    let secret = &secrets()[3];
+    let names = names();
+    let said = |part: usize| {
+        let host = Host::new(&format!("settings-secret-each-{part}"));
+        let (mut found, mut named) = (Vec::new(), 0);
+        for command in commands.iter().skip(part).step_by(16) {
+            let bash = "/usr/bin/bash";
+            let libexec = host.w.t().join("path").display().to_string();
+            let words: Vec<&str> = match command.split_once(' ') {
+                Some((first @ ("run" | "front"), rest)) => [first, &libexec, &uid, bash]
+                    .into_iter()
+                    .chain(rest.split(' '))
+                    .collect(),
+                _ => command.split(' ').collect(),
+            };
+            let words: Vec<&str> = words
+                .into_iter()
+                .flat_map(|w| {
+                    if w == "@U" {
+                        vec![&*uid, bash]
+                    } else {
+                        vec![w]
+                    }
+                })
+                .collect();
+            for name in &names {
+                if SAID
+                    .iter()
+                    .any(|(c, n, _)| n == name && command.starts_with(c))
+                {
+                    continue;
+                }
+                let its = host.with(&words, name, secret);
+                // A load gives the shell the value to set.
+                let out = its.out.lines().filter(|l| !l.starts_with("export "));
+                let text = out.collect::<Vec<_>>().join("\n") + &its.err;
+                named += usize::from(its.rc != 0 && text.contains(name.as_str()));
+                if holds(&text, secret) {
+                    found.push(format!("{command}, {name}: {text}"));
+                }
+            }
+        }
+        (found, named)
+    };
+    let all: Vec<_> = std::thread::scope(|s| {
+        let said = &said;
+        let parts: Vec<_> = (0..16).map(|part| s.spawn(move || said(part))).collect();
+        parts.into_iter().map(|p| p.join().unwrap()).collect()
+    });
+    let found: Vec<String> = all.iter().flat_map(|(found, _)| found.clone()).collect();
+    assert!(found.is_empty(), "{}:\n{}", found.len(), found.join("\n"));
+    let named: usize = all.iter().map(|(_, named)| named).sum();
+    assert!(named > 100, "{named}: they were asked in vain");
+}
+
 /// What a person types after `config set` can be the value alone.
 #[test]
 fn config_set_says_no_word_that_holds_a_secret() {
@@ -320,6 +468,32 @@ fn a_plugin_that_is_off_and_not_there_is_named_by_its_place() {
     let want = "word 2 of TEHAS_PLUGINS_OFF names no plugin of TEHAS_PLUGINS";
     assert!(said.err.contains(want), "{}", said.err);
     assert!(!said.err.contains("correcthorse"), "{}", said.err);
+}
+
+/// The code of a Rust file that ships: `text` without its items for tests alone, wherever
+/// they stand, for a file goes on behind a test module.
+fn product_code(text: &str) -> String {
+    let mut kept = String::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if !["#[cfg(test)]", "#[cfg(all(test,"]
+            .iter()
+            .any(|mark| line.starts_with(mark))
+        {
+            kept += line;
+            kept.push('\n');
+            continue;
+        }
+        let first = lines
+            .by_ref()
+            .find(|l| !l.starts_with("#[") && !l.starts_with("//"));
+        if first.is_some_and(|l| !l.ends_with([';', '}'])) {
+            // It ends as rustfmt ends it, with brackets alone at a line's start.
+            let last = |l: &str| l.ends_with([';', '}']) && l.chars().all(|c| "})];".contains(c));
+            lines.by_ref().find(|l| last(l));
+        }
+    }
+    kept
 }
 
 /// The files of the programs and scripts that name a setting outside of a test, without
@@ -360,10 +534,7 @@ fn readers() -> Vec<(String, String)> {
         let Ok(text) = fs::read_to_string(&at) else {
             continue;
         };
-        let text = match text.find("\n#[cfg(test)]\nmod ") {
-            Some(end) if rust => &text[..end],
-            _ => &text,
-        };
+        let text = if rust { product_code(&text) } else { text };
         let comment = if rust { "//" } else { "#" };
         let code = text
             .lines()
@@ -403,6 +574,8 @@ fn each_setting_has_a_row_that_says_who_names_it() {
             .map(|(file, _)| file.as_str())
             .collect();
         let said = match rule.as_str() {
+            // The one that is said as it stands, see SAID.
+            "path" if name == "TEHAS_HOME" => "the folder of the installation",
             "path" | "scratch-dir" | "checkout" => "an absolute path",
             "repo" => "the name of a repository",
             "plugins" | "plugin-off" | "plugin-grants" | "issue-types" | "logins"

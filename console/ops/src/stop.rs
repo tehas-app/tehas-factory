@@ -709,8 +709,9 @@ pub fn main(
     };
     let repo = setting("TEHAS_REPO");
     if let Some(why) = repo_refusal(&repo) {
-        let dir = env::var("TEHAS_INSTANCE_DIR").unwrap_or_else(|_| "?".to_string());
-        eprintln!("tehas: TEHAS_REPO {why} (see {dir}/instance.env)");
+        let dir = env::var("TEHAS_INSTANCE_DIR").unwrap_or_default();
+        let file = tehas_core::settings::instance_file(&dir);
+        eprintln!("tehas: TEHAS_REPO {why} (see {file})");
         return 78;
     }
     let names = Names {
