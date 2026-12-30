@@ -761,6 +761,9 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         {
             return say("a key's name is A-Z, a-z and _, then those and 0-9");
         }
+        if r.keys.iter().any(|(_, ty_word)| !ty(ty_word)) {
+            return say("a key's ty is a word of host/docs/contract.md");
+        }
         if r.when
             .as_ref()
             .is_some_and(|w| !(100..=599).contains(&w.status))
@@ -1762,6 +1765,41 @@ mod tests {
         t["routes"][0]["path"] = json!(path);
         t["routes"][0]["keys"] = json!(keys);
         refused(t.to_string().as_bytes())
+    }
+
+    /// A query key's type is held to the same words as a variable's,
+    /// after its name has been checked.
+    #[test]
+    fn a_key_takes_a_word_of_the_contract() {
+        const WHY: &str = "a key's ty is a word of host/docs/contract.md, as api/adapter-routes.schema.json has it";
+        for keys in [
+            &[("q", "text(256)"), ("about", "string")][..],
+            &[("q", "text(256)"), ("title", " text(10)")][..],
+            &[("q", "text(256)"), ("title", "Text (10)")][..],
+        ] {
+            assert_eq!(
+                rest_at("/search/issues", keys).as_deref(),
+                Some(WHY),
+                "{keys:?}"
+            );
+        }
+        assert_eq!(
+            rest_at(
+                "/search/issues",
+                &[("q", "text(256)"), ("title", "text(10)")]
+            ),
+            None
+        );
+        assert_eq!(
+            rest_at("/search/issues", &[("9title", "string")]).as_deref(),
+            Some(
+                "a key's name is A-Z, a-z and _, then those and 0-9, as api/adapter-routes.schema.json has it"
+            )
+        );
+        assert_eq!(
+            refused(api("adapter-routes.sample.json").to_string().as_bytes()),
+            None
+        );
     }
 
     /// The path of the sample's route of kind GraphQL.
