@@ -20,9 +20,10 @@
 // these, for a child started by root, and for a child whose environment
 // holds any setting of the service's names; 1 when an accept fails with
 // an error that cannot pass: the unit starts the service again, and a
-// child takes its own folder away first, for nothing starts it again but
-// its caller; 78 when a setting, a record or a file the host reads is missing or malformed, before it binds a
-// socket or reads a spool (hard rule 2). A refused component is no
+// child takes its own folder away first, which its caller reads out of
+// the status (`child::ENDED_ITSELF`); 78 when a setting, a record or a
+// file the host reads is missing or malformed, before it binds a socket
+// or reads a spool (hard rule 2). A refused component is no
 // failure for the service: the host keeps serving and every call answers
 // as a host that cannot be reached (10.7), which no caller reads as an
 // answer. A child holds on the same words, and then it prints nothing
@@ -660,7 +661,7 @@ fn child(words: &[&str]) -> ! {
 fn ended(ran: Result<Over, String>) -> (i32, Option<String>) {
     match ran {
         Ok(Over::Caller | Over::Bound) => (0, None),
-        Ok(Over::Accept(why)) => (1, Some(why)),
+        Ok(Over::Accept(why)) => (tehas_adapter_api::child::ENDED_ITSELF, Some(why)),
         Err(why) => (78, Some(why)),
     }
 }
