@@ -10,6 +10,11 @@
 //! `state/cycles/$n.stopped` is what tehasbot cycle reads to say a person
 //! stopped the cycle: one line, the epoch seconds and the account.
 //!
+//! A cycle that a person began with `tehas work` has no unit. The process that
+//! holds its lock is asked to end then, by the signal a stop of the unit sends.
+//! It is held by its descriptor before it is looked at, so what was looked at is
+//! what gets the signal, and not one that got its number later.
+//!
 //! What stays is the cycle's record: `.json`, `.manifest.json`, `.runner_exit`
 //! and `.status` beside the lock, and the logs.
 //!
@@ -26,6 +31,7 @@
 //! Exit: see console/src/usage/stop.txt.
 
 use crate::{account, store};
+use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
@@ -35,7 +41,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::home::Home;
-use tehas_core::lock::{probe, Held, Probe};
+use tehas_core::lock::{self, probe, Held, Holder, Probe};
 use tehas_core::raise::{self, Writer};
 use tehas_core::sandbox::DOCKER;
 use tehas_core::settings::rules::is_repo;
@@ -311,6 +317,54 @@ impl Names {
         probe(Path::new(&self.lock())) == Probe::Held
     }
 
+    /// The lock free, waited for `naps` half seconds at most. The program, not
+    /// a sleep of this process.
+    fn ends_within(&self, naps: usize) -> bool {
+        for _ in 0..naps {
+            if !self.running() {
+                return true;
+            }
+            let _ = Command::new("sleep").arg("0.5").status();
+        }
+        !self.running()
+    }
+
+    /// Whether `h` is the cycle of this issue: `tehas-cycle work` or, with the
+    /// report, `tehas-cycle cycle`.
+    fn is_its_cycle(&self, h: &Holder) -> bool {
+        let mut words = h.words.iter().skip(1);
+        h.program == "tehas-cycle"
+            && words.next().is_some_and(|w| w == "work" || w == "cycle")
+            && words.next().and_then(|w| w.parse().ok()) == Some(self.issue())
+    }
+
+    /// The cycle that holds the lock, by the number of its process. Of a cycle
+    /// and the work it started, both of which hold it, the cycle: it passes a
+    /// signal on.
+    fn cycle_at_work(&self, held_by: &[Holder]) -> Option<u32> {
+        let its = held_by.iter().filter(|h| self.is_its_cycle(h));
+        its.max_by_key(|h| h.words[1] == "cycle").map(|h| h.pid)
+    }
+
+    fn held_by_others(&self, held_by: &[Holder]) -> String {
+        let n = &self.n;
+        format!(
+            "tehas stop: no unit of #{n} runs, and its lock is held by {}, no cycle of #{n} that this account can end, so nothing was removed. Look at what holds it, and run this again when it has ended.",
+            named(held_by)
+        )
+    }
+
+    /// Asks the process `pid` to end, when it is this issue's cycle and holds
+    /// its lock. Whether it was asked.
+    fn ask_to_end(&self, pid: u32) -> bool {
+        let raw = i32::try_from(pid).ok().and_then(Pid::from_raw);
+        let Some(process) = raw.and_then(|p| pidfd_open(p, PidfdFlags::empty()).ok()) else {
+            return false;
+        };
+        Holder::of(Path::new(&self.lock()), pid).is_some_and(|h| self.is_its_cycle(&h))
+            && pidfd_send_signal(&process, Signal::TERM).is_ok()
+    }
+
     /// The attempt of the cycle's record when it is open, empty when it has
     /// ended or there is none. Ends the run when the store could not answer.
     fn open_attempt(&self) -> Result<String, u8> {
@@ -457,7 +511,8 @@ impl Names {
 
         let args = ["--user", "show", "-p", "ActiveState", "--value", &unit];
         let unit_state = read(10, "systemctl", &args).unwrap_or_default();
-        let unit_live = matches!(unit_state.trim_end_matches('\n'), "active" | "activating");
+        let unit_state = unit_state.trim_end_matches('\n');
+        let unit_live = matches!(unit_state, "active" | "activating");
         // A whole line: tehas-work-5 is not tehas-work-51.
         let names = read(10, "docker", &["ps", "-a", "--format", "{{.Names}}"]);
         let container_live = names.is_some_and(|all| all.split('\n').any(|c| c == container));
@@ -481,6 +536,20 @@ impl Names {
                 "tehas stop: a finish of #{n} is at work, process {pid}, and no cycle of it runs, so nothing was removed. Wait until it has ended, or end it with kill {pid}, and run this again."
             );
             return Ok(1);
+        }
+
+        // A unit that does not run has nothing of the lock's holder: a person
+        // began this cycle. Where systemd did not say so, the unit is asked.
+        let by_hand = lock_held && matches!(unit_state, "inactive" | "failed");
+        let mut cycle = None;
+        if by_hand {
+            let found = lock::holders(Path::new(&lock));
+            cycle = self.cycle_at_work(&found);
+            // One that let go meanwhile has ended.
+            if cycle.is_none() && self.running() {
+                eprintln!("{}", self.held_by_others(&found));
+                return Ok(1);
+            }
         }
 
         // Before the unit is asked to stop, since the cycle may report as soon
@@ -511,7 +580,36 @@ impl Names {
         let mut rc = 0;
         // As the poll does when it stops a cycle whose work is done: the
         // runner reports as it stops.
-        if asked_to_stop {
+        if let Some(pid) = cycle {
+            let asked = self.ask_to_end(pid);
+            // As long as a stop of the unit is waited for, and its lock.
+            if self.ends_within(80) {
+                let how = if asked {
+                    "stopped the cycle of"
+                } else {
+                    "the cycle ended by itself:"
+                };
+                say(&format!("{how} #{n}, process {pid}\n"));
+            } else {
+                // Who holds it now: the one that was asked may be gone.
+                let found = lock::holders(Path::new(&lock));
+                if let Some(pid) = self.cycle_at_work(&found) {
+                    let told = if asked {
+                        "It was asked to end, and the end of its container can take some minutes."
+                    } else {
+                        "It could not be asked to end."
+                    };
+                    eprintln!(
+                        "tehas stop: the cycle of #{n}, process {pid}, still holds its lock, so nothing was removed. {told} Wait until it has ended, and run this again."
+                    );
+                    return Ok(1);
+                }
+                if self.running() {
+                    eprintln!("{}", self.held_by_others(&found));
+                    return Ok(1);
+                }
+            }
+        } else if asked_to_stop && !by_hand {
             let (status, told) = store::merged(
                 store::bounded("5", "30", "systemctl").args(["--user", "stop", &unit]),
             );
@@ -522,16 +620,10 @@ impl Names {
                 eprintln!("tehas stop: could not stop {unit}");
                 rc = 1;
             }
-            // The program, not a sleep of this process: ten seconds at most.
-            for _ in 0..20 {
-                if !self.running() {
-                    break;
-                }
-                let _ = Command::new("sleep").arg("0.5").status();
-            }
-            if self.running() {
+            if !self.ends_within(20) {
                 eprintln!(
-                    "tehas stop: the cycle for #{n} still holds its lock after the stop, so nothing was removed. It needs a person: stop it with systemctl --user stop {unit} and run this again."
+                    "tehas stop: the cycle for #{n} still holds its lock after the stop, so nothing was removed. It needs a person: {} holds it. End it, and run this again.",
+                    named(&lock::holders(Path::new(&lock)))
                 );
                 return Ok(1);
             }
@@ -684,6 +776,19 @@ impl Names {
             rc = said(self.take_label(on_record, tickets));
         }
         Ok(rc)
+    }
+}
+
+/// The holders of a lock, as a line names them.
+fn named(held_by: &[Holder]) -> String {
+    let each = held_by.iter().map(|h| {
+        let program = tehas_core::text::coded(&h.program);
+        format!("process {} ({program})", h.pid)
+    });
+    let all: Vec<String> = each.collect();
+    match all.is_empty() {
+        true => "a process that this account cannot see".to_string(),
+        false => all.join(", "),
     }
 }
 
