@@ -5,6 +5,7 @@
 //! bash through `console slice` (console/ops/src/slice.rs). A fault is never read
 //! as "no limit" or "an empty slice": the answer is then "not ok" or "no room".
 
+use crate::settings::named;
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -532,13 +533,14 @@ fn checked(
         ));
     }
     let Some(reserve_b) = bytes(reserve) else {
-        return Err(format!("TEHAS_CYCLE_RESERVE={reserve} is not a size"));
+        return Err(no_size(reserve));
     };
     let n = match num(containers) {
         Some(n) if n > 0 => n,
         _ => {
             return Err(format!(
-                "TEHAS_SLICE_CONTAINERS={containers} is not a count"
+                "{} is not a count",
+                named("TEHAS_SLICE_CONTAINERS", containers)
             ))
         }
     };
@@ -830,13 +832,13 @@ pub fn room(r: &Reading, s: &Usable, reserve: &str, count: u64) -> Room {
     measured(&facts, s, reserve, count)
 }
 
+fn no_size(reserve: &str) -> String {
+    format!("{} is not a size", named("TEHAS_CYCLE_RESERVE", reserve))
+}
+
 fn measured(r: &Facts, s: &Usable, reserve: &str, count: u64) -> Room {
     let Some(reserve) = bytes(reserve) else {
-        return unreadable(
-            0,
-            s.max,
-            format!("TEHAS_CYCLE_RESERVE={reserve} is not a size"),
-        );
+        return unreadable(0, s.max, no_size(reserve));
     };
     let max = s.max;
     if max == 0 || s.ceiling_mb == 0 {

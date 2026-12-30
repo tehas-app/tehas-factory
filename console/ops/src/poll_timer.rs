@@ -52,7 +52,7 @@ pub fn parse(value: Option<&str>) -> Result<u64, String> {
     rules::check(SETTING, value).map_err(|why| tehas_core::settings::invalid(SETTING, &why))?;
     value
         .parse()
-        .map_err(|_| format!("{SETTING} is not valid: {value} is no number"))
+        .map_err(|_| format!("{SETTING} is not valid: expected a number"))
 }
 
 /// Each time reset first: a drop-in adds to the times of the unit file

@@ -3426,8 +3426,13 @@ fn chosen(
         // public and read without an account (#5622). The token and the
         // installation and login it is minted on stand in the release
         // folder, apart from the host's own.
-        let narrowing = Narrowing::of(release, tehas_ports::Scope::Files, false)
-            .ok_or_else(|| format!("TEHAS_RELEASE_REPO ({release}) is not <owner>/<name>"))?;
+        let narrowing =
+            Narrowing::of(release, tehas_ports::Scope::Files, false).ok_or_else(|| {
+                format!(
+                    "{} is not <owner>/<name>",
+                    tehas_core::settings::named("TEHAS_RELEASE_REPO", release)
+                )
+            })?;
         if release.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
             return Err(
                 "TEHAS_RELEASE_REPO names the repository built into tehas: its releases \
@@ -6763,9 +6768,9 @@ mod tests {
         assert!(line.contains("built into tehas"), "{line}");
         // A name that is not owner/name is refused before anything is minted.
         let line = chosen(&asked(&["--release"]), "acme/widget", "releases", false).unwrap_err();
-        assert!(line.starts_with("TEHAS_RELEASE_REPO (releases)"), "{line}");
+        assert!(line.starts_with("TEHAS_RELEASE_REPO is not"), "{line}");
         let line = chosen(&asked(&["--release"]), "acme/widget", "", false).unwrap_err();
-        assert!(line.starts_with("TEHAS_RELEASE_REPO ()"), "{line}");
+        assert!(line.starts_with("TEHAS_RELEASE_REPO is not"), "{line}");
     }
 
     /// The cycle and the cycle-merge scopes are refused: a mint of the

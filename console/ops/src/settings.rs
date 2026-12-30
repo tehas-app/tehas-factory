@@ -696,8 +696,10 @@ fn named(why: &str, names: &[String]) -> String {
         )
 }
 
+/// Why `value` is no value of the setting, through the mask: others show this answer.
 fn why(name: &str, value: &str) -> Option<String> {
-    rules::check(name, value).err()
+    let why = rules::check(name, value).err()?;
+    Some(tehas_core::text::masked_seen(&why))
 }
 
 fn valid_stream() -> u8 {

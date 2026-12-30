@@ -21,12 +21,12 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## v2.3.5 (2026-12-31)
 
-The fifth patch of tehas 2.3, a security fix: the line that refuses the value of a setting goes through the mask of secrets. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.
+The fifth patch of tehas 2.3, a security fix: tehas no longer says the value of a setting that it refuses, for a secret can stand there by mistake. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.
 
 ### Changes
 
-- A setting whose value breaks its rule is refused in a line that names the setting and the rule. For the plugins (`TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`), their grants (`TEHAS_PLUGIN_GRANTS_<NAME>`) and the kinds of issues (`TEHAS_ISSUE_TYPES`) that line also quoted the word that broke the rule. So a secret typed into one of them by mistake stood open in the line, and in the journal, when a service had read the setting. The line goes through the mask now, and names such a word by its place in the value. It quotes the word only when it is shorter than eight letters.
-- `tehas config set` says the setting and the rule when it refuses a value, and does not repeat the value.
+- No line in which tehas refuses the value of a setting, or cannot use it, says a secret that stands there. It names the setting, and a word in a list by its place, such as `word 2`. A value is quoted only when it is shorter than eight characters and plain, such as `10s`; an absolute path is said too, and the names of the repository, of the branch and of the sandbox image. Before, some of these lines quoted the value, and it stayed in the journal or in a log. So did the address of the product checkout's `origin`, with an account and a password in it, where that was not the repository of `TEHAS_REPO`.
+- `console settings valid`, which an industry asks before it writes a factory's settings, gives its reasons in the same words.
 
 ### Adopter action
 
@@ -34,20 +34,22 @@ The fifth patch of tehas 2.3, a security fix: the line that refuses the value of
 
 **It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.5`. The update starts the services anew by itself.
 
-**Then look for a setting that was refused before.** The update changes no line that was written before it. As the factory's user, run
+**Then look once for a line that was written before.** The update changes none of them. As the factory's user, run
 
 ```
-journalctl --user --no-pager | grep 'is not valid: '
-grep -r 'is not valid: ' ~/tehas/logs
+old='is not valid: |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not offer |could not assign |has no check named |TEHAS_HOST_ADDR is |PI_ENSEMBLE_IMAGE=|is not an absolute path: '
+journalctl --user --no-pager | grep -E "$old"
+grep -rE "$old" ~/tehas/logs
 ```
 
-**Others can have read such a line.** The dispatcher's log is where `factory_events` of the MCP server takes its answers from, so an agent or a program that asks there was given the line too. And an industry that finds such a value in a factory's settings, at a create or an upgrade, says why in the journal of its own host. There, run
+**Others can have read such a line.** The widest place is the factory's own pages: the name of a model that its endpoint did not offer stood there, for everybody who can open them, and in `tehas status`, as long as nothing started for it. If a key ever stood in the setting of a model (`PI_ENSEMBLE_SUBAGENT_MODEL` or `PI_ENSEMBLE_MODEL_<ROLE>`), make it anew without looking any further. The dispatcher's log is where `factory_events` of the MCP server takes its answers from, so an agent or a program that asks there was given the line too. And an industry that finds such a value in a factory's settings, at a create or an upgrade, says why in the journal of its own host. There, run
 
 ```
-sudo journalctl --no-pager | grep -E 'tehas [^ ]+ refuses: |is not valid: '
+old='tehas [^ ]+ refuses: |is not valid: |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not list model '
+sudo journalctl --no-pager | grep -E "$old"
 ```
 
-If a line shows a token, a password or a key, make that secret anew where it was issued, and make the old one invalid there. Then put the new one where it belongs. Do this also when the setting itself was mended long ago, for the line stays where it was written. No such line, or none with a secret in it: nothing to do.
+Most lines that these find hold no secret. If one shows a token, a password or a key, make that secret anew where it was issued, and make the old one invalid there. Then put the new one where it belongs. Do this also when the setting itself was mended long ago, for the line stays where it was written. What a command said on your own screen, such as `tehas config set` or `tehas setup`, is written nowhere by tehas, so no search finds it.
 
 ### Known issues
 

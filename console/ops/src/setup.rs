@@ -327,7 +327,10 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
             "--control-issue" => {
                 let v = args.next().ok_or(Fail::Usage)?;
                 if !is_number(v) {
-                    return Err(Bad(format!("the control issue is a number, not: {v}")));
+                    return Err(Bad(format!(
+                        "the control issue is a number, not: {}",
+                        typed(v)
+                    )));
                 }
                 if !control_said {
                     control_said = true;
@@ -1586,6 +1589,11 @@ fn way_on(why: &tehas_ports::Outcome, after: &str) -> String {
     }
 }
 
+/// The value of an option that is not taken, as the refusal says it.
+fn typed(value: &str) -> String {
+    tehas_core::settings::failed_word(value, "what was given")
+}
+
 /// What is said of the repository instance.env takes its releases from:
 /// they are read without an account unless the app is installed on that
 /// repository, so it has to be public, or private with the app on it;
@@ -1996,11 +2004,11 @@ fn files_in(
     if !is_provider(&g.provider) {
         return Err(Bad(format!(
             "the provider is a lowercase name, not: {}",
-            g.provider
+            typed(&g.provider)
         )));
     }
     if !g.model.is_empty() && !is_model(&g.model) {
-        return Err(Bad(format!("not a model id: {}", g.model)));
+        return Err(Bad(format!("not a model id: {}", typed(&g.model))));
     }
     // Each upstream value by the rule its setting holds. The certificate
     // and its key are root's files and setup runs as the person: the two
@@ -2008,8 +2016,9 @@ fn files_in(
     for (name, value, _) in upstream_writes(&g) {
         if let Err(why) = rule_check(name, &value) {
             return Err(Bad(format!(
-                "{} takes {value}: {why}",
-                upstream_option(name)
+                "{} does not take {}: {why}",
+                upstream_option(name),
+                typed(&value)
             )));
         }
     }
@@ -2065,7 +2074,10 @@ fn files_in(
                 g.app_name.clone()
             };
             if !is_login(&owner) {
-                return Err(Bad(format!("the app's owner is a login, not: {owner}")));
+                return Err(Bad(format!(
+                    "the app's owner is a login, not: {}",
+                    typed(&owner)
+                )));
             }
             if !is_app_name(&name) {
                 return Err(Bad(format!(
@@ -2209,7 +2221,7 @@ fn files_in(
         return Err(Die(format!(
             "{} does not offer {}; it offers: {}",
             g.endpoint,
-            g.model,
+            tehas_core::settings::failed_word(&g.model, "the model given"),
             ids.join(" ")
         )));
     }
@@ -2928,30 +2940,31 @@ fn unassignable_owner_over(
     // name keeps its rule to itself and says nothing of its own.
     let repo = repo.as_str();
     let login = tehas_ports::Login::new(&owner);
+    let shown = tehas_core::settings::failed_word(&owner, "the account it names");
     let account = match who.account_by_login(&login) {
         Ok(account) => account,
         Err(tehas_ports::Outcome::NotFound) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE is not valid: the site has no account {owner} to assign issues in {repo} (see {dir}/instance.env)"
+                "TEHAS_ASSIGNEE is not valid: the site has no account {shown} to assign issues in {repo} (see {dir}/instance.env)"
             ));
         }
         Err(outcome) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} to the read of {owner} in {repo} (see {dir}/instance.env)",
+                "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} to the read of {shown} in {repo} (see {dir}/instance.env)",
                 line = outcome.line()
             ));
         }
     };
     match account.id.as_ref().map(|id| who.assignable(id)) {
         None => Some(format!(
-            "TEHAS_ASSIGNEE is not valid: the site has no stable id for {owner} to ask of {repo} (see {dir}/instance.env)"
+            "TEHAS_ASSIGNEE is not valid: the site has no stable id for {shown} to ask of {repo} (see {dir}/instance.env)"
         )),
         Some(Ok(true)) => None,
         Some(Ok(false)) => Some(format!(
-            "TEHAS_ASSIGNEE is not valid: the site does not say {owner} can be assigned issues in {repo} (see {dir}/instance.env)"
+            "TEHAS_ASSIGNEE is not valid: the site does not say {shown} can be assigned issues in {repo} (see {dir}/instance.env)"
         )),
         Some(Err(outcome)) => Some(format!(
-            "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} for {owner} in {repo} (see {dir}/instance.env)",
+            "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} for {shown} in {repo} (see {dir}/instance.env)",
             line = outcome.line()
         )),
     }
@@ -4700,6 +4713,14 @@ mod tests {
             tehas_ports::Client::new(id.to_string(), tehas_ports::Secret::new(secret))
         });
         made
+    }
+
+    /// A key can be typed for a model.
+    #[test]
+    fn the_long_value_of_an_option_is_not_said() {
+        assert_eq!(typed("m 1"), "what was given");
+        assert_eq!(typed("hunter2hunter"), "what was given");
+        assert_eq!(typed("M1"), "M1");
     }
 
     #[test]
@@ -8836,33 +8857,35 @@ mod tests {
     fn an_owner_the_child_host_does_not_assign_is_refused() {
         use tehas_ports::fake::{FakeSite, World};
         use tehas_ports::{AccountKind, Standing};
-        let d = scratch("assignee-child-no");
-        let (mut vars, adapter) = child_tree(&d);
-        vars.set("TEHAS_ASSIGNEE", "dave");
-        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
-        let world = World::new()
-            .with_account("dave", AccountKind::Person, Standing::Read)
-            .assignable("dave", false);
-        let site = FakeSite::new(&world);
-        let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
-            use tehas_ports::Site;
-            site.identity(
-                &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
-                tehas_ports::Caller::new("test"),
-            )
-            .map_err(|why| why.line().to_string())
-        })
-        .expect("an unassignable owner is refused");
-        assert!(
-            line.starts_with(
-                "TEHAS_ASSIGNEE is not valid: the site does not say dave can be assigned issues in acme/widget"
-            ),
+        for (owner, shown) in [("dave", "dave"), ("hunter2hunter", "the account it names")] {
+            let d = scratch("assignee-child-no");
+            let (mut vars, adapter) = child_tree(&d);
+            vars.set("TEHAS_ASSIGNEE", owner);
+            vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+            let world = World::new()
+                .with_account(owner, AccountKind::Person, Standing::Read)
+                .assignable(owner, false);
+            let site = FakeSite::new(&world);
+            let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
+                use tehas_ports::Site;
+                site.identity(
+                    &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
+                    tehas_ports::Caller::new("test"),
+                )
+                .map_err(|why| why.line().to_string())
+            })
+            .expect("an unassignable owner is refused");
+            assert!(
+            line.starts_with(&format!(
+                "TEHAS_ASSIGNEE is not valid: the site does not say {shown} can be assigned issues in acme/widget"
+            )),
             "the refusal says what the site said: {line}"
         );
-        assert!(
-            line.contains("instance.env"),
-            "the refusal names where to look: {line}"
-        );
+            assert!(
+                line.contains("instance.env"),
+                "the refusal names where to look: {line}"
+            );
+        }
     }
 
     /// Where no adapter host stands the ask refuses without opening a

@@ -235,7 +235,8 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
     let head = "refs/remotes/origin/HEAD";
     let mut known = false;
     if !Path::new(&repo).join(".git").is_dir() {
-        run.fail("origin", format!("no product checkout at {repo}"));
+        let at = tehas_core::settings::folder("TEHAS_WORK_REPO", &repo);
+        run.fail("origin", format!("no product checkout at {at}"));
     } else {
         let url = read(git(&repo).args(["config", "--get", "remote.origin.url"]));
         match origin_mismatch(&repo, &name, url.as_deref().unwrap_or("")) {
@@ -327,6 +328,7 @@ fn origin_mismatch(dir: &str, repo: &str, url: &str) -> Option<String> {
         return None;
     }
     let found = if url.is_empty() { "nothing" } else { url };
+    let found = tehas_core::text::address(found);
     Some(format!("{dir} is a checkout of {found}, not of {repo}"))
 }
 
@@ -424,7 +426,8 @@ fn verify_bound() -> Result<u64, u8> {
         Ok(n) if n > 0 => Ok(n),
         _ => {
             complain(&format!(
-                "tehas: TEHAS_VERIFY_TIMEOUT is not a whole number of seconds: {text}"
+                "tehas: {} is not a whole number of seconds",
+                tehas_core::settings::named("TEHAS_VERIFY_TIMEOUT", &text)
             ));
             Err(78)
         }

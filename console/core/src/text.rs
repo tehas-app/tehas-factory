@@ -92,6 +92,22 @@ pub fn masked_seen(text: &str) -> String {
     masked(text)
 }
 
+/// The address of a git remote as a person is shown it: without the account and the
+/// password that can stand in it, and through the mask.
+pub fn address(url: &str) -> String {
+    let shown = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            match host.rsplit_once('@') {
+                Some((account, _)) => format!("{scheme}://***@{}", &rest[account.len() + 1..]),
+                None => url.to_string(),
+            }
+        }
+        None => url.to_string(),
+    };
+    masked_seen(&shown)
+}
+
 /// A title or a body that an agent wrote, as the host posts it: [`masked`],
 /// and with every mention broken, so its text notifies nobody. What is looked
 /// for in a posted text, such as a marker, is looked for in what this gives.

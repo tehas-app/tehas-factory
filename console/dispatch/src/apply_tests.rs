@@ -2309,6 +2309,7 @@ fn a_claim_assigns_its_owner_last_and_stands_when_the_site_refuses() {
     assert!(at(&marked(7, "tehas:ready", false)) < at(&assign), "{w:?}");
     let mut t = world();
     t.w.host.owner = "carol".into();
+    let again = who.clone();
     t.w.assignee = Some(who);
     t.fail("send", r#""type":"Assign""#);
     let a = t.apply(json!([start_of(7, "approved")]));
@@ -2317,6 +2318,17 @@ fn a_claim_assigns_its_owner_last_and_stands_when_the_site_refuses() {
         &"WARN: could not assign #7 to carol, marking it running without an assignee".to_string()
     ));
     assert!(t.calls().iter().any(|c| c == "start 7"));
+    // A long one can be no account but a secret.
+    let mut t = world();
+    t.w.host.owner = "hunter2hunter".into();
+    t.w.assignee = Some(again);
+    t.fail("send", r#""type":"Assign""#);
+    let log = t.apply(json!([start_of(7, "approved")])).log.join(" ");
+    assert!(!log.contains("hunter2"), "{log}");
+    assert!(
+        log.contains("could not assign #7 to the account of TEHAS_ASSIGNEE"),
+        "{log}"
+    );
 }
 
 /// The site answered the claim's mark and the settle did not reach the

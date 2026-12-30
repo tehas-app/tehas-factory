@@ -36,7 +36,7 @@ pub fn from_env() -> Result<u32, String> {
 /// A value of the setting as the load's rule reads it.
 pub fn parse(value: &str) -> Result<u32, String> {
     rules::check(SETTING, value)?;
-    value.parse().map_err(|_| format!("{value} is no number"))
+    value.parse().map_err(|_| "expected a number".to_string())
 }
 
 /// The words of `git fetch` that cut history at `depth` commits: none for 0.

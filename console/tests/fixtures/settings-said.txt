@@ -1,0 +1,102 @@
+PI_ENSEMBLE_CHILD_EXTENSION_LOAD | one-of | a short plain word | the rules alone
+PI_ENSEMBLE_HOST_ALIASES | host-aliases | a word by its place | console/core/src/sandbox.rs console/core/src/settings/load.rs console/cycle/src/prepare.rs console/cycle/src/push_probe.rs console/src/dev.rs console/src/plan/start.rs
+PI_ENSEMBLE_SUBAGENT_MODEL | one-word | a short plain word | console/analytics/src/run.rs console/core/src/models.rs console/dispatch/src/read/models.rs console/dispatch/src/settings.rs console/mesh-feed/src/lib.rs console/ops/src/setup.rs console/src/commands.rs console/src/dev.rs install.sh
+PI_ENSEMBLE_SUBAGENT_PROVIDER | one-word | a short plain word | console/analytics/src/run.rs console/core/src/models.rs console/core/src/settings/load.rs console/dispatch/src/read/models.rs console/ops/src/plugin/review.rs console/ops/src/setup.rs console/src/commands.rs console/src/dev.rs install.sh
+PI_RUKAS_FOLLOW | follow | a short plain word | bootstrap.sh console/core/src/rukas.rs console/ops/src/rukas.rs console/ops/src/settings.rs console/ops/src/update/release.rs host/sandbox/build.sh
+TEHAS_ADAPTER | selector | a short plain word | console/core/src/attach_env.rs console/core/src/features.rs console/ops/src/ids.rs console/ops/src/plugin.rs
+TEHAS_ADAPTER_APP_ID | app-id | a short plain word | console/core/src/carry.rs console/core/src/settings/load.rs console/ops/src/github.rs console/ops/src/setup.rs
+TEHAS_ADAPTER_EGRESS | one-of | a short plain word | console/core/src/attach_env.rs console/core/src/features.rs
+TEHAS_ADAPTER_EGRESS_DENY | egress-hosts | a word by its place | console/core/src/features.rs
+TEHAS_ADAPTER_RENEW_EVERY | count | a short plain word | console/core/src/carry.rs console/core/src/settings/load.rs console/cycle/src/work.rs console/src/session.rs
+TEHAS_ADAPTER_UPSTREAM | upstream | a short plain word | console/adapter-api/src/stamp.rs console/adapter/src/config.rs console/adapter/src/egress/config.rs console/core/src/accounts.rs console/core/src/attach_env.rs console/core/src/features.rs console/core/src/settings/load.rs console/cycle/src/prepare.rs console/cycle/src/start.rs console/cycle/src/work.rs console/ops/src/github.rs console/ops/src/ids.rs console/ops/src/settings.rs console/ops/src/setup.rs console/ops/src/supervise.rs console/ops/src/update/finish.rs console/ops/src/update/root.rs console/src/labels.rs install.sh
+TEHAS_ADAPTER_UPSTREAM_CERT | path | an absolute path | console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/setup.rs console/ops/src/update/root.rs
+TEHAS_ADAPTER_UPSTREAM_CERT_KEY | path | an absolute path | console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/setup.rs console/ops/src/update/root.rs
+TEHAS_ADAPTER_UPSTREAM_SPKI | spki-pins | a word by its place | console/adapter/src/config.rs console/adapter/src/egress/config.rs console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/setup.rs console/ops/src/update/root.rs
+TEHAS_ALLOWED_LABELERS | logins | a word by its place | console/core/src/accounts.rs console/core/src/attach_env.rs console/cycle/src/gives.rs console/cycle/src/main.rs console/cycle/src/supervise.rs console/dispatch/src/poll.rs console/dispatch/src/settings.rs console/ops/src/ids.rs console/ops/src/setup.rs console/ops/src/update/carry.rs console/src/answer.rs console/src/commands.rs console/src/label.rs
+TEHAS_ANALYTICS | one-of | a short plain word | console/cycle/src/after.rs console/dispatch/src/poll.rs console/src/commands.rs console/src/publish.rs console/src/queue.rs
+TEHAS_ASSIGNEE | person | a short plain word | console/dispatch/src/main.rs console/dispatch/src/poll.rs console/ops/src/setup.rs
+TEHAS_BOT_LOGIN | app-login | a short plain word | console/core/src/accounts.rs console/core/src/attach_env.rs console/core/src/settings/load.rs console/core/src/settings/renamed.rs console/cycle/src/main.rs console/cycle/src/prepare.rs console/dispatch/src/poll.rs console/dispatch/src/refresh.rs console/dispatch/src/settings.rs console/ops/src/github.rs console/ops/src/ids.rs console/src/label.rs
+TEHAS_BRANCH | one-word | the name of a branch | console/dispatch/src/main.rs console/dispatch/src/settings.rs install.sh
+TEHAS_BRANCH_CHECK | branch-check | a short plain word | console/dispatch/src/settings.rs
+TEHAS_BUILD_TIMEOUT | count | a short plain word | console/core/src/settings/load.rs install.sh
+TEHAS_CHILD_TIMEOUT | count | a short plain word | console/core/src/settings/load.rs console/cycle/src/prepare.rs
+TEHAS_CLEAN_AFTER | clean-after | a short plain word | console/src/run.rs
+TEHAS_CLEAN_DIRS | clean-dirs | a word by its place | console/cycle/src/after.rs console/src/run.rs
+TEHAS_CLEAN_MIN_FREE | free-disk | a short plain word | console/core/src/settings/load.rs console/src/run.rs
+TEHAS_CLONE_DEPTH | clone-depth | a short plain word | console/core/src/depth.rs
+TEHAS_CODE_HOST | one-of | a short plain word | the rules alone
+TEHAS_COMMENT_APPROVAL | one-of | a short plain word | console/cycle/src/gives.rs console/cycle/src/supervise.rs console/dispatch/src/settings.rs
+TEHAS_CYCLE_MIN_FREE | free-disk | a short plain word | console/core/src/settings/load.rs console/dispatch/src/settings.rs
+TEHAS_CYCLE_RESERVE | container-size | a short plain word | console/core/src/slice.rs console/dispatch/src/settings.rs console/ops/src/config.rs console/ops/src/slice.rs
+TEHAS_CYCLE_STOP_FREE | free-disk | a short plain word | console/core/src/settings/load.rs
+TEHAS_DESIGN | one-of | a short plain word | the rules alone
+TEHAS_DOMAIN | domain | a short plain word | console/core/src/settings/load.rs console/ops/src/plugin/enable.rs console/ops/src/plugin/update.rs console/ops/src/setup.rs console/plugin-gate/src/main.rs console/src/preview/run.rs
+TEHAS_DRIVER | one-of | a short plain word | console/core/src/settings/load.rs console/cycle/src/host.rs console/dispatch/src/settings.rs
+TEHAS_EDGE_ONE_LEVEL | one-of | a short plain word | console/core/src/settings/load.rs console/ops/src/plugin/update.rs console/ops/src/setup.rs console/plugin-gate/src/main.rs console/src/preview/run.rs
+TEHAS_EGRESS | one-of | a short plain word | console/core/src/egress.rs
+TEHAS_EGRESS_HOSTS | egress-hosts | a word by its place | console/core/src/egress.rs
+TEHAS_HOME | path | an absolute path | bootstrap.sh console/attach/src/main.rs console/core/src/attach_env.rs console/core/src/call.rs console/core/src/egress.rs console/core/src/home.rs console/core/src/models.rs console/core/src/read_only.rs console/core/src/read_only/site.rs console/core/src/sandbox.rs console/core/src/settings/load.rs console/core/src/token_ask.rs console/cycle/src/after.rs console/cycle/src/host.rs console/cycle/src/index.rs console/cycle/src/main.rs console/cycle/src/prepare.rs console/dispatch/src/main.rs console/dispatch/src/read/run.rs console/dispatch/src/refresh.rs console/dispatch/src/settings.rs console/ops/src/clean.rs console/ops/src/config.rs console/ops/src/disk.rs console/ops/src/freeze.rs console/ops/src/github.rs console/ops/src/health.rs console/ops/src/holds.rs console/ops/src/ids.rs console/ops/src/mcp.rs console/ops/src/operator.rs console/ops/src/plugin.rs console/ops/src/settings.rs console/ops/src/setup.rs console/ops/src/stop.rs console/ops/src/tidy.rs console/ops/src/update/judge.rs console/ops/src/update/report.rs console/ops/src/update/root.rs console/plugin-gate/src/main.rs console/src/api.rs console/src/attach.rs console/src/blockers.rs console/src/commands.rs console/src/console.rs console/src/dev.rs console/src/export.rs console/src/history.rs console/src/label.rs console/src/labels.rs console/src/plan/start.rs console/src/preview/run.rs console/src/product.rs console/src/publish.rs console/src/queue.rs console/src/run.rs console/src/session.rs console/src/start.rs console/src/state.rs console/src/status.rs console/src/top.rs console/src/wake.rs console/store/src/main.rs host/env.sh host/sandbox/build.sh install.sh lib/adapter-app.sh lib/config.sh lib/paths.sh
+TEHAS_HOST_ADDR | host-address | a short plain word | console/core/src/settings/load.rs console/ops/src/health.rs console/ops/src/mcp.rs console/ops/src/setup.rs console/plugin-gate/src/main.rs
+TEHAS_INSTANCE_DIR | path | an absolute path | console/core/src/attach_env.rs console/core/src/depth.rs console/core/src/features.rs console/core/src/models.rs console/core/src/settings/load.rs console/cycle/src/prepare.rs console/dispatch/src/settings.rs console/ops/src/disk.rs console/ops/src/github.rs console/ops/src/mcp.rs console/ops/src/rukas.rs console/ops/src/settings.rs console/ops/src/setup.rs console/ops/src/stop.rs console/ops/src/supervise.rs console/ops/src/tidy.rs console/ops/src/update/rehearsal.rs console/ops/src/update/release.rs console/src/product.rs install.sh lib/config.sh
+TEHAS_ISSUES | one-of | a short plain word | the rules alone
+TEHAS_ISSUE_TYPES | issue-types | a word by its place | console/core/src/kinds.rs
+TEHAS_LEAN | one-of | a short plain word | console/core/src/attach_env.rs console/core/src/features.rs
+TEHAS_LOCAL_SLOTS | slots | a short plain word | console/core/src/features.rs
+TEHAS_MAX_AWAITING | count | a short plain word | console/core/src/settings/load.rs console/dispatch/src/settings.rs
+TEHAS_MAX_CYCLES | cycles | a short plain word | console/core/src/settings/load.rs console/core/src/slice.rs console/dispatch/src/settings.rs console/ops/src/config.rs
+TEHAS_MCP | one-of | a short plain word | console/core/src/settings/load.rs console/ops/src/health.rs console/ops/src/mcp.rs console/ops/src/setup.rs console/src/queue.rs
+TEHAS_MCP_CHECKOUT | checkout | an absolute path | console/core/src/settings/load.rs console/ops/src/checkout.rs console/ops/src/mcp.rs
+TEHAS_MCP_DASHBOARD_KEYS | mcp-keys | a word by its place | console/core/src/settings/load.rs console/mcp/src/keys.rs console/ops/src/mcp.rs
+TEHAS_MCP_KEYS | mcp-keys | a word by its place | console/core/src/settings/load.rs console/mcp/src/keys.rs console/ops/src/mcp.rs
+TEHAS_MILLWRIGHT_APP | app-login | a short plain word | console/core/src/settings/load.rs
+TEHAS_MILLWRIGHT_EPICS | one-of | a short plain word | console/dispatch/src/settings.rs
+TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS | count | a short plain word | console/dispatch/src/settings.rs
+TEHAS_MODEL_KEY_<NAME> | token | never | console/core/src/models.rs console/core/src/settings/load.rs console/ops/src/setup.rs
+TEHAS_PLACEMENT | one-of | a short plain word | console/core/src/features.rs
+TEHAS_PLAN_MAX_TURNS | count | a short plain word | console/dispatch/src/poll.rs
+TEHAS_PLAN_TIMEOUT | count | a short plain word | console/core/src/settings/load.rs console/dispatch/src/poll.rs console/src/plan/start.rs
+TEHAS_PLUGIN | one-of | a short plain word | console/core/src/attach_env.rs console/core/src/features.rs console/ops/src/plugin.rs console/ops/src/plugin/enable.rs console/ops/src/plugin/update.rs
+TEHAS_PLUGINS | plugins | a word by its place | console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/plugin/change.rs console/ops/src/plugin/enable.rs console/ops/src/plugin/raise.rs console/ops/src/plugin/update.rs console/plugin-gate/src/main.rs
+TEHAS_PLUGINS_MAX | count | a short plain word | console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/plugin.rs console/plugin-gate/src/main.rs
+TEHAS_PLUGINS_OFF | plugin-off | a word by its place | console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/plugin.rs console/ops/src/plugin/change.rs console/ops/src/plugin/enable.rs console/ops/src/plugin/raise.rs console/ops/src/plugin/update.rs console/plugin-gate/src/main.rs
+TEHAS_PLUGIN_ACCESS | one-of | a short plain word | console/core/src/features.rs console/core/src/settings/load.rs console/ops/src/plugin/enable.rs console/plugin-gate/src/main.rs
+TEHAS_PLUGIN_COMPONENT_MAX | component-max | a short plain word | console/core/src/features.rs console/operator/src/service.rs install.sh
+TEHAS_PLUGIN_GATE_ADDR | gate-address | a short plain word | console/core/src/features.rs console/core/src/settings/load.rs console/plugin-gate/src/main.rs
+TEHAS_PLUGIN_GRANTS_<NAME> | plugin-grants | a word by its place | console/core/src/features.rs console/ops/src/plugin/update.rs console/plugin-manifest/src/caps.rs
+TEHAS_PLUGIN_ORIGINS_<NAME> | one-word | a short plain word | console/core/src/features.rs
+TEHAS_POLL_BUDGET | poll-budget | a short plain word | console/ops/src/health.rs
+TEHAS_POLL_SECS | poll-secs | a short plain word | console/ops/src/poll_timer.rs
+TEHAS_PREVIEWS | one-of | a short plain word | console/core/src/settings/load.rs console/ops/src/update/host.rs console/src/preview/run.rs console/src/run.rs
+TEHAS_PREVIEW_MAX | preview-max | a short plain word | console/src/preview/run.rs
+TEHAS_PREVIEW_MIN_FREE | free-disk | a short plain word | console/core/src/settings/load.rs
+TEHAS_READ_ONLY | one-of | a short plain word | console/core/src/read_only.rs console/dispatch/src/poll.rs console/dispatch/src/settings.rs console/ops/src/github.rs host/sandbox/forge-switch
+TEHAS_REFRESH_MAX_PER_PR | count | a short plain word | console/dispatch/src/settings.rs
+TEHAS_REFRESH_SLOTS | refresh-slots | a short plain word | console/core/src/slice.rs console/dispatch/src/settings.rs
+TEHAS_RELEASE_REPO | repo | the name of a repository | console/core/src/release.rs console/ops/src/github.rs console/ops/src/setup.rs console/ops/src/update/rehearsal.rs console/ops/src/update/root.rs console/src/main.rs install.sh
+TEHAS_REMOTE_CHECKIN_S | count | a short plain word | console/core/src/features.rs
+TEHAS_REMOTE_ROOM | count | a short plain word | console/core/src/features.rs
+TEHAS_REMOTE_RUNNER | one-of | a short plain word | console/core/src/attach_env.rs console/core/src/features.rs
+TEHAS_REPO | repo | the name of a repository | console/adapter/src/config.rs console/core/src/settings/load.rs console/cycle/src/gives.rs console/cycle/src/host.rs console/cycle/src/index.rs console/cycle/src/main.rs console/cycle/src/prepare.rs console/cycle/src/supervise.rs console/cycle/src/work.rs console/dispatch/src/refresh.rs console/dispatch/src/settings.rs console/ops/src/github.rs console/ops/src/ids.rs console/ops/src/setup.rs console/ops/src/stop.rs console/ops/src/tidy.rs console/ops/src/update/push.rs console/ops/src/update/root.rs console/plugin-gate/src/main.rs console/src/api.rs console/src/attach.rs console/src/commands.rs console/src/dev.rs console/src/epics.rs console/src/forge.rs console/src/login_token.rs console/src/preview/run.rs console/src/product.rs console/src/queue.rs install.sh
+TEHAS_RUKAS_WORKAROUNDS | workarounds | a word by its place | console/core/src/settings/load.rs console/cycle/src/prepare.rs
+TEHAS_SCRATCH_DIR | scratch-dir | an absolute path | console/cycle/src/after.rs console/cycle/src/prepare.rs console/cycle/src/scratch.rs console/ops/src/disk.rs console/src/run.rs
+TEHAS_SCRATCH_MAX | free-disk | a short plain word | console/core/src/settings/load.rs
+TEHAS_SITE_ANALYTICS_COOKIE | one-of | a short plain word | the rules alone
+TEHAS_SITE_ANALYTICS_NAME | site-name | a short plain word | console/core/src/settings/load.rs
+TEHAS_SITE_ANALYTICS_SRC | script-address | a short plain word | console/core/src/settings/load.rs
+TEHAS_SITE_CONSOLE | one-of | a short plain word | the rules alone
+TEHAS_SITE_INDEXING | one-of | a short plain word | the rules alone
+TEHAS_SIZE_MAX_BYTES | measure-bound | a short plain word | console/dispatch/src/settings.rs
+TEHAS_SIZE_MAX_FILES | count | a short plain word | console/dispatch/src/settings.rs console/dispatch/src/starts.rs
+TEHAS_SIZE_MAX_LINES | measure-bound | a short plain word | console/dispatch/src/settings.rs
+TEHAS_SLICE_CONTAINERS | slice-containers | a short plain word | console/core/src/slice.rs console/dispatch/src/settings.rs console/ops/src/config.rs
+TEHAS_TICKETS | one-of | a short plain word | the rules alone
+TEHAS_UPDATE_FROM | one-of | a short plain word | console/core/src/models.rs console/ops/src/github.rs console/ops/src/setup.rs
+TEHAS_UPDATE_LOCK_WAIT | seconds | a short plain word | console/ops/src/update/wait.rs
+TEHAS_VERIFY_TIMEOUT | count | a short plain word | console/core/src/settings/load.rs console/src/product.rs
+TEHAS_WORKSPACE_KEEP_DAYS | keep-days | a short plain word | console/dispatch/src/settings.rs
+TEHAS_WORKSTREAMS | count | a short plain word | console/core/src/settings/load.rs
+TEHAS_WORK_IMAGES | one-of | a short plain word | console/cycle/src/gives.rs console/cycle/src/prepare.rs console/cycle/src/work.rs console/dispatch/src/settings.rs console/src/attach.rs console/src/dev.rs console/src/plan/start.rs install.sh
+TEHAS_WORK_ORDERS | one-of | a short plain word | console/core/src/attach_env.rs console/core/src/features.rs
+TEHAS_WORK_REPO | path | an absolute path | console/core/src/settings/load.rs console/cycle/src/index.rs console/cycle/src/prepare.rs console/cycle/src/push_probe.rs console/dispatch/src/poll.rs console/ops/src/setup.rs console/ops/src/update/findings.rs console/ops/src/update/push.rs console/src/dev.rs console/src/plan/start.rs console/src/preview/run.rs console/src/product.rs install.sh
+TEHAS_WORK_STALL | count | a short plain word | console/core/src/settings/load.rs console/cycle/src/work.rs
+TEHAS_WORK_TIMEOUT | count | a short plain word | console/core/src/settings/load.rs console/cycle/src/prepare.rs console/cycle/src/work.rs

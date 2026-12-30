@@ -108,11 +108,11 @@ fn an_image_name_docker_cannot_list_is_78_before_any_docker_call() {
     rc(&r, 78);
     has(
         &r.out,
-        "tehas: PI_ENSEMBLE_IMAGE=tehas/pi-rukas:a:b names no image docker can list",
+        "tehas: PI_ENSEMBLE_IMAGE names no image docker can list",
     );
     has(
         &r.out,
-        "tehas clean: PI_ENSEMBLE_IMAGE=tehas/pi-rukas:a:b is not an image name",
+        "tehas clean: PI_ENSEMBLE_IMAGE is not an image name",
     );
     assert_eq!(h.docker(), "");
     there(h.ws("-7/target"));

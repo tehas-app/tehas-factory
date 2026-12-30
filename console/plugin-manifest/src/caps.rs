@@ -274,7 +274,7 @@ pub struct Grants {
 /// person's, who can have put a secret there, so the word is said only where it is one of
 /// a grant or shorter than any secret that the mask holds. Else its place is said, and
 /// its front with it.
-fn told(word: &str, why: String, at: usize) -> String {
+fn told(word: &str, why: String, at: usize, fault: &str) -> String {
     const FRONTS: [&str; 11] = [
         "model", "action", "view", "skill", "tool", "needs", "gate", "net", "hook", "answer",
         "phase",
@@ -291,8 +291,8 @@ fn told(word: &str, why: String, at: usize) -> String {
     }
     // What is said of the front with nothing behind it that could be meant.
     match split.map(|(front, _)| cap(&format!("{front}:.."), true)) {
-        Some(Err(why)) => format!("grant {at}, {why}"),
-        _ => format!("grant {at} is no capability of plugins v1"),
+        Some(Err(why)) if !fault.ends_with("twice") => format!("grant {at}, {why}"),
+        _ => format!("grant {at} {fault}"),
     }
 }
 
@@ -317,9 +317,11 @@ pub fn grants(value: &str) -> Result<Grants, String> {
         if word.is_empty() {
             return Err("expected grants separated by single spaces".to_string());
         }
-        let (cap, tokens) = cap(word, true).map_err(|why| told(word, why, at + 1))?;
+        let (cap, tokens) = cap(word, true)
+            .map_err(|why| told(word, why, at + 1, "is no capability of plugins v1"))?;
         if out.caps.contains(&cap) {
-            return Err(format!("{} is granted twice", cap.ask()));
+            let twice = format!("{} is granted twice", cap.ask());
+            return Err(told(word, twice, at + 1, "is granted twice"));
         }
         out.caps.push(cap);
         out.tokens = out.tokens.or(tokens);

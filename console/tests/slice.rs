@@ -849,14 +849,14 @@ fn the_room_line_is_read_whole_by_the_line_the_dispatcher_uses() {
 }
 
 #[test]
-fn a_reserve_that_holds_a_quote_comes_back_whole_and_runs_nothing() {
+fn a_reserve_that_holds_a_quote_is_not_said_and_runs_nothing() {
     let w = host();
     assert_eq!(
         sh(
             &w,
             r#"TEHAS_CYCLE_RESERVE="2g'; echo ran; '"; slice_ok; echo "rc=$? [$TEHAS_SLICE_WHY]""#
         ),
-        "rc=1 [TEHAS_CYCLE_RESERVE=2g'; echo ran; ' is not a size]"
+        "rc=1 [TEHAS_CYCLE_RESERVE is not a size]"
     );
 }
 
@@ -881,6 +881,6 @@ fn a_reserve_that_is_no_size_is_named_in_its_own_field_and_keeps_the_places() {
             &w,
             r#"slice_ok; TEHAS_CYCLE_RESERVE="2 g; echo ran"; read -r room committed max reserve why note < <(slice_verb room 0); echo "[$reserve] [$why] [$note]""#
         ),
-        "[2_g;_echo_ran] [unreadable] [TEHAS_CYCLE_RESERVE=2 g; echo ran is not a size]"
+        "[nosize] [unreadable] [TEHAS_CYCLE_RESERVE is not a size]"
     );
 }

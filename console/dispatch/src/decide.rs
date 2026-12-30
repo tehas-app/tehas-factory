@@ -2053,10 +2053,7 @@ impl<'a> Poll<'a> {
                 None,
                 format!("the check {name} on {branch} at {sha} has not finished: cycles start"),
             ),
-            Check::None => (
-                None,
-                format!("{branch} has no check named {name} on its head commit: cycles start"),
-            ),
+            Check::None => (None, no_check(branch, name)),
             // The runs finished and none says it passed: the poll does not
             // know what ended the gate, so nothing starts on it unsaid. The
             // note of the same words goes to state/branch-check, where the
@@ -4631,6 +4628,28 @@ fn blockers(body: &str) -> Option<Vec<u64>> {
         return Some(out);
     }
     None
+}
+
+/// The note of a branch without the check that the instance names.
+fn no_check(branch: &str, name: &str) -> String {
+    let short = tehas_core::settings::failed_word(name, "");
+    let check = if short.is_empty() {
+        "of the name in TEHAS_BRANCH_CHECK".to_string()
+    } else {
+        format!("named {short}")
+    };
+    format!("{branch} has no check {check} on its head commit: cycles start")
+}
+
+#[test]
+fn a_check_that_is_not_there_is_named_by_its_setting_where_it_is_long() {
+    let end = "on its head commit: cycles start";
+    assert_eq!(
+        no_check("main", "verify"),
+        format!("main has no check named verify {end}")
+    );
+    let long = format!("main has no check of the name in TEHAS_BRANCH_CHECK {end}");
+    assert_eq!(no_check("main", "hunter2hunter"), long);
 }
 
 #[cfg(test)]

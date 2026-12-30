@@ -342,7 +342,13 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
     let checkout = Some(setting("TEHAS_MCP_CHECKOUT")).filter(|d| !d.is_empty());
     if let Some(dir) = &checkout {
         if !Path::new(dir).is_dir() {
-            return Err((78, format!("TEHAS_MCP_CHECKOUT {dir} is no directory")));
+            return Err((
+                78,
+                format!(
+                    "{} is no directory",
+                    tehas_core::settings::folder("TEHAS_MCP_CHECKOUT", dir)
+                ),
+            ));
         }
         // Made here, so Docker never makes it as root.
         snapshot_dir(&Home::new(home).socket_dir(Socket::McpFetch)).map_err(fail)?;
@@ -401,7 +407,10 @@ pub fn liveness(home: &Path, on: &str, addr: &str, port: u16, bound: Duration) -
     }
     let target = probe_addr(addr, port);
     let Some(target) = target else {
-        return Liveness::Silent(format!("TEHAS_HOST_ADDR {addr} names no address"));
+        return Liveness::Silent(format!(
+            "{} names no address",
+            tehas_core::settings::named("TEHAS_HOST_ADDR", addr)
+        ));
     };
     match status_of(target, bound) {
         Ok(401) => Liveness::Answers,

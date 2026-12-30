@@ -213,8 +213,9 @@ pub fn main(given: &[String]) -> u8 {
 /// The sandbox image without its tag. Err is 78, said on standard error.
 pub fn sandbox_image(image: &str) -> Result<String, u8> {
     image_repo(image).ok_or_else(|| {
-        eprintln!("tehas: PI_ENSEMBLE_IMAGE={image} names no image docker can list");
-        eprintln!("tehas clean: PI_ENSEMBLE_IMAGE={image} is not an image name");
+        let said = tehas_core::settings::named("PI_ENSEMBLE_IMAGE", image);
+        eprintln!("tehas: {said} names no image docker can list");
+        eprintln!("tehas clean: {said} is not an image name");
         78
     })
 }

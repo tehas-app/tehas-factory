@@ -1085,6 +1085,7 @@ mod tests {
                 "branch:@ x",
                 "commit:@",
                 "@=https://h.example/x@#",
+                "a=https://h.example//@/x@#",
                 "a=https://@@h.example/x@#",
                 "https://u:@@h.example/x?r=y@#",
                 "a=https://h.example/x@@",
@@ -1124,12 +1125,6 @@ mod tests {
                 assert!(line.ends_with(&why), "{line}");
             }
         }
-        // An address that has neither user nor password is said, for it tells what to
-        // write: what looks like a secret in it is left to the mask.
-        let odd = format!("a=https://h.example//{looks}/x@{COMMIT}");
-        let line =
-            crate::settings::invalid("TEHAS_PLUGINS", &check("TEHAS_PLUGINS", &odd).unwrap_err());
-        assert_eq!(line, "TEHAS_PLUGINS is not valid: ***");
     }
 
     #[test]
@@ -1999,12 +1994,12 @@ mod tests {
         refuses(
             "TEHAS_PLUGINS",
             &format!("floorplan=http://h.example/x@{PIN}"),
-            "floorplan: expected an https:// address with no user, password, query or fragment",
+            "word 1: expected an https:// address with no user, password, query or fragment",
         );
         refuses(
             "TEHAS_PLUGINS",
             "floorplan=https://h.example/x@main",
-            "floorplan: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>",
+            "word 1: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>",
         );
         for tag in ["v1.2.0", "v1.2.0-rc.1"] {
             takes(
@@ -2026,7 +2021,7 @@ mod tests {
         refuses(
             "TEHAS_PLUGINS_OFF",
             "floorplan floorplan",
-            "floorplan is named twice",
+            "word 2 is named twice",
         );
     }
 

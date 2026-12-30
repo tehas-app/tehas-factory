@@ -29,16 +29,16 @@ fresh
 instance PI_ENSEMBLE_SUBAGENT_MODEL=other-model
 t_run "$install"
 t_eq "$t_rc" 78
-t_contains "$t_out" "models.json does not list model other-model under provider test-provider"
+t_contains "$t_out" "models.json does not list the model of PI_ENSEMBLE_SUBAGENT_MODEL under the provider of PI_ENSEMBLE_SUBAGENT_PROVIDER"
 
 t_case "a role's model missing from models.json is a finding, under the provider it would use"
 fresh
 instance PI_ENSEMBLE_MODEL_DEVELOPER=big-model PI_ENSEMBLE_MODEL_EXPLORE=session-model
 t_run "$install"
 t_eq "$t_rc" 78
-t_contains "$t_out" "models.json does not list model big-model under provider test-provider"
-t_lacks "$t_out" "model session-model"
-t_lacks "$t_out" "model test-model"
+t_contains "$t_out" "models.json does not list the model of PI_ENSEMBLE_MODEL_DEVELOPER under the provider of PI_ENSEMBLE_SUBAGENT_PROVIDER"
+t_lacks "$t_out" "PI_ENSEMBLE_MODEL_EXPLORE"
+t_lacks "$t_out" "PI_ENSEMBLE_SUBAGENT_MODEL"
 
 t_case "a model token models.json names and the host has not set is a finding; one that is set is not"
 fresh

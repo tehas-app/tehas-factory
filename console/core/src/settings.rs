@@ -46,15 +46,35 @@ pub fn invalid(name: &str, why: &str) -> String {
 }
 
 /// A word of a setting that failed its rule, as a reason names it: the word, where it is
-/// letters alone and shorter than any secret that the mask holds, and else `place`. The
+/// a plain one and shorter than any secret that the mask holds, and else `place`. The
 /// mask is no help here, as it does not know every secret by its look.
 pub fn failed_word(word: &str, place: &str) -> String {
-    let short = word.len() < crate::secret::SHORTEST_SECRET;
-    if short && !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic()) {
-        word.to_string()
+    if is_short(word) { word } else { place }.to_string()
+}
+
+/// A setting whose value cannot be used, as a line names it: with the value where that is
+/// one that [`failed_word`] says, and else by its name alone.
+pub fn named(name: &str, value: &str) -> String {
+    if is_short(value) {
+        format!("{name}={value}")
     } else {
-        place.to_string()
+        name.to_string()
     }
+}
+
+/// The folder of a setting as a line names it: its path, which a person has to go to, or
+/// the setting where the value is no path.
+pub fn folder(name: &str, value: &str) -> String {
+    if value.starts_with('/') {
+        value.to_string()
+    } else {
+        named(name, value)
+    }
+}
+
+fn is_short(word: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
+    !word.is_empty() && word.len() < crate::secret::SHORTEST_SECRET && word.bytes().all(plain)
 }
 
 /// A name set to nothing, or to spaces only, as `tehas_require` counts it.
@@ -167,7 +187,11 @@ pub fn checkout() -> Result<(), String> {
 /// environment of its own.
 fn checkout_at(dir: &str, repo: &str, instance: &str) -> Result<(), String> {
     if dir.is_empty() || !Path::new(dir).join(".git").is_dir() {
-        let shown = if dir.is_empty() { "(unset)" } else { dir };
+        let shown = if dir.is_empty() {
+            "(unset)".to_string()
+        } else {
+            folder("TEHAS_WORK_REPO", dir)
+        };
         let instance = if instance.is_empty() { "?" } else { instance };
         return Err(format!(
             "tehas: no product checkout at {shown}: clone {repo} there, or set TEHAS_WORK_REPO in {instance}/instance.env"
@@ -181,7 +205,8 @@ fn checkout_at(dir: &str, repo: &str, instance: &str) -> Result<(), String> {
     }
     let url = if url.is_empty() { "nothing" } else { url };
     Err(format!(
-        "tehas: {dir} is a checkout of {url}, not of {repo}"
+        "tehas: {dir} is a checkout of {}, not of {repo}",
+        crate::text::address(url)
     ))
 }
 
@@ -288,10 +313,16 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn a_failed_word_is_said_below_the_length_of_a_secret_and_by_letters_alone() {
-        assert_eq!(failed_word("Abcdefg", "word 2"), "Abcdefg");
-        for word in ["Abcdefgh", "Abcdefghi", "", "abc4", "a-b", "\u{e9}t\u{e9}"] {
+    fn a_failed_word_is_said_below_the_length_of_a_secret() {
+        for word in ["Abcdefg", "10s", "8x", "-1", "2.5g"] {
+            assert_eq!(failed_word(word, "word 2"), word);
+            assert_eq!(named("TEHAS_X", word), format!("TEHAS_X={word}"));
+        }
+        assert_eq!(folder("TEHAS_X", "/srv/a-long-name"), "/srv/a-long-name");
+        for word in ["Abcdefgh", "Abcdefghi", "", "a:b", "a b", "\u{e9}t\u{e9}"] {
             assert_eq!(failed_word(word, "word 2"), "word 2", "{word}");
+            assert_eq!(named("TEHAS_X", word), "TEHAS_X", "{word}");
+            assert_eq!(folder("TEHAS_X", word), "TEHAS_X", "{word}");
         }
     }
 
@@ -435,6 +466,15 @@ mod tests {
             (
                 "git@github.com:notacme/widget.git",
                 "git@github.com:notacme/widget",
+            ),
+            // The account and the password in it are not said.
+            (
+                "https://bot:kV7-qm2Zr9_tLw4x@h.example/acme/other.git",
+                "https://***@h.example/acme/other",
+            ),
+            (
+                "https://kV7-qm2Zr9@tLw4x@h.example:8443/acme/other",
+                "https://***@h.example:8443/acme/other",
             ),
         ] {
             let at = checkout_of(url);
