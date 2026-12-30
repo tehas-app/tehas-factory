@@ -8,15 +8,15 @@
   "console/adapter-api": 222,
   "console/analytics": 21,
   "console/attach": 66,
-  "console/core": 1047,
+  "console/core": 1051,
   "console/cycle": 1074,
-  "console/dispatch": 2586,
+  "console/dispatch": 2589,
   "console/forge": 506,
   "console/forge-supervise": 16,
   "console/host-feed": 1,
   "console/mcp": 99,
   "console/operator": 2,
-  "console/ops": 1201,
+  "console/ops": 1206,
   "console/plugin": 59,
   "console/plugin-api": 5,
   "console/plugin-gate": 15,
@@ -51,7 +51,7 @@
   "host": 2087,
   "name": 5201,
   "path": 7,
-  "token": 1064,
-  "total": 14411
+  "token": 1076,
+  "total": 14423
  }
 }
