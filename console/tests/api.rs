@@ -689,7 +689,8 @@ fn schema_every_sample_fits_it_and_it_names_every_field_the_command_prints() {
     assert_eq!(
         jq(".properties.flags.required", &schema),
         jq(
-            ".features as $f | [.flags | keys_unsorted[] | select(IN($f[]))]",
+            // All that shipped, but for the one that a release had and did not require.
+            ".features as $f | [.flags | keys_unsorted[] | select(IN($f[])) | select(. != \"read-interface\")]",
             o
         )
     );
@@ -813,9 +814,11 @@ fn schema_requires_the_keys_of_plugins_the_adapter_its_upstream_and_lean_in_flag
     let schema = read(&api_file("api.schema.json"));
     assert_eq!(
         jq(".properties.flags.required", &schema),
-        r#"["plugins","adapter","adapter-upstream","lean","read-interface"]"#
+        r#"["plugins","adapter","adapter-upstream","lean"]"#
     );
+    // The release before had this one and did not require it.
     let sample = read(&api_file("api.sample.json"));
+    assert_eq!(fits(&jq("del(.flags[\"read-interface\"])", &sample)), "");
     assert_eq!(
         fits(&jq(
             "del(.flags.plugins, .flags.adapter, .flags[\"adapter-upstream\"], .flags.lean)",

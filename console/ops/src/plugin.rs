@@ -1157,7 +1157,10 @@ fn plugin_lines(rows: &[&Row]) -> Vec<String> {
                 r.grants.join(" ")
             };
             let state = match (&r.off, &r.state.refusal) {
-                (Some(why), _) => format!("off: {why}"),
+                (Some(why), Some(refusal)) => {
+                    format!("off: {why} (refused: {refusal})")
+                }
+                (Some(why), None) => format!("off: {why}"),
                 (None, Some(why)) => format!("{}: {why}", r.state.state.word()),
                 (None, None) => r.state.told(),
             };
@@ -1842,6 +1845,24 @@ mod tests {
             text(&rows)[1],
             format!("panel\tannex obeya@{PIN}\trefused: {why}\tstanding: none")
         );
+        let held = super::listed(
+            Some("the plugins feature is off"),
+            &vars(&[]),
+            &none,
+            &never,
+            &no_record,
+            delivered(&instance, uid, gid),
+        );
+        assert_eq!(
+            text(&held)[1],
+            format!("panel\tannex obeya@{PIN}\toff: the plugins feature is off (refused: {why})\tstanding: none")
+        );
+        let held_json: serde_json::Value = serde_json::from_str(&json(&held).dump()).unwrap();
+        assert_eq!(held_json["plugins"][1]["state"], "off");
+        assert_eq!(
+            held_json["plugins"][1]["refusal"],
+            "the plugins feature is off"
+        );
         // A kept refusal is masked in both lists, a plugin's and an adapter's.
         let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
         // A character that is not seen does not keep the value from the mask.
@@ -1858,6 +1879,12 @@ mod tests {
             assert_eq!(refused.iter().sum::<usize>(), 3, "{said}");
             assert!(!said.contains(&token[4..20]), "{said}");
         }
+        // The line of one that is off says its refusal beside, masked too.
+        let off = Some("the plugins feature is off");
+        let held = super::listed(off, &vars(&[]), &none, &never, &no_record, rows);
+        let said = text(&held).join("\n");
+        assert_eq!(said.matches("(refused: ***)").count(), 2, "{said}");
+        assert!(!said.contains(&token[4..20]), "{said}");
         // Not vouched for at all: nothing listed.
         std::fs::remove_file(instance.join("vouched.json")).unwrap();
         assert!(delivered(&instance, uid, gid).is_empty());
@@ -3476,6 +3503,17 @@ mod tests {
             json(&listed),
             J::parse(&want("off", "the operator held it back")).unwrap()
         );
+        let refused = |_: &str| {
+            let mut s = State::refused(PIN, "the manifest is refused");
+            s.manifest_sha256 = Some("c".repeat(64));
+            Some(s)
+        };
+        let both = rows(&named, &refused, &never, &kept);
+        assert_eq!(
+            text(&both),
+            [format!("floorplan\t{URL}@{PIN}\toff: the operator held it back (refused: the manifest is refused)\tgrants: none\tlast run: none\ttokens today: 0")]
+        );
+        assert_eq!(json(&both).dump(), want("off", "the operator held it back"));
         // Not named on the off list: the same state and record read ready.
         let not_named = rows(
             &vars(&[("TEHAS_PLUGINS", &floorplan())]),

@@ -31,6 +31,8 @@ struct Route {
     tool: &'static str,
     less: &'static [&'static str],
     renamed: Option<(&'static str, &'static str)>,
+    /// Whether that field has the tool's name too, until 3.0.
+    both: bool,
 }
 
 const fn same(answer: &'static str, right: &'static str, tool: &'static str) -> Route {
@@ -40,6 +42,7 @@ const fn same(answer: &'static str, right: &'static str, tool: &'static str) -> 
         tool,
         less: &[],
         renamed: None,
+        both: false,
     }
 }
 
@@ -60,6 +63,7 @@ const ROUTES: &[Route] = &[
     // `providerOutage` is what a run calls it too; the tool keeps its own name.
     Route {
         renamed: Some(("provider", "providerOutage")),
+        both: true,
         ..same("read-stop", "runs", "factory_park")
     },
     Route {
@@ -174,11 +178,12 @@ fn each_answer_has_the_fields_of_its_tool_but_for_the_named_differences() {
         let want: BTreeSet<String> = tools[r.tool]
             .iter()
             .filter(|f| !r.less.contains(&f.as_str()))
-            .map(|f| match r.renamed {
+            .flat_map(|f| match r.renamed {
                 Some((was, is)) if f.split(['.', '[']).next() == Some(was) => {
-                    f.replacen(was, is, 1)
+                    let kept = r.both.then(|| f.clone());
+                    kept.into_iter().chain([f.replacen(was, is, 1)]).collect()
                 }
-                _ => f.clone(),
+                _ => vec![f.clone()],
             })
             .collect();
         let mut have = BTreeSet::new();
@@ -538,7 +543,12 @@ fn the_full_samples_are_what_the_tools_print() {
         if let Some((was, is)) = route.renamed {
             let (was, is) = (format!("\n  \"{was}\":"), format!("\n  \"{is}\":"));
             assert_eq!(printed.matches(&was).count(), 1, "{golden}: {was}");
-            printed = printed.replacen(&was, &is, 1);
+            let at = printed.find(&was).unwrap();
+            let end = at + 1 + printed[at + 1..].find('\n').unwrap();
+            let line = printed[at..end].to_string();
+            let renamed = line.replacen(&was, &is, 1);
+            let kept = if route.both { line.as_str() } else { "" };
+            printed.replace_range(at..end, &format!("{kept}{renamed}"));
         }
         assert_eq!(
             read(&format!("api/{sample}.sample.json")),

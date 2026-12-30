@@ -107,20 +107,24 @@ impl Answer {
                 "whys": f.whys,
             })
         };
-        let failed = self
-            .parsed
+        let parsed = if self.engine.is_some() {
+            Vec::new()
+        } else {
+            self.parsed.iter().map(fact).collect::<Vec<_>>()
+        };
+        let audited = self.audited.iter().map(fact).collect::<Vec<_>>();
+        let failed = parsed
             .iter()
-            .chain(&self.audited)
-            .filter(|f| !f.ok)
+            .chain(&audited)
+            .filter(|f| !f["ok"].as_bool().unwrap())
             .count();
         let mut value = json!({
             "api": 1,
-            "parsed": self.parsed.iter().map(fact).collect::<Vec<_>>(),
-            "audited": self.audited.iter().map(fact).collect::<Vec<_>>(),
+            "parsed": parsed,
+            "audited": audited,
         });
         if let Some(why) = &self.engine {
             value["engine"] = json!({"absent": why});
-            value["parsed"] = json!([]);
         }
         (value.to_string(), failed)
     }
@@ -293,4 +297,76 @@ fn walk(dir: &Path, at: &str, out: &mut Vec<String>) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fact(file: &str, ok: bool) -> Fact {
+        Fact {
+            file: file.to_string(),
+            sha256: sha256_hex(&[]),
+            ok,
+            whys: if ok {
+                Vec::new()
+            } else {
+                vec!["refused".to_string()]
+            },
+        }
+    }
+
+    /// The count belongs to the answer written, not to entries hidden by
+    /// the engine's absence.
+    #[test]
+    fn json_counts_only_the_entries_it_writes() {
+        let answer = Answer {
+            engine: Some(ABSENT.to_string()),
+            parsed: vec![fact("dist/driver/a.js", false)],
+            audited: vec![
+                fact("dist/wasm/bad.wasm", false),
+                fact("dist/wasm/good.wasm", true),
+            ],
+        };
+        let (text, failed) = answer.json();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["parsed"], json!([]));
+        let refused = value["audited"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| !entry["ok"].as_bool().unwrap())
+            .count();
+        assert_eq!(failed, refused);
+        assert_eq!(failed, 1);
+    }
+
+    fn non_utf8_answer(dir: &str, bad: &str) -> (String, usize) {
+        let d = tehas_core::testdir::TestDir::new(dir);
+        std::fs::write(
+            d.join("tehas-plugin.json"),
+            r#"{"plugin":2,"spec":"2.0.0-r8","name":"demo","label":"Demo","asks":[],"timeout":60,"driver":"dist/driver/main.js"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(d.join("dist/driver")).unwrap();
+        std::fs::write(
+            d.join("dist/driver/main.js"),
+            "export function run(c) { return c; }\n",
+        )
+        .unwrap();
+        std::fs::write(d.join(format!("dist/driver/{bad}.js")), [0xff, 0xfe]).unwrap();
+        folder(&d).unwrap().json()
+    }
+
+    /// A bad file on either side of the first readable file gives the
+    /// same answer and the same exit count.
+    #[test]
+    fn non_utf8_file_order_does_not_change_the_answer() {
+        let before = non_utf8_answer("operator-vet-non-utf8-before", "a");
+        let after = non_utf8_answer("operator-vet-non-utf8-after", "z");
+        assert_eq!(before, after);
+        assert_eq!(before.1, 0, "{before:?}");
+        let value: Value = serde_json::from_str(&before.0).unwrap();
+        assert_eq!(value["parsed"], json!([]));
+    }
 }

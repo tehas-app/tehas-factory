@@ -142,6 +142,12 @@ impl Route {
             | Route::Log => None,
         }
     }
+
+    /// Whether a renamed field stands under its tool's name too, until 3.0: a
+    /// release has had that name for it.
+    pub(super) const fn keeps_the_tools_name(self) -> bool {
+        matches!(self, Route::Stop)
+    }
 }
 
 /// A route that was asked for by its address. What stood in its parts in
