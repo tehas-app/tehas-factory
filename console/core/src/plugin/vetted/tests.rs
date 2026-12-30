@@ -13,6 +13,7 @@
 //! no real key, no network, no clock.
 
 use super::*;
+use crate::testing::processor_time;
 
 /// The bare prefix of a third world that is neither of the two. The
 /// policy-world words come from the reader's own constants, not a second
@@ -5551,7 +5552,8 @@ fn the_blessed_pin_names_its_release_refusal() {
 }
 
 /// The work a signed list can make: the merge of many rows and the check
-/// of a row with many grants stay near n log n (Security low). The sizes
+/// of a row with many grants stay near n log n (Security low), by the
+/// processor time they take. The sizes
 /// are those at which the quadratic merge took minutes.
 #[test]
 fn a_large_list_merges_and_checks_in_n_log_n() {
@@ -5571,19 +5573,19 @@ fn a_large_list_merges_and_checks_in_n_log_n() {
             )
         })
         .collect();
-    let started = std::time::Instant::now();
+    let started = processor_time();
     let list = parse(list_json(8, "2026-12-31T00:00:00Z", &rows).as_bytes()).expect("parses");
     let after = accept(&record_with(Vec::new(), Vec::new()), &list);
     let again = accept(&after, &list);
     assert_eq!(again.releases.len(), ROWS);
-    let merge = started.elapsed();
+    let merge = processor_time() - started;
     let words: Vec<String> = (0..GRANTS).map(|i| format!("g{i}")).collect();
     let refs: Vec<&str> = words.iter().map(String::as_str).collect();
     let wide = rows_list(9, &[("wide", release_entry("2.0.0", COMMIT, &refs, None))]);
     let taken = accept(&record_with(Vec::new(), Vec::new()), &wide);
-    let started = std::time::Instant::now();
+    let started = processor_time();
     assert_eq!(check(&taken, "wide", &named_entry(&wide, "wide")), Ok(()));
-    let grants = started.elapsed();
+    let grants = processor_time() - started;
     eprintln!(
         "{ROWS} rows parsed and merged twice in {merge:?}; {GRANTS} grants checked in {grants:?}"
     );

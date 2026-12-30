@@ -401,6 +401,16 @@ static READER: extern "C" fn() = {
     reader
 };
 
+/// The processor time this thread has used so far, for a law on how fast work
+/// is. A thread that waits for a processor uses none, so a busy machine adds
+/// nothing to what a law reads. What the work gives to another thread or to a
+/// program is not in it: a law on such work wants another measure.
+pub fn processor_time() -> std::time::Duration {
+    let stat = fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
+    let nanos = stat.split(' ').next().and_then(|n| n.parse().ok());
+    std::time::Duration::from_nanos(nanos.expect("a count of nanoseconds"))
+}
+
 /// The kernel's folder of a process whose protections hold, made at `at`: a
 /// network of its own with a host's fallback tunnel in it. For a law that
 /// starts the operator's program, which looks at itself before it serves,
