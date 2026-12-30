@@ -333,7 +333,17 @@ same lock and has no unit. Then the command stops and removes nothing, names the
 finish's process and exits 1: wait until it has ended, or end it with `kill` and
 that number, and run the command again.
 
-Before it asks the unit to stop, it writes `state/cycles/12.stopped`: the time
+A cycle that a person began with `tehas work 12` has no unit. Where the lock is
+held and systemd says that the unit is inactive or failed, the command finds the
+process that holds the lock, sends it the TERM that a stop of the unit sends,
+waits up to 40 seconds for it, and says `stopped the cycle of #12, process
+<pid>`. One that has not ended by then is named and left whole, exit 1: the end
+of its container can take some minutes, so wait until it has ended and run the
+command again. Any other process that holds the lock, such as one that a killed
+cycle left, gets no signal: it is named, nothing is removed, and the command
+exits 1.
+
+Before it asks the unit or the process to stop, it writes `state/cycles/12.stopped`: the time
 and the account that ran it. The cycle's record then says "A person stopped it
 with `tehas stop` (<account>, at <UTC time>)", and its status stays
 `interrupted`. When the file cannot be written, the stop goes through and says
@@ -400,7 +410,7 @@ as `#12 is not an issue; tehas stops only issues`, exit 1, and nothing is
 taken off: no read failed, so no warning about the labels is said.
 
 Exit 0 when the leftovers are gone or there was nothing to do, 1 when the cycle
-still holds its lock after the stop, a finish of the issue is at work, something could not be removed,
+still holds its lock after the stop, a process that is no cycle of the issue holds it, a finish of the issue is at work, something could not be removed,
 `tehas:running` could not be read or taken off the issue,
 `needs-human-attention` could not be put on it, or a cycle of that
 issue took its lock again before the label was read, the number is not an

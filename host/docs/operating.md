@@ -494,8 +494,8 @@ systemctl --user stop tehas-cycle@12      # stop the cycle for issue 12
 A stop ends the container. The issue gets `needs-human-attention`, and the
 console shows the cycle as interrupted.
 
-`tehas stop 12` asks that unit to stop and takes away what the cycle left on the
-host: its container, its workspace, its transcripts, and the files in
+`tehas stop 12` asks that unit to stop, or the process of a cycle that you began
+with `tehas work 12`, and takes away what the cycle left on the host: its container, its workspace, its transcripts, and the files in
 `~/tehas/state` that make this host think the cycle still runs, is owed, or is
 parked. It keeps the cycle's record and its logs. Its last step is the issue's
 own: when the host part went clean, `tehas:running` comes off it. A parked issue
