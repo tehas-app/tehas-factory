@@ -106,12 +106,23 @@ pub fn containers_within(docker: &str, bound: Duration, grace: Duration) -> Opti
     (said.ok() && !said.unread).then(|| said.out.lines().map(String::from).collect())
 }
 
-/// Whether `name` is the container of a cycle or of a finish of `issue`, each of
-/// which has the workspace of the issue. The whole name counts: tehas-work-5 is not
-/// tehas-work-51.
+/// The name of a container that works in the clone of a start of `issue`: the push check
+/// and the install of the start that is the process `pid`.
+pub fn helper_container(issue: u64, pid: u32) -> String {
+    format!("tehas-prepare-{issue}-{pid}")
+}
+
+/// Whether `name` is a container of `issue`: of a cycle or a finish, each of which has
+/// the workspace, or a helper of a start, which has its clone and its scratch. The whole
+/// name counts: tehas-work-5 is not tehas-work-51.
 pub fn is_container_of(name: &str, issue: u64) -> bool {
-    let run = name.strip_prefix(&format!("tehas-finish-{issue}-"));
-    name == cycle_container(issue) || run.is_some_and(|run| run.parse::<u32>().is_ok())
+    let numbered = |of: &str| {
+        let run = name
+            .strip_prefix(of)
+            .and_then(|n| n.strip_prefix(&format!("{issue}-")));
+        run.is_some_and(|run| run.parse::<u32>().is_ok())
+    };
+    name == cycle_container(issue) || numbered("tehas-finish-") || numbered("tehas-prepare-")
 }
 
 /// The containers of `issue` that docker has, None as [`containers`] says it.

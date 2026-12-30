@@ -28,9 +28,10 @@
 "console/core/src/clock.rs" = { count = 1, why = "timedatectl says whether the clock is synchronised, bounded at 5 seconds and with fixed words" }
 "console/core/src/egress.rs" = { count = 1, why = "docker and the egress probe, by the run road of call.rs" }
 "console/core/src/file.rs" = { count = 1, why = "id says who owns a file" }
-"console/core/src/finish_folder.rs" = { count = 1, why = "the end of a container that a killed finish left, bounded, by the name of its folder" }
+"console/core/src/finish_folder.rs" = { count = 1, why = "the end of a container that a killed finish left, bounded, by the id that docker gave with a folder of this factory" }
 "console/core/src/git_call.rs" = { count = 5, why = "the one place that starts git on the host, with the hooks and the monitor of a checkout turned off" }
 "console/core/src/git_pins.rs" = { count = 1, why = "the questions to git before a call, its version and the names of the hooks, by the run road of call.rs" }
+"console/core/src/left_containers.rs" = { count = 2, why = "docker says which folders of the host a container has, bounded, and the end of those that outlived their cycle and have one of this factory, by their ids, each under its issue's lock" }
 "console/core/src/models.rs" = { count = 1, why = "curl asks the host's endpoint for its model list" }
 "console/core/src/plugin/apart.rs" = { count = 1, why = "the program starts itself again to parse a plugin's code, so code that ends the parser ends no command" }
 "console/core/src/plugin/exec.rs" = { count = 1, why = "a plugin's hook runs as a child of its own" }
@@ -46,7 +47,7 @@
 "console/cycle/src/host_git.rs" = { count = 2, why = "a cycle's git over commits nobody has read, behind timeout and in its memory, and the kill of one that is stopped or past its bound, which the finish step uses too" }
 "console/cycle/src/index.rs" = { count = 4, why = "mktemp, timeout and docker keep a cycle's index" }
 "console/cycle/src/main.rs" = { count = 1, why = "the cycle's entry execs a program of the instance's root" }
-"console/cycle/src/prepare.rs" = { count = 9, why = "git and timeout ready a work tree, and docker is asked by the run road of call.rs" }
+"console/cycle/src/prepare.rs" = { count = 4, why = "git and timeout ready a work tree, and docker is asked by the run road of call.rs" }
 "console/cycle/src/renew.rs" = { count = 1, why = "the cycle's token renewer runs its token program again for the life of a cycle, so the token a container reads never runs out" }
 "console/cycle/src/sandbox.rs" = { count = 1, why = "timeout and sh run a cycle's steps confined" }
 "console/cycle/src/scratch.rs" = { count = 1, why = "df reads the free space on a run road" }

@@ -87,6 +87,8 @@ pub enum State {
     Ledger,
     /// Held while the ledger is written.
     LedgerLock,
+    /// The containers that the last poll could not end (`left_containers`).
+    LeftContainers,
     /// The limit `tehas limit` sets.
     Limit,
     /// Held while the MCP server's checkout is fetched.
@@ -157,6 +159,8 @@ pub enum State {
     TitlesRead,
     /// The hold that stops an update.
     UpdateHold,
+    /// How long each tree of an issue has stood (`tree_ages`), written by the poll.
+    TreeAges,
     /// Held while `tehas update` runs.
     UpdateLock,
     /// The follow-ups of an update not yet done.
@@ -216,6 +220,7 @@ impl State {
             State::LabelPins => "state/labels",
             State::Ledger => "state/ledger.json",
             State::LedgerLock => "state/ledger.lock",
+            State::LeftContainers => "state/left-containers.json",
             State::Limit => "state/limit.json",
             State::McpFetchLock => "state/mcp-fetch.lock",
             State::Pause => "state/pause.json",
@@ -248,6 +253,7 @@ impl State {
             State::StoreDb => "state/tehas.db",
             State::TitlesRead => "state/titles-read",
             State::UpdateHold => "state/update-hold",
+            State::TreeAges => "state/tree-ages.json",
             State::UpdateLock => "state/update.lock",
             State::UpdatePending => "state/update-pending",
             State::Upkeep => "state/upkeep.json",
@@ -650,6 +656,7 @@ mod tests {
             (State::LabelPins, "/h/state/labels"),
             (State::Ledger, "/h/state/ledger.json"),
             (State::LedgerLock, "/h/state/ledger.lock"),
+            (State::LeftContainers, "/h/state/left-containers.json"),
             (State::Limit, "/h/state/limit.json"),
             (State::McpFetchLock, "/h/state/mcp-fetch.lock"),
             (State::Pause, "/h/state/pause.json"),
@@ -680,6 +687,7 @@ mod tests {
             (State::StoreDb, "/h/state/tehas.db"),
             (State::TitlesRead, "/h/state/titles-read"),
             (State::UpdateHold, "/h/state/update-hold"),
+            (State::TreeAges, "/h/state/tree-ages.json"),
             (State::UpdateLock, "/h/state/update.lock"),
             (State::UpdatePending, "/h/state/update-pending"),
             (State::Upkeep, "/h/state/upkeep.json"),

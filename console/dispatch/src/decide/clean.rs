@@ -372,6 +372,11 @@ impl Poll<'_> {
             let change =
                 LabelChange::new(n, &[RUNNING], format!("WARN: label change on #{n} failed"));
             let look = format!("Look for a pull request it may have opened. The run log is `~/tehas/logs/dispatch-work-{n}.log` there.");
+            // Nobody else names them where the cycle died with its host.
+            let look = match self.s.trees.get(&n) {
+                Some(trees) => format!("{look} What its cycles left is at {trees}."),
+                None => look,
+            };
             let retry = "To retry, apply `tehas:ready`. If it is on the issue already, nothing more is needed.";
             let unclaimed = self.s.issues.get(&n).is_some_and(|i| i.unclaimed_comment);
             if unclaimed && ended.is_none() {
@@ -621,17 +626,35 @@ impl Poll<'_> {
             if self.s.running.iter().any(|(r, _)| *r == n) {
                 continue;
             }
+            // Nothing of it would go. The poll and `tehas status` say why, and one with
+            // nothing in the way has the turn.
+            if self.s.docker_silent || self.s.container_left.contains_key(&n) {
+                continue;
+            }
             let days = self.c.keep_days;
-            let (why, line) = match self.known(n) {
+            let (why, whole, line) = match self.known(n) {
                 Known::Closed(r) => (
                     Reason::IssueClosed(r),
+                    l.rest,
                     format!("what #{n} left on this host: its issue is closed"),
                 ),
-                Known::Open(read) if !l.young => (
+                Known::Open(read) => (
                     Reason::Aged { read, days },
+                    l.rest && !l.young,
                     format!("what #{n} left on this host: no cycle has run on it for {days} days"),
                 ),
                 _ => continue,
+            };
+            // An issue that keeps trees aside and has nothing due takes no turn of
+            // those that have.
+            if !whole && !l.due {
+                continue;
+            }
+            let line = match whole {
+                true => line,
+                false => format!(
+                    "what starts of #{n} set aside {days} days ago or more, and clones they did not use"
+                ),
             };
             count += 1;
             self.act_as(
@@ -639,6 +662,8 @@ impl Poll<'_> {
                     issue: n,
                     log: format!("removed {line}"),
                     why,
+                    whole,
+                    days,
                 },
                 format!("would remove {line}"),
             );

@@ -1025,7 +1025,10 @@ fn say_console(g: &Given, rc: i32) {
 /// The container, with its result and stream where they go. A command that
 /// cannot be run leaves a line in the stream, as a shell does.
 fn start_container(g: &Given, files: &Files) -> Running {
-    let (Ok(out), Ok(err)) = (File::create(&files.result), File::create(&g.log)) else {
+    // A file of its own for each run: a client of an earlier one may still write into
+    // the one that it was given, and what the result says can remove a workspace.
+    let _ = fs::remove_file(&files.result);
+    let (Ok(out), Ok(err)) = (File::create_new(&files.result), File::create(&g.log)) else {
         return Running::gone(1);
     };
     let Some((program, args)) = g.docker.split_first() else {

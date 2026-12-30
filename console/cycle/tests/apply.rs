@@ -633,6 +633,31 @@ fn the_park_of_a_parked_run_precedes_its_end_and_the_end_the_publish() {
     );
 }
 
+/// The report by itself, while another holds the issue's lock: it is made, and the
+/// folders stay for who holds it.
+#[test]
+fn a_report_without_the_lock_of_its_issue_removes_no_folder() {
+    let h = Host::new("merged-unlocked");
+    h.result("merged", "done", "feature/issue-7-x", "");
+    let work = h.marked_work();
+    for tree in ["widget-7", "widget-7.images"] {
+        fs::create_dir_all(work.join(tree)).unwrap();
+    }
+    let world = ticket_world().change(9, "feature/issue-7-x", |c| {
+        c.body("Fixes #7").state(ChangeState::Merged {
+            at: At::new(1200),
+            by: None,
+            commit: None,
+        })
+    });
+    let _held = tehas_core::lock::try_lock(&h.note("lock"))
+        .unwrap()
+        .unwrap();
+    let o = h.report_on(&world, 0, STATUS);
+    assert!(out(&o).contains("its lock is not held here"), "{}", out(&o));
+    assert!(work.join("widget-7").exists() && work.join("widget-7.images").exists());
+}
+
 #[test]
 fn a_merged_cycle_removes_its_workspace_and_its_notes() {
     let h = Host::new("merged");

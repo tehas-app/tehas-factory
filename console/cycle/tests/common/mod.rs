@@ -847,7 +847,7 @@ impl World {
                 clock: &clock,
             },
             workdir: tehas_cycle::host::workdir_with(&start, &env),
-            stays: false,
+            right: None,
         };
         let (written, logged) = tehas_cycle::after::holding(|| {
             tehas_cycle::apply::write(&self.home, &how, &mut r, &facts, handles)

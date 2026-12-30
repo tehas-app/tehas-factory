@@ -194,6 +194,8 @@ fn one_of_each() -> Vec<Action> {
             issue: 7,
             log: "l".into(),
             why: why(),
+            whole: true,
+            days: 7,
         },
         Action::PlanCollect(7),
         Action::PlanPost(7),

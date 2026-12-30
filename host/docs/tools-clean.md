@@ -33,12 +33,13 @@ disk or not. It sits above
 starting cycles:
 
 1. **Build output in kept workspaces.** For each issue with a kept workspace
-   (`<name>-<n>` and `<name>-<n>.before-retry`) that no cycle is running, and
+   (`<name>-<n>` and `<name>-<n>.before-retry.<time>`) that no cycle is running, and
    whose lock and directories have all gone untouched for that long: every
    directory anywhere in the tree whose name is one of `TEHAS_CLEAN_DIRS`, and
    `<name>-<n>.state/cache`, the cycle's copy of the code index. The issue's
    lock is held while they go, as the 7-day sweep holds it, so no cycle starts
-   meanwhile. What stays is what a person reads: `.git`, the sources, what the
+   meanwhile, and nothing goes until docker says that no container of the issue is
+   left. What stays is what a person reads: `.git`, the sources, what the
    agents wrote there, uncommitted changes, `.state/memory` and
    `.state/sessions`. It runs no git command in a workspace except one:
    `git -C <worktree> rev-parse --absolute-git-dir`, to name the gitdir of a

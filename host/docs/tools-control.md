@@ -325,8 +325,13 @@ Then it removes what says a cycle runs, owes something, or is parked:
 `.refused`, `.plugin-files-changed`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
 `.frozen` and `.heads`, a `.nostart.new`, `.runner_exit.new` or `.status.new` whose
 write never finished, `~/tehas/live/console-12.txt`, `~/.pi/agent/ensemble-runs/issue-12`, and the
-workspace `~/tehas/work/<name>-12` with its `.state`, `.before-retry` and
-`.images` beside it, and what a killed finish of it left. `--keep-workspace` keeps the workspace for you to read.
+workspace `~/tehas/work/<name>-12` with its `.state` and
+`.images` beside it, its scratch, and what a killed finish of it left. The trees that
+retries set aside stay and go by their age; the command names each. The
+workspace itself goes only where it is on record as the one of the last start. A retry
+that ended or is stopped before its container ran has not touched it, so it is the work
+of the cycle before: it is set aside as well, however often you run the command, and the
+command says where it is and the first day on which it can go. `--keep-workspace` keeps the workspace for you to read.
 
 A [finish](/tools-tehasbot#tehasbot-cycle) of the issue that is at work holds the
 same lock and has no unit. Then the command stops and removes nothing, names the
@@ -383,11 +388,13 @@ the cycle, which stops its container as far as docker lets it, and removes
 nothing here. Run `tehas stop 12` when docker answers again.
 
 Just before the removals, under the issue's lock, it asks docker again. Until
-docker says that the containers of issue 12 are gone, `tehas-work-12` and that of
-a killed finish, one may still be at work in the workspace. Then nothing of the
+docker says that the containers of issue 12 are gone, `tehas-work-12`, that of
+a killed finish and those of a start's checks, one may still be at work in the workspace. Then nothing of the
 issue is removed, `tehas:running` stays, and the command names what is still
 there and exits 1. End that container with `docker rm -f <name>`, or see that
-docker answers, and run the command again. With a broken docker the leftovers stay.
+docker answers, and run the command again. A container that docker does not show to be
+this factory's is not ended, and the command names its folder instead: run it again when
+that container is gone. With a broken docker the leftovers stay.
 
 It prints one line for each thing it stopped or removed, and
 `nothing to stop for #12` when there is nothing to do, so running it twice is

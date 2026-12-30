@@ -303,10 +303,12 @@ park reason: when a plugin's filed files are not the ones its record pins,
 `tehas work` leaves the note `state/cycles/<issue>.plugin-files-changed`, and
 the park's reason is `plugin-files-changed` rather than the one of any other
 exit 4.
-A retry moves a stopped workspace to
-`<name>-<issue>.before-retry`, which goes when that retry ends. A retry that
-ends before its container runs puts it back at `<name>-<issue>` first.
-The dispatcher removes a kept workspace at once when its issue is closed, and
+A retry sets a stopped workspace aside as
+`<name>-<issue>.before-retry.<time>`, right before its container runs
+([where the work of earlier cycles is](/tools-work#where-the-work-of-earlier-cycles-is)).
+The dispatcher removes that tree by its age alone. It
+removes a kept workspace at once when its issue is closed, where it is on record as the
+one of the last start and else sets it aside, and
 otherwise once no cycle has run on its issue for `TEHAS_WORKSPACE_KEEP_DAYS`
 days (7 by default), three issues a poll at most. With the workspace go what a cycle leaves
 outside it: the agents' transcripts in

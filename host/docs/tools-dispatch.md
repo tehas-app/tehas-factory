@@ -420,7 +420,8 @@ the line `skip #N: tehas:running is gone from it since the list was read`. If
 the label change fails nothing is said on the
 issue and the next poll tries again. A closed issue in that state only loses
 `tehas:running`. For either, a container `tehas-work-<issue>` that is still
-there is removed, with the line `removed the container tehas-work-N: no cycle
+there is removed where docker shows that it is this factory's
+([tehas work](/tools-work) says how), with the line `removed the container tehas-work-N: no cycle
 holds the lock of #N`: its client died, and it would work on with the bot's
 token and hold the name. The container of a planning turn that was cut off,
 `tehas-plan-<issue>`, is removed the same way before the turn is reported. A

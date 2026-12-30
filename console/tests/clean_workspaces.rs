@@ -634,3 +634,33 @@ fn the_dry_run_names_the_new_roots_it_would_take_and_removes_none_of_them() {
     );
     lacks(&r.out, "clean: removed");
 }
+
+#[test]
+fn a_free_lock_frees_nothing_while_docker_has_the_container_or_does_not_answer() {
+    let h = Host::new("container");
+    h.workspace(7);
+    let disk = h.t("/scratch");
+    write(format!("{disk}/widget-7/tmp/file"), "x\n");
+    h.minimal(&[&format!("TEHAS_SCRATCH_DIR={disk}")]);
+    let own = [
+        h.ws("-7/target"),
+        h.ws("-7.state/cache"),
+        format!("{disk}/widget-7"),
+    ];
+    let base = format!("BASE_NAME={BASE_REPO}");
+
+    h.fx("containers", "tehas-work-7 sha256:9\n");
+    rc(&h.clean(&[]), 1);
+    own.iter().for_each(there);
+
+    h.fx("containers", "");
+    h.set_env(&[&base, "PS_RC=1"]);
+    rc(&h.clean(&[]), 1);
+    own.iter().for_each(there);
+
+    // The container of another issue holds nothing of this one.
+    h.fx("containers", "tehas-work-8 sha256:9\n");
+    h.set_env(&[&base]);
+    rc(&h.clean(&[]), 0);
+    own.iter().for_each(gone);
+}

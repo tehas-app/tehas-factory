@@ -5,7 +5,9 @@
 //! `<issue>.end-failed.json` is not one of them: the report writes or removes
 //! it and the poll finishes it after the cycle has ended (`end_fault`).
 //! `<issue>.owed.json` is none for the same reason (`owed`), and
-//! `<issue>.opened-changes.json` is for the next attempt (`opened_changes`). The
+//! `<issue>.opened-changes.json` is for the next attempt (`opened_changes`).
+//! `<issue>.tree` names the workspace of the last start, and `issue_folders` alone
+//! writes, reads and removes it. The
 //! cycle's record, `<issue>.json` and `.manifest.json`, is not one either.
 
 /// A note's name, the one place each is spelled. A name here is in no list
@@ -50,6 +52,7 @@ pub enum Note {
     CommentsJson,
     ImagesMd,
     RetryContext,
+    Tree,
 }
 
 impl Note {
@@ -92,6 +95,7 @@ impl Note {
             Note::CommentsJson => "comments.json",
             Note::ImagesMd => "images.md",
             Note::RetryContext => "retry-context.md",
+            Note::Tree => "tree",
         }
     }
 }

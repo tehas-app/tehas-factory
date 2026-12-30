@@ -324,8 +324,7 @@ impl Host for Live {
             }
         }
         if dir_exists(dir) {
-            tehas_core::finish_folder::flatten(dir);
-            let _ = std::fs::remove_dir_all(dir);
+            tehas_core::finish_folder::remove(dir);
         }
     }
 

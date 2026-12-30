@@ -87,6 +87,7 @@ use tehas_core::call;
 use tehas_core::cycle_notes::Note;
 use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State, TokenDir};
+use tehas_core::issue_folders::{self, Folders, Right, Wait};
 use tehas_core::lock::{Held, Probe};
 use tehas_core::sandbox::{self, DOCKER};
 use tehas_core::verb::Verb;
@@ -389,6 +390,10 @@ fn image_repo(image: &str) -> Option<String> {
 /// cycle builds in a kept workspace again, so its build output goes now and
 /// not a day later. A workspace already gone leaves nothing to do.
 fn ended(given: &[String]) -> u8 {
+    ended_by(DOCKER, &own_home(), given)
+}
+
+fn ended_by(docker: &str, home: &Path, given: &[String]) -> u8 {
     let [workspace, dirs, logfile, tmp] = given else {
         eprintln!("{USAGE}");
         return 64;
@@ -409,8 +414,18 @@ fn ended(given: &[String]) -> u8 {
         freed: Size::ZERO,
         rc: 0,
     };
-    run.ended(Path::new(workspace));
-    if !tmp.is_empty() && !remove(Path::new(tmp)) {
+    let root = Path::new(tmp).parent().and_then(Path::to_str).unwrap_or("");
+    let right = match right_of(docker, home, Path::new(workspace), |work, n| {
+        Folders::of(work, root, n)
+    }) {
+        Ok(right) => right,
+        Err(why) => {
+            run.warn(&format!("nothing of {workspace} was removed: {why}"));
+            return 1;
+        }
+    };
+    run.ended(Path::new(workspace), &right);
+    if !tmp.is_empty() && right.remove(Path::new(tmp)).is_err() {
         run.warn(&format!("could not remove {tmp}"));
         run.rc = 1;
     }
@@ -420,6 +435,10 @@ fn ended(given: &[String]) -> u8 {
 /// A cycle's own /tmp on the host's scratch disk, made empty and printed. A
 /// directory that cannot be used is exit 78, before Docker is called.
 fn scratch_made(given: &[String]) -> u8 {
+    scratch_by(DOCKER, &own_home(), given)
+}
+
+fn scratch_by(docker: &str, home: &Path, given: &[String]) -> u8 {
     let [dir, name] = given else {
         eprintln!("{USAGE}");
         return 64;
@@ -428,7 +447,11 @@ fn scratch_made(given: &[String]) -> u8 {
     let p = root.join(name);
     let made = root.is_absolute()
         && root.is_dir()
-        && remove(&p)
+        && !issue_folders::leads_to(&p, home)
+        && right_of(docker, home, &p, |work, n| {
+            Folders::with_scratch(work, dir, n)
+        })
+        .is_ok_and(|right| right.remove(&p).is_ok())
         && fs::create_dir(&p).is_ok()
         && fs::set_permissions(&p, fs::Permissions::from_mode(0o1777)).is_ok();
     if !made {
@@ -888,14 +911,30 @@ fn is_id(s: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The issue number of a name under the work dir: `<base>-<n>` or
-/// `<base>-<n>.before-retry`.
+/// The issue whose folder has the name, for the project `base`.
 fn issue_of(name: &str, base: &str) -> Option<String> {
-    let rest = name.strip_prefix(base)?.strip_prefix('-')?;
-    let n = rest.strip_suffix(".before-retry").unwrap_or(rest);
-    let b = n.as_bytes();
-    (!b.is_empty() && b.len() <= 10 && b[0] != b'0' && b.iter().all(u8::is_ascii_digit))
-        .then(|| n.to_string())
+    issue_folders::issue_of(name, base).map(|n| n.to_string())
+}
+
+/// The right to the folders of a cycle whose lock this process was handed, by the path
+/// of its workspace or of its scratch: `clean ended` and `clean scratch` run under it.
+fn right_of(
+    docker: &str,
+    home: &Path,
+    own: &Path,
+    folders: impl Fn(&str, u64) -> Folders,
+) -> Result<Right, String> {
+    let said = || format!("{} is no folder of an issue", own.display());
+    let text = own.to_str().ok_or_else(said)?;
+    let (work, n) = text.rsplit_once('-').ok_or_else(said)?;
+    let issue = n.parse().map_err(|_| said())?;
+    let lock = Home::new(home).cycle_note(issue, Note::Lock);
+    issue_folders::ask(docker, &folders(work, issue), &lock, Wait::USUAL)
+        .map_err(|why| why.to_string())
+}
+
+fn own_home() -> PathBuf {
+    PathBuf::from(std::env::var("TEHAS_HOME").unwrap_or_default())
 }
 
 /// The repository of an image name: up to the @ of a digest, then up to the
@@ -1048,33 +1087,12 @@ pub fn remove(p: &Path) -> bool {
     let r = match fs::symlink_metadata(p) {
         Err(e) => return e.kind() == io::ErrorKind::NotFound,
         Ok(m) if m.is_dir() => fs::remove_dir_all(p).or_else(|_| {
-            open_up(p);
+            issue_folders::open_up(p);
             fs::remove_dir_all(p)
         }),
         Ok(_) => fs::remove_file(p),
     };
     r.is_ok() || !p.exists() && !is_link(p)
-}
-
-/// Gives `u+rwx` to every directory of the tree, no link followed. Only the
-/// owner may change a mode, so a directory of another account stays as it is.
-fn open_up(root: &Path) {
-    let mut dirs = vec![root.to_path_buf()];
-    while let Some(d) = dirs.pop() {
-        let Ok(m) = fs::symlink_metadata(&d) else {
-            continue;
-        };
-        if !m.is_dir() {
-            continue;
-        }
-        let mode = m.permissions().mode();
-        if mode & 0o700 != 0o700 {
-            let _ = fs::set_permissions(&d, fs::Permissions::from_mode(mode | 0o700));
-        }
-        if let Ok(entries) = fs::read_dir(&d) {
-            dirs.extend(entries.flatten().map(|e| e.path()));
-        }
-    }
 }
 
 fn starts_dot(p: &Path) -> bool {
@@ -1156,13 +1174,12 @@ fn is_worktree(d: &Path, dev: u64) -> bool {
         && fs::symlink_metadata(d).is_ok_and(|m| m.dev() == dev)
 }
 
-/// The workspace, the tree a retry moved aside, and each worktree two levels
+/// The workspace, the trees that starts set aside, and each worktree two levels
 /// under either: where the runner puts a cycle's worktrees, under a dot-name
 /// the walk never enters.
 fn roots_of(p: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    let retry = PathBuf::from(format!("{}.before-retry", p.display()));
-    for t in [p.to_path_buf(), retry] {
+    for t in std::iter::once(p.to_path_buf()).chain(aside_of(p)) {
         if !t.is_dir() {
             continue;
         }
@@ -1196,6 +1213,16 @@ fn roots_of(p: &Path) -> Vec<PathBuf> {
     roots
 }
 
+/// The trees that starts set aside beside the workspace `p`.
+fn aside_of(p: &Path) -> Vec<PathBuf> {
+    let text = p.to_str().unwrap_or("");
+    let named = text.rsplit_once('-');
+    let named = named.and_then(|(work, n)| Some((work, n.parse().ok()?)));
+    let folders = named.map(|(work, n)| Folders::of(work, "", n));
+    let all = folders.and_then(|f| f.aside().ok()).unwrap_or_default();
+    all.into_iter().map(|a| a.path).collect()
+}
+
 /// The absolute path `command -v` would answer.
 fn which(name: &str) -> Option<String> {
     let path = std::env::var("PATH").ok()?;
@@ -1206,21 +1233,7 @@ fn which(name: &str) -> Option<String> {
 }
 
 impl Run {
-    fn ended(&mut self, workspace: &Path) {
-        // The tree a retry moved aside was kept for this cycle, which has ended.
-        let retry = PathBuf::from(format!("{}.before-retry", workspace.display()));
-        if real_dir(&retry) {
-            let shown = retry.display().to_string();
-            let size = bytes_of(&retry);
-            if remove(&retry) {
-                self.log(&format!(
-                    "removed {shown}: the tree a retry moved aside, and the retry has ended, {size} bytes"
-                ));
-            } else {
-                self.warn(&format!("could not remove {shown}"));
-                self.rc = 1;
-            }
-        }
+    fn ended(&mut self, workspace: &Path, right: &Right) {
         let found: Vec<PathBuf> = roots_of(workspace)
             .iter()
             .flat_map(|root| build_output(root, &self.dirs))
@@ -1231,7 +1244,7 @@ impl Run {
             }
             let shown = dir.display().to_string();
             let size = bytes_of(&dir);
-            if remove(&dir) {
+            if right.remove(&dir).is_ok() {
                 self.log(&format!(
                     "removed {shown}: build output of a cycle that ended, {size} bytes"
                 ));
@@ -1310,10 +1323,10 @@ impl Run {
         }
         // Every step runs, whatever the ones before it did.
         let steps = [
-            self.workspaces(),
+            self.workspaces(DOCKER),
             self.build_cache(),
             self.scratch(),
-            self.cycle_scratch(),
+            self.cycle_scratch(DOCKER),
             self.sandbox_images(),
             self.base_images(),
             self.upkeep(),
@@ -1357,8 +1370,7 @@ impl Run {
                 ok = false;
                 continue;
             }
-            tehas_core::finish_folder::flatten(&run.path);
-            if remove(&run.path) {
+            if tehas_core::finish_folder::remove(&run.path) {
                 self.log(&format!("removed {shown}: {what}, {size} bytes"));
                 self.freed += size;
             } else {
@@ -1391,7 +1403,7 @@ impl Run {
 
     /// The /tmp a cycle killed before its end left on the scratch disk. Under
     /// the issue's lock, and only where the lock is there to hold.
-    fn cycle_scratch(&mut self) -> bool {
+    fn cycle_scratch(&mut self, docker: &str) -> bool {
         if self.tmp_disk.is_empty() {
             return true;
         }
@@ -1410,6 +1422,13 @@ impl Run {
             }
             let p = e.path();
             let shown = p.display().to_string();
+            if self.folders(&n).is_none_or(|f| f.scratch().is_none()) {
+                self.warn(&format!(
+                    "kept {shown}: it is a workspace, or has them or the factory's home in it, and no scratch of a cycle: give TEHAS_SCRATCH_DIR a folder of its own"
+                ));
+                ok = false;
+                continue;
+            }
             let size = bytes_of(&p);
             if self.dry {
                 self.log(&format!(
@@ -1418,7 +1437,7 @@ impl Run {
                 self.freed += size;
                 continue;
             }
-            if self.remove_under_lock(&n, &p) {
+            if self.remove_under_lock(docker, &n, &p) {
                 self.freed += size;
                 self.log(&format!("removed {shown}: a cycle's scratch, {size} bytes"));
             } else if p.exists() {
@@ -1457,7 +1476,7 @@ impl Run {
 
     /// The issue's lock, held for the one removal, as the sweep holds it. A
     /// lock that is not a plain file is never made by taking it.
-    fn remove_under_lock(&self, n: &str, p: &Path) -> bool {
+    fn remove_under_lock(&self, docker: &str, n: &str, p: &Path) -> bool {
         if !self.lock_free(n) {
             return false;
         }
@@ -1471,7 +1490,20 @@ impl Run {
         let Ok(_held) = Held::try_take(f) else {
             return false;
         };
-        remove(p)
+        // The lock says that the cycle is gone, and docker that its container is.
+        self.right(docker, n)
+            .is_some_and(|right| right.remove(p).is_ok())
+    }
+
+    fn folders(&self, n: &str) -> Option<Folders> {
+        let work = format!("{}/{}", self.works, self.base);
+        Some(Folders::of(&work, &self.tmp_disk, n.parse().ok()?))
+    }
+
+    /// The right to the folders of issue `n`, whose lock is held here.
+    fn right(&self, docker: &str, n: &str) -> Option<Right> {
+        let folders = self.folders(n)?;
+        issue_folders::ask(docker, &folders, &self.cycle_lock(n), Wait::USUAL).ok()
     }
 
     /// The gitdir of a worktree, asked of git: Err 1 when git answers nothing
@@ -1567,7 +1599,7 @@ impl Run {
     }
 
     // --- 1. build output in kept workspaces
-    fn workspaces(&mut self) -> bool {
+    fn workspaces(&mut self, docker: &str) -> bool {
         let works = PathBuf::from(&self.works);
         if !works.is_dir() || self.dirs.is_empty() {
             return true;
@@ -1591,13 +1623,13 @@ impl Run {
             }
             let p = works.join(format!("{}-{n}", self.base));
             let state = PathBuf::from(format!("{}.state", p.display()));
-            let retry = PathBuf::from(format!("{}.before-retry", p.display()));
             if self.cycle_running(&n) {
                 self.log(&format!("kept the build output of #{n}: its lock is held"));
                 continue;
             }
             let roots = roots_of(&p);
-            let mut aged = vec![p.clone(), state.clone(), retry];
+            let mut aged = vec![p.clone(), state.clone()];
+            aged.extend(aside_of(&p));
             aged.extend(roots.iter().cloned());
             match self.untouched(&n, &aged) {
                 0 => {}
@@ -1655,7 +1687,7 @@ impl Run {
                     refused = true;
                     continue;
                 }
-                if self.remove_under_lock(&n, &found) {
+                if self.remove_under_lock(docker, &n, &found) {
                     took = true;
                     self.freed += kb;
                     self.log(&format!("removed {shown}: {what}, {kb} bytes"));
@@ -2361,11 +2393,21 @@ mod tests {
         assert_eq!(build_output(&root, &["target".to_string()]), [tagged]);
     }
 
+    /// A docker with no container, and the lock of #7, as a cycle hands both down.
+    fn handed(home: &TestDir) -> (String, Held) {
+        let docker = home.join(tehas_core::testing::DOCKER_BIN);
+        tehas_core::testing::write_exe(&docker, "#!/bin/sh\n").unwrap();
+        fs::create_dir_all(Home::new(home.path()).cycles_dir()).unwrap();
+        let lock = Home::new(home.path()).cycle_note(7, Note::Lock);
+        let held = tehas_core::lock::try_lock(&lock).unwrap().unwrap();
+        (docker.display().to_string(), held)
+    }
+
     #[test]
-    fn a_cycles_end_takes_the_build_output_and_the_tree_a_retry_moved_aside() {
+    fn a_cycles_end_takes_the_build_output_and_no_tree() {
         let root = TestDir::new("clean-ended");
         let tree = root.join("widget-7");
-        let retry = root.join("widget-7.before-retry");
+        let retry = root.join("widget-7.before-retry.5");
         let worktree = tree.join(".runner/issue-7-default");
         for d in [
             tree.join("console/target/debug"),
@@ -2388,22 +2430,27 @@ mod tests {
             root.join("scratch/widget-7").display().to_string(),
         ];
         fs::create_dir_all(root.join("scratch/widget-7/mt")).unwrap();
-        assert_eq!(ended(&args), 0);
+        let (docker, held) = handed(&root);
+        // Without the lock of the issue nothing goes.
+        drop(held);
+        assert_eq!(ended_by(&docker, root.path(), &args), 1);
+        assert!(tree.join("console/target").exists());
+        let (docker, _held) = handed(&root);
+        assert_eq!(ended_by(&docker, root.path(), &args), 0);
         assert!(!root.join("scratch/widget-7").exists());
         for gone in [
             tree.join("console/target"),
             tree.join("web/node_modules"),
-            retry.clone(),
+            retry.join("console/target"),
             worktree.join("console/target"),
         ] {
             assert!(!gone.exists(), "{}", gone.display());
         }
-        assert!(tree.join("src/kept.rs").exists());
+        assert!(tree.join("src/kept.rs").exists() && retry.join("kept.rs").exists());
         assert!(worktree.join("src").exists());
         let said = fs::read_to_string(&log).unwrap();
         assert!(said.contains("build output of a cycle that ended"));
-        assert!(said.contains("the tree a retry moved aside, and the retry has ended"));
-        assert_eq!(ended(&args), 0);
+        assert_eq!(ended_by(&docker, root.path(), &args), 0);
         assert_eq!(ended(&args[..2]), 64);
     }
 
@@ -2499,6 +2546,62 @@ mod tests {
         assert_eq!(log.matches(&said).count(), 2, "{log}");
     }
 
+    /// The scratch of #7 would be its workspace, or a folder on the way to all of them, or
+    /// to the home alone, whose workspaces are on another disk.
+    #[test]
+    fn a_scratch_that_has_a_workspace_in_it_is_kept_and_said() {
+        for layout in [
+            "the workspaces",
+            "above",
+            "above, and the workspaces elsewhere",
+        ] {
+            let tmp = TestDir::new("clean-scratch-works");
+            let root = tmp.join("srv/widget-7");
+            let (mut run, _) = one_issue_tree(&root);
+            if layout.ends_with("elsewhere") {
+                fs::rename(root.join("work"), tmp.join("disk")).unwrap();
+                std::os::unix::fs::symlink(tmp.join("disk"), root.join("work")).unwrap();
+            }
+            run.dry = false;
+            run.tmp_disk = match layout {
+                "the workspaces" => run.works.clone(),
+                _ => tmp.join("srv").display().to_string(),
+            };
+            let docker = tmp.join("stand-in").display().to_string();
+            tehas_core::testing::write_exe(&docker, "#!/bin/sh\n").unwrap();
+            let (disk, home, log) = (run.tmp_disk.clone(), run.home.clone(), run.logfile.clone());
+            let lock = Home::new(&home).cycle_note(7, Note::Lock);
+            let stands = || {
+                assert!(root.join("work/widget-7/src/main.rs").exists(), "{layout}");
+                assert!(lock.exists(), "{layout}");
+            };
+            assert!(!run.cycle_scratch(&docker), "{layout}");
+            stands();
+            let said = fs::read_to_string(&log).unwrap();
+            assert!(
+                said.contains("give TEHAS_SCRATCH_DIR a folder of its own"),
+                "{said}"
+            );
+            // The program that a start calls for its scratch, and the end of a cycle.
+            let _held = tehas_core::lock::try_lock(&lock).unwrap().unwrap();
+            if layout != "the workspaces" {
+                let asked = [disk.clone(), "widget-7".to_string()];
+                assert_eq!(scratch_by(&docker, &home, &asked), 78, "{layout}");
+                stands();
+            }
+            let workspace = root.join("work/widget-7").display().to_string();
+            let scratch = format!("{disk}/widget-7");
+            let asked = [
+                workspace,
+                "target".into(),
+                log.display().to_string(),
+                scratch,
+            ];
+            assert_eq!(ended_by(&docker, &home, &asked), 1, "{layout}");
+            stands();
+        }
+    }
+
     #[test]
     fn what_a_killed_finish_left_goes_and_one_in_use_stays() {
         let tmp = TestDir::new("clean-finish");
@@ -2506,9 +2609,10 @@ mod tests {
         // Docker writes down what it is asked, and that the folder still stands.
         let (docker, asked) = (tmp.join("stand-in"), tmp.join("asked"));
         let line = format!(
-            "#!/bin/sh\necho \"$* $(ls '{}' | grep -c finish)\" >>'{}'\n",
+            "#!/bin/sh\necho \"$* $(ls '{}' | grep -c finish)\" >>'{}'\n{}",
             run.works,
-            asked.display()
+            asked.display(),
+            tehas_core::testing::docker_shows(&format!("{}/widget-7", run.works))
         );
         tehas_core::testing::write_exe(&docker, line).unwrap();
         let docker = docker.display().to_string();
@@ -2535,8 +2639,11 @@ mod tests {
         assert!(!killed.exists());
         let name = tehas_core::finish_folder::container(7, gone.id());
         let said = fs::read_to_string(&asked).unwrap();
+        // Whose it is, then its end, then whether it is gone.
+        let (first, then) = said.split_once('\n').unwrap();
+        assert!(first.starts_with("inspect ") && first.ends_with(&format!(" {name} 2")));
         let listed = "ps -a --format {{.Names}} 2\n";
-        assert_eq!(said, format!("rm -f {name} 2\n{listed}"));
+        assert_eq!(then, format!("rm -f {name} 2\n{listed}"));
         assert!(used.join("repo/big").exists());
         assert!(works.join("widget-7/src/main.rs").exists());
         let log = fs::read_to_string(&run.logfile).unwrap();
@@ -2633,7 +2740,9 @@ mod tests {
         let (_, known) = one_issue_tree(&root);
         run.dry = false;
         run.freed = Size::ZERO;
-        assert!(run.workspaces());
+        let docker = tmp.join(tehas_core::testing::DOCKER_BIN);
+        tehas_core::testing::write_exe(&docker, "#!/bin/sh\n").unwrap();
+        assert!(run.workspaces(&docker.display().to_string()));
         assert_eq!(
             run.freed,
             known,
@@ -2650,14 +2759,16 @@ mod tests {
         let root = tmp.join("disk");
         let dir = root.display().to_string();
         let args = [dir.clone(), "widget-7".to_string()];
-        assert_eq!(scratch_made(&args), 78, "the disk is not there");
+        let (docker, _held) = handed(&tmp);
+        let made_by = |args: &[String]| scratch_by(&docker, tmp.path(), args);
+        assert_eq!(made_by(&args), 78, "the disk is not there");
         fs::create_dir_all(root.join("widget-7/old")).unwrap();
-        assert_eq!(scratch_made(&args), 0);
+        assert_eq!(made_by(&args), 0);
         let made = root.join("widget-7");
         assert!(!made.join("old").exists());
         let mode = fs::metadata(&made).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o1777);
-        assert_eq!(scratch_made(&["scratch".to_string(), "w".to_string()]), 78);
+        assert_eq!(made_by(&["scratch".to_string(), "w".to_string()]), 78);
     }
 
     /// A product's test can leave a directory its account owns but cannot
@@ -2674,7 +2785,8 @@ mod tests {
         fs::set_permissions(made.join("a/shut"), fs::Permissions::from_mode(0o000)).unwrap();
         fs::set_permissions(made.join("b/readonly"), fs::Permissions::from_mode(0o500)).unwrap();
         let args = [root.display().to_string(), "widget-7".to_string()];
-        assert_eq!(scratch_made(&args), 0);
+        let (docker, _held) = handed(&tmp);
+        assert_eq!(scratch_by(&docker, tmp.path(), &args), 0);
         assert!(!made.join("a").exists());
         assert!(!made.join("b").exists());
     }
@@ -3177,7 +3289,7 @@ mod tests {
             Some("7")
         );
         assert_eq!(issue_of("widget-07", "widget"), None);
-        assert_eq!(issue_of("widget-7.state", "widget"), None);
+        assert_eq!(issue_of("widget-7.state", "widget").as_deref(), Some("7"));
         assert_eq!(issue_of("widget-", "widget"), None);
         assert_eq!(issue_of("widget-12345678901", "widget"), None);
         assert_eq!(issue_of("other-7", "widget"), None);

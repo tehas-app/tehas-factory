@@ -21,7 +21,7 @@ use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use tehas_core::sum::sha256_hex;
-use tehas_cycle::report::{last_attempts, report, to_json, Given};
+use tehas_cycle::report::{last_attempts, report, to_json, Action, Given};
 use tehas_cycle::Facts;
 
 /// The fields of a pull request as the code host's list gives them.
@@ -469,7 +469,7 @@ const CHANGES: &[Change] = &[
     ("a workspace marked", |f| {
         f["workspaces_marked"] = json!(true);
         f["workdir_dir"] = json!(false);
-        f["before_retry_dir"] = json!(true);
+        f["aside"] = json!(["/home/tehas/work/widget-7.before-retry.1767100000"]);
     }),
     ("the same park again", |f| {
         f["rc"] = json!(20);
@@ -530,8 +530,8 @@ fn whole(facts: &Cycle) -> (String, &'static str) {
     (out, r.arm)
 }
 
-#[test]
-fn the_whole_report_of_many_cycles_is_these_bytes() {
+/// The cases of tests/fixtures as they are.
+fn recorded() -> Vec<Cycle> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut cases: Vec<Cycle> = vec![];
     for suite in [
@@ -543,6 +543,51 @@ fn the_whole_report_of_many_cycles_is_these_bytes() {
             facts: c["facts"].clone(),
         }));
     }
+    cases
+}
+
+/// A tree that a start set aside may hold the only copy of some work, and nobody looks
+/// at an issue that is merged or waits: each comment on an end says where one is.
+#[test]
+fn every_comment_on_an_end_names_the_tree_that_was_set_aside() {
+    let tree = "/home/tehas/work/widget-7.before-retry.1767100000";
+    let nothing: Change = ("as it is", |_| {});
+    let cases = recorded();
+    let mut arms = std::collections::BTreeSet::new();
+    let mut quiet = std::collections::BTreeSet::new();
+    // Every case as it is, and the spread of them that the sums have for each change.
+    for (n, (name, change)) in [&nothing].into_iter().chain(CHANGES).enumerate() {
+        let (first, step) = match n {
+            0 => (0, 1),
+            n => ((n - 1) % 23, 23),
+        };
+        for mut c in cases.iter().skip(first).step_by(step).cloned() {
+            change(&mut c);
+            c["aside"] = json!([tree]);
+            c["home"] = json!("");
+            let mut f = Facts::from_json(&c.facts).unwrap();
+            f.site = common::fixture_site();
+            let r = report(&f, &mut Given(c["github"].clone()));
+            for a in &r.actions {
+                let bodies = match a {
+                    Action::Comment { ok, stuck } => vec![ok.clone(), stuck.clone()],
+                    Action::Park(p) => vec![p.question(f.issue, false).1],
+                    _ => continue,
+                };
+                if !bodies.iter().all(|b| b.contains(tree)) {
+                    quiet.insert((r.arm, *name));
+                }
+            }
+            arms.insert(r.arm);
+        }
+    }
+    assert!(quiet.is_empty(), "{quiet:#?}");
+    assert!(arms.len() > 14, "{arms:?}");
+}
+
+#[test]
+fn the_whole_report_of_many_cycles_is_these_bytes() {
+    let cases = recorded();
     let out = std::env::var_os("REPORT_BYTES_OUT");
     let mut sums = String::new();
     let mut arms = std::collections::BTreeSet::new();

@@ -26,7 +26,7 @@ What goes is only what says a cycle runs, is owed, or is parked:
                  the issue again on its own after a provider outage
   live/console-<issue>.txt
   ~/.pi/agent/ensemble-runs/issue-<issue>
-  work/<repo>-<issue>, with its .state, .before-retry and .images beside it,
+  work/<repo>-<issue>, with its .state and .images beside it and its scratch,
                  unless --keep-workspace
   work/<repo>-<issue>.finish.<number>, what a killed finish left, when nothing
                  works in it, unless --keep-workspace
@@ -63,6 +63,12 @@ What stays is the cycle's record and every log: its record, history and
 approval on the state store, state/cycles/<issue>.json, .manifest.json,
 .runner_exit and .status, and everything under logs/. A cycle stopped by hand
 did not end well, and nothing here records its pi-rukas as proven.
+
+A workspace that a retry set aside, work/<repo>-<issue>.before-retry.<time>,
+stays: it goes by its age, after TEHAS_WORKSPACE_KEEP_DAYS. Each one is named.
+The workspace itself goes only where it is on record as the one of the last
+start. Else it is the work of a cycle before, of a retry whose container never
+ran or of an older version: it is set aside so too, and named.
 
 Usage:
   tehas stop <issue>                    end the cycle, take its workspace too

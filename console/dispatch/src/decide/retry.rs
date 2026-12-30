@@ -181,18 +181,12 @@ impl Poll<'_> {
     /// taken away with the note, and a reply's choice is answered by the
     /// note, which the next poll sees after it and reads the reply no more.
     pub(super) fn decline(&mut self, n: u64, ans: &Asked, note: Option<&str>) {
-        self.decline_failing(n, ans, note, None);
-    }
-
-    /// A decline whose failure to take an answer away logs `fail`, or the
-    /// default line when None.
-    fn decline_failing(&mut self, n: u64, ans: &Asked, note: Option<&str>, fail: Option<String>) {
         if ans.tick.answered {
             let question = match &ans.comment {
                 Some(Given::Number(c)) => c.as_u64().unwrap_or(0),
                 _ => 0,
             };
-            self.drop_answer_failing(n, question, note, fail);
+            self.drop_answer(n, question, note);
             return;
         }
         if let Some(note) = note {
@@ -260,24 +254,10 @@ impl Poll<'_> {
     /// The answer `tehas answer` gave to question `question` taken away, as a
     /// box is unticked, with its note.
     pub(super) fn drop_answer(&mut self, n: u64, question: u64, note: Option<&str>) {
-        self.drop_answer_failing(n, question, note, None);
-    }
-
-    /// A drop of an answer whose failure logs `fail`, or the default line
-    /// when None.
-    fn drop_answer_failing(
-        &mut self,
-        n: u64,
-        question: u64,
-        note: Option<&str>,
-        fail: Option<String>,
-    ) {
         self.act(Action::AnswerDrop {
             issue: n,
             id: question,
-            fail: fail.unwrap_or_else(|| {
-                format!("WARN: could not take away the answer to the question on #{n}")
-            }),
+            fail: format!("WARN: could not take away the answer to the question on #{n}"),
             say: note.map(str::to_string),
         });
     }
@@ -358,9 +338,6 @@ impl Poll<'_> {
             self.d.picked.push(n);
             self.act_gates(n);
             self.act_start(n, start, Some(why));
-            // The answer of `tehas answer` is spent; a reply needs nothing: its
-            // question is no longer on record.
-            self.decline_failing(n, &q.ans, None, Some(format!("WARN: could not take away the answer to the retry on #{n}; its question is no longer on record, so it starts nothing more")));
             return Err(End(0));
         }
         Ok(())
@@ -602,7 +579,7 @@ impl Poll<'_> {
     ) -> Step<Option<Start>> {
         let ans = &q.ans;
         let by = ans.tick.by.clone();
-        if !self.image_ok(n)? || !self.image_missing_ok(n) {
+        if self.waits_for_container(n) || !self.image_ok(n)? || !self.image_missing_ok(n) {
             return Ok(None);
         }
         // A person's tehas:ready that park_holds held comes off with this
@@ -807,7 +784,7 @@ impl Poll<'_> {
             return Ok(Owed::Held);
         };
         let by = p.started_by.text_or_empty().to_string();
-        if self.running(n) {
+        if self.running(n) || self.waits_for_container(n) {
             return Ok(Owed::Held);
         }
         let view = match self.owed_view(n) {
@@ -1177,6 +1154,9 @@ impl Poll<'_> {
         if self.running(n) {
             // A refresh that ran nothing writes its request before it ends.
             return self.refresh_later(n, "a cycle runs on it");
+        }
+        if self.waits_for_container(n) {
+            return Ok(None);
         }
         if self.plan_open(n) {
             return self.refresh_drop(n, "a planning session is open on it");

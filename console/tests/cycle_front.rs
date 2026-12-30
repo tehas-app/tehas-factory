@@ -93,6 +93,8 @@ fn all_that_an_issue_left_stays_at_the_end_until_docker_says_that_its_container_
     ] {
         for work in ["exit 78", "exit 10"] {
             let (w, _s) = host("end-container");
+            let scratch = w.home.join("scratch");
+            w.minimal(&[&format!("TEHAS_SCRATCH_DIR={}", scratch.display())]);
             w.env("TEHAS_CONSOLE_CMD", &w.console().display().to_string());
             w.stub(DOCKER_BIN, docker);
             w.stub("fake-work", work);
@@ -101,17 +103,22 @@ fn all_that_an_issue_left_stays_at_the_end_until_docker_says_that_its_container_
             fs::write(works.join(".tehas-workspaces"), "").unwrap();
             let left = [
                 "widget-7/target/built",
-                "widget-7.before-retry/only-copy",
                 "widget-7.state/session",
                 "widget-7.images/1.png",
+                "../scratch/widget-7/in-use",
             ];
             for file in left {
                 let file = works.join(file);
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
                 fs::write(file, "x").unwrap();
             }
+            // A tree that a start set aside goes by its age and by no end.
+            let aside = works.join("widget-7.before-retry.5/only-copy");
+            fs::create_dir_all(aside.parent().unwrap()).unwrap();
+            fs::write(&aside, "x").unwrap();
             let r = front(&w);
             assert_eq!(w.calls("fake-work"), "7\n", "{}", r.out);
+            assert!(aside.exists(), "{}", r.out);
             for file in left {
                 assert_eq!(
                     works.join(file).exists(),

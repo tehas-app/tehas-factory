@@ -3802,3 +3802,29 @@ fn the_reads_read_back_hold_the_marks_notes_and_calls() {
         })
     );
 }
+
+/// A docker with the containers of `$T/left`, a line each: its name, and the folder of the
+/// host that it has. It ends one by its id, `id-<name>`, unless `$T/stays` is there, and
+/// says which there are unless `$T/silent` is. What else it is asked goes to the usual one.
+pub fn docker_with(w: &World, left: &[(&str, &str)]) {
+    let docker = fs::read_to_string(w.t().join("bin/docker")).unwrap();
+    let docker = docker.split_once('\n').unwrap().1.to_string();
+    let own = r#"case $1 in
+ps) [ ! -e "$T/silent" ] || exit 1; cut -d' ' -f1 "$T/left"; exit 0 ;;
+inspect) l=$(grep "^${!#} " "$T/left") || exit 1; printf 'id-%s\n%s\n' "${!#}" "${l#* }"; exit 0 ;;
+rm) for n in "${@:3}"; do [ -e "$T/stays" ] || sed -i "/^${n#id-} /d" "$T/left"; done; exit 0 ;;
+esac"#;
+    w.stub(tehas_core::testing::DOCKER_BIN, &format!("{own}\n{docker}"));
+    let lines = left.iter().map(|(name, folder)| {
+        let folder = w.home.join("work").join(folder);
+        format!("{name} {}\n", folder.display())
+    });
+    fs::write(w.t().join("left"), lines.collect::<String>()).unwrap();
+}
+
+/// The names of the containers that such a docker has.
+pub fn containers(w: &World) -> String {
+    let left = fs::read_to_string(w.t().join("left")).unwrap();
+    let names = left.lines().filter_map(|l| l.split(' ').next());
+    names.collect::<Vec<_>>().join(" ")
+}
