@@ -298,6 +298,9 @@ fn each_route_gives_the_facts_of_its_tool() {
     same(&sent.replace('.', "%2E"), "factory_events", after);
     let stop = same("/v1/issues/7/stop", "factory_park", json!({"issue": 7}));
     assert_eq!(stop["step"], "develop");
+    // A log's folder that is away is not the runs' failure.
+    std::fs::remove_dir_all(&world.factory.dirs.logs).unwrap();
+    same("/v1/issues/7/stop", "factory_park", json!({"issue": 7}));
     // One field has the name that a run has for it; the tool keeps its own.
     let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
         "started": iso(now() - 600), "outcome": "parked", "lastStep": "develop",
@@ -318,9 +321,6 @@ fn each_route_gives_the_facts_of_its_tool() {
         .remove("providerOutage")
         .unwrap();
     assert_eq!((&ours["provider"], &ours), (&json!(true), &theirs));
-    // A log's folder that is away is not the runs' failure.
-    std::fs::remove_dir_all(&world.factory.dirs.logs).unwrap();
-    same("/v1/issues/7/stop", "factory_park", json!({"issue": 7}));
 }
 
 // Harm: the two doors tell a reader two things of one factory, or a filter

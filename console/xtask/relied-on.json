@@ -29,6 +29,7 @@
     "config LATER 75",
     "change NO_YES 75",
     "take LATER 75",
+    "read BUSY 75",
     "ids NO_MINT 75"
   ],
   "headers": [
@@ -129,6 +130,7 @@
     "libexec/tehas-forge",
     "libexec/tehas-mcp",
     "libexec/tehas-plugin-gate",
+    "libexec/tehas-read",
     "libexec/tools/oo",
     "libexec/tools/vipune"
   ],
@@ -209,6 +211,7 @@
     "tehas-preview-sweep.timer",
     "tehas-preview.service",
     "tehas-preview.timer",
+    "tehas-read.service",
     "tehas-slice-reload.service",
     "tehas.slice"
   ]
