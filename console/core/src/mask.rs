@@ -31,11 +31,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 use trace::Trace;
 
+mod agreed;
 mod read;
 mod sums;
 mod trace;
 mod whole;
 
+pub use agreed::{agreed, first, holds_a_value, whole_word};
 pub use read::mask_stream;
 pub use whole::{one_line, one_line_by, text, word, MaskedLine, WITHHELD};
 
@@ -1939,6 +1941,8 @@ struct Masks {
     longest: usize,
     // How far past a line end the whole text masks must read: read::reach.
     reach: usize,
+    // The values of the whole text masks in each form.
+    all: Vec<String>,
 }
 
 // The regex crate's own default size limit of a compiled pattern, written
@@ -2012,6 +2016,7 @@ fn secret_masks(vars: impl Iterator<Item = (String, String)>, models: &[String])
         reach: read::reach(&held, &whole),
         whole,
         lines: held_values(&held.both(), &held.all_forms(), &build),
+        all: [&held.whole[..], &held.all_forms()].concat(),
     }
 }
 
