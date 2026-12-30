@@ -6,12 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
+use tehas_core::testing::{copy_exe, write_exe};
 
 const STEP: &str = "the checkout is as it was when the run began";
 
 fn git(tree: &Path, args: &[&str]) {
-    let done = Command::new(GIT_BIN)
+    let done = tehas_core::testing::git()
         .arg("-C")
         .arg(tree)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -68,6 +68,7 @@ fn gate(d: &TestDir, tree: &Path, mode: &[&str]) -> (Option<i32>, String) {
         .args(mode)
         .current_dir(tree)
         .env_clear()
+        .envs([tehas_core::testing::NO_SYSTEM])
         .env("PATH", format!("{}:{path}", d.join("bin").display()))
         .env("HOME", d.join("home"))
         .env("TMPDIR", d.join("tmp"))

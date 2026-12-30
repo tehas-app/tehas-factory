@@ -149,7 +149,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = crate::testing::git()
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -211,7 +211,7 @@ mod tests {
     }
 
     fn ancestor_rc(tree: &str, a: &str, b: &str) -> Option<i32> {
-        Command::new("git")
+        crate::testing::git()
             .args(["-C", tree, "merge-base", "--is-ancestor", a, b])
             .stderr(std::process::Stdio::null())
             .status()

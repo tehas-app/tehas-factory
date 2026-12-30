@@ -30,7 +30,7 @@ use std::sync::{Arc, Once};
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, write_exe, EMAIL, GIT_BIN, RESOLVER};
+use tehas_core::testing::{copy_exe, write_exe, EMAIL, RESOLVER};
 use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 use tehas_ports::{
     AccountKind, Actor, At, BlueprintNo, Caller, ChangeNo, Depth, Mark, Relation, Scope, Standing,
@@ -539,6 +539,7 @@ impl World {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.home)
@@ -2083,12 +2084,10 @@ pub fn jq_checked(args: &[&str], input: &str) -> String {
 /// git in `dir`, its output without the last newline. The harness runs the
 /// git of the fixture workspaces; a case says `git`.
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("EMAIL", EMAIL)
         .output()
         .unwrap();

@@ -6,7 +6,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::GIT_BIN;
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -62,7 +61,7 @@ fn put(home: &Path, file: &str, text: &str) {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])

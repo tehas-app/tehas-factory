@@ -349,7 +349,7 @@ mod tests {
     fn checkout_of(url: &str) -> crate::testdir::TestDir {
         let at = crate::testdir::TestDir::new("checkout");
         let git = |args: &[&str]| {
-            let done = Command::new("git")
+            let done = crate::testing::git()
                 .arg("-C")
                 .arg(at.path())
                 .args(args)
@@ -439,7 +439,7 @@ mod tests {
         assert_eq!(branch_at("release", "", ""), Ok("release".to_string()));
         let upstream = crate::testdir::TestDir::new("upstream");
         let at = crate::testdir::TestDir::new("branch");
-        let done = Command::new("git")
+        let done = crate::testing::git()
             .args([
                 "-c",
                 "user.name=t",
@@ -458,7 +458,7 @@ mod tests {
         assert!(done.status.success());
         // The identity is named for the commit too: a runner with no git
         // config of its own has nothing to commit with otherwise.
-        let done = Command::new("git")
+        let done = crate::testing::git()
             .args([
                 "-c",
                 "user.name=t",
@@ -476,7 +476,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(done.status.success());
-        let done = Command::new("git")
+        let done = crate::testing::git()
             .args(["clone", "-q"])
             .arg(upstream.path())
             .arg(at.path())

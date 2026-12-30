@@ -3333,11 +3333,10 @@ fn a_prerelease_whose_tag_before_has_no_unreleased_section_is_not_tagged() {
 
 /// git as the fixtures run it: in `dir`, with no global identity.
 fn git_in(dir: &Path, a: &[&str]) -> String {
-    let o = Command::new("git")
+    let o = tehas_core::testing::git()
         .current_dir(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(a)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap();
     assert!(

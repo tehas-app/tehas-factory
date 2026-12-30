@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{write_exe, GIT_BIN};
+use tehas_core::testing::write_exe;
 
 const FACE: &str = "#!/bin/sh\n\
     case \"$*\" in\n\
@@ -46,7 +46,7 @@ impl Rukas {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(self.dir.join("clone"))
             .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])

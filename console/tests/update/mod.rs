@@ -819,7 +819,7 @@ esac; fi"#
         git(d, &["config", "user.email", "test@example.com"]);
         fs::write(dir.join("README"), "pi-rukas\n").unwrap();
         git(d, &["add", "-A"]);
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(&dir)
             .args(["commit", "-q", "--no-gpg-sign", "-m"])
@@ -975,6 +975,7 @@ exec '{}' "$@""#,
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.home)
@@ -1488,7 +1489,7 @@ pub fn git(dir: Option<&Path>, args: &[&str]) -> String {
 /// git in `dir` with these words; its output, None when it fails. It is given
 /// an author: the account that runs the tests may have no name.
 pub fn git_try(dir: Option<&Path>, args: &[&str]) -> Option<String> {
-    let mut c = Command::new(GIT_BIN);
+    let mut c = tehas_core::testing::git();
     c.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
     if let Some(d) = dir {
         c.arg("-C").arg(d);

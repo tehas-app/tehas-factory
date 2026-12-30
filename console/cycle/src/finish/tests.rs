@@ -52,10 +52,8 @@ const WHO: [&str; 6] = [
 /// The git of a case, with nothing to read and none of the machine's settings:
 /// a filter that they name, git-lfs in the sandbox image, would run on its files.
 fn git_command() -> Command {
-    let mut git = Command::new("git");
+    let mut git = tehas_core::testing::git();
     git.args(WHO).stdin(Stdio::null());
-    git.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
     git
 }
 
@@ -564,6 +562,7 @@ impl Host for Case {
             .env_remove("GIT_COMMITTER_NAME")
             .env_remove("GIT_COMMITTER_EMAIL")
             .env_remove("EMAIL")
+            .env_remove("XDG_CONFIG_HOME")
             .env("HOME", "/nonexistent")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             // A remote the code host names is a URL of a site: git refuses

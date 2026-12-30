@@ -1927,8 +1927,8 @@ pub(super) mod tests {
 
     fn object(repo: &Path, kind: &str, bytes: &[u8]) -> String {
         use std::io::Write;
-        use std::process::{Command, Stdio};
-        let mut git = Command::new(tehas_core::testing::GIT_BIN)
+        use std::process::Stdio;
+        let mut git = tehas_core::testing::git()
             .arg("-C")
             .arg(repo)
             .args(["hash-object", "-w", "--literally", "--stdin", "-t", kind])

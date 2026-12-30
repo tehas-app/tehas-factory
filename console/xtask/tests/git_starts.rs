@@ -608,7 +608,7 @@ fn wrong(files: &[(String, String)]) -> Vec<String> {
 /// The files of the tree, those that git does not know yet too.
 fn tree() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let listed = Command::new(GIT_BIN)
+    let listed = tehas_core::testing::git()
         .arg("-C")
         .arg(&root)
         .args(["ls-files", "-z", "--cached", "--others"])

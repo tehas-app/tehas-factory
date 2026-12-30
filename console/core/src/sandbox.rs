@@ -2006,17 +2006,17 @@ mod tests {
         .unwrap();
         let count = container.count();
         let git = |args: &[&str]| {
-            let mut c = Command::new("git");
+            let mut c = crate::testing::git();
             c.args(["-C", t]).args(args);
             c.env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap_or_default());
-            c.env("HOME", d.join("home"))
+            c.envs([crate::testing::NO_SYSTEM])
+                .env("HOME", d.join("home"))
                 .env("GIT_TERMINAL_PROMPT", "0");
             // The receiving side of a local push is not given the keys, and
             // writes its reflog with this mail address instead of asking the
             // machine's resolver for the host's own name.
             c.env("EMAIL", crate::testing::EMAIL);
-            c.env("GIT_CONFIG_NOSYSTEM", "1");
             c.env("GIT_CONFIG_COUNT", count.to_string());
             for (i, (k, v)) in own.iter().enumerate() {
                 c.env(format!("GIT_CONFIG_KEY_{i}"), k.as_str())

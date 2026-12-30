@@ -1317,6 +1317,7 @@ impl Machine {
             .arg(&file)
             .current_dir(self.dir.join("tree"))
             .env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", format!("{}:{path}", self.dir.join("bin").display()))
             .env("HOME", self.dir.join("home"))
             .env("RUNNER_TEMP", &rt)
@@ -1332,11 +1333,10 @@ impl Machine {
 
     /// git in the checkout.
     fn git(&self, args: &[&str]) -> String {
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
             .current_dir(self.dir.join("tree"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap();
         let said = String::from_utf8(out.stdout).unwrap();

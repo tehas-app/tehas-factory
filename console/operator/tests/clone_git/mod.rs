@@ -2,18 +2,13 @@
 //! author and one time, so a commit has the same hash on every run.
 
 use std::path::Path;
-use std::process::Command;
-
-use tehas_core::testing::GIT_BIN;
 
 /// One git command in `dir`: its standard output, trimmed.
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_AUTHOR_NAME", "Law Author")
         .env("GIT_AUTHOR_EMAIL", "law@example.invalid")
         .env("GIT_COMMITTER_NAME", "Law Author")

@@ -10,11 +10,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use tehas_core::home::State;
-use tehas_core::testing::GIT_BIN;
 
 /// git with a name and a branch of its own, quiet.
 fn g(args: &[&str], date: Option<&str>) {
-    let mut c = Command::new(GIT_BIN);
+    let mut c = tehas_core::testing::git();
     c.args([
         "-c",
         "user.name=t",
@@ -81,7 +80,7 @@ fn origin_ahead(w: &World, commits: usize, date: &str) {
 }
 
 fn head(w: &World) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(w.home.join("platform"))
         .args(["rev-parse", "--short=7", "HEAD"])
