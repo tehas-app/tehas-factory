@@ -552,7 +552,12 @@ fn the_api_files_agree_with_the_registry_on_each_features_stage() {
                 "api/features.txt".to_string(),
                 words.iter().any(|w| w == f.name),
             ),
-            ("flags.required".to_string(), required.contains(&f.name)),
+            // A release of 2.4 had this one and did not require it, and a name
+            // that is required later is a change (C4).
+            (
+                "flags.required".to_string(),
+                required.contains(&f.name) != (f.name == "read-interface"),
+            ),
             (
                 "the field in a baseline".to_string(),
                 listed.contains(&format!("field api.flags.{}", f.name)),

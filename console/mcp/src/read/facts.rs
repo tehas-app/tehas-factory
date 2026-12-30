@@ -37,6 +37,9 @@ pub(crate) fn answer<T>(
     };
     if let Some((tools, own)) = route.renames() {
         if let Some(named) = facts.as_object_mut().and_then(|all| all.remove(tools)) {
+            if route.keeps_the_tools_name() {
+                facts[tools] = named.clone();
+            }
             facts[own] = named;
         }
     }

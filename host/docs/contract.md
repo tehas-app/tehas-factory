@@ -3181,6 +3181,10 @@ changes anything. This section names what it has, and
 | `GET /v1/issues/{n}/stop` | | `runs` | `read-stop` | `factory_park` |
 | `GET /v1/runs/{id}/logs/{file}` | `offset`, `bytes` | `logs` | `read-log` | `factory_log` |
 
+`GET /v1/issues/{n}/stop` says an outage of the model's provider twice: as
+`providerOutage`, the name that a run has for it, and as `provider`. The two are always
+the same. `provider` is deprecated and goes in 3.0: read `providerOutage`.
+
 A key is sent as `Authorization: Bearer <key>`. It has one or more of the four
 rights, none of which includes another, and an end date. A refusal is
 `application/problem+json` with `type`, `title` and `status`. `type` is
