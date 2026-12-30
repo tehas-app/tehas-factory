@@ -343,7 +343,7 @@ t_eq "$t_rc" 0
 t_contains "$t_out" "front page files, the crates tehas-mcp"
 t_eq "$(grep -c 'the tests of' <<<"$t_out")" 1
 t_contains "$t_out" "ok    the tests of tehas-mcp"
-t_lacks "$t_out" "the workspace's tests"
+t_lacks "$t_out" "  the workspace's tests" # a step, in any state; a note on the room of /tmp names them too
 t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p tehas-mcp"
 
 t_case "verify.sh --changed gives cargo every crate of the change"
