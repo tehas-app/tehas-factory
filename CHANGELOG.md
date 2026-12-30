@@ -397,6 +397,43 @@ They are for a host on v2.3.2 that was installed from a release (it has `~/tehas
 
 17. Take the label `tehas:lean` off where it is on, or the first poll takes `tehas:ready` off there. Take `tehas:refine` off too: v2.3.2 opens a planning session for it, and it holds no start there, so take `tehas:ready` or `tehas:blocked` off as well where you want no cycle. Then start the units as that page says, all but `tehas-read.service`, and `tehas limit clear`. Put `tehas:ready` on again where it was given on 2.4: v2.3.2 does not start an approval that names lean.
 
+## v2.3.3 (2026-12-30)
+
+The third patch of tehas 2.3, a security fix: a secret in a word of a run or in a failure cause is hidden or withheld in the analytics. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.4.
+
+### Changes
+
+- The release job finds a green run of the release gate at once: it asks each run for its state and not a filtered list, which GitHub brings up to date late. It names a run that has not ended (#6107).
+- The analytics give a word of a run, such as a step, a cap, a role, a model or a command of the gate, whole or as `withheld`. In a word, a failure cause and the words of a cycle's record a secret's value is hidden, or the whole is withheld, also with spaces, line ends or signs between its characters, as long as eight of them are left.
+- The npm tree that builds the plugin engine takes tar 8.2.3 and minimatch 11.0.25, past nine published advisories (GHSA-9pfw-68pj-348w, GHSA-q6pp-gp3x-fc7h, GHSA-5vw7-xqq4-x9hg, GHSA-qxp6-2fh7-hvwj, GHSA-2h56-6pjq-xv8m, GHSA-4fq2-59rh-c7cw, GHSA-q375-c72j-q2hj, GHSA-h4px-73qx-fmc4, GHSA-p9q2-3w37-w9wr). The build calls neither of them, and no release and no host holds this tree.
+- The pinned npm tree of Pi takes minimatch 11.0.25, as the check of the lockfiles asks. Pi stays at 1.10.0, and the `pi` program itself is not changed by this. An update builds the sandbox image anew with the tree. The tree that the host itself has stays as it is until `bootstrap.sh user` runs, which `tehas update` does not do.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.4`, then `sudo industry factory upgrade <project> --tag v2.3.3`. A factory without an industry: `tehas update`. No step of root is needed from v2.3.2, v2.3.1 or v2.3.0. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.3`. The update starts the services anew by itself.
+
+**Then, on a factory without an industry,** bring the host's tree of Pi to the pinned one; behind an industry its upgrade of the factory does this by itself. When the update has finished and no cycle runs, run as the factory's user the line that the update printed after `later:`. On a host installed from a release it is
+
+```
+~/tehas/current/bootstrap.sh user
+```
+
+and on one installed from a checkout `~/tehas/platform/bootstrap.sh user`. Until then `install.sh --check` from the same folder says `Dependencies: NOT OK` and names pi as `not the pinned tree`; afterwards it says `Dependencies: OK`.
+
+**What was written before stays as it is:** the rows of the analytics and the lines of a log. If you find a secret in them, make it anew where it is used.
+
+**Where a factory may merge**, the protection rule of the target branch is what holds a merge back, so protect that branch with required checks and a person's review, as the manual says under [Secrets and trust](https://github.com/tehas-app/tehas-factory/blob/v2.3.3/host/docs/host.md#secrets-and-trust).
+
+### Known issues
+
+The known issues on the page of v2.3.2 stand, and these:
+
+- The masks are a net for accidents and no wall. They do not know a secret in base64, with a URL's percent signs, or split over two entries of a log. The whole list is in the manual, under "What the mask reads" (`host/docs/host.md`). Where you choose a secret yourself, use letters and digits alone.
+- With `TEHAS_BRANCH` set to a branch that is not the repository's default one, a cycle starts from that branch and its pull request goes into the default branch (tehas-app/tehas-factory#6094): change the pull request's base to your branch by hand, on its page or with `gh pr edit <number> --base <branch>`, and read the whole difference anew before you merge it.
+- On a project with more than about 300 open issues the factory can start nothing: a poll reads every open issue and has half a minute for it (tehas-app/tehas-factory#6108). `~/tehas/logs/dispatch.log` then says at every poll `the open work of the queue could not be read: timed out`. Close the issues that are done with until the line stays away. A label does not help, since every open issue is read.
+
 ## v2.3.2 (2026-12-29)
 
 The second patch of tehas 2.3, a security fix: a planning turn and `tehas init-product` write only into their own checkout, and `tehas export` copies only the file it looked at. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.2.
