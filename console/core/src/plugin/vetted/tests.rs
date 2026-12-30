@@ -3528,6 +3528,11 @@ fn parse_signers_reads_the_sample() {
     assert!(fits(&sample, &api("plugins-signers.schema.json")));
     assert_eq!(sample, signers_json!(), "the sample is the fixture here");
     assert_eq!(
+        sample,
+        api("plugins-signers"),
+        "the sample is a copy of the file the release ships"
+    );
+    assert_eq!(
         signers_of(&sample),
         Ok(vec![AllowedIdentity {
             issuer: ISSUER.to_string(),

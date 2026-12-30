@@ -560,6 +560,11 @@ command ends with 78 and names both settings. Give the gate another port.
 It needs no key, and makes its first certificate ([tehas read-cert](/tools-control#tehas-read-cert)) itself:
 without one the server refuses every request.
 
+The first start fetches one image, Caddy, from Docker Hub, unless the host has it already.
+That takes about a minute, and the port opens after it. On a host without a way out to Docker
+Hub the port stays shut: `checks.read` in [the health file](/tools-health#tehasbot-health)
+warns, the journal of `tehas-read.service` names the image, and the unit tries again by itself.
+
 It starts two parts of `~/tehas/libexec/tehas-read` and stays while both run. One
 is on the host. It has port 8083 on `TEHAS_HOST_ADDR` (the loopback address without
 it) and copies bytes. The other answers, in a container `tehas-read` that has no

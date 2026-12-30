@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Once};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use tehas_core::features::TEST_VAR;
 use tehas_core::home::{Socket, State};
 use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder, Written};
 use tehas_core::read_front::{Caller, LINE, SOCKET};
@@ -81,8 +80,6 @@ impl Host {
         host.front(FRONT);
         let pins = format!("CADDY_VERSION=2.8.4\nCADDY_DIGEST={}\n", digest());
         host.0.home_file("versions.env", &pins);
-        // The interface is still being built: a test names it.
-        host.0.env(TEST_VAR, "read-interface");
         host.switch("on");
         host
     }
@@ -263,7 +260,7 @@ fn it_is_off_unless_told_and_takes_away_a_container_that_was_left() {
         assert_eq!((run.rc, run.out.as_str()), (0, ""), "{off:?}");
         assert_eq!(host.seen("order"), "rm\n", "{off:?}");
     }
-    host.0.set_env(&[&format!("{TEST_VAR}=read-interface")]);
+    host.0.set_env(&[]);
     let run = host.serve();
     assert_eq!((run.rc, run.out.as_str()), (0, ""), "not set");
     assert_eq!(host.seen("order"), "rm\n", "not set");
@@ -1190,6 +1187,8 @@ fn a_clock_that_jumps_while_it_runs_closes_the_port_and_writes_no_time() {
     assert!(!run.is_finished());
 
     ahead.store(120 + 2 * HOUR, Ordering::SeqCst);
+    // A port that stays open is a red here, and no wait without an end.
+    until("the end of the command", || run.is_finished().then_some(()));
     assert_eq!(run.join().unwrap(), 78);
     assert!(refuses(both.at));
     assert_eq!(both.host.read().written(), Written::At(begun + 120));
