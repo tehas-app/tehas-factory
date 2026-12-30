@@ -339,9 +339,10 @@ process that holds the lock, sends it the TERM that a stop of the unit sends,
 waits up to 40 seconds for it, and says `stopped the cycle of #12, process
 <pid>`. One that has not ended by then is named and left whole, exit 1: the end
 of its container can take some minutes, so wait until it has ended and run the
-command again. Any other process that holds the lock, such as one that a killed
-cycle left, gets no signal: it is named, nothing is removed, and the command
-exits 1.
+command again. Any other process that holds the lock gets no signal: it is
+named, nothing is removed, and the command exits 1. Where a cycle was killed, its
+container `tehas-work-12` works on and holds the lock. The command names it: end
+that container with `docker rm -f tehas-work-12` and run the command again.
 
 Before it asks the unit or the process to stop, it writes `state/cycles/12.stopped`: the time
 and the account that ran it. The cycle's record then says "A person stopped it

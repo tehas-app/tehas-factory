@@ -37,8 +37,9 @@ or failed, this finds the process that holds the lock, sends it the TERM that a
 stop of the unit sends, and waits up to 40 s for it to end. It names the
 process. One that has not ended by then is left with everything where it is:
 the end of its container can take some minutes, so wait until it has ended and
-run this again. Any other process that holds the lock, such as one that a
-killed cycle left, gets no signal: it is named, and nothing is removed.
+run this again. Any other process that holds the lock gets no signal: it is
+named, and nothing is removed. Where a cycle was killed, its container works on
+and holds the lock: this names the container, and ending it frees the rest.
 
 Before the unit or the process is asked to stop, one line goes to state/cycles/<issue>.stopped:
 the time and the account. tehasbot cycle reads it and says in the record that
