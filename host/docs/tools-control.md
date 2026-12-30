@@ -780,11 +780,10 @@ it does not ask whether the interface is on.
 
 - **`make`** prints the key once. Only the SHA-256 of its secret is kept.
   `--rights` is one or more of `status`, `events`, `runs` and `logs`, with
-  commas between. None includes another. `logs` is the free text of the models
-  and their tools: give it to a reader that needs it. `runs` gives pieces of that too: the
-  reason why a run stopped comes with lines from the result log of the run, masked. `--days` is 1 to 365, 90
-  when left out. When the answer cannot be written, the new key is taken out
-  again and the command does not end 0.
+  commas between. None includes another. [What each right
+  shows](#what-each-right-shows) stands below, and `make` says it on standard error when it
+  gives `events`, `runs` or `logs`. `--days` is 1 to 365, 90 when left out. When the answer
+  cannot be written, the new key is taken out again and the command does not end 0.
 - **A name belongs to one reader.** It is 1 to 64 lower-case letters, digits,
   dots, dashes and underscores. The reader may have two keys of its name while
   it changes over, and `make` says how many the name had already.
@@ -874,6 +873,23 @@ when `--all` met a list that it could not read. A person's words go to standard
 error. `list` ends 0 with either of the two, and 1 when a key still opens that should
 not. The exit statuses are in
 [the contract](/contract#tehas-read-and-tehas-read-cert-and-tehas-read-key).
+
+### What each right shows
+
+What `events` and `logs` give goes through the mask, and so do the lines from a log that `runs` gives.
+
+| Right | What its reader sees |
+| --- | --- |
+| `status` | The state of the factory and its queue: titles of issues, why the factory holds, in the dispatcher's words, and how the last cycles ended and what failed |
+| `events` | Lines of the dispatcher's log, as it wrote them |
+| `runs` | The runs of the last 30 days: how each ended, the provider and the model of each role **as they were set**, also a wrong word, and for a run that stopped the reason, with lines from its result log |
+| `logs` | Whole logs of a run: what the models, their tools, git, docker and Pi wrote |
+
+**The mask does not know every password.** It knows the values of settings that are made for a
+secret, and known forms of tokens. A password that stands in another setting, such as one pasted
+into the wrong line, is not known to it and can stand in what `events`, `runs` and `logs` show. So
+look over `instance.env` and `~/.config/tehas/env` before you make a key with one of these, and
+give it only to people who may read the repository, and who may know how the factory is set.
 
 ## tehas read-cert
 

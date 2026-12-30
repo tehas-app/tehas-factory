@@ -45,9 +45,8 @@ On the host, as the tehas user:
    systemctl --user enable --now tehas-read.service
    ```
 
-3. Make a key for one reader, with the rights that it needs and no more. `logs` gives whole logs,
-   and `runs` gives the reason why a run stopped with lines from its result log; both are
-   masked. The key is given once. This
+3. Make a key for one reader, with the rights that it needs and no more:
+   [what each right shows](/tools-control#what-each-right-shows). The key is given once. This
    puts it into a new file that only you can read, and not into the history of the shell. A
    `key.txt` that is there already would keep its old rights, so remove it first:
 
@@ -191,8 +190,8 @@ you make new keys: only after the switch is `.current.certificate` the new certi
 
 - **The mask is a net for accidents and no wall.** It hides the secrets and names that the
   host knows, and known forms of tokens. It misses a secret in another form, one that was cut in
-  pieces, and one that nobody told it of. A key with `logs` gives the free text of the models and
-  their tools: give it only to who may read the repository.
+  pieces, and one that nobody told it of, such as a password in a setting that is not made for
+  one. A key with `logs` gives the free text of the models and their tools: give it only to who may read the repository.
 - **A secret added later is hidden only after a restart** of `tehas-read.service`. [The health file](/tools-health#tehasbot-health) warns until then, but for a file that
   another settings file reads in. What was sent
   cannot be called back.
