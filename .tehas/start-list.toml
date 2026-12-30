@@ -35,7 +35,7 @@
 "console/core/src/plugin/apart.rs" = { count = 1, why = "the program starts itself again to parse a plugin's code, so code that ends the parser ends no command" }
 "console/core/src/plugin/exec.rs" = { count = 1, why = "a plugin's hook runs as a child of its own" }
 "console/core/src/plugin/supervise.rs" = { count = 1, why = "systemctl says how a unit of a plugin's host stands, by the run road of call.rs" }
-"console/core/src/sandbox.rs" = { count = 5, why = "timeout, id and the mounts stand the sandbox, and docker says whether an image carries the credential helper of git" }
+"console/core/src/sandbox.rs" = { count = 6, why = "timeout, id and the mounts stand the sandbox, and docker says whether an image carries the credential helper of git, and which containers there are, before a workspace is removed" }
 "console/core/src/token_ask.rs" = { count = 2, why = "the one asker of the token command, its open and its cleared road, tehas-app/tehas-factory#5237" }
 "console/core/src/slice.rs" = { count = 2, why = "timeout and nproc bound a slice's work" }
 "console/cycle/src/after.rs" = { count = 4, why = "a step's status command runs behind a timeout" }

@@ -523,6 +523,33 @@ fn a_container_is_ended_by_its_name_after_a_stop() {
     }
 }
 
+/// The folder of the run names its container, so it stays for the next sweep where
+/// docker does not say that the container is gone.
+#[test]
+fn the_folder_stays_until_docker_says_that_the_container_is_gone() {
+    use std::sync::atomic::Ordering;
+    for (says, stays) in [
+        ("exit 1", true),
+        ("echo tehas-finish-7-41", true),
+        ("exec sleep 60", true),
+        ("echo tehas-finish-7-411", false),
+        ("exit 0", false),
+    ] {
+        let (w, ..) = beside("reach-folder");
+        let (at, _) = docker(&w, says);
+        let folder = w.dir.join("run-folder");
+        fs::create_dir_all(folder.join("repo")).unwrap();
+        let mut h = on_docker(&at);
+        h.stop().store(says.contains("sleep"), Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        h.clean(&folder);
+        // A docker that hangs does not hold a run that was stopped.
+        assert!(began.elapsed().as_secs() < 5, "{says}");
+        assert_eq!(folder.join("repo").exists(), stays, "{says}");
+        assert_eq!(folder.exists(), stays, "{says}");
+    }
+}
+
 /// A docker that cannot start it is no word on the workspace.
 #[test]
 fn a_container_that_does_not_start_is_told_from_a_folder_that_is_no_repository() {

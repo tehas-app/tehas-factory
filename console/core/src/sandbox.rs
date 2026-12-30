@@ -23,6 +23,7 @@ use crate::slice::{self, Load, Probe, Usable};
 use std::env;
 use std::fs;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// Where a container has its own copy of the code index. A path inside the
 /// container, not a setting. The host directory behind it belongs to one
@@ -79,6 +80,46 @@ pub const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
 
 /// The docker client, by the name every host has it under.
 pub const DOCKER: &str = "docker";
+
+/// The name of the container of the cycle of `issue`.
+pub fn cycle_container(issue: u64) -> String {
+    format!("tehas-work-{issue}")
+}
+
+/// The words that ask docker for the name of each container it has.
+pub const LIST: [&str; 4] = ["ps", "-a", "--format", "{{.Names}}"];
+
+/// How long docker may take to say which containers it has.
+const LISTED: Duration = Duration::from_secs(10);
+
+/// The names of the containers that docker has, at work or not. None where it does
+/// not answer, which is not "none": a container may be at work in a workspace, so
+/// a workspace goes only where docker says that its containers are gone.
+pub fn containers(docker: &str) -> Option<Vec<String>> {
+    containers_within(docker, LISTED, crate::call::GRACE)
+}
+
+/// [`containers`] for a caller with less time: `bound` for the answer, and `grace`
+/// for a docker that has to be ended.
+pub fn containers_within(docker: &str, bound: Duration, grace: Duration) -> Option<Vec<String>> {
+    let said = crate::call::run_full(docker, &LIST.map(String::from), None, bound, grace, &[]);
+    (said.ok() && !said.unread).then(|| said.out.lines().map(String::from).collect())
+}
+
+/// Whether `name` is the container of a cycle or of a finish of `issue`, each of
+/// which has the workspace of the issue. The whole name counts: tehas-work-5 is not
+/// tehas-work-51.
+pub fn is_container_of(name: &str, issue: u64) -> bool {
+    let run = name.strip_prefix(&format!("tehas-finish-{issue}-"));
+    name == cycle_container(issue) || run.is_some_and(|run| run.parse::<u32>().is_ok())
+}
+
+/// The containers of `issue` that docker has, None as [`containers`] says it.
+pub fn containers_of(docker: &str, issue: u64) -> Option<Vec<String>> {
+    let mut all = containers(docker)?;
+    all.retain(|name| is_container_of(name, issue));
+    Some(all)
+}
 
 /// The pull policy of every container of the sandbox image, right after `run`.
 /// The image is built on the host, and its name is a Docker Hub name: an image
@@ -1744,6 +1785,33 @@ fn taken(slice: Usable, load: &Load, who: &str, what: &str) -> Result<Taken, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No answer is None, and is never read as "none".
+    #[test]
+    fn a_docker_that_does_not_answer_is_told_from_one_with_no_container() {
+        let dir = crate::testdir::TestDir::new("sandbox-containers");
+        let docker = dir.join("stand-in");
+        let at = docker.display().to_string();
+        let names = |all: &[&str]| Some(all.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(containers(&at), None);
+        for (says, of_seven) in [
+            ("exit 1", None),
+            ("echo tehas-work-7; exit 1", None),
+            ("exec sleep 60", None),
+            ("exit 0", names(&[])),
+            (
+                "printf '%s\\n' tehas-work-71 xtehas-work-7 tehas-finish-71-7 tehas-finish-7-x tehas-dev-7",
+                names(&[]),
+            ),
+            (
+                "printf '%s\\n' tehas-work-7 tehas-finish-7-41 other",
+                names(&["tehas-work-7", "tehas-finish-7-41"]),
+            ),
+        ] {
+            crate::testing::write_exe(&docker, format!("#!/bin/sh\n{says}\n")).unwrap();
+            assert_eq!(containers_of(&at, 7), of_seven, "{says}");
+        }
+    }
 
     #[test]
     fn the_run_that_resolves_a_conflict_writes_its_files_alone() {

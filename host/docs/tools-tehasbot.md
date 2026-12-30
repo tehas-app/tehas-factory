@@ -318,7 +318,9 @@ own: the sweep looks for them whether or not the issue still has a workspace.
 The two guards of `tehas stop` and `tehasbot clean` hold for all of it: the
 issue's lock has to be a lock file, and every name it goes by has to be one the
 poll can date, with one `stat` for all of them. Each name is built from the issue number, so the sweep of 5 touches nothing of
-51, and the dated directories of `~/.pi/agent/ensemble-runs` are the runner's
+51. Under the lock it asks docker too: until docker says that the containers of the
+issue are gone, the cycle's and that of a killed finish, nothing of the issue goes,
+the log says why, and the next poll tries again. The dated directories of `~/.pi/agent/ensemble-runs` are the runner's
 and stay for a person. `tehas export` reads `~/.pi/agent/ensemble-runs/issue-
 <issue>`, so an export made after the sweep has no transcripts of that issue.
 A

@@ -56,7 +56,8 @@
 //!    is a docker that will not say whether the session's container stands.
 //! 8. The folder of a finish that was killed, `<name>-<n>.finish.<pid>` beside
 //!    the kept workspaces, whatever its age. A finish that works, or a git of it
-//!    that still does, holds a lock in it, and the folder is left alone.
+//!    that still does, holds a lock in it, and the folder is left alone. So is
+//!    one whose container docker does not say is gone.
 //! 9. A caller's token no session holds: `state/adapter-logins/<login>`, the
 //!    directory of a login whose session lock (`<login>.lock` beside it) no
 //!    one holds, which a session killed before its end left (#3426). It goes
@@ -87,7 +88,7 @@ use tehas_core::cycle_notes::Note;
 use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::lock::{Held, Probe};
-use tehas_core::sandbox::DOCKER;
+use tehas_core::sandbox::{self, DOCKER};
 use tehas_core::verb::Verb;
 use tehas_core::{rukas, time};
 
@@ -1347,6 +1348,15 @@ impl Run {
                 continue;
             }
             run.end_container(docker);
+            let there = sandbox::containers(docker);
+            if there.is_none_or(|all| all.contains(&run.container())) {
+                self.warn(&format!(
+                    "kept {shown}: docker does not say that its container {} is gone",
+                    run.container()
+                ));
+                ok = false;
+                continue;
+            }
             tehas_core::finish_folder::flatten(&run.path);
             if remove(&run.path) {
                 self.log(&format!("removed {shown}: {what}, {size} bytes"));
@@ -2458,6 +2468,37 @@ mod tests {
         (run, bytes_of(&d.join("target")))
     }
 
+    /// The folder names the container, by which alone it is found again.
+    #[test]
+    fn the_folder_of_a_killed_finish_stays_until_its_container_is_known_to_be_gone() {
+        let tmp = TestDir::new("clean-container");
+        let (mut run, _) = one_issue_tree(&tmp.join("root"));
+        run.dry = false;
+        let works = PathBuf::from(&run.works);
+        let mut gone = Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let folder = works.join(tehas_core::finish_folder::name("widget-7", gone.id()));
+        fs::create_dir_all(folder.join("repo")).unwrap();
+        fs::write(folder.join(tehas_core::finish_folder::LOCK), "").unwrap();
+        let finish = tehas_core::finish_folder::container(7, gone.id());
+        let docker = tmp.join("stand-in");
+        let mut step = |says: &str| {
+            let line = format!("#!/bin/sh\n[ \"$1\" = rm ] || {says}\n");
+            tehas_core::testing::write_exe(&docker, line).unwrap();
+            run.killed_finishes(&docker.display().to_string())
+        };
+        for says in ["exit 1", &format!("echo {finish}")] {
+            assert!(!step(says), "{says}");
+            assert!(folder.join("repo").exists(), "{says}");
+        }
+        // One of another run keeps nothing, however alike its name.
+        assert!(step(&format!("echo {finish}1")));
+        assert!(!folder.exists());
+        let log = fs::read_to_string(&run.logfile).unwrap();
+        let said = format!("docker does not say that its container {finish} is gone");
+        assert_eq!(log.matches(&said).count(), 2, "{log}");
+    }
+
     #[test]
     fn what_a_killed_finish_left_goes_and_one_in_use_stays() {
         let tmp = TestDir::new("clean-finish");
@@ -2494,7 +2535,8 @@ mod tests {
         assert!(!killed.exists());
         let name = tehas_core::finish_folder::container(7, gone.id());
         let said = fs::read_to_string(&asked).unwrap();
-        assert_eq!(said, format!("rm -f {name} 2\n"));
+        let listed = "ps -a --format {{.Names}} 2\n";
+        assert_eq!(said, format!("rm -f {name} 2\n{listed}"));
         assert!(used.join("repo/big").exists());
         assert!(works.join("widget-7/src/main.rs").exists());
         let log = fs::read_to_string(&run.logfile).unwrap();

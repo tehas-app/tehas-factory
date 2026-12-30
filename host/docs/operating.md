@@ -2416,7 +2416,8 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
   about the host's containers, removes no image: an unknown is never a reason
   to take one away.
 - the folder of a finish that was killed, `<name>-<issue>.finish.<pid>` beside
-  the kept workspaces, whatever its age, and its container if one is left. One in
+  the kept workspaces, whatever its age, and its container if one is left. It stays
+  until docker says that the container is gone. One in
   which the finish or a git of it still works is left alone. The poll's sweep of an issue and `tehas stop` take
   it as well.
 - the logs of cycles, planning turns, index runs and reviews in

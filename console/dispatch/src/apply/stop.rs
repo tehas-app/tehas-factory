@@ -12,6 +12,7 @@ use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::Home;
 use tehas_core::log_line;
+use tehas_core::sandbox;
 use tehas_core::units;
 use tehas_core::verb::Verb;
 
@@ -255,6 +256,20 @@ impl Writer {
         let killed = self.killed_finishes(n);
         for run in &killed {
             run.end_container(&self.docker);
+        }
+        // A free lock says that the cycle is gone, not that its container is.
+        let kept = match sandbox::containers_of(&self.docker, n) {
+            None => Some("docker did not say whether its container is gone".to_string()),
+            Some(there) => (!there.is_empty())
+                .then(|| format!("the container {} is still there", there.join(", "))),
+        };
+        if let Some(why) = kept {
+            log.push(format!(
+                "WARN: {why}, so nothing of #{n} was removed; the next poll tries again"
+            ));
+            return;
+        }
+        for run in &killed {
             tehas_core::finish_folder::flatten(&run.path);
         }
         let names = self.leftovers(n);

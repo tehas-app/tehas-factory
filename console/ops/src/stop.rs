@@ -43,7 +43,7 @@ use std::time::Duration;
 use tehas_core::home::Home;
 use tehas_core::lock::{self, probe, Held, Holder, Probe};
 use tehas_core::raise::{self, Writer};
-use tehas_core::sandbox::DOCKER;
+use tehas_core::sandbox::{self, DOCKER};
 use tehas_core::settings::rules::is_repo;
 use tehas_core::units;
 use tehas_core::verb::{End, Verb};
@@ -247,7 +247,7 @@ impl Names {
     }
 
     fn container(&self) -> String {
-        format!("tehas-work-{}", self.n)
+        sandbox::cycle_container(self.issue())
     }
 
     /// What is on the host now and may go: the notes, the console file, the
@@ -365,7 +365,7 @@ impl Names {
         let client = |h: &Holder| h.program == DOCKER && h.words.windows(2).any(its);
         let what = if held_by.iter().any(client) {
             format!(
-                "Its cycle is gone, and its container {container} is still at work. End that container, which frees the lock, and run this again."
+                "Its cycle is gone, and its container {container} is still at work. End it with `{DOCKER} rm -f {container}`, which frees the lock, and run this again. That run removes the workspace too, unless it is given --keep-workspace."
             )
         } else {
             "Look at what holds it, and run this again when it has ended.".to_string()
@@ -539,9 +539,7 @@ impl Names {
             return Ok(self.no_answer("systemd"));
         };
         let unit_live = matches!(unit_state, "active" | "activating");
-        // A whole line: tehas-work-5 is not tehas-work-51.
-        let names = read(10, "docker", &["ps", "-a", "--format", "{{.Names}}"]);
-        let Some(names) = names else {
+        let Some(there) = sandbox::containers(DOCKER) else {
             let no = self.no_answer(DOCKER);
             if unit_live {
                 eprintln!(
@@ -550,7 +548,7 @@ impl Names {
             }
             return Ok(no);
         };
-        let container_live = names.split('\n').any(|c| c == container);
+        let container_live = there.contains(&container);
         let lock_held = self.running();
 
         if !unit_live
@@ -671,7 +669,6 @@ impl Names {
                 say(&format!("removed the container {container}\n"));
             } else {
                 eprintln!("tehas stop: could not remove the container {container}");
-                rc = 1;
             }
         }
 
@@ -729,6 +726,35 @@ impl Names {
             return Ok(1);
         };
 
+        // Asked again under the lock: docker may have failed to end the container,
+        // and one may have come after the first look. While it is not known to be
+        // gone it may be at work in the workspace, so nothing goes, and the label
+        // stays for the poll.
+        let killed = if keep {
+            Vec::new()
+        } else {
+            self.killed_finishes()
+        };
+        for run in &killed {
+            run.end_container(DOCKER);
+        }
+        match sandbox::containers_of(DOCKER, self.issue()) {
+            None => {
+                eprintln!(
+                    "tehas stop: {DOCKER} did not say whether the container of #{n} is gone, so nothing of #{n} was removed: its workspace, its other leftovers and its label stay. See that {DOCKER} answers, and run this again."
+                );
+                return Ok(1);
+            }
+            Some(there) if !there.is_empty() => {
+                let there = there.join(" ");
+                eprintln!(
+                    "tehas stop: still on this host: the container {there}. So nothing of #{n} was removed: its workspace, its other leftovers and its label stay. End it with `{DOCKER} rm -f {there}`, and run this again."
+                );
+                return Ok(1);
+            }
+            Some(_) => {}
+        }
+
         // Read again: a cycle that stopped just now may have parked as it
         // reported.
         let Parked {
@@ -771,11 +797,8 @@ impl Names {
             }
         }
 
-        if !keep {
-            for run in self.killed_finishes() {
-                run.end_container(DOCKER);
-                tehas_core::finish_folder::flatten(&run.path);
-            }
+        for run in &killed {
+            tehas_core::finish_folder::flatten(&run.path);
         }
         let mut had_lock = false;
         for p in &present {

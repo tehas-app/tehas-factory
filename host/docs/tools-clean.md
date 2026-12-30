@@ -147,7 +147,8 @@ starting cycles:
    in, whatever its age. A finish holds a lock in it, and so does every git it
    started, so a folder in use is left alone also when its number is another
    process's by now. The container of that run, `tehas-finish-<n>-<pid>`, is
-   removed first if one is left. A taken one says `removed <path>: the folder of a finish
+   removed first if one is left. Until docker says that it is gone the folder
+   stays, with a warning, and the run ends with 1. A taken one says `removed <path>: the folder of a finish
    that was killed, <n> bytes`.
 9. **A caller's token no session holds.** `~/tehas/state/adapter-logins/<login>`,
    the token a caller gave a session that acts as its login

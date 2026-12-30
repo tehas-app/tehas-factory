@@ -472,7 +472,8 @@ fn what_a_stopped_cycle_leaves_with_its_lock_is_named() {
 /// of this issue as what a person ends.
 #[test]
 fn what_outlived_its_cycle_is_named_and_nothing_goes() {
-    let end = "its container tehas-work-5 is still at work. End that container";
+    let docker = tehas_core::sandbox::DOCKER;
+    let end = format!("its container tehas-work-5 is still at work. End it with `{docker} rm -f tehas-work-5`, which frees the lock, and run this again. That run removes the workspace too, unless it is given --keep-workspace.");
     for (program, name, says) in [
         (tehas_core::sandbox::DOCKER, "tehas-work-5", true),
         (tehas_core::sandbox::DOCKER, "tehas-work-51", false),
@@ -514,10 +515,17 @@ fn what_outlived_its_cycle_is_named_and_nothing_goes() {
         assert!(left.lives());
         has(&r.out, &format!("process {} ({program})", left.0.id()));
         has(&r.out, "nothing was removed");
-        assert_eq!(r.out.contains(end), says, "{program} {name}: {}", r.out);
+        assert_eq!(r.out.contains(&end), says, "{program} {name}: {}", r.out);
         lacks(&r.out, "stopped ");
         assert_eq!((removed_containers(&w).as_str(), unit_stops(&w)), ("", 0));
         assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
+        // The advice followed: the client ends with its container, and the same
+        // command goes through.
+        drop(left);
+        w.set_env(&["CONTAINERS="]);
+        let r = stop(&w, &["5"]);
+        lacks(&r.out, "nothing was removed");
+        assert_eq!(leftovers(&w, 5), [""; 0], "{}", r.out);
     }
 }
 
@@ -641,27 +649,63 @@ fn what_a_killed_finish_of_the_issue_left_goes_with_its_container() {
     }
 }
 
+/// A container may be at work in the workspace until docker says that it is gone.
+/// It is asked again under the lock, just before the removals: until then nothing
+/// of the issue goes, and the running mark stays, which the poll needs.
 #[test]
-fn a_container_that_will_not_be_removed_is_said_and_the_rest_still_goes_but_the_label_stays() {
-    let w = host("container");
-    let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+fn nothing_goes_while_docker_does_not_say_that_the_container_is_gone() {
+    const LATER: &str =
+        r#"[ "$1" = ps ] && { [ -e "$T/looked" ] || { : >"$T/looked"; exit 0; }; }"#;
+    let silent = "did not say whether the container of #5 is gone";
+    let finish = "tehas-finish-5-4194999";
+    let is_there = |name: &str| format!("still on this host: the container {name}. ");
+    for (body, says) in [
+        (
+            r#"case "$1" in ps) echo tehas-work-5 ;; rm) exit 1 ;; esac"#.to_string(),
+            is_there("tehas-work-5"),
+        ),
+        (format!("{LATER}\nexit 1"), silent.to_string()),
+        (format!("{LATER}\nexec sleep 60"), silent.to_string()),
+        // It came after the first look.
+        (
+            format!("{LATER}\necho tehas-work-5"),
+            is_there("tehas-work-5"),
+        ),
+        // The container of a killed finish has the workspace too.
+        (format!("echo {finish}"), is_there(finish)),
+    ] {
+        for words in [&["5"][..], &["5", "--keep-workspace"]] {
+            let w = host("container");
+            let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+            cycle_files(&w, 5);
+            w.stub(DOCKER_BIN, &body);
+            let r = stop(&w, words);
+            rc(&r, 1);
+            has(&r.out, &says);
+            has(&r.out, "nothing of #5 was removed");
+            assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N, "{body}: {}", r.out);
+            there(works(&w).join("widget-5"));
+            // The stop ends on a failure, so it asks the site nothing and the
+            // fake takes no mark off.
+            assert!(st.asked().is_empty(), "{:?}", st.asked());
+            assert!(st.writes().is_empty(), "{:?}", st.writes());
+            // It is run again when docker answers, and takes the rest.
+            w.stub(DOCKER_BIN, DOCKER);
+            stop(&w, &["5"]);
+            assert_eq!(leftovers(&w, 5), [""; 0], "{body}");
+        }
+    }
+}
+
+#[test]
+fn the_container_of_another_issue_keeps_nothing() {
+    let (w, st) = served_host("container-other");
+    seeded(&st, 5, &[]);
     cycle_files(&w, 5);
-    w.stub(
-        "docker",
-        r#"case "$1 $2" in
-"ps -a") printf "tehas-work-5\n" ;;
-"rm -f") echo "cannot remove container: read-only filesystem" >&2; exit 1 ;;
-esac"#,
-    );
-    let r = stop(&w, &["5"]);
-    rc(&r, 1);
-    has(&r.out, "could not remove the container tehas-work-5");
-    assert_eq!(leftovers(&w, 5), Vec::<String>::new());
-    // With a container still at work on the bot's token, the running mark
-    // stays: the stop ends on a failure, so it asks the site nothing and
-    // the fake takes no mark off.
-    assert!(st.asked().is_empty(), "{:?}", st.asked());
-    assert!(st.writes().is_empty(), "{:?}", st.writes());
+    w.set_env(&["CONTAINERS=tehas-work-51 tehas-finish-51-7 tehas-finish-5-7x"]);
+    rc(&stop(&w, &["5"]), 0);
+    assert_eq!(leftovers(&w, 5), [""; 0]);
+    assert_eq!(removed_containers(&w), "");
 }
 
 #[test]

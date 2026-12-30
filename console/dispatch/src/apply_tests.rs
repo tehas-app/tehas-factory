@@ -91,6 +91,7 @@ case "$name $1" in
   "store plan-note") echo "{\"api\":1,\"verb\":\"plan-note\",\"ok\":true,\"said\":$(cat "$d/said" 2>/dev/null || echo true)}" ;;
   "store "*) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
   "docker rm") echo "$3" ;;
+  "docker ps") cat "$d/containers" 2>/dev/null; true ;;
   "git -C") case " $* " in
       *" --version "*) echo "git version 2.53.0" ;;
       *" status "*) cat "$d/dirty" 2>/dev/null ;;
@@ -3891,6 +3892,53 @@ fn a_sweep_takes_the_folder_of_a_killed_finish_of_its_issue() {
     assert!(used.exists() && other.exists());
     // What stays is as deep, and goes with the case's own folder.
     tehas_core::finish_folder::flatten(&works);
+}
+
+/// A free lock says that the cycle is gone, not that its container is: it may be at
+/// work in the workspace, so all of it waits for a poll to which docker says so.
+#[test]
+fn a_sweep_removes_nothing_until_docker_says_that_the_containers_are_gone() {
+    use tehas_core::finish_folder::{container, name, LOCK};
+    let pid = 4_194_999;
+    let sweep = json!([{"sweep": 5, "log": "removed what #5 left", "reason": {"kind": "aged", "issue": 5, "days": 7}}]);
+    let finish = container(5, pid);
+    for (listed, why) in [
+        (None, "docker did not say whether its container is gone"),
+        (
+            Some("tehas-work-5"),
+            "the container tehas-work-5 is still there",
+        ),
+        (
+            Some(&finish),
+            &format!("the container {finish} is still there"),
+        ),
+    ] {
+        let mut t = world();
+        let works = t.dir.join("works");
+        fs::create_dir_all(works.join("tehas-work-5/src")).unwrap();
+        fs::write(works.join(".tehas-workspaces"), "").unwrap();
+        fs::create_dir_all(Home::new(&t.w.home).cycles_dir()).unwrap();
+        // The folder of a killed finish names its container.
+        let killed = works.join(name("tehas-work-5", pid));
+        fs::create_dir_all(killed.join("repo")).unwrap();
+        fs::write(killed.join(LOCK), "").unwrap();
+        match listed {
+            Some(name) => fs::write(t.dir.join("containers"), format!("{name}\n")).unwrap(),
+            None => t.fail(tehas_core::testing::DOCKER_BIN, "ps"),
+        }
+        let said = format!("WARN: {why}, so nothing of #5 was removed; the next poll tries again");
+        assert_eq!(t.apply(sweep.clone()).log, [said]);
+        assert!(works.join("tehas-work-5/src").exists() && killed.join("repo").exists());
+        // Those of other issues keep nothing.
+        let _ = fs::remove_file(t.dir.join("fail-docker"));
+        fs::write(
+            t.dir.join("containers"),
+            "tehas-work-51\ntehas-finish-51-7\n",
+        )
+        .unwrap();
+        assert_eq!(t.apply(sweep.clone()).log, ["removed what #5 left"]);
+        assert!(!works.join("tehas-work-5").exists() && !killed.exists());
+    }
 }
 
 #[test]

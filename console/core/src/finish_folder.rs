@@ -49,11 +49,17 @@ pub struct Left {
 }
 
 impl Left {
+    /// The name of the container of the run.
+    pub fn container(&self) -> String {
+        container(self.issue, self.pid)
+    }
+
     /// End the container of the run, asked before its folder goes, since the
-    /// folder names it. There is none as a rule: it ends with its run. The
-    /// folder goes whatever `docker` says.
+    /// folder names it. There is none as a rule: it ends with its run. The folder
+    /// goes where docker says after this that the container is gone
+    /// ([`crate::sandbox::containers`]).
     pub fn end_container(&self, docker: &str) {
-        let name = container(self.issue, self.pid);
+        let name = self.container();
         crate::call::run(docker, &["rm".into(), "-f".into(), name], ENDED);
     }
 }

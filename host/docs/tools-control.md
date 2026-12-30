@@ -342,7 +342,8 @@ of its container can take some minutes, so wait until it has ended and run the
 command again. Any other process that holds the lock gets no signal: it is
 named, nothing is removed, and the command exits 1. Where a cycle was killed, its
 container `tehas-work-12` works on and holds the lock. The command names it: end
-that container with `docker rm -f tehas-work-12` and run the command again.
+that container with `docker rm -f tehas-work-12` and run the command again. That
+run removes the workspace too, unless you give it `--keep-workspace`.
 
 Before it asks the unit or the process to stop, it writes `state/cycles/12.stopped`: the time
 and the account that ran it. The cycle's record then says "A person stopped it
@@ -381,6 +382,13 @@ tehas-cycle@12`, or send a TERM to a `tehas work 12` that you began. That ends
 the cycle, which stops its container as far as docker lets it, and removes
 nothing here. Run `tehas stop 12` when docker answers again.
 
+Just before the removals, under the issue's lock, it asks docker again. Until
+docker says that the containers of issue 12 are gone, `tehas-work-12` and that of
+a killed finish, one may still be at work in the workspace. Then nothing of the
+issue is removed, `tehas:running` stays, and the command names what is still
+there and exits 1. End that container with `docker rm -f <name>`, or see that
+docker answers, and run the command again. With a broken docker the leftovers stay.
+
 It prints one line for each thing it stopped or removed, and
 `nothing to stop for #12` when there is nothing to do, so running it twice is
 safe. It names only paths for the number it was given: stopping 12 touches
@@ -418,7 +426,7 @@ as `#12 is not an issue; tehas stops only issues`, exit 1, and nothing is
 taken off: no read failed, so no warning about the labels is said.
 
 Exit 0 when the leftovers are gone or there was nothing to do, 1 when the cycle
-still holds its lock after the stop, a process that is no cycle of the issue holds it, a finish of the issue is at work, something could not be removed,
+still holds its lock after the stop, a process that is no cycle of the issue holds it, a finish of the issue is at work, systemd or docker did not answer, docker did not say that the issue's containers are gone, something could not be removed,
 `tehas:running` could not be read or taken off the issue,
 `needs-human-attention` could not be put on it, or a cycle of that
 issue took its lock again before the label was read, the number is not an
