@@ -225,18 +225,20 @@ t_contains "$t_out" "skip  the documentation tests (no library among the crates)
 
 t_case "a step ended from outside fails the gate, in every mode"
 for mode in "" --full --changed; do
-  fresh && touch "$T/on.kill"
-  t_run "$gate $mode"
-  t_eq "$t_rc" 1
+  fresh && touch "$T/on.kill"; t_run "$gate $mode"; t_eq "$t_rc" 1
   t_contains "$t_out" "ended from outside before it was done"
 done
 # Killed from outside while the workspace's tests ran on: the gate ends them,
 # and the note says what happened, not "the first failure".
-fresh && touch "$T/on.kill" "$T/on.slow"
-t_run "$gate --changed"
-t_eq "$t_rc" 1
+fresh && touch "$T/on.kill" "$T/on.slow"; t_run "$gate --changed"; t_eq "$t_rc" 1
 t_contains "$t_out" "note  ended from outside, not run: "
 t_lacks "$t_out" "stopped at the first failure"
+# Ended while it writes its status: that is no status, for none of the three.
+t_stub mv "case \"\$*\" in *\"/\$(cat '$T/on.write' 2>/dev/null).rc\") kill -KILL 0 ;; esac; exec /bin/mv \"\$@\""
+for step in cargo:"the workspace's tests" doc:"the documentation tests" shell:"shellcheck and the shell tests"; do
+  fresh && echo "${step%%:*}" >"$T/on.write"; t_run "$gate"; t_eq "$t_rc" 1
+  t_contains "$t_out" "FAIL  ${step#*:}"$'\n'; t_contains "$t_out" "ended from outside before it was done"
+done
 
 t_case "a whole workspace that ran no test fails, and a stop that is no number is refused"
 fresh && touch "$T/on.zero"
@@ -279,7 +281,5 @@ t_eq "$(in_memory)" ""
 t_run "export TEHAS_VERIFY_MEMORY_GB=lots; $gate"
 t_eq "$(in_memory)" ""
 t_contains "$t_out" "note  TEHAS_VERIFY_MEMORY_GB is not a number (lots): the shell tests keep their scratch on disk"
-
-
 sweep
 t_done
