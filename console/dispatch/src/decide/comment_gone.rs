@@ -79,15 +79,11 @@ impl Poll<'_> {
         }
         self.ready_wanted.push((n, say));
         let say = format!("{say} To start a cycle, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`, and takes it off first where it is on the issue already.{}", self.hold_beside(n));
-        if self.dry {
-            self.log(format!("would say on #{n}: {say}"));
-        } else {
-            self.act(super::Action::ApprovalSaid {
-                issue: n,
-                key: READY_WANTED.to_string(),
-                say,
-            });
-        }
+        self.act(super::Action::ApprovalSaid {
+            issue: n,
+            key: READY_WANTED.to_string(),
+            say,
+        });
     }
 
     /// What the notice says of a hold comment on `n`, empty where none counts.

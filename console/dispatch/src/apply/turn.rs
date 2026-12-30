@@ -258,7 +258,7 @@ impl Writer {
             if turns >= self.host.plan_max_turns {
                 let _ = std::fs::remove_file(&file);
                 let max = self.host.plan_max_turns;
-                self.plan_end(n, &format!("This planning session reached its limit of {max} turns and was ended. Apply `tehas:plan` to start a new one."), false, false, log);
+                self.plan_end(n, &crate::decide::limit_reached(max), false, false, log);
                 return self.go(Then::Go);
             }
             let next = (turns + 1).to_string();
