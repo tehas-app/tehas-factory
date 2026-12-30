@@ -210,7 +210,8 @@ pub fn checked(
     };
     for (name, value) in pairs {
         if let Some(value) = value {
-            rules::check(name, value).map_err(|why| refused(format!("{name}={value}: {why}")))?;
+            rules::check(name, value)
+                .map_err(|why| refused(tehas_core::settings::invalid(name, &why)))?;
         }
         if !env_file::plain(&text, name) {
             return Err(refused(format!(

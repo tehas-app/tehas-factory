@@ -270,6 +270,32 @@ pub struct Grants {
     pub words: Vec<String>,
 }
 
+/// Why the word `at` of a grants line is refused, `why` as [`cap`] says it. The line is a
+/// person's, who can have put a secret there, so the word is said only where it is one of
+/// a grant or shorter than any secret that the mask holds. Else its place is said, and
+/// its front with it.
+fn told(word: &str, why: String, at: usize) -> String {
+    const FRONTS: [&str; 11] = [
+        "model", "action", "view", "skill", "tool", "needs", "gate", "net", "hook", "answer",
+        "phase",
+    ];
+    const KNOWN: [&str; 7] = ["hook", "gate", "before", "after", "work", "merge", "verify"];
+    const SHORT: usize = 8;
+    let split = word
+        .split_once(':')
+        .filter(|(front, _)| FRONTS.contains(front));
+    let known = matches!(word, "factory-read" | "factory-sessions")
+        || word.split(':').all(|part| KNOWN.contains(&part));
+    if known || word.len() < SHORT || split.is_some_and(|(_, id)| id.len() < SHORT) {
+        return why;
+    }
+    // What is said of the front with nothing behind it that could be meant.
+    match split.map(|(front, _)| cap(&format!("{front}:.."), true)) {
+        Some(Err(why)) => format!("grant {at}, {why}"),
+        _ => format!("grant {at} is no capability of plugins v1"),
+    }
+}
+
 /// `TEHAS_PLUGIN_GRANTS_<NAME>`: the commit, then the grants, one space
 /// apart. Err is why, as the load says it.
 pub fn grants(value: &str) -> Result<Grants, String> {
@@ -287,11 +313,11 @@ pub fn grants(value: &str) -> Result<Grants, String> {
         tokens: None,
         words: Vec::new(),
     };
-    for word in words {
+    for (at, word) in words.enumerate() {
         if word.is_empty() {
             return Err("expected grants separated by single spaces".to_string());
         }
-        let (cap, tokens) = cap(word, true)?;
+        let (cap, tokens) = cap(word, true).map_err(|why| told(word, why, at + 1))?;
         if out.caps.contains(&cap) {
             return Err(format!("{} is granted twice", cap.ask()));
         }
@@ -488,7 +514,7 @@ mod tests {
             ),
             (
                 "model:1000000000",
-                "model:1000000000: the tokens are a whole number from 1 to 999999999",
+                "grant 1, model:..: the tokens are a whole number from 1 to 999999999",
             ),
             (
                 "action:Refresh",
@@ -594,7 +620,6 @@ mod tests {
             "gate:verify",
             "hook:before:work",
             "hook:after:merge",
-            "net:api.example.org",
             "factory-read",
             "factory-sessions",
         ] {

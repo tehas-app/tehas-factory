@@ -1727,7 +1727,8 @@ fn files(dir: &Folder, args: &[String], adapter: &Path, bash: &str) -> Result<Wr
     };
     if let Some(why) = why {
         say(&format!(
-            "TEHAS_HOME is not valid: {why} (see the environment)"
+            "{} (see the environment)",
+            tehas_core::settings::invalid("TEHAS_HOME", &why)
         ));
         return Err(Stop(exit::SETTINGS));
     }

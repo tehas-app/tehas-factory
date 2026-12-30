@@ -215,7 +215,7 @@ pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
         return Ok(Vec::new());
     }
     let mut entries: Vec<Entry> = Vec::new();
-    for entry in value.split(' ') {
+    for (at, entry) in value.split(' ').enumerate() {
         let shape = entry
             .split_once('=')
             .and_then(|(name, rest)| rest.rsplit_once('@').map(|(u, c)| (name, u, c)));
@@ -225,13 +225,14 @@ pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
             );
         };
         if !is_name(name) {
+            let word = crate::settings::failed_word(name, &format!("word {}", at + 1));
             return Err(format!(
-                "{name:?} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
+                "{word} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
             ));
         }
         if SECRET_WORDS.contains(&name) {
             return Err(format!(
-                "{name} is a word tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}: choose another name",
+                "choose another name than {name}, which tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}",
                 name.to_ascii_uppercase()
             ));
         }
@@ -283,10 +284,11 @@ pub fn off_list(value: &str) -> Result<Vec<String>, String> {
     if value.is_empty() {
         return Ok(names);
     }
-    for name in value.split(' ') {
+    for (at, name) in value.split(' ').enumerate() {
         if !is_name(name) {
+            let word = crate::settings::failed_word(name, &format!("word {}", at + 1));
             return Err(format!(
-                "{name:?} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
+                "{word} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
             ));
         }
         if names.iter().any(|n| n == name) {
@@ -554,7 +556,7 @@ mod tests {
             assert!(pins(&bad).is_err(), "{bad}");
         }
         assert_eq!(pins("floorplan").unwrap_err(), shape);
-        let name = "\"Floor\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first";
+        let name = "Floor is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first";
         assert_eq!(
             pins(&format!("Floor=https://h.example/x@{C}")).unwrap_err(),
             name
@@ -588,7 +590,7 @@ mod tests {
         for word in SECRET_WORDS {
             assert_eq!(
                 pins(&format!("{word}=https://h.example/x@{C}")).unwrap_err(),
-                format!("{word} is a word tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}: choose another name", word.to_ascii_uppercase())
+                format!("choose another name than {word}, which tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}", word.to_ascii_uppercase())
             );
         }
         assert!(pins(&format!("keyring=https://h.example/x@{C}")).is_ok());

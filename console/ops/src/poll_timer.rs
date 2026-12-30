@@ -49,7 +49,7 @@ pub fn parse(value: Option<&str>) -> Result<u64, String> {
     if value.is_empty() {
         return Ok(DEFAULT);
     }
-    rules::check(SETTING, value).map_err(|why| format!("{SETTING} is not valid: {why}"))?;
+    rules::check(SETTING, value).map_err(|why| tehas_core::settings::invalid(SETTING, &why))?;
     value
         .parse()
         .map_err(|_| format!("{SETTING} is not valid: {value} is no number"))

@@ -37,6 +37,26 @@ pub const INSTANCE_SETTINGS: [&str; 4] = [
 /// derivation from the host, not a count a poll may guess.
 pub const DISPATCHER_ALSO: [&str; 3] = ["TEHAS_HOME", "TEHAS_INSTANCE_DIR", "TEHAS_MAX_CYCLES"];
 
+/// The line that refuses the value of a setting: the one place that makes it. A reason
+/// never quotes a word that failed its rule, and it goes through the mask all the same,
+/// whole or not at all: a secret can stand in the wrong setting, and what a service says
+/// stays in the journal.
+pub fn invalid(name: &str, why: &str) -> String {
+    format!("{name} is not valid: {}", crate::text::masked_seen(why))
+}
+
+/// A word of a setting that failed its rule, as a reason names it: the word, where it is
+/// letters alone and shorter than any secret that the mask holds, and else `place`. The
+/// mask is no help here, as it does not know every secret by its look.
+pub fn failed_word(word: &str, place: &str) -> String {
+    let short = word.len() < crate::secret::SHORTEST_SECRET;
+    if short && !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic()) {
+        word.to_string()
+    } else {
+        place.to_string()
+    }
+}
+
 /// A name set to nothing, or to spaces only, as `tehas_require` counts it.
 fn first_unset<'a>(names: &[&'a str], get: impl Fn(&str) -> String) -> Option<&'a str> {
     names

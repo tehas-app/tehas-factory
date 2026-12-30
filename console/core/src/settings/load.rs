@@ -974,7 +974,7 @@ fn defaults(vars: &mut Vars, host: &mut dyn Host, uid: &str) {
 
 fn valid(vars: &Vars, name: &str, file: &str) -> Result<(), String> {
     rules::check(name, &vars.text(name))
-        .map_err(|why| format!("{name} is not valid: {why} (see {file})"))
+        .map_err(|why| format!("{} (see {file})", super::invalid(name, &why)))
 }
 
 /// The settings of `when` given that hold a value before the load's
@@ -1062,7 +1062,7 @@ fn host_values(vars: &Vars, text: &[u8], file: &str) -> Result<(), String> {
                 }
                 _ => credential_file(vars),
             };
-            return Err(format!("{name} is not valid: {why} (see {place})"));
+            return Err(format!("{} (see {place})", super::invalid(name, &why)));
         }
     }
     Ok(())
@@ -1156,7 +1156,7 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
             ));
         };
         let grants = crate::plugin::grants(&vars.text(&name))
-            .map_err(|why| format!("{name} is not valid: {why} (see {file})"))?;
+            .map_err(|why| format!("{} (see {file})", super::invalid(&name, &why)))?;
         let shown = grants
             .caps
             .iter()
@@ -2484,7 +2484,7 @@ mod tests {
         let line = format!("TEHAS_PLUGINS=token=https://h.example/x@{PIN}");
         assert_eq!(
             plugged_refused(&[&line]),
-            format!("TEHAS_PLUGINS is not valid: token is a word tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_TOKEN: choose another name (see {FILE})")
+            format!("TEHAS_PLUGINS is not valid: choose another name than token, which tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_TOKEN (see {FILE})")
         );
         let stray = format!("TEHAS_PLUGIN_GRANTS_KEY={PIN} product");
         assert!(plugged_refused(&[&plugins_line(), &stray])
@@ -2497,7 +2497,7 @@ mod tests {
         let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product net:api.example.org");
         assert_eq!(
             plugged_refused(&[&line, &grants]),
-            format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN is not valid: net:api.example.org is reserved for plugins v2 (see {FILE})")
+            format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN is not valid: grant 2, net:.. is reserved for plugins v2 (see {FILE})")
         );
     }
 

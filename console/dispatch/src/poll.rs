@@ -293,7 +293,7 @@ fn plan_bound(
     default: u64,
     max: Option<u64>,
 ) -> Result<u64, String> {
-    let invalid = |why: &str| format!("{name} is not valid: {why}");
+    let invalid = |why: &str| tehas_core::settings::invalid(name, why);
     let Some(given) = given else {
         return Ok(default);
     };

@@ -461,7 +461,11 @@ mod tests {
             let f = factory("rule", ENV);
             let got = run(&f, &[(name, value)], &slice_of(48 * GIB)).unwrap_err();
             assert_eq!(got.0, 78, "{name}={value}");
-            assert!(got.1.starts_with(&format!("{name}={value}: ")), "{}", got.1);
+            assert!(
+                got.1.starts_with(&format!("{name} is not valid: ")),
+                "{}",
+                got.1
+            );
             untouched(&f, ENV);
         }
     }

@@ -15,6 +15,10 @@ use crate::plugin::vetted::{TokenRest, TokenShape};
 /// The words a setting's name holds, in any case, when its value is a secret.
 pub const NAME_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL"];
 
+/// The fewest characters of a value that the mask hides by itself: a shorter one would
+/// mask ordinary words. It stands here for the programs that are built without the mask.
+pub(crate) const SHORTEST_SECRET: usize = 8;
+
 /// The time-and-speaker columns of a console entry line: the width the
 /// formatter pads the first line to and indents the further lines by, and
 /// the floor of the prefix the mask strips before it judges a body line.

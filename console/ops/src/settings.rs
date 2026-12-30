@@ -453,7 +453,10 @@ pub(crate) fn refusal(names: &[&str], vars: &Vars) -> Option<String> {
             return Some(format!("tehas: {name} is not set (see {file})"));
         }
         let (_, reason) = bad.iter().find(|(bad, _)| bad == name)?;
-        Some(format!("tehas: {name} is not valid: {reason} (see {file})"))
+        Some(format!(
+            "tehas: {} (see {file})",
+            tehas_core::settings::invalid(name, reason)
+        ))
     })
 }
 
@@ -637,7 +640,7 @@ fn host_env(file: &str) -> Result<HostEnv, (String, String)> {
             Entry::Redacted => None,
         };
         if let Some(Err(why)) = value.as_ref().map(|v| rules::check(&name, v)) {
-            return refuse(&name, format!("{name} is not valid: {why}"));
+            return refuse(&name, tehas_core::settings::invalid(&name, &why));
         }
         if name == "TEHAS_HOME" || name == "TEHAS_INSTANCE_DIR" {
             continue;

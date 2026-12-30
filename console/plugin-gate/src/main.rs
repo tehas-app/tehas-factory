@@ -392,12 +392,12 @@ fn main() {
         .parse()
         .unwrap_or(tehas_core::plugin::MAX_DEFAULT);
     let pinned = tehas_core::plugin::pinned_of(&env, max)
-        .unwrap_or_else(|why| stop(&format!("TEHAS_PLUGINS is not valid: {why}")));
+        .unwrap_or_else(|why| stop(&tehas_core::settings::invalid("TEHAS_PLUGINS", &why)));
     // A plugin the instance turned off is kept and not served: the gate
     // takes no name of TEHAS_PLUGINS_OFF, and its catalog holds the
     // rest by enablement.json.
     let off = tehas_core::plugin::off_list(&env("TEHAS_PLUGINS_OFF"))
-        .unwrap_or_else(|why| stop(&format!("TEHAS_PLUGINS_OFF is not valid: {why}")));
+        .unwrap_or_else(|why| stop(&tehas_core::settings::invalid("TEHAS_PLUGINS_OFF", &why)));
     let pinned: Vec<_> = pinned
         .into_iter()
         .filter(|p| !off.iter().any(|n| n == &p.entry.name))

@@ -218,7 +218,10 @@ fn held_all(
                 action: *i,
                 issue: *issue,
                 plugin: plugin.to_string(),
-                text: format!("the gate cannot read {what}: {why}"),
+                text: format!(
+                    "the gate cannot read {what}: {}",
+                    tehas_core::text::masked_seen(why)
+                ),
             })
             .collect(),
         refused: Vec::new(),

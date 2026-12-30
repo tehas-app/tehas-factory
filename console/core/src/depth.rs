@@ -25,7 +25,12 @@ pub fn from_env() -> Result<u32, String> {
     let Ok(value) = env::var(SETTING) else {
         return Err(format!("tehas: {SETTING} is not set (see {file})"));
     };
-    parse(&value).map_err(|why| format!("tehas: {SETTING} is not valid: {why} (see {file})"))
+    parse(&value).map_err(|why| {
+        format!(
+            "tehas: {} (see {file})",
+            crate::settings::invalid(SETTING, &why)
+        )
+    })
 }
 
 /// A value of the setting as the load's rule reads it.
