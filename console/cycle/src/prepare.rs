@@ -865,9 +865,6 @@ fn has_gate(tree: &str, branch: &str) -> bool {
         .is_empty()
 }
 
-/// The instance's setting that lets its cycles merge.
-pub const CYCLE_MERGE: &str = "TEHAS_CYCLE_MERGE";
-
 /// What the cycle of `issue` prepared in `file` may merge, by what [`tree`]
 /// settled there for the branch it starts from, and the pull requests that are
 /// its own: the one it continues and those its earlier attempts opened. A file
@@ -887,13 +884,12 @@ pub fn merging(home: &Path, issue: u64, file: &Path, branch: &str) -> (Merging, 
     (may, own)
 }
 
-/// Whether the repository asks that lean may merge: `"autoMerge": true` in its
-/// .pi/work.json, at the base's commit the clone was made at. What the branch
-/// of a pull request says there never counts, also when the cycle goes on with
-/// that branch. No file, no key and a file that cannot be read are all a no.
+/// Whether the repository asks that lean may merge ([`sandbox::asks_for_merges`]),
+/// at the base's commit the clone was made at. What the branch of a pull request
+/// says there never counts, also when the cycle goes on with that branch.
 fn asks_for_merges(tree: &str, branch: &str) -> bool {
-    let file = git_out(tree, &["show", &format!("origin/{branch}:.pi/work.json")]);
-    serde_json::from_str::<Value>(&file).is_ok_and(|v| v["autoMerge"] == json!(true))
+    let file = format!("origin/{branch}:{}", sandbox::WORK_FILE);
+    sandbox::asks_for_merges(&git_out(tree, &["show", &file]))
 }
 
 /// The container's -e options without the one that forbids lean to merge.
@@ -1436,7 +1432,10 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
     }
     // Settled here and kept in the host's own file: nothing a container writes
     // is read for it, and a change during the run counts from the next start.
-    let (setting, file) = (env(CYCLE_MERGE) == "1", asks_for_merges(&tree, &t.branch));
+    let (setting, file) = (
+        env(sandbox::CYCLE_MERGE) == "1",
+        asks_for_merges(&tree, &t.branch),
+    );
     state["merging"] = json!({"setting": setting, "file": file});
     if setting && file {
         state["env"] = json!(may_merge(list(&state, "env")));

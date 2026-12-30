@@ -59,6 +59,20 @@ const CYCLE_LEAVES_OUT: [&str; 9] = [
 /// whether the prose of AGENTS.md or CLAUDE.md gives leave to merge.
 pub const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
 
+/// The instance's setting that lets its cycles merge.
+pub const CYCLE_MERGE: &str = "TEHAS_CYCLE_MERGE";
+
+/// The product's file that asks for it. Lean, the driver of every cycle, has its
+/// checks from it too.
+pub const WORK_FILE: &str = ".pi/work.json";
+
+/// Whether the text of [`WORK_FILE`] asks that lean may merge: `"autoMerge":
+/// true`. An empty text, no key and a text that does not read are all a no.
+pub fn asks_for_merges(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|v| v["autoMerge"] == serde_json::Value::Bool(true))
+}
+
 /// The runner by its path in the image: the link to it on PATH does not find
 /// its own source (pi-rukas v0.12.80).
 pub const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";

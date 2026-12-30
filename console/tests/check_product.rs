@@ -421,6 +421,42 @@ fn the_branch_that_cycles_start_from_is_checked_and_named() {
     has(&r.out, "FAIL  agents   no AGENTS.md");
 }
 
+/// Where a cycle may merge the check says so and that it has not looked at what
+/// the branch requires. Both have to ask for it, the product on the branch that
+/// cycles start from, and it is no failure and no part of the result.
+#[test]
+fn a_product_whose_cycles_may_merge_gets_a_note_and_no_failure() {
+    const ASKS: &str = ".pi/work.json={\"version\": 1, \"autoMerge\": true}";
+    const DOES_NOT: &str = ".pi/work.json={\"version\": 1, \"autoMerge\": false}";
+    const TEXT: &str = ".pi/work.json={\"version\": 1, \"autoMerge\": \"true\"}";
+    const NOTE: &str = "note  merge    a cycle may merge into release: TEHAS_CYCLE_MERGE is on and .pi/work.json asks for it. Not checked: whether release requires status checks";
+    let on = "TEHAS_CYCLE_MERGE=on";
+    let cases: [(&str, Option<&str>, Option<&str>, bool); 7] = [
+        (on, None, Some(ASKS), true),
+        ("TEHAS_CYCLE_MERGE=1", None, Some(ASKS), true),
+        ("TEHAS_CYCLE_MERGE=off", None, Some(ASKS), false),
+        ("", None, Some(ASKS), false),
+        (on, None, Some(DOES_NOT), false),
+        (on, None, Some(TEXT), false),
+        // The default branch asks, and cycles do not start there.
+        (on, Some(ASKS), None, false),
+    ];
+    for (setting, main, release, told) in cases {
+        let w = host();
+        let with = |more: Option<&'static str>| good().into_iter().chain(more).collect::<Vec<_>>();
+        with_release(&w, &with(main), &with(release));
+        let lines = ["TEHAS_BRANCH=release", setting];
+        w.minimal(&lines[..if setting.is_empty() { 1 } else { 2 }]);
+        let r = check(&w, &[]);
+        let case = format!("{setting} {main:?} {release:?}: {}", r.out);
+        assert_eq!(r.rc, 0, "{case}");
+        assert_eq!(r.out.contains(NOTE), told, "{case}");
+        assert_eq!(r.out.contains("before-a-cycle-may-merge"), told, "{case}");
+        assert_eq!(r.out.contains("TEHAS_CYCLE_MERGE"), told, "{case}");
+        assert_eq!(json_at(&result(&w), "/failures"), "[]", "{case}");
+    }
+}
+
 #[test]
 fn a_branch_that_the_checkout_does_not_have_is_a_failure_that_names_it() {
     let w = host();
