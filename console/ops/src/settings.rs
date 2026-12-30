@@ -671,6 +671,10 @@ fn managed(name: &str, why: &str) -> &'static str {
 /// sets, else its first word that is a setting's name, else the file it is
 /// about: models.json when it names that file, else instance.env.
 fn named(why: &str, names: &[String]) -> String {
+    // A model that the list has not is the list's fault, though the line names a setting.
+    if why.starts_with("models.json does not list ") {
+        return "models.json".to_string();
+    }
     let words: Vec<&str> = why
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| !w.is_empty())
