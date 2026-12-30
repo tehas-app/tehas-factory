@@ -748,10 +748,8 @@ tehas read-key remove <id> [--json]
 tehas read-key remove --all [--json]
 ```
 
-The keys of [the read interface](/read-interface), which will answer programs that read this
-factory with plain JSON. It is still being built
-([what it leaves visible](/contract#read-interface)): keys can be made and
-taken out, and nothing answers them yet. The two lists of keys of
+The keys of [the read interface](/read-interface), which answers programs that read this
+factory with plain JSON. The two lists of keys of
 [the MCP server](/mcp-server) are other keys and are not touched.
 
 A key names what its reader may read and stops working on its end date, so a
@@ -863,8 +861,7 @@ tehas read-cert switch --to <pin> [--json]
 tehas read confirm
 ```
 
-The certificate of [the read interface](/read-interface), which is still being built
-([what it leaves visible](/contract#read-interface)). The commands work also
+The certificate of [the read interface](/read-interface). The commands work also
 while the interface is off.
 
 - **`show`** gives the pin and the dates of the certificate that is served and of

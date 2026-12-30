@@ -1,6 +1,5 @@
 //! The contract of the read interface as files: api/openapi.yaml and the
-//! schemas api/read-*.schema.json. The feature `read-interface` is still being
-//! built, so some of these are planned names. What the server has of them
+//! schemas api/read-*.schema.json. What the server has of them
 //! (`mcp::read`) is held to the document here, and the document to it.
 //!
 //! Each route gives the facts of one MCP tool, so the schema of its answer has

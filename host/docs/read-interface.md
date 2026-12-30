@@ -9,9 +9,16 @@ A program outside the host can ask a factory how it is doing: its state, the que
 ended, the events, the runs of the last 30 days and their logs, masked. It gets plain JSON
 over HTTPS. The interface is read only: no request changes anything.
 
-**It is still being built.** With `TEHAS_READ_SERVER=on` this release stops every command
-that loads the settings, so the steps below cannot be taken yet. The names on this page are planned
-([what is planned](/contract#read-interface)).
+It is off until you switch it on, and it answers only a request that carries one of its keys.
+
+**It is new in 2.4, and nobody has tried to break into it yet.** That comes before the first
+beta. Until then use keys that you can lose, with few rights and a short end date, and let
+nobody reach the port who does not have to:
+
+- **A factory on a host of its own:** leave the port on the loopback address, and come to it
+  through a tunnel.
+- **A factory behind an industry:** the industry reads it over the bridge between them, and sets
+  the address for that itself. Lead port 8083 on from there to no other network.
 
 | To read about | Page |
 | --- | --- |
@@ -90,6 +97,7 @@ account of the machine.
 | --- | --- |
 | unset, or the loopback address | Every account and program of the host, and nobody else |
 | A private address of the host | Everybody on that network, and the containers of the host |
+| `0.0.0.0`, which an industry sets in its factories | Everybody on each network that the factory's machine is on |
 
 **The setting is not this port's alone.** With it the dashboard moves to the same address, on port
 8080, and it asks nobody to sign in. So do the router of the previews, 8081, and

@@ -119,7 +119,8 @@ first, the install in order, and where to stop and ask your human.
 - [The forge]({{ $base }}/forge.md): how tehas asks the adapter about labels, through the tickets port and the adapter plugin; 2.0 promises no forge interface
 - [The factory API]({{ $base }}/api.md): the commands a program drives a factory with, and their JSON
 - [Analytics]({{ $base }}/analytics.md): the factory's 365 days of runs in SQLite, its schema, and how to fetch a copy
-- [The MCP server]({{ $base }}/mcp-server.md): a read-only view of the factory for agents outside the host, behind API keys
+- [The read interface]({{ $base }}/read-interface.md): plain JSON over HTTPS for programs that read this factory, behind keys with rights
+- [The MCP server]({{ $base }}/mcp-server.md): a read-only view of the factory for agents outside the host, behind API keys, deprecated
 - [Plugins]({{ $base }}/plugins.md): plugins, shipped and lifted: how one is set up and run, what each capability gives, and what no grant gives
 
 ## Ask this factory over MCP

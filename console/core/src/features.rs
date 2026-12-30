@@ -494,7 +494,7 @@ pub const FEATURES: &[Feature] = &[
     // made first.
     Feature {
         name: "read-interface",
-        stage: Stage::Building,
+        stage: Stage::Shipped,
         setting: "TEHAS_READ_SERVER",
         shape: Shape::Switch,
         settings: &[],
@@ -1447,14 +1447,26 @@ mod tests {
     }
 
     #[test]
-    fn plugins_the_adapter_its_upstream_and_lean_are_shipped_in_the_registrys_order() {
-        for name in ["plugins", "adapter", "adapter-upstream", "lean"] {
+    fn what_has_shipped_is_named_in_the_registrys_order() {
+        for name in [
+            "plugins",
+            "adapter",
+            "adapter-upstream",
+            "lean",
+            "read-interface",
+        ] {
             assert_eq!(find(name).map(|f| f.stage), Some(Stage::Shipped), "{name}");
             assert!(!building_setting(find(name).unwrap().setting), "{name}");
         }
         assert_eq!(
             shipped(),
-            ["plugins", "adapter", "adapter-upstream", "lean"]
+            [
+                "plugins",
+                "adapter",
+                "adapter-upstream",
+                "lean",
+                "read-interface"
+            ]
         );
         assert_eq!(find("adapter").unwrap().programs, ["tehas-adapter"]);
         assert_eq!(find("adapter").unwrap().units, &[] as &[&str]);
@@ -2459,15 +2471,15 @@ mod tests {
     }
 
     #[test]
-    fn read_interface_is_building_and_its_switch_is_the_hosts() {
+    fn read_interface_has_shipped_and_its_switch_is_the_hosts() {
         let name = "read-interface";
-        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Building));
+        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Shipped));
         // Registered last, so the keys of flags only grow at the end.
         assert_eq!(FEATURES.last().map(|f| f.name), Some(name));
         assert!(crate::settings::rules::in_host_env("TEHAS_READ_SERVER"));
         assert_eq!(
             refuse_building(&vars(&[("TEHAS_READ_SERVER", "on")])),
-            Err("TEHAS_READ_SERVER is on and read-interface is still being built in this release: set it to off or take the line out".to_string())
+            Ok(())
         );
         for off in ["", "off", "0"] {
             assert_eq!(
