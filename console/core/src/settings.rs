@@ -176,8 +176,9 @@ pub fn branch() -> Result<String, String> {
     )
 }
 
-/// branch with the three names it reads given.
-fn branch_at(set: &str, dir: &str, instance: &str) -> Result<String, String> {
+/// branch with the three names it reads given, for a caller that holds the
+/// settings itself.
+pub fn branch_at(set: &str, dir: &str, instance: &str) -> Result<String, String> {
     if !set.is_empty() {
         return Ok(set.to_string());
     }
