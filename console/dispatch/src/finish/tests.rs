@@ -76,6 +76,9 @@ struct Fake {
 }
 
 impl Hands for Fake {
+    fn goes(&mut self, _: String) -> bool {
+        true
+    }
     fn stands(&mut self, _: u64, _: &Base) -> Result<(), Halt> {
         self.over.clone().map_or(Ok(()), Err)
     }

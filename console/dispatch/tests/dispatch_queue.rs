@@ -295,6 +295,7 @@ fn a_dry_poll_on_an_aged_fault_starts_no_probe_and_keeps_the_hold() {
     assert_eq!(w.started(), "");
     lacks(&r.out, "start #");
     lacks(&r.out, "push probe");
+    has(&r.out, "would ask the sandbox whether it can push");
     assert_eq!(w.calls("systemd-run"), "");
     assert!(Home::new(&w.home).state(State::PushProbeRc).exists());
     assert_eq!(kept_fault(&w), text, "the dry poll touches no file");

@@ -66,16 +66,24 @@ impl Folders {
     /// know the secret, and wrote the folder in its shape or as `~`. None for a value
     /// that is the folder alone.
     pub fn forms_in_files(&self, value: &str) -> Vec<String> {
-        let trimmed = value.trim_end_matches('/');
+        // What stands behind `folder` at the front of the value, its slashes written as a
+        // text can have them; nothing for a value that is the folder alone.
+        let behind = |folder: &str| {
+            let along = Along::of(folder, value);
+            let after = &value[along.text..];
+            let is_there = along.folder == folder.len();
+            (is_there, after.trim_matches(['/', '\\']).is_empty(), after)
+        };
+        let is_alone = |(folder, _): &(String, _)| matches!(behind(folder), (true, true, _));
         let mut forms = Vec::new();
-        if !self.0.iter().any(|(folder, _)| trimmed == folder) {
+        if !self.0.iter().any(is_alone) {
             forms.extend([self.in_shape(value), self.hidden(value)]);
         }
         for (folder, _) in &self.0 {
             for (at, _) in folder.char_indices().skip(1) {
                 let (front, end) = folder.split_at(at);
-                let after = value.strip_prefix(end).unwrap_or_default();
-                if !after.trim_matches('/').is_empty() && !goes_on(after) {
+                let (is_there, is_alone, after) = behind(end);
+                if is_there && !is_alone && !goes_on(after) {
                     let whole = format!("{front}{value}");
                     let shaped = self
                         .in_shape(&whole)
@@ -95,18 +103,18 @@ impl Folders {
     /// `text` with no such folder in it, the text of a JSON file as well: a folder's
     /// name is looked for as JSON writes it too.
     pub fn hidden(&self, text: &str) -> String {
-        self.replaced(text, |_, name| name.to_string())
+        self.replaced(text, false)
     }
 
     /// `text` with each such folder in its own shape: `x` for a letter, `0` for a
     /// digit, every other sign as it is. For the live console, whose reader looks at
     /// the length and the kind of what stands on a line.
     pub fn in_shape(&self, text: &str) -> String {
-        self.replaced(text, |folder, _| folder.chars().map(shape).collect())
+        self.replaced(text, true)
     }
 
     /// In one pass over `text`, so that nothing is looked for in what was put there.
-    fn replaced(&self, text: &str, with: impl Fn(&str, &str) -> String) -> String {
+    fn replaced(&self, text: &str, shaped: bool) -> String {
         let forms = self.0.iter().flat_map(|(folder, name)| {
             let json = serde_json::to_string(folder).unwrap_or_default();
             let json = json.trim_matches('"').to_string();
@@ -131,21 +139,29 @@ impl Folders {
                 continue;
             }
             let from = usize::from(is_cut);
-            let whole = forms.iter().find(|(folder, _)| {
-                let after = rest.strip_prefix(&folder[from..]);
-                !(is_cut && is_of_one_part(folder))
-                    && after.is_some_and(|after| is_whole(&out, folder, after))
+            let whole = forms.iter().find_map(|(folder, name)| {
+                let along = Along::of(&folder[from..], rest);
+                let is_there = along.folder == folder.len() - from
+                    && !(is_cut && is_of_one_part(folder))
+                    && is_whole(&out, folder, &rest[along.text..]);
+                is_there.then_some((along, *name))
             });
-            let mut found = whole.map(|(folder, name)| (folder.as_str(), *name));
-            if found.is_none() && !is_cut {
-                found = forms.iter().find_map(|(folder, name)| {
-                    let len = cut_in_the_name(folder, rest)?;
-                    Some((&folder[..len], *name))
-                });
-            }
-            if let Some((folder, name)) = found {
-                out.push_str(&with(folder, name)[from..]);
-                rest = &rest[folder.len() - from..];
+            let found = whole.or_else(|| {
+                let mut forms = forms.iter().filter(|_| !is_cut);
+                forms.find_map(|(folder, name)| Some((cut_in_the_name(folder, rest)?, *name)))
+            });
+            if let Some((along, name)) = found {
+                let slash = "\\".repeat(along.escapes) + "/";
+                if shaped {
+                    out.extend(rest[..along.text].chars().map(shape));
+                } else {
+                    // The first slash is written as the others are.
+                    if along.escapes > 0 && !is_cut {
+                        out.truncate(out.trim_end_matches('\\').len());
+                    }
+                    out.push_str(&name[from..].replace('/', &slash));
+                }
+                rest = &rest[along.text..];
             } else if !is_cut {
                 out.push('/');
                 rest = &rest[1..];
@@ -153,6 +169,40 @@ impl Folders {
         }
         out.push_str(rest);
         out
+    }
+}
+
+/// How far a text goes along with a folder, in bytes of each, where a slash of the
+/// folder can stand behind backslashes in the text: a JSON text may write it so, and a
+/// JSON text in a string of another one doubles them.
+#[derive(Clone, Copy, Default)]
+struct Along {
+    folder: usize,
+    text: usize,
+    /// The backslashes before the first slash that has any.
+    escapes: usize,
+}
+
+impl Along {
+    fn of(folder: &str, text: &str) -> Along {
+        let mut along = Along::default();
+        for sign in folder.chars() {
+            let rest = &text[along.text..];
+            let plain = match sign {
+                '/' => rest.trim_start_matches('\\'),
+                _ => rest,
+            };
+            if !plain.starts_with(sign) {
+                break;
+            }
+            let escapes = rest.len() - plain.len();
+            if along.escapes == 0 {
+                along.escapes = escapes;
+            }
+            along.folder += sign.len_utf8();
+            along.text += escapes + sign.len_utf8();
+        }
+        along
     }
 }
 
@@ -190,13 +240,13 @@ fn is_whole(before: &str, folder: &str, after: &str) -> bool {
 /// length inside the last name of it: many programs cut a reason before it comes here,
 /// and what is left of the name is no folder any more. Not where a path goes on behind
 /// it, which is that of another folder, and not of a folder of one part.
-fn cut_in_the_name(folder: &str, text: &str) -> Option<usize> {
+fn cut_in_the_name(folder: &str, text: &str) -> Option<Along> {
     let name_at = folder.rfind('/').filter(|at| *at > 0)? + 1;
-    let same = folder.chars().zip(text.chars()).take_while(|(a, b)| a == b);
-    let len = same.map(|(c, _)| c.len_utf8()).sum();
-    let after = &text[len..];
-    (len > name_at && len < folder.len() && !goes_on(after) && !after.starts_with('/'))
-        .then_some(len)
+    let along = Along::of(folder, text);
+    let after = &text[along.text..];
+    let goes_deeper = after.trim_start_matches('\\').starts_with('/');
+    let is_cut = along.folder > name_at && along.folder < folder.len();
+    (is_cut && !goes_on(after) && !goes_deeper).then_some(along)
 }
 
 /// Whether `after` goes on with the name before it.
@@ -260,6 +310,48 @@ mod tests {
         // A letter that is no ASCII letter stays none, one sign for one.
         let odd = Folders::of(Path::new("/srv/f"), Some(Path::new("/home/Zoé-7")));
         assert_eq!(odd.in_shape("/home/Zoé-7/a"), "/xxxx/xx_-0/a");
+    }
+
+    /// The harm: a program that writes a slash as `\\/` in its JSON names the account, for
+    /// the folder was looked for with plain slashes alone.
+    #[test]
+    fn a_home_written_with_escaped_slashes_is_hidden_too() {
+        let of = |home: &str, account: &str| Folders::of(Path::new(home), Some(Path::new(account)));
+        let folders = of("/home/bo-7/tehas", "/home/bo-7");
+        for (text, want, shaped) in [
+            (r"at \/home\/bo-7\/x", r"at ~\/x", r"at \/xxxx\/xx-0\/x"),
+            (
+                r"\/home\/bo-7\/tehas\/a",
+                r"~\/tehas\/a",
+                r"\/xxxx\/xx-0\/xxxxx\/a",
+            ),
+            (r"\\/home\\/bo-7\\/x", r"~\\/x", r"\\/xxxx\\/xx-0\\/x"),
+            (r"***home\/bo-7\/x", r"***\/x", r"***xxxx\/xx-0\/x"),
+            // Cut inside the name, and at its end.
+            (r"\/home\/bo", r"~", r"\/xxxx\/xx"),
+            (r#"\/home\/bo-7","#, r#"~","#, r#"\/xxxx\/xx-0","#),
+            // Another account's, and a folder that is not the home.
+            (
+                r"\/home\/bo-71\/x",
+                r"\/home\/bo-71\/x",
+                r"\/home\/bo-71\/x",
+            ),
+            (r"\/home\/bo\/x", r"\/home\/bo\/x", r"\/home\/bo\/x"),
+        ] {
+            assert_eq!(folders.hidden(text), want, "{text}");
+            assert_eq!(folders.in_shape(text), shaped, "{text}");
+            assert_eq!(shaped.len(), text.len());
+        }
+        // What such a program printed, as a text in a JSON file, once and twice: the file
+        // stays one that reads, and names the account in no reading.
+        let mut said = r#"{"file":"\/home\/bo-7\/tehas\/a","in":"C:\\\/home\/bo-7"}"#.to_string();
+        for _ in 0..3 {
+            let served = folders.hidden(&said);
+            let read = served.replace('\\', "");
+            assert!(!read.contains("/home/bo"), "{said}: {served}");
+            serde_json::from_str::<serde_json::Value>(&served).expect(&served);
+            said = serde_json::json!({ "why": said }).to_string();
+        }
     }
 
     /// The harm: a reason was cut to a length before it came here, inside the name of the

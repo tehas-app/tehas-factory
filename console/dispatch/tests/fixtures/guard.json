@@ -298,7 +298,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "would take tehas:ready off #7 and add needs-human-attention: its body names 6 files, more than TEHAS_SIZE_MAX_FILES (3)"
+     "would take tehas:ready off #7 and put needs-human-attention on it: its body names 6 files, more than TEHAS_SIZE_MAX_FILES (3)"
     ]
    }
   },

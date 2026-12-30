@@ -592,6 +592,21 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
 
+    /// The harm: anyone is served the file, and it names the folder that the factory
+    /// stands in.
+    #[test]
+    fn the_written_epics_name_no_folder_of_the_factory() {
+        let home = tehas_core::testdir::TestDir::new("epics-home");
+        let live = tehas_core::home::Home::new(&*home).live_dir();
+        fs::create_dir(&live).unwrap();
+        let out = live.join("epics.json");
+        put(&out, &format!("{{\"title\":\"{}/x\"}}\n", home.display())).unwrap();
+        assert_eq!(
+            fs::read_to_string(&out).unwrap(),
+            "{\"title\":\"~/tehas/x\"}\n"
+        );
+    }
+
     #[test]
     fn usage_and_the_whole_read_stay_apart() {
         assert_eq!(main(&w(&["only"])), 64);

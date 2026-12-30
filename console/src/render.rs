@@ -108,9 +108,7 @@ fn clip(s: &str, chars: usize, lines: usize) -> String {
 fn start(keys: &mut KeyState, s: &str, chars: usize, lines: usize) -> String {
     let masked = keys.mask_entry(s);
     // Behind the mask, which knows its values by the text as it was, and before the
-    // cut, which would leave a piece of a name. The returns go first, for a name with
-    // one in it would come out whole when the file is written without them.
-    let masked = masked.replace('\r', "");
+    // cut, which would leave a piece of a name. The mask took the returns out.
     let named = |folders: &Folders| folders.in_shape(&masked);
     let text = clip(&FOLDERS.get().map_or(masked.clone(), named), chars, lines);
     if text.ends_with("[...]") {

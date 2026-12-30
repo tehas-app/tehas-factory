@@ -10042,6 +10042,9 @@ fn an_outcome_over_the_read_bound_reads_as_no_outcome() {
 #[path = "apply_tests/refine_end.rs"]
 mod refine_end;
 
+#[path = "apply_tests/would.rs"]
+mod would;
+
 #[path = "apply_tests/notice.rs"]
 mod notice;
 
