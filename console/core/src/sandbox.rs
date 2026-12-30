@@ -1191,7 +1191,7 @@ pub fn retry_line(host: &str) -> String {
     let Some(g) = first_json(&global).filter(|g| g.is_object()) else {
         return not_json(&global);
     };
-    if g["defaultProjectTrust"] != "always" {
+    if g[TRUST.0] != TRUST.1 {
         return retry_fields(&g).unwrap_or_else(|| not_json(&global));
     }
     let project = format!("{host}/.pi/settings.json");
@@ -1203,6 +1203,21 @@ pub fn retry_line(host: &str) -> String {
         return not_json(&project);
     };
     retry_fields(&merged(g, p)).unwrap_or_else(|| not_json(&format!("{global} or {project}")))
+}
+
+/// The setting of Pi, and its value, that takes every project as trusted. Else Pi
+/// asks a person, and leaves a product's own .pi/settings.json alone in a cycle.
+const TRUST: (&str, &str) = ("defaultProjectTrust", "always");
+
+/// Whether Pi reads a product's own .pi/settings.json in a cycle, by the
+/// settings of Pi in `file`. A file that does not read trusts nothing.
+pub fn cycles_read_the_product_settings(file: &std::path::Path) -> bool {
+    first_json(&file.to_string_lossy()).is_some_and(|settings| settings[TRUST.0] == TRUST.1)
+}
+
+/// The settings of Pi on this host, which every container is given.
+pub fn host_settings() -> std::path::PathBuf {
+    format!("{}/settings.json", agent_dir()).into()
 }
 
 /// The line of retry_line from the merged settings; None when a key on a

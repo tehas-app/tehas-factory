@@ -36,7 +36,9 @@ use tehas_core::file::{read_regular, write_below, Temp};
 use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
-use tehas_core::sandbox::{asks_for_merges, CYCLE_MERGE, WORK_FILE};
+use tehas_core::sandbox::{
+    asks_for_merges, cycles_read_the_product_settings, CYCLE_MERGE, WORK_FILE,
+};
 use tehas_core::settings::load::Vars;
 use tehas_core::{exit, sandbox, slice, time};
 use tehas_ops::setup::{the_factory_git, FactoryGit};
@@ -307,7 +309,10 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
         let models = fs::read_to_string(&models_file).ok();
         match model_check(settings.as_deref(), models.as_deref(), &models_file) {
             Ok(words) => run.pass("model", &words),
-            Err(words) => run.fail("model", words),
+            Err(words) if cycles_read_the_product_settings(&sandbox::host_settings()) => {
+                run.fail("model", words);
+            }
+            Err(words) => run.remark("model", &format!("{words}. No cycle reads that file, so none is held up: it counts for tehas dev, in a project that a person has trusted")),
         }
         let install = install::steps(&repo, head);
         match &install {

@@ -34,7 +34,8 @@
 //!    the agents use (`tehas_core::models::used`) under the provider each uses, every key it
 //!    names is a word or a set token (tehas_core::models::keys_ok), and it lists
 //!    the session model the product's `.pi/settings.json` names, when it names
-//!    one.
+//!    one and the instance's own settings of Pi trust every project: else no
+//!    cycle reads that file, and it holds no install up.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -43,6 +44,7 @@ use std::path::Path;
 use serde_json::Value;
 use tehas_core::kept::{self, Folder};
 use tehas_core::models;
+use tehas_core::sandbox::cycles_read_the_product_settings;
 use tehas_core::settings::load::Vars;
 
 use super::{say, tell};
@@ -197,7 +199,10 @@ fn model_findings(dir: &Folder, vars: &Vars) -> Vec<String> {
     if let Err(why) = models::keys_ok(&json, &file, set) {
         found.push(format!("tehas: {why}"));
     }
-    // The session's model is named by the product, not the instance.
+    // Pi takes the product's model only where it trusts every project.
+    if !cycles_read_the_product_settings(&dir.file(kept::PI_SETTINGS)) {
+        return found;
+    }
     let product = format!("{}/.pi/settings.json", vars.text("TEHAS_WORK_REPO"));
     if let Some((provider, model)) = session_model(Path::new(&product)) {
         if !lists(&json, &provider, &model) {
@@ -641,8 +646,21 @@ mod tests {
     }
 
     #[test]
-    fn the_products_session_model_is_listed_too() {
-        let (d, mut vars) = instance(&[("models.json", MODELS)]);
+    fn the_products_session_model_is_listed_too_where_pi_trusts_every_project() {
+        for (own, held) in [
+            (r#"{"defaultProjectTrust": "always"}"#, true),
+            (r#"{"defaultProjectTrust": "ask"}"#, false),
+            ("{}", false),
+            ("not json", false),
+        ] {
+            the_products_session_model(own, held);
+        }
+    }
+
+    /// Whether a model that models.json does not list is a finding, with `own`
+    /// as the instance's settings of Pi.
+    fn the_products_session_model(own: &str, held: bool) {
+        let (d, mut vars) = instance(&[("models.json", MODELS), ("settings.json", own)]);
         let repo = d.0.join("repo");
         fs::create_dir_all(repo.join(".pi")).unwrap();
         let repo = repo.to_str().unwrap().to_string();
@@ -659,9 +677,13 @@ mod tests {
         .is_empty());
         assert!(with(r#"{"theme": "dark"}"#, vars.clone()).is_empty());
         assert!(with("not json", vars.clone()).is_empty());
+        let finding = format!(
+            "tehas: models.json does not list the product's session model p/gone (from {settings})"
+        );
         assert_eq!(
             with(r#"{"defaultProvider": "p", "defaultModel": "gone"}"#, vars),
-            [format!("tehas: models.json does not list the product's session model p/gone (from {settings})")]
+            if held { vec![finding] } else { Vec::new() },
+            "{own}"
         );
     }
 }

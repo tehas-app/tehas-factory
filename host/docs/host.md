@@ -918,15 +918,17 @@ Three files name a model and they do different things:
 | Where                                                    | Controls                                                         |
 | -------------------------------------------------------- | ---------------------------------------------------------------- |
 | `PI_ENSEMBLE_SUBAGENT_MODEL`, `_PROVIDER` in `instance.env` | The session, the agent driving the cycle, and every subagent role that has no model of its own |
-| `.pi/settings.json` in the product repository, optional  | Provider and model of the session, over the instance's           |
+| `.pi/settings.json` in the product repository, optional  | Provider and model of a session of `tehas dev`. A cycle does not read it, unless the instance's settings of Pi trust every project |
 | `PI_ENSEMBLE_MODEL_<ROLE>`, `PI_ENSEMBLE_PROVIDER_<ROLE>` in `instance.env` | One role                                       |
 | `models.json` in the instance directory                  | What the provider is and which models it offers                  |
 
 Child agents do not inherit the session's model. Without the instance setting
 they fall back to the first model in `models.json`, which may be a small one.
-Changing the instance setting does not change the session's model.
-`./install.sh --check` verifies that both named models are listed in
-`models.json`.
+A changed instance setting reaches the session with the next install, which
+writes it into Pi's settings, unless the instance's own `settings.json` names a model.
+`./install.sh --check` verifies that the models the instance sets for the agents are
+listed in `models.json`; [tehas check-product](/tools-setup#tehas-check-product)
+looks at the one a product names.
 
 In the example every role and the session use `qwen3.8-flash-next` on the
 provider `fleet`.
@@ -1078,8 +1080,8 @@ PI_ENSEMBLE_PROVIDER_CODE_REVIEW_SPECIALIST=fleet
 | `OPS`                    | Makes the branch, writes the handoff            |
 
 These are the roles the pinned pi-rukas reads a model for. The session (the
-project manager, which plans) is not among them: its model is the product's
-`.pi/settings.json`. The six lenses are one role, so they share one model;
+project manager, which plans) is not among them: its model is the instance's,
+`PI_ENSEMBLE_SUBAGENT_MODEL`. The six lenses are one role, so they share one model;
 the pinned pi-rukas cannot give one lens a model of its own.
 
 - A role that is not set uses `PI_ENSEMBLE_SUBAGENT_MODEL`. With none set,
