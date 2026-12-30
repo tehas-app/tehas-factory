@@ -41,6 +41,47 @@ pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];
 /// imports it from here.
 pub const GIT_BIN: &str = "git";
 
+/// The code of a Rust file that ships: `text` without its items for tests
+/// alone, wherever they stand, so a law that reads our sources sees the code
+/// behind a test module too. An item for tests begins at a line's start with
+/// `#[cfg(test)]` or `#[cfg(all(test, ..))]`, its docs and other attributes
+/// around that, and ends as rustfmt ends it. One inside another item stays: a
+/// law sees too much then, and never too little.
+/// The law in console/xtask/tests/product_code.rs holds this to a parser.
+pub fn product_code(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        if !["#[cfg(test)]", "#[cfg(all(test,"]
+            .iter()
+            .any(|begins| line.starts_with(begins))
+        {
+            kept.push_str(line);
+            continue;
+        }
+        // Its docs, comments and attributes in front.
+        while let Some(whole) = kept.strip_suffix('\n') {
+            let at = whole.rfind('\n').map_or(0, |at| at + 1);
+            if !["//", "#["].iter().any(|b| whole[at..].starts_with(b)) {
+                break;
+            }
+            kept.truncate(at);
+        }
+        let ended = |l: &str| l.ends_with([';', '}']);
+        // Its other attributes and comments, then its first line.
+        let first = lines
+            .by_ref()
+            .find(|l| !l.starts_with("#[") && !l.starts_with("//"));
+        if first.is_none_or(|l| ended(l.trim_end())) {
+            continue;
+        }
+        // Brackets alone: a line of a long text can begin with one too.
+        let last = |l: &str| ended(l) && l.chars().all(|c| "})];".contains(c));
+        lines.by_ref().find(|l| last(l.trim_end_matches('\n')));
+    }
+    kept
+}
+
 /// Give this process no more open files than most hosts give one, and make a
 /// folder below `dir` that is deeper than that: a removal that holds a file open
 /// for each folder on its way down does not come to its end.
@@ -351,6 +392,15 @@ pub fn cut_shows_no_more(line: &str, out: &str, than: &str, names: &[&str]) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_ships_stands_behind_a_test_item_too() {
+        let text = "fn a() {}\n\n/// Docs.\n// Why.\n#[cfg(test)]\n#[doc(hidden)]\nuse x::{\n    y,\n};\n#[cfg(test)]\nmod near;\nfn b(\n    n: u8,\n) {}\n#[cfg(test)]\nmod tests {\n    fn c() {\n    }\n    const D: &str = r#\"{[\n]}\"#;\n}\n#[cfg(not(test))]\nfn d() {}\n#[cfg(all(test, unix))]\nfn e(\n    n: u8,\n) -> u8 {\n    n\n}\nfn f() {}\n#[cfg(test)]\nmod last {}";
+        assert_eq!(
+            product_code(text),
+            "fn a() {}\n\nfn b(\n    n: u8,\n) {}\n#[cfg(not(test))]\nfn d() {}\nfn f() {}\n"
+        );
+    }
     use crate::testdir::TestDir;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;

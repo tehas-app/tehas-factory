@@ -3904,22 +3904,6 @@ fn shipped(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `text` without its items for tests alone, which stand at a line's start.
-pub(crate) fn without_tests(text: &str) -> String {
-    let mut parts = text.split("\n#[cfg(test)]\n");
-    let mut kept = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        let one_line = part.lines().find(|l| !l.starts_with("#[")).unwrap_or("");
-        let end = match one_line.chars().last() {
-            Some(last @ (';' | '}')) => format!("{last}\n"),
-            _ => "\n}\n".to_string(),
-        };
-        kept.push('\n');
-        kept.push_str(part.split_once(&end).map_or("", |(_, rest)| rest));
-    }
-    kept
-}
-
 /// Whether `text` asks `method`, written `port.method-name`: by a call on a
 /// handle or by its path, by the words of `tehas-forge`, or by a write it
 /// makes. A pattern that only reads a write ends in `..`, or an arm or another
@@ -3960,7 +3944,7 @@ fn a_method_that_a_core_calls_has_its_row_in_a_live_ledger() {
     let texts: Vec<(PathBuf, String)> = files
         .into_iter()
         .map(|path| {
-            let text = without_tests(&fs::read_to_string(&path).unwrap());
+            let text = tehas_core::testing::product_code(&fs::read_to_string(&path).unwrap());
             (path, text)
         })
         .collect();

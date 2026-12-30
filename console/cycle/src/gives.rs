@@ -1824,10 +1824,7 @@ printf '{"api":1,"ok":true,"verb":"%s"}\n' "$1"
                 continue;
             }
             let text = fs::read_to_string(path).expect("the source reads");
-            let body = text
-                .split("#[cfg(test)]\nmod tests")
-                .next()
-                .unwrap_or_default();
+            let body = tehas_core::testing::product_code(&text);
             for closer in closers {
                 closed.extend(body.matches(closer).map(|_| format!("{name}: {closer}")));
             }

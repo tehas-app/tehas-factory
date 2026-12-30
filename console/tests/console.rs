@@ -537,16 +537,6 @@ fn sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-// The file without its `#[cfg(test)] mod`.
-fn without_tests(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let cut = lines
-        .windows(2)
-        .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].starts_with("mod "))
-        .unwrap_or(lines.len());
-    lines[..cut].join("\n")
-}
-
 #[test]
 fn every_host_command_uses_token_env() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -575,7 +565,7 @@ fn every_host_command_uses_token_env() {
         if owns(&rel) {
             continue;
         }
-        let text = without_tests(&fs::read_to_string(&path).unwrap());
+        let text = tehas_core::testing::product_code(&fs::read_to_string(&path).unwrap());
         for needle in ["TEHAS_ADAPTER_APP_ID", "\"api\", \"user\"", "api user"] {
             if text.contains(needle) {
                 found.push(format!("{rel} names {needle}"));
