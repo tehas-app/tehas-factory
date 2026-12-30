@@ -227,7 +227,7 @@ fn the_child_answers_its_peer_as_the_contract_says() {
         mint: Arc::new(host::CycleMint::new(None, None)),
         cred: Arc::new(NoDesk),
     });
-    let _threads = child_threads(&cfg, bound, make, servers);
+    let _threads = child_threads(&cfg, bound, make, servers, &mpsc::channel().0);
     let served = AdapterSite::connect(&dir.join("a").join("b"), Socket::Console, Ok(None))
         .expect("the child answers its own account as the contract says");
     assert!(
@@ -263,7 +263,7 @@ fn an_ask_that_is_not_the_peers_is_refused() {
         mint: Arc::new(host::CycleMint::new(None, None)),
         cred: Arc::new(NoDesk),
     });
-    let _threads = child_threads(&cfg, bound, make, servers);
+    let _threads = child_threads(&cfg, bound, make, servers, &mpsc::channel().0);
     let mut stream = UnixStream::connect(dir.join("a").join("b").join("console.sock"))
         .expect("the socket is there");
     stream
@@ -307,7 +307,7 @@ fn the_child_answers_the_credential_port_from_its_own_desk() {
         mint: Arc::new(host::CycleMint::new(None, None)),
         cred,
     });
-    let _threads = child_threads(&cfg, bound, make, servers);
+    let _threads = child_threads(&cfg, bound, make, servers, &mpsc::channel().0);
     let mut creds = AdapterCredentials::new(
         &dir.join("a").join("b"),
         Socket::Console,
@@ -343,7 +343,7 @@ fn the_child_answers_the_credential_port_from_its_own_desk() {
         mint: Arc::new(host::CycleMint::new(None, None)),
         cred: Arc::new(NoDesk),
     });
-    let _threads = child_threads(&cfg, bound, make, servers);
+    let _threads = child_threads(&cfg, bound, make, servers, &mpsc::channel().0);
     let mut creds = AdapterCredentials::new(
         &dir.join("a").join("b"),
         Socket::Console,
@@ -364,19 +364,66 @@ fn the_child_answers_the_credential_port_from_its_own_desk() {
 fn the_child_ends_when_its_caller_does() {
     let started = Instant::now();
     assert_eq!(
-        wait_over(|| {}, CHILD_LIMIT),
+        wait_over(mpsc::channel(), || {}, CHILD_LIMIT),
         Over::Caller,
         "the caller's end closing ends the child at once"
     );
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(
         wait_over(
+            mpsc::channel(),
             || std::thread::sleep(Duration::from_secs(600)),
             Duration::from_millis(30)
         ),
         Over::Bound,
         "the child also ends after its own bound, whatever the caller does"
     );
+}
+
+/// A listener of the child that cannot accept any more ends the child,
+/// and its folder goes with it as at every other end. The caller is still
+/// there, so the accept alone ends it.
+#[test]
+fn a_child_whose_accept_fails_for_good_takes_its_folder_away() {
+    let dir = temp();
+    let projects = vec![repo("a/b")];
+    let cfg = config::child(
+        &config::ChildArgs {
+            socket: Socket::Console,
+            projects: projects.clone(),
+            dir: dir.clone(),
+        },
+        own(),
+    )
+    .expect("the child stands");
+    let bound = bind_folders(&dir, &projects, Socket::Console).expect("the child binds");
+    // With no connection waiting such a listener answers EAGAIN, which is
+    // no error that passes.
+    bound[0]
+        .listener
+        .set_nonblocking(true)
+        .expect("the listener takes the setting");
+    let ran = serve_out(&cfg, &dir, bound, long_list(), || {
+        std::thread::sleep(Duration::from_secs(600))
+    });
+    assert!(
+        matches!(&ran, Ok(Over::Accept(why)) if why.starts_with("console.sock accept: ")),
+        "{ran:?}"
+    );
+    assert!(!dir.exists(), "the child left its folder");
+    let (status, why) = ended(ran);
+    assert_eq!(status, 1);
+    assert!(why.is_some_and(|why| why.contains("accept")));
+}
+
+/// The other ends keep their statuses: 0 with the caller or the bound, 78
+/// with a reason.
+#[test]
+fn a_child_ends_with_the_status_of_its_end() {
+    assert_eq!(ended(Ok(Over::Caller)), (0, None));
+    assert_eq!(ended(Ok(Over::Bound)), (0, None));
+    let why = "the folder stays".to_string();
+    assert_eq!(ended(Err(why.clone())), (78, Some(why)));
 }
 
 /// The child takes its folder away whole, and one that is gone already is

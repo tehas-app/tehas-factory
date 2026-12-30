@@ -18,9 +18,12 @@
 // Exit statuses: 0 when a fetch-only run found nothing to fetch, or when
 // a child ended with its caller; 64 for an argument that is none of
 // these, for a child started by root, and for a child whose environment
-// holds any setting of the service's names; 78 when a setting, a record
-// or a file the host reads is missing or malformed, before it binds a
-// socket or reads a spool (hard rule 2). A refused component is no
+// holds any setting of the service's names; 1 when an accept fails with
+// an error that cannot pass: the unit starts the service again, and a
+// child takes its own folder away first, which its caller reads out of
+// the status (`child::ENDED_ITSELF`); 78 when a setting, a record or a
+// file the host reads is missing or malformed, before it binds a socket
+// or reads a spool (hard rule 2). A refused component is no
 // failure for the service: the host keeps serving and every call answers
 // as a host that cannot be reached (10.7), which no caller reads as an
 // answer. A child holds on the same words, and then it prints nothing
@@ -302,8 +305,8 @@ fn bind_folders(dir: &Path, projects: &[RepoName], socket: Socket) -> std::io::R
     Ok(bound)
 }
 
-/// What ends a child's serving: its caller's end of stdin closing, or
-/// the half hour (DS4 3.2). The caller holds the pipe, so a caller that
+/// What ends a child's serving: its caller's end of stdin closing, the
+/// half hour (DS4 3.2), or a listener that cannot accept any more. The caller holds the pipe, so a caller that
 /// dies takes its child with it.
 #[derive(Debug, PartialEq, Eq)]
 enum Over {
@@ -311,14 +314,20 @@ enum Over {
     Caller,
     /// The child's own bound is spent.
     Bound,
+    /// An accept failed with an error that cannot pass: which, and why.
+    Accept(String),
 }
 
 /// Wait for the child to end: `read_caller` returns when stdin is done,
 /// and the bound is the child's own limit. Both wait on threads of
-/// theirs: the child ends on the first of the two and its process goes
+/// theirs, and the accepting threads tell their end over the same
+/// channel: the child ends on the first of them and its process goes
 /// with it.
-fn wait_over(read_caller: impl FnOnce() + Send + 'static, bound: Duration) -> Over {
-    let (tx, rx) = mpsc::channel();
+fn wait_over(
+    (tx, rx): (mpsc::Sender<Over>, mpsc::Receiver<Over>),
+    read_caller: impl FnOnce() + Send + 'static,
+    bound: Duration,
+) -> Over {
     let caller = tx.clone();
     std::thread::spawn(move || {
         read_caller();
@@ -405,13 +414,16 @@ fn child_accept(
 }
 
 /// Answer the bound sockets of a child, each from its own accepting
-/// thread, until the process ends. The one live count is the child's,
-/// whatever folder a connection came from (10.9).
+/// thread, until the process ends. A thread whose accept fails for good
+/// tells `ends` and never ends the process itself: the child's folder has
+/// to go first. The one live count is the child's, whatever folder a
+/// connection came from (10.9).
 fn child_threads(
     cfg: &config::Config,
     bound: Vec<Bound>,
     make: Arc<Make>,
     servers: Arc<ChildServers>,
+    ends: &mpsc::Sender<Over>,
 ) -> Vec<JoinHandle<()>> {
     let live = Arc::new(AtomicUsize::new(0));
     bound
@@ -422,15 +434,15 @@ fn child_threads(
             let make = make.clone();
             let servers = Arc::clone(&servers);
             let live = live.clone();
+            let ends = ends.clone();
             std::thread::spawn(move || {
-                for stream in b.listener.incoming() {
-                    match stream {
-                        Ok(stream) => {
-                            child_accept(stream, &b, &want, &group, &make, &servers, &live)
-                        }
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(_) => return,
-                    }
+                let result = host::accept_loop(
+                    || b.listener.accept().map(|(stream, _)| stream),
+                    |stream| child_accept(stream, &b, &want, &group, &make, &servers, &live),
+                    host::accept_pause,
+                );
+                if let Err(e) = result {
+                    let _ = ends.send(Over::Accept(format!("{} accept: {e}", b.socket.name())));
                 }
             })
         })
@@ -533,19 +545,28 @@ fn child_path(
     let (make, servers) = serving(&cfg, &dir, &fenced).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&dir);
     })?;
-    let _threads = child_threads(&cfg, bound, make, servers);
-    let over = wait_over(
-        || {
-            let mut sink = [0u8; 256];
-            let stdin = std::io::stdin();
-            let mut read = stdin.lock();
-            while matches!(read.read(&mut sink), Ok(1..)) {}
-        },
-        CHILD_LIMIT,
-    );
-    // The child leaves nothing of itself behind, whichever end came
-    // first (DS4 3.2): the directory it made is taken away with it.
-    take_away(&dir)?;
+    serve_out(&cfg, &dir, bound, (make, servers), || {
+        let mut sink = [0u8; 256];
+        let stdin = std::io::stdin();
+        let mut read = stdin.lock();
+        while matches!(read.read(&mut sink), Ok(1..)) {}
+    })
+}
+
+/// The child's serving, from its bound sockets to its end. The child
+/// leaves nothing of itself behind, whichever end came first (DS4 3.2):
+/// the directory it made is taken away with it.
+fn serve_out(
+    cfg: &config::Config,
+    dir: &Path,
+    bound: Vec<Bound>,
+    (make, servers): Serving,
+    read_caller: impl FnOnce() + Send + 'static,
+) -> Result<Over, String> {
+    let ends = mpsc::channel();
+    let _threads = child_threads(cfg, bound, make, servers, &ends.0);
+    let over = wait_over(ends, read_caller, CHILD_LIMIT);
+    take_away(dir)?;
     Ok(over)
 }
 
@@ -629,14 +650,19 @@ fn child(words: &[&str]) -> ! {
         eprintln!("tehas-adapter: {why}{told}");
         exit(64);
     }
-    match child_run(words) {
-        Ok(_) => {
-            exit(0);
-        }
-        Err(why) => {
-            eprintln!("tehas-adapter: {why}");
-            exit(78);
-        }
+    let (status, why) = ended(child_run(words));
+    if let Some(why) = why {
+        eprintln!("tehas-adapter: {why}");
+    }
+    exit(status)
+}
+
+/// The exit status of a child that ended so, and what it says of it.
+fn ended(ran: Result<Over, String>) -> (i32, Option<String>) {
+    match ran {
+        Ok(Over::Caller | Over::Bound) => (0, None),
+        Ok(Over::Accept(why)) => (tehas_adapter_api::child::ENDED_ITSELF, Some(why)),
+        Err(why) => (78, Some(why)),
     }
 }
 
