@@ -45,6 +45,7 @@ use serde_json::Value;
 
 use super::push::{self, Proof};
 use super::{code, output, root, say, tell};
+use tehas_core::call;
 use tehas_core::home::{Home, Live, State};
 
 const RETIRED: &str = include_str!("retired.list");
@@ -184,13 +185,9 @@ struct Real;
 impl Outside for Real {
     fn labels(&mut self, image: &str) -> Option<String> {
         const LABELS: &str = r#"{{index .Config.Labels "tehas.rukas"}}|{{index .Config.Labels "tehas.rukas.images"}}"#;
-        let (rc, out) = output(
-            Command::new("docker")
-                .args(["image", "inspect", "--format", LABELS, image])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null()),
-        );
-        (rc == 0).then_some(out)
+        let mut cmd = Command::new("docker");
+        cmd.args(["image", "inspect", "--format", LABELS, image]);
+        call::read(cmd, call::SITE_BOUND).printed()
     }
 
     fn merged(&mut self, program: &Path, args: &[&str]) -> (i32, String) {

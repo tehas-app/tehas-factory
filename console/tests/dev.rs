@@ -342,6 +342,7 @@ impl Dev {
         // The denied recorder of the PATH stands for gh: it records a run of
         // the command and fails it, so a case that reaches it fails by name.
         w.stub("nproc", "echo 16");
+        w.env("TEHAS_SLICE_WAIT", "120");
         let t = w.t().to_path_buf();
         let upstream = t.join("git/acme/widget");
         let checkout = w.home.join("repos/widget");
@@ -947,24 +948,6 @@ fn the_slice_is_read_once_and_the_session_is_told_its_room() {
         d.w.calls(SYSTEMCTL_BIN).trim_end(),
         "show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"
     );
-    // The call went through a `timeout` with the default bound: the command
-    // bounds its host calls, and the test owns what that bound can do to an
-    // answer (#3399). The docker call beside it is bounded the same way.
-    assert!(
-        d.w.calls("timeout")
-            .lines()
-            .any(|l| l
-                == "10 systemctl show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax"),
-        "{}",
-        d.w.calls("timeout")
-    );
-    assert!(
-        d.w.calls("timeout")
-            .lines()
-            .any(|l| l.starts_with(&format!("10 {DOCKER_BIN} info "))),
-        "{}",
-        d.w.calls("timeout")
-    );
     assert_eq!(count_lines(&d.w.calls(DOCKER_BIN), "info "), 1);
     has(&r.out, "tehas dev: tehas.slice has room for 4 more cycles");
     assert_eq!(d.after("-w"), [d.clone.display().to_string()]);
@@ -1416,17 +1399,63 @@ fn a_slice_under_pressure_or_unread_has_no_room_and_the_session_still_starts() {
     assert_eq!(d.containers(), 2);
 }
 
+/// Who stops the command while it fetches the issue's files stops the checker with
+/// it: the next command would meet it in the same folder.
 #[test]
-fn an_answer_that_comes_late_is_still_the_answer() {
-    // The bound on the host calls of the slice check is `timeout` on
-    // TEHAS_SLICE_WAIT (console/core/src/slice.rs), counted on the real
-    // clock: a starved runner once ran the systemctl stub past the 10 s of
-    // its default, the answer was lost with it and the session was refused
-    // as if there were no slice at all (#3399). Here the bound is the
-    // test's: the run answers a stub that is slower than the bound it was
-    // given, and the session starts on its answer.
-    let d = Dev::new("late");
+fn a_ctrl_c_during_the_fetch_ends_the_checker_too() {
+    let d = Dev::new("fetch-stopped");
+    d.attach_on();
+    d.net(&format!("{ASSETS}/1111"), PNG);
+    d.issue_is(&format!("Look ![shot]({ASSETS}/1111)"), "OWNER");
+    let pid = d.t().join("checker.pid");
+    let bin = d.w.home.join("libexec/attach");
+    fs::remove_file(&bin).unwrap();
+    let checker = format!("#!/bin/bash\necho $$ >'{}'\nexec sleep 60\n", pid.display());
+    tehas_core::testing::write_exe(&bin, checker).unwrap();
+    let r = d.w.sh(&format!(
+        "set -m; '{tehas}' dev --issue 7 >/dev/null 2>&1 & p=$!
+         for i in $(seq 300); do [ -s '{pid}' ] && break; sleep 0.1; done
+         c=$(cat '{pid}'); kill -INT -- \"-$p\"; wait \"$p\"
+         for i in $(seq 50); do kill -0 \"$c\" 2>/dev/null || break; sleep 0.1; done
+         if kill -0 \"$c\" 2>/dev/null; then echo alive; kill \"$c\"; else echo gone; fi",
+        tehas = d.t().join("tree/bin/tehas").display(),
+        pid = pid.display()
+    ));
+    // The last line: a bash of 5.2 says first that its job was interrupted.
+    assert_eq!(r.out.lines().last(), Some("gone"), "{}", r.out);
+    assert_eq!(d.containers(), 0);
+}
+
+/// A time that is none is told by its own name, and nothing is asked.
+#[test]
+fn a_wrong_time_of_the_slice_check_names_itself() {
+    let d = Dev::new("wait");
+    for wrong in ["10s", "0", "1.5", "-1"] {
+        d.w.env("TEHAS_SLICE_WAIT", wrong);
+        let r = d.dev(&[]);
+        assert_eq!(r.rc, 78, "{}", r.out);
+        let why = format!("TEHAS_SLICE_WAIT must be whole seconds, at least 1, not {wrong:?}");
+        has(&r.out, &why);
+    }
+    assert_eq!(d.w.calls(SYSTEMCTL_BIN), "");
+    assert_eq!(d.containers(), 0);
+}
+
+/// The slice check waits for its host calls as long as TEHAS_SLICE_WAIT says
+/// (console/core/src/slice.rs), on the real clock. A silent one refuses the session,
+/// and a slow one within its time is the answer. The time of every other case is long,
+/// for a starved runner once lost an answer past the 10 s of the default (#3399).
+#[test]
+fn a_silent_slice_starts_no_session_and_a_slow_answer_is_the_answer() {
+    let d = Dev::new("silent");
     d.w.env("TEHAS_SLICE_WAIT", "1");
+    d.w.stub(SYSTEMCTL_BIN, "exec sleep 60");
+    let r = d.dev(&[]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "systemctl gave no answer");
+    assert_eq!(d.containers(), 0);
+
+    let d = Dev::new("late");
     d.w.stub(SYSTEMCTL_BIN, "sleep 2\ncat \"$T/slice.show\"");
     let r = d.dev(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);

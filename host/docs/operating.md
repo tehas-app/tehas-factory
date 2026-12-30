@@ -483,7 +483,7 @@ or to see or force a poll by hand on the host:
 ```
 tehas status                 # taking work? the queue, the current or last cycle, the slice's room
 tehas status --json          # the same for a program, with the demand (see the factory API)
-tehas dispatch --dry-run     # what would it do?
+tehas dispatch --dry-run     # what would it do? it writes and starts nothing
 tehas dispatch               # do it (returns once the cycle is started)
 tehas dispatch --soon        # ask for a poll from the timer's units, return at once
 systemctl --user status 'tehas-cycle@*'   # which cycles are running
@@ -494,8 +494,8 @@ systemctl --user stop tehas-cycle@12      # stop the cycle for issue 12
 A stop ends the container. The issue gets `needs-human-attention`, and the
 console shows the cycle as interrupted.
 
-`tehas stop 12` asks that unit to stop and takes away what the cycle left on the
-host: its container, its workspace, its transcripts, and the files in
+`tehas stop 12` asks that unit to stop, or the process of a cycle that you began
+with `tehas work 12`, and takes away what the cycle left on the host: its container, its workspace, its transcripts, and the files in
 `~/tehas/state` that make this host think the cycle still runs, is owed, or is
 parked. It keeps the cycle's record and its logs. Its last step is the issue's
 own: when the host part went clean, `tehas:running` comes off it. A parked issue
@@ -1197,7 +1197,8 @@ Who may ask:
 
 The poll's finish step takes no slot and starts no agent and no cycle. It runs
 after the poll's own decisions, at most three asks a poll, and not on a poll
-that is paused, dry or that failed. An ignored label does not count toward
+that is paused or that failed. A dry poll says which finish it would run and
+runs none. An ignored label does not count toward
 the three. The asks of persons come first. When there are more than three, the
 time of the poll says which of the others come next, and the last of the three
 places goes round among all that are left, so an ask that waits keeps no other
@@ -1313,7 +1314,7 @@ workspace, with no ask:
 Nothing else is finished on its own: a push or a pull request only the cycle's
 own result names, a failure of the request's own, a handoff comment that failed, a failed test, a review or a park still wait for the ask. The
 step runs where the ask's step runs, after it, and not on a poll that is
-paused, dry or that failed. Each try leaves one line in `dispatch.log`:
+paused or that failed. A dry poll says the try it would make and makes none. Each try leaves one line in `dispatch.log`:
 `auto-finish #<n>: opened <url>, try <k> of 3: ...`, `auto-finish #<n>: try
 <k> of 3 failed on the code host's side: ...`, `auto-finish #<n>: stopped: ...` or
 `auto-finish #<n>: dropped: ...`. `tehas status` lists each record on a
@@ -1890,8 +1891,10 @@ already done.
 
 A pause is no stop of every write. Each poll still ends with its tidy, which takes
 [the state labels](#3-what-happens-next) off closed issues, also those that another factory
-or a person left there, and gives `tehas:shipped` to those a merged pull request closed. For
-a factory that writes nothing to the code host, see [Read-only](#read-only).
+or a person left there, and gives `tehas:shipped` to those a merged pull request closed. `tehas dispatch
+--dry-run` says what the next poll of a paused factory would write, and [what it cannot
+know](/tools-dispatch#tehas-dispatch). For a factory that writes nothing to the code host,
+see [Read-only](#read-only).
 
 `tehas status` prints one line for the flag, with when it was
 written and why; the dashboard says the factory is
@@ -1903,7 +1906,7 @@ not published.
 
 ## Read-only
 
-With `TEHAS_READ_ONLY=on` in `instance.env` the instance reads its product's issues and code and runs cycles as usual, but writes nothing to the code host: no label, comment, reaction, issue edit, pushed branch or pull request. It is meant for a factory on a developer's laptop that points at a repository a shared factory also serves. Off unless the instance turns it on; an instance that does not set it is unchanged.
+With `TEHAS_READ_ONLY=on` in `instance.env` the instance reads its product's issues and code and runs cycles as usual, but writes nothing to the code host: no label, comment, reaction, issue edit, pushed branch or pull request. It is meant for a factory on a developer's laptop that points at a repository a shared factory also serves. One factory writes to a repository: any second one on it is read-only, because the state labels name no factory, so each of two that write would take the other's running cycle for a mark with no cycle behind it. Give each of them an app of its own, because a factory takes a question that its own app posted for its own, and ends a planning session that it has no record of. Off unless the instance turns it on; an instance that does not set it is unchanged.
 
 One setting decides every write tehas makes. tehas installs no `gh` on the host: a `gh` a person runs there, the one an older `bootstrap.sh` left first on `PATH` in `~/tehas/bin` too, acts with their own login and is not held by the setting. The writes tehas makes itself: the dispatcher's and a cycle's, and those of `tidy`, the status run, `tehas labels`, `tehas stop`, `tehas setup`, a planning turn and the preview's notice. Their writer is read-only, so each one prints `read-only: would send TicketNote`, keeps the line in `state/read-only.log`, records no row in the journal and the command goes on. Where the command needs the answer of the write it says that nothing was made: `tehas labels` makes no label, and ends with 1 when a label it pins is missing from the repository. `tehas-cycle finish` and `tehas init-product` say what they would have pushed and push nothing.
 

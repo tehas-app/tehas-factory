@@ -916,3 +916,27 @@ fn a_slice_probe_that_hangs_holds_within_its_bound() {
     assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
     no_pinned_tool_ran(&w);
 }
+
+/// A time that is none holds the poll by its own name: no cycle is started that would
+/// end on the same setting.
+#[test]
+fn a_wrong_time_of_the_slice_check_holds_the_poll_and_names_itself() {
+    let site = tehas_ports::fake::World::new();
+    let (ready, asked) = ready_credit(&site);
+    let world = site.ticket(7, |t| ready_ticket(7, common::WORDS, &ready, &asked, t));
+    let (w, served) = served_world(&world, "images-slice-wait", 1);
+    bot_by_login(&w);
+    w.mesh_curl();
+    pin_ready(&w);
+    w.env("TEHAS_SLICE_WAIT", "10s");
+    let r = w.poll();
+    assert_eq!(r.rc, 0);
+    has(
+        &r.out,
+        "holding: TEHAS_SLICE_WAIT must be whole seconds, at least 1, not \"10s\"",
+    );
+    assert_eq!(started(&w), "");
+    assert_eq!(w.marks(None), 0);
+    drop(served);
+    assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
+}

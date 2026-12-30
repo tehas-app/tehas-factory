@@ -434,6 +434,17 @@ fn the_turn_limit_ends_the_session_in_place_of_another_turn() {
         json!({"turns": 2, "options": ["Adopt all", "Change some"], "comment": 4001}),
     );
     slots_plus(&w, &world, 1, &["TEHAS_PLAN_MAX_TURNS=2"]);
+    // A dry poll before it says the end and no turn.
+    let dry = w.dispatch(&["--dry-run"]).out;
+    has(
+        &dry,
+        "would end the planning session of #7: it had its 2 turns",
+    );
+    has(
+        &dry,
+        "would say on #7: This planning session reached its limit of 2 turns",
+    );
+    assert!(!dry.contains("would run a planning turn"), "{dry}");
     let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);

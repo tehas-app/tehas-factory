@@ -23,6 +23,12 @@
 //! watch loop of tehas work reads them instead of starting processes over the
 //! log every tick, see src/now.rs.
 //!
+//!   console --progress <ndjson> ... --parent <pid>
+//!
+//! With --parent it ends too when the process of that number is no longer the one
+//! that started it. It holds the lock of the cycle, as every program that a cycle
+//! starts does, so one that went on after a cycle was killed would hold the issue.
+//!
 //!   console --mask [--private <name>]...
 //!
 //! The mask alone: standard input to standard output, for tehas-cycle work's own
@@ -212,6 +218,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -232,6 +239,8 @@ struct Args {
     since: SystemTime,
     // The file of the step and the notice, when one was asked for.
     now: Option<String>,
+    // The process it ends with, when one was named.
+    parent: Option<u32>,
 }
 
 // Takes every `--private <name>` out of the arguments.
@@ -266,7 +275,16 @@ fn args(given: &[String]) -> Result<Args, String> {
         .ok_or(format!(
             "console: --since is not a time in seconds: {since}"
         ))?;
+    let parent = match given.iter().any(|a| a == "--parent") {
+        false => None,
+        true => {
+            let pid = value("parent")?;
+            let read = pid.parse().ok();
+            Some(read.ok_or(format!("console: --parent is not a process: {pid}"))?)
+        }
+    };
     Ok(Args {
+        parent,
         progress: value("progress")?,
         runs: value("runs")?,
         out: value("out")?,
@@ -342,6 +360,7 @@ fn reopened(out: File, path: &str, keys: &mut mask::KeyState) -> io::Result<File
 }
 
 fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
+    render::written_to(Path::new(&args.out));
     let mut out = open_out(&args.out)?;
     // One key state for the file: a key printed over several entries is
     // masked in each.
@@ -1990,6 +2009,9 @@ fn main() -> ExitCode {
             complain(&format!("console: cannot listen for signal {signal}: {e}"));
             return ExitCode::FAILURE;
         }
+    }
+    if let Some(parent) = args.parent {
+        tehas_cycle::renew::stop_when_orphaned(parent, Arc::clone(&stop));
     }
     match run(&args, &stop) {
         Ok(()) => ExitCode::SUCCESS,

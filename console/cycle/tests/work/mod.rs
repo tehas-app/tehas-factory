@@ -361,6 +361,7 @@ c=$T/home/tehas/logs; b=7; rm -f "$c"/work-$b-*.jsonl.err
 says2() { echo "{\"schemaVersion\":5,\"buildCommit\":null,\"exitCode\":10,\"issues\":[{\"issue\":7,\"status\":\"$1\",\"cap\":\"${2:-}\",\"failedStep\":\"develop\",\"branch\":\"feature/issue-7-x\",\"steps\":[{\"step\":\"explore\"},{\"step\":\"develop\"}],\"usage\":{\"input\":5,\"output\":2,\"cacheRead\":1,\"turns\":3,\"dispatches\":2,\"byRole\":{}},\"failure\":${3:-null},\"exitCode\":10}]}"; }
 says() { says2 "$1" "${2:-}"; }
 progress() { printf "%s\n" "$1" >&2; }
+looked() { rm -f "$live"; for _ in $(seq 2400); do [ ! -s "$live" ] || return 0; "$nap" 0.05; done; }
 "#;
 
 /// The runner's machine-readable flag, named once.
@@ -941,14 +942,44 @@ impl World {
     }
 
     /// What the container of the cycle does: a bash body after the helpers
-    /// `says`, `says2` and `progress`. "" is one line of progress and an end.
+    /// `says`, `says2`, `progress` and `looked`. "" is one line of progress and an
+    /// end. `looked` waits until the watch has written the list of the running
+    /// cycles anew, two minutes at most. The watch writes it once before its first
+    /// look and then in each look, after it has read the container's counts:
+    /// `looked; looked` waits for a look.
     pub fn container(&self, body: &str) {
         let body = if body.is_empty() {
             "progress cycle; exit 0"
         } else {
             body
         };
-        self.fs("container.sh", format!("{CONTAINER_HEAD}{body}\n"));
+        let live = self.live.join("running.json");
+        self.fs(
+            "container.sh",
+            format!("live='{}'\n{CONTAINER_HEAD}{body}\n", live.display()),
+        );
+    }
+
+    /// Makes the container go on, after what it does already, until the console
+    /// has kept `step`, thirty seconds at most. The console is a process of its
+    /// own and nothing else waits for it: a container that ends at once can be
+    /// gone before a busy machine has started it.
+    pub fn container_waits_for_step(&self, step: &str) {
+        let file = self.path("container.sh");
+        let body = fs::read_to_string(&file).unwrap();
+        let now = Home::new(&self.home).live_console_now(7);
+        self.fs(
+            "container.sh",
+            format!(
+                r#"{body}i=0
+until [ "$(command -p head -n 1 '{}' 2>/dev/null)" = '{step}' ] || [ "$i" -ge 600 ]; do
+  command -p sleep 0.05
+  i=$((i + 1))
+done
+"#,
+                now.display()
+            ),
+        );
     }
 
     /// The answer to --capabilities of a runner at `version`, with the verbs

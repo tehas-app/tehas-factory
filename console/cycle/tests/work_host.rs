@@ -390,6 +390,7 @@ step 3 of the cycle
 NOTICE
 mv "$now.new" "$now""#,
     );
+    w.container_waits_for_step("develop");
     // The view is published from the cycle's heartbeats.
     w.under_cycle();
     w.work7();
@@ -770,17 +771,10 @@ fn scope(w: &World, id: &str) -> PathBuf {
 }
 
 /// A container that runs until the watch has read its counts, then its scope
-/// goes with it, and it runs on until the watch has looked once more. The watch
-/// writes the list of the running cycles after each look, and once before the
-/// first: a list that is written anew twice comes after one.
+/// goes with it, and it runs on until the watch has looked once more.
 fn scope_goes(w: &World) {
     w.container(&format!(
-        r#"looked() {{
-  rm -f "$live"
-  for _ in $(seq 2400); do [ ! -s "$live" ] || return 0; "$nap" 0.05; done
-}}
-live='{}'; looked; looked; rm -rf '{}'; looked; looked"#,
-        w.live.join("running.json").display(),
+        "looked; looked; rm -rf '{}'; looked; looked",
         scope(w, &w.cid).display()
     ));
 }

@@ -151,7 +151,6 @@ pub fn main(home: &str, checkout: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use tehas_core::testdir::TestDir;
 
     fn git(dir: &Path, args: &[&str]) -> String {

@@ -13,7 +13,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
 use crate::plugin::cache::OPERATOR_PROGRAM;
 use crate::plugin::door::door_sock_path;
@@ -36,7 +37,7 @@ const OP_DIR: &str = "op";
 
 /// How long the ask of systemd may take before it is taken for no answer,
 /// the bound the other host reads of this kind go by.
-const ASK_WAIT: &str = "10";
+const ASK_WAIT: Duration = Duration::from_secs(10);
 
 /// What systemd reports of the unit's ends and of the start limit its own
 /// file holds.
@@ -154,17 +155,8 @@ pub fn unit_status(program: &Path, unit: &str) -> Option<Report> {
 /// The lines `<name>=<value>` systemd shows of `unit` for `names`, asked of
 /// the given reader under the bound. None when it fails or does not answer.
 pub(crate) fn shown(program: &Path, unit: &str, names: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .arg(ASK_WAIT)
-        .arg(program)
-        .args(["show", unit])
-        .args(names.iter().flat_map(|name| ["-p", *name]))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    let mut cmd = Command::new(program);
+    cmd.args(["show", unit])
+        .args(names.iter().flat_map(|name| ["-p", *name]));
+    crate::call::read(cmd, ASK_WAIT).answer()
 }

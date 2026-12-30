@@ -85,8 +85,7 @@ t_eq "$([ "$(at "the workspace's lints")" -lt "$(at "shellcheck and the shell te
 t_eq "$(head -n 1 "$T/ran" | cut -d' ' -f1)" fmt
 
 t_case "a change stops at the first failure and names what it left out"
-fresh && touch "$T/on.fmt"
-ends 1 "$gate --changed"
+fresh && touch "$T/on.fmt"; ends 1 "$gate --changed"
 t_contains "$t_out" "FAIL  the workspace's format"
 t_contains "$t_out" "note  stopped at the first failure, not run: "
 t_contains "$t_out" "the workspace's lints; "
@@ -94,8 +93,7 @@ t_contains "$t_out" "the workspace's tests"
 t_eq "$(grep -cE '^(nextest|clippy|shell)' "$T/ran")" 0
 
 t_case "the whole gate runs every step after a failure, unless told to stop"
-fresh && touch "$T/on.fmt"
-ends 1 "$gate"
+fresh && touch "$T/on.fmt"; ends 1 "$gate"
 t_contains "$t_out" "ok    the workspace's tests"
 t_lacks "$t_out" "stopped at the first failure"
 t_run "export TEHAS_VERIFY_STOP=1; $gate"
@@ -239,14 +237,18 @@ for mode in "" --full --changed; do
 done
 # Killed from outside while the workspace's tests ran on: the gate ends them,
 # and the note says what happened, not "the first failure".
-fresh && touch "$T/on.kill" "$T/on.slow"
-ends 1 "$gate --changed"
+fresh && touch "$T/on.kill" "$T/on.slow"; ends 1 "$gate --changed"
 t_contains "$t_out" "note  ended from outside, not run: "
 t_lacks "$t_out" "stopped at the first failure"
+# Ended while it writes its status: that is no status, for none of the three.
+t_stub mv "case \"\$*\" in *\"/\$(cat '$T/on.write' 2>/dev/null).rc\") kill -KILL 0 ;; esac; exec /bin/mv \"\$@\""
+for step in cargo:"the workspace's tests" doc:"the documentation tests" shell:"shellcheck and the shell tests"; do
+  fresh && echo "${step%%:*}" >"$T/on.write"; ends 1 "$gate"
+  t_contains "$t_out" "FAIL  ${step#*:}"$'\n'; t_contains "$t_out" "ended from outside before it was done"
+done
 
 t_case "a whole workspace that ran no test fails, and a stop that is no number is refused"
-fresh && touch "$T/on.zero"
-ends 1 "$gate"
+fresh && touch "$T/on.zero"; ends 1 "$gate"
 t_contains "$t_out" "the whole workspace was asked for and no test ran"
 ends 1 "export TEHAS_VERIFY_STOP=yes; $gate"
 t_contains "$t_out" "TEHAS_VERIFY_STOP is 0 or 1"
@@ -280,7 +282,5 @@ t_eq "$(in_memory)" ""
 t_run "export TEHAS_VERIFY_MEMORY_GB=lots; $gate"
 t_eq "$(in_memory)" ""
 t_contains "$t_out" "note  TEHAS_VERIFY_MEMORY_GB is not a number (lots): the shell tests keep their scratch on disk"
-
-
 sweep
 t_done

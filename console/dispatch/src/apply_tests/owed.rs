@@ -213,6 +213,32 @@ fn a_refused_send_keeps_the_word() {
     assert_eq!((sent_notes(&t), file.exists()), (2, false));
 }
 
+/// A dry poll names the issue of a write left open and of a note left owed, and
+/// sends neither.
+#[test]
+fn a_dry_poll_says_what_is_left_open_and_owed_and_sends_nothing() {
+    let site = people();
+    let mut t = world();
+    reads_from(&mut t, &site);
+    let file = owe(&t, 70, 0, None);
+    left_open(&t, json!([row(&stopped(), ()).row]));
+    let settle = t.w.would_settle();
+    assert_eq!(
+        settle,
+        ["would settle a write on #7 that an earlier poll left open: comment-post"]
+    );
+    let owed = t.w.would_send_owed();
+    assert_eq!(
+        owed,
+        ["would send on #7 each note that its last cycle left owed, where it still counts (1)"]
+    );
+    assert_eq!((sent_notes(&t), file.exists()), (0, true));
+    std::fs::write(&file, "{").unwrap();
+    let broken = "would drop the notes that the last cycle of #7 left owed, for they do not read";
+    assert_eq!(t.w.would_send_owed(), [broken]);
+    assert!(file.exists());
+}
+
 /// The settle read the note as not made, and comments past what a read takes
 /// land before the poll reads for the note, or after the site refused it.
 #[test]

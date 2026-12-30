@@ -321,7 +321,7 @@ fn hold_ends(s: &str, found: &[std::ops::Range<usize>], held: &mut [bool]) {
 /// stands for a marker of any length: with either, never far enough. The
 /// forms of the values are found in the text as it came, so they add no pass.
 pub(super) fn reach(list: &Held, values: &Values) -> usize {
-    let all = || list.whole.iter().chain(&list.forms);
+    let all = || list.whole.iter().chain(&list.forms).chain(&list.in_files);
     let several = all().filter(|v| v.contains('\n')).map(String::len);
     let Some(longest_lines) = several.max() else {
         return 0;

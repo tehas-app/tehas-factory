@@ -10,6 +10,7 @@ use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const MIB: u64 = 1_048_576;
 
@@ -239,19 +240,22 @@ pub fn root() -> String {
     var_or("TEHAS_CGROUP_ROOT", "/sys/fs/cgroup")
 }
 
-/// What a program printed under `timeout`, None when it failed.
+/// What a program printed in its time, None when it failed.
 fn answer(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .arg(var_or("TEHAS_SLICE_WAIT", "10"))
-        .arg(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    crate::call::read(cmd, wait().ok()?).answer()
+}
+
+/// How long each outside call may take: TEHAS_SLICE_WAIT, 10 seconds without it.
+pub fn wait() -> Result<Duration, String> {
+    let said = var_or("TEHAS_SLICE_WAIT", "10");
+    match said.parse() {
+        Ok(secs) if secs > 0 => Ok(Duration::from_secs(secs)),
+        _ => Err(format!(
+            "TEHAS_SLICE_WAIT must be whole seconds, at least 1, not {said:?}"
+        )),
+    }
 }
 
 impl Probe for Host {
@@ -500,6 +504,8 @@ fn checked(
     containers: &str,
 ) -> Result<Usable, String> {
     let Some(show) = show else {
+        // Without a time no call is made, and it is the setting that is at fault.
+        wait()?;
         return Err("systemctl gave no answer".into());
     };
     // A slice that is only a name has no file and no limit. It is never used.

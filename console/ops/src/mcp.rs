@@ -20,6 +20,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tehas_core::call;
 use tehas_core::file::base64url;
 use tehas_core::home::{Home, Socket};
 use tehas_core::mask;
@@ -43,13 +44,12 @@ fn setting(name: &str) -> String {
 
 /// A command's standard output as `$(...)` keeps it, with its standard error
 /// left to the caller. None when it could not start or did not succeed.
-pub(crate) fn stdout_of(command: &mut Command) -> Option<String> {
-    let out = command.output().ok()?;
-    out.status.success().then(|| {
-        String::from_utf8_lossy(&out.stdout)
-            .trim_end_matches('\n')
-            .to_string()
-    })
+pub(crate) fn stdout_of(program: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let ran = call::read(cmd, call::SITE_BOUND);
+    eprint!("{}", ran.err);
+    ran.printed()
 }
 
 /// 32 random bytes, base64url without padding.
@@ -105,11 +105,10 @@ fn version(file: &[u8]) -> String {
 /// A network made by hand under this name is used only if it lets nothing out.
 fn network() -> Result<(), String> {
     let format = format!("{{{{index .Options \"{MASQUERADE}\"}}}}");
-    let seen = stdout_of(
-        Command::new("docker")
-            .args(["network", "inspect", "--format", &format, NAME])
-            .stderr(Stdio::null()),
-    );
+    // What docker says of a network that is not there yet is no news.
+    let mut inspect = Command::new("docker");
+    inspect.args(["network", "inspect", "--format", &format, NAME]);
+    let seen = call::read(inspect, call::SITE_BOUND).printed();
     match seen.as_deref() {
         Some("false") => Ok(()),
         Some(_) => Err(format!(
@@ -371,7 +370,7 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
         // Made here, so Docker never makes it as root.
         snapshot_dir(&Home::new(home).socket_dir(Socket::McpFetch)).map_err(fail)?;
     }
-    let id = |flag: &str| stdout_of(Command::new("id").arg(flag)).unwrap_or_default();
+    let id = |flag: &str| stdout_of("id", &[flag]).unwrap_or_default();
     let addr = setting("TEHAS_HOST_ADDR");
     Ok(Run {
         home: home.to_string(),
@@ -429,7 +428,7 @@ pub fn liveness(home: &Path, on: &str, addr: &str, port: u16, bound: Duration) -
 /// Where the published port is reached from this host: TEHAS_HOST_ADDR, the
 /// loopback when it is empty, and the loopback too for an address of every
 /// interface, which is no address to connect to.
-fn probe_addr(addr: &str, port: u16) -> Option<SocketAddr> {
+pub(crate) fn probe_addr(addr: &str, port: u16) -> Option<SocketAddr> {
     let host = addr.trim_start_matches('[').trim_end_matches(']');
     match host.parse::<IpAddr>() {
         Ok(ip) if ip == IpAddr::V4(Ipv4Addr::UNSPECIFIED) => {
@@ -565,6 +564,16 @@ mod tests {
     use super::*;
 
     const KEY: &str = "abcdefghijklmnopqrstuvwxyz012345";
+
+    /// What is asked before a front starts is answered whole or not at all.
+    #[test]
+    fn a_question_before_a_start_has_what_was_printed_or_none() {
+        let sh = |script: &str| stdout_of("sh", &["-c", script]);
+        assert_eq!(sh("echo false; echo"), Some("false".to_string()));
+        assert_eq!(sh("true"), Some(String::new()));
+        assert_eq!(sh("echo false; exit 1"), None);
+        assert_eq!(stdout_of("/no/such/docker", &[]), None);
+    }
 
     #[test]
     fn serve_and_key_take_no_other_word() {

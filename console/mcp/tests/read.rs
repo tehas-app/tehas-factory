@@ -5,14 +5,19 @@
 use crate::common::SESSIONS_SHAPE;
 use crate::reader::{certificate, config, rest, send, status, tls};
 use crate::serve::{post_raw, Server};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use rustls::{ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tehas_core::home::Home;
 use tehas_core::mask::sums_line_of;
 use tehas_core::read_access::{line_of, Kept, Told};
@@ -184,7 +189,10 @@ fn a_start_without_all_that_it_needs_is_78_and_repeats_no_word() {
         text
     };
     let home = host.root.path().to_str().unwrap();
-    let words: [&[&str]; 11] = [
+    let words: [&[&str]; 14] = [
+        &["probe"],
+        &["probe", "--home", home, "--at", "Zq"],
+        &["probe", "--at", "127.0.0.1:1", "--home", home],
         &[],
         &["Zq"],
         &["--home", home, "--front", "/x"],
@@ -220,6 +228,117 @@ fn a_start_without_all_that_it_needs_is_78_and_repeats_no_word() {
     }
     std::fs::remove_file(host.read.path(ReadFile::Current)).unwrap();
     assert!(run(host.command().args(good)).contains("current.pem"));
+}
+
+/// The exit of the health run's question to `at` for the server of `host`, and what
+/// it says.
+fn probed(host: &Host, at: SocketAddr) -> (Option<i32>, String) {
+    let out = probe(host, at);
+    let why = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.code(), why)
+}
+
+fn probe(host: &Host, at: SocketAddr) -> Output {
+    let mut asks = host.command();
+    asks.arg("probe").arg("--home").arg(host.root.path());
+    asks.args(["--at", &at.to_string()]).output().unwrap()
+}
+
+/// A port, and who takes the one that comes there.
+fn port(takes: impl FnOnce(TcpStream) + Send + 'static) -> (SocketAddr, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    (
+        at,
+        std::thread::spawn(move || takes(listener.accept().unwrap().0)),
+    )
+}
+
+/// The port of the part on the host, for one client.
+fn joined(tcp: TcpStream, server: UnixStream) {
+    let (mut from, mut to) = (tcp.try_clone().unwrap(), server.try_clone().unwrap());
+    std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+    let _ = std::io::copy(&mut &server, &mut &tcp);
+}
+
+// Harm: the server is gone, stuck, or another program has its port, and the health
+// file says that all is well.
+#[test]
+fn a_probe_takes_a_401_of_the_factorys_own_certificate_and_nothing_else() {
+    let host = Host::new();
+    let other = Host::new();
+    let program = host.start();
+    for (asks, code, why) in [
+        (&host, 0, ""),
+        (&other, 1, "has not this factory's certificate and its key"),
+    ] {
+        let server = program.client();
+        let (at, ended) = port(move |tcp| joined(tcp, server));
+        let (is, said) = probed(asks, at);
+        assert_eq!(is, Some(code), "{said}");
+        assert!(said.contains(why) && said.lines().count() < 2, "{said}");
+        ended.join().unwrap();
+    }
+    // Its own certificate, and another answer.
+    let file = std::fs::read(host.read.path(ReadFile::Current)).unwrap();
+    let (at, ended) = port(move |tcp| {
+        let shown = vec![CertificateDer::from_pem_slice(&file).unwrap()];
+        let key = PrivateKeyDer::from_pem_slice(&file).unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(shown, key);
+        let server = ServerConnection::new(Arc::new(config.unwrap())).unwrap();
+        let mut tls = StreamOwned::new(server, tcp);
+        let _ = tls.read(&mut [0; 1024]).unwrap();
+        tls.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+    });
+    let (is, said) = probed(&host, at);
+    assert_eq!(is, Some(1));
+    assert!(said.contains("as no read server does"), "{said}");
+    ended.join().unwrap();
+    // Its certificate, which anybody can have, from one without its private key.
+    let own = std::fs::read(host.read.path(ReadFile::Current)).unwrap();
+    let others = std::fs::read(other.read.path(ReadFile::Current)).unwrap();
+    let (at, ended) = port(move |tcp| {
+        let shown = vec![CertificateDer::from_pem_slice(&own).unwrap()];
+        let key = PrivateKeyDer::from_pem_slice(&others).unwrap();
+        let key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).unwrap();
+        let thief = SingleCertAndKey::from(CertifiedKey::new(shown, key));
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(thief));
+        let mut server = ServerConnection::new(Arc::new(config)).unwrap();
+        assert!(server.complete_io(&mut &tcp).is_err());
+    });
+    let out = probe(&host, at);
+    let [why, said] = [&out.stdout, &out.stderr].map(|t| String::from_utf8_lossy(t));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        why.trim(),
+        "who answers has not this factory's certificate and its key"
+    );
+    assert!(said.contains("BadSignature"), "{said}");
+    ended.join().unwrap();
+    // One that takes the connection and says nothing, and nobody.
+    let (at, ended) = port(|mut tcp| {
+        let _ = tcp.read_to_end(&mut Vec::new());
+    });
+    let from = Instant::now();
+    assert_eq!(
+        probed(&host, at),
+        (Some(1), "no answer within 2 s".to_string())
+    );
+    // The health run waits for it. Far more than 2 s, for a busy machine.
+    assert!(from.elapsed() < Duration::from_secs(12));
+    ended.join().unwrap();
+    let (is, said) = probed(&host, at);
+    assert_eq!(is, Some(1));
+    assert_eq!(said, "nobody listens there");
+    std::fs::remove_file(host.read.path(ReadFile::Current)).unwrap();
+    let (is, said) = probed(&host, at);
+    assert_eq!(is, Some(1));
+    assert!(said.contains("current.pem is missing"), "{said}");
+    program.end();
 }
 
 // Harm: the industry switches the server on before any key is made, and it

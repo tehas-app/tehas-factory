@@ -372,7 +372,7 @@ first line that is not empty or a comment is the command. Run them by hand
 from the root of a clone of the product. For the example product:
 
 ```
-scripts/verify.sh --changed  # developer's: the lint, format and lints, then shellcheck and the tests of what the change touched; stops at the first failure
+scripts/verify.sh --changed  # by hand: the lint, format and lints, then shellcheck and the tests of what the change touched; stops at the first failure
 scripts/verify.sh            # fast: the lint, the workspace's format and lints (rustfmt, clippy), the build of tehas-core without the parsers and of the half of tehas-adapter-api that callers link, shellcheck, the shell tests, the workspace's tests, and the front page's tests where node is
 scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, cargo or node fails rather than being skipped
 ```
@@ -427,7 +427,9 @@ a law that cannot run fail with its reason, as any value but 0 does:
 TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test gate_real_laws
 ```
 
-`.pi/verify-cmd-fast` is `scripts/verify.sh --changed`. pi-rukas tells a
+`.pi/verify-cmd-fast` is `scripts/verify.sh --changed`, for the classic driver
+alone: the lean driver reads `.pi/work.json`, and its builder checks as
+`AGENTS.md` says. The classic driver tells a
 cycle's developer to run that command and not `.pi/verify-cmd`, and its driver
 runs it and then `.pi/verify-cmd` on every tree it gates: each worktree, the
 consolidated tree and the base commit. So the whole gate still runs before a

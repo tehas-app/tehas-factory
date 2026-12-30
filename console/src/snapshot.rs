@@ -344,6 +344,8 @@ fn tail_read(live: &Path, name: &str, lines: usize) -> Option<(Vec<String>, u64)
     if !plain(name) {
         return None;
     }
+    // The mask below goes by it.
+    tehas_core::served::account()?;
     let (bytes, whole, len) = tail_bytes(&live.join(name), lines)?;
     let next = match bytes.iter().rposition(|b| *b == b'\n') {
         Some(i) => len - bytes.len() as u64 + i as u64 + 1,
@@ -454,6 +456,8 @@ fn read_on(
     if !plain(name) {
         return None;
     }
+    // The mask below goes by it.
+    tehas_core::served::account()?;
     let path = live.join(name);
     let len = fs::metadata(&path).ok()?.len();
     if len == 0 {

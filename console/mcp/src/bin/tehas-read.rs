@@ -1,9 +1,10 @@
 //! tehas-read: the read interface of a factory
 //! (docs/specs/2026-12-24-read-interface.md). The first word says which part
-//! of it this is: `serve`, inside the container (`mcp::read::program`), or
-//! `front`, the part on the host (`mcp::read_front`).
+//! of it this is: `serve`, inside the container (`mcp::read::program`),
+//! `front`, the part on the host (`mcp::read_front`), or `probe`, which asks
+//! whether the two answer (`mcp::read::probe`).
 
-use mcp::read::{program, say};
+use mcp::read::{probe, program, say};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -13,6 +14,7 @@ fn main() -> ExitCode {
     ExitCode::from(match args.first().map(String::as_str) {
         Some("serve") => program::main(&args[1..]),
         Some("front") => mcp::read_front::main(&args[1..]),
+        Some("probe") => probe::main(&args[1..]),
         _ => {
             say("the first argument is no part of this program, or one is no text");
             say(program::USAGE);
