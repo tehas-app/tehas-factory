@@ -19,6 +19,30 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.3.4 (2026-12-30)
+
+The fourth patch of tehas 2.3. What git says when a plugin is refused goes through the mask of secrets. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.5.
+
+### Changes
+
+- `tehas status` and the health file name a tehas unit that systemd has failed. The question to systemd lacked its command, so systemd refused it, `checks.units` was `null` and a failed unit was never told. The units of single cycles are left out: how a cycle ended is told on its issue.
+- When the limit of a factory cannot be read, the hold of the dispatcher names the command that sets it, `tehas limit`, in place of the path of a file.
+- The list of `tehas plugin`, `tehas update` and the hold of a cycle's start pass the reason of a plugin's refusal through the mask, and what git says in it. Where the mask hides something in the reason, `***` stands in its place, with the words of a known fault, such as `Could not resolve host`. To read what git says, fetch the plugin's repository by hand on the host.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.5`, then `sudo industry factory upgrade <project> --tag v2.3.4`. An industry takes no factory newer than the one that it carries. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From v2.3.2 or older, bring the host's tree of Pi to the pinned one as the page of v2.3.3 says. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.4`. The update starts the services anew by itself.
+
+A factory with a failed unit shows a warning after the update that it did not show before.
+
+### Known issues
+
+The known issues on the page of v2.3.3 stand, this one among them:
+
+- A retry can lose the work of the cycle before it (tehas-app/tehas-factory#6205, tehas-app/tehas-factory#6245). It moves the old workspace aside and removes it at its end, also when docker did not start the new container. What was pushed is safe. If you want work that was not pushed, copy the workspace, `~/tehas/work/<name>-<issue>`, with `cp -a` to a place outside `~/tehas/work` soon: before the next cycle of the issue starts, before the issue is closed, by you or by a merge, before `tehas stop` on it, and within seven days of its last cycle (`TEHAS_WORKSPACE_KEEP_DAYS`), for each of these removes it or puts other work at its path. A retry chosen in an answer to the bot's question starts a cycle, and so does a refresh of the issue's pull request (`tehas refresh`), which a program may ask for. Run no git command inside the copy. Fetch from it into a clone of your own, as the manual says under [Taking work out of a kept workspace](https://github.com/tehas-app/tehas-factory/blob/v2.3.4/host/docs/troubleshooting.md#taking-work-out-of-a-kept-workspace), with the path of your copy in place of the one in its commands.
+
 ## v2.3.3 (2026-12-30)
 
 The third patch of tehas 2.3, a security fix: a secret in a word of a run or in a failure cause is hidden or withheld in the analytics. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.4.
