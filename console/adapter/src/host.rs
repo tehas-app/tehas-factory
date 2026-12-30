@@ -3033,6 +3033,11 @@ impl Drop for Slot {
 /// descriptors or memory are scarce.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
+/// Waits out [`ACCEPT_BACKOFF`]: the pause every listener of the program takes.
+pub fn accept_pause() {
+    std::thread::sleep(ACCEPT_BACKOFF);
+}
+
 /// The accept errors a busy host passes with a name: a connection gone
 /// before it was taken, and the shortages of descriptors, buffers and
 /// memory. An interrupt is handled separately, without a line or pause.
@@ -3055,11 +3060,13 @@ fn accept_pass(e: &std::io::Error) -> Option<&'static str> {
 }
 
 /// Accept and serve until the accept gives back an error that cannot
-/// pass. The accept is an argument so a law can make a listener fail once
-/// and then serve; the caller ends the process on the returned error.
+/// pass. The accept and the pause after a passing error are arguments, so a
+/// law can make a listener fail once and then serve, and count the pauses
+/// without a clock; the caller ends on the returned error.
 pub fn accept_loop<T>(
     mut accept: impl FnMut() -> std::io::Result<T>,
     mut serve: impl FnMut(T),
+    mut pause: impl FnMut(),
 ) -> std::io::Result<()> {
     loop {
         match accept() {
@@ -3070,7 +3077,7 @@ pub fn accept_loop<T>(
                     return Err(e);
                 };
                 eprintln!("adapter: accept: {name}: {e}; accepting again");
-                std::thread::sleep(ACCEPT_BACKOFF);
+                pause();
             }
         }
     }
@@ -3134,6 +3141,7 @@ pub fn bind_and_serve_credentialled(
             let result = accept_loop(
                 || listener.accept().map(|(stream, _)| stream),
                 |stream| accept(stream, sockets::Serve::Caller(socket), &want, &group, &ctx),
+                accept_pause,
             );
             if let Err(e) = result {
                 eprintln!("adapter: {} accept: {e}", socket.name());
@@ -3162,6 +3170,7 @@ pub fn bind_and_serve_credentialled(
             let result = accept_loop(
                 || listener.accept().map(|(stream, _)| stream),
                 |stream| accept(stream, sockets::Serve::Agent, &want, "", &ctx),
+                accept_pause,
             );
             if let Err(e) = result {
                 eprintln!("adapter: {} accept: {e}", sockets::AGENT_NAME);
