@@ -279,7 +279,7 @@ the surface lists. The differences are these:
 | `/v1/decisions` | `decisions`, `whole` | with no `dispatch.log` yet, the list is empty and `whole` is true. The tool gives an error |
 | `/v1/runs` | `days`, `stale`, `runs`, `next`, `leftOut` | the list is `runs`, not `sessions` |
 | `/v1/runs/{id}` | `stale`, `run` | the object is `run`, not `session` |
-| `/v1/issues/{n}/stop` | all of `factory_park` | none |
+| `/v1/issues/{n}/stop` | all of `factory_park` | the field `provider` is `providerOutage`, as in a run |
 | `/v1/runs/{id}/logs/{file}` | `id`, `file`, `size`, `offset`, `next`, `text` | `gzipBytes` and the compressed form are left out. `bytes` may be 0 |
 
 "Run" is the word the routes use, so the answers use it too. Everything inside

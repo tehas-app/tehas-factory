@@ -39,7 +39,7 @@ tehasbot github-writes         # refused with exit 1: the operator adapter makes
 tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
-tehasbot read serve           # the read interface's server, still being built; what tehas-read.service runs
+tehasbot read serve           # the read interface's server; what tehas-read.service runs
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs
 ```
 
@@ -531,11 +531,10 @@ call.
 
 ## tehasbot read serve
 
-The server of [the read interface](/read-interface), which is still being built
-([what it leaves visible](/contract#read-interface)): a release that builds it
-stops every command that loads the settings while `TEHAS_READ_SERVER` is `on`. `tehas-read.service` runs the
+The server of [the read interface](/read-interface). `tehas-read.service` runs the
 command. Two steps switch it on: `TEHAS_READ_SERVER=on` in `~/.config/tehas/env`, and
-`systemctl --user enable --now tehas-read.service`.
+`systemctl --user enable --now tehas-read.service`. **Nobody has tried to break into it
+yet:** read [who may reach the port until then](/read-interface) before you take them.
 
 While the setting is off or unset, the command removes a container left running,
 starts nothing and exits 0, so the unit stays stopped. A server that runs reads the

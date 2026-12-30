@@ -469,8 +469,7 @@ bounded at 2 s. A refused connection, no answer in time, or any other status,
 such as a proxy's 502, is `answers: false`, and the status is `warn`. A run
 of `console health report` that is given no `--mcp` leaves it `null`.
 
-`checks.read` is about the certificate and the keys of the read interface, which is
-being built. With `TEHAS_READ_SERVER` unset or `off` it is `{"on": false}`, and has
+`checks.read` is about the certificate and the keys of the read interface. With `TEHAS_READ_SERVER` unset or `off` it is `{"on": false}`, and has
 `reason` too, with the status `warn`, while a server may still have the port open: one that
 runs closes it within about a minute, and `reason` says how to end one that stays. Else it has
 `installed`, whether `~/tehas/libexec/tehas-read` is there, and `answers`, whether a request with

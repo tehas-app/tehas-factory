@@ -202,8 +202,8 @@ fn json_the_version_the_release_the_repository_and_the_features() {
             format!("{gone} null")
         );
     }
-    assert_eq!(raw(".features | last", o), "lean");
-    assert_eq!(raw(".features | length", o), "40");
+    assert_eq!(raw(".features | last", o), "read-interface");
+    assert_eq!(raw(".features | length", o), "41");
     assert_eq!(raw(r#".features | index("host-bridge-tokens")"#, o), "null");
     // Every word of features is in the manual's example and has its own
     // entry, with what it is, in the manual's row of features.
@@ -213,8 +213,13 @@ fn json_the_version_the_release_the_repository_and_the_features() {
         .filter(|l| l.starts_with("| `features` |"))
         .collect::<Vec<_>>()
         .join("\n");
+    // The line of `features` alone: `flags` names some of the words too.
+    let example = page
+        .lines()
+        .find(|l| l.trim_start().starts_with("\"features\": ["))
+        .expect("the example has its features on one line");
     for word in raw(".features[]", o).lines() {
-        has(&page, &format!("\"{word}\""));
+        has(example, &format!("\"{word}\""));
         has(&row, &format!("`{word}` ("));
     }
     // The guide to updating from 0.30.x names the old words to say what
@@ -366,10 +371,10 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
     );
     // The shipped words come next, in the registry's order: the three 2.1
     // ships, the word of the upstream's bot login that closed 2.1's list,
-    // 2.3's plugin-take, then lean, which ships after them.
+    // 2.3's plugin-take, then lean and the read interface, which ship after them.
     assert_eq!(
-        raw(r#".features[-5:] | join(" ")"#, &r.out),
-        "adapter adapter-upstream adapter-upstream-login plugin-take lean"
+        raw(r#".features[-6:] | join(" ")"#, &r.out),
+        "adapter adapter-upstream adapter-upstream-login plugin-take lean read-interface"
     );
     assert_eq!(
         raw(r#"keys_unsorted | join(" ")"#, &r.out),
@@ -757,7 +762,7 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
         )),
         [
             ".zz: not in the schema",
-            r#".features[40]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
+            r#".features[41]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
             ".flags.lean: string, not boolean",
         ]
         .join("\n")
@@ -796,7 +801,7 @@ fn schema_a_building_features_key_is_not_required_in_flags() {
     let sample = read(&api_file("api.sample.json"));
     assert_eq!(
         fits(&jq(
-            r#"del(.flags["work-orders"], .flags["remote-runner"], .flags["adapter-egress"], .flags["read-interface"])"#,
+            r#"del(.flags["work-orders"], .flags["remote-runner"], .flags["adapter-egress"])"#,
             &sample
         )),
         ""
@@ -808,7 +813,7 @@ fn schema_requires_the_keys_of_plugins_the_adapter_its_upstream_and_lean_in_flag
     let schema = read(&api_file("api.schema.json"));
     assert_eq!(
         jq(".properties.flags.required", &schema),
-        r#"["plugins","adapter","adapter-upstream","lean"]"#
+        r#"["plugins","adapter","adapter-upstream","lean","read-interface"]"#
     );
     let sample = read(&api_file("api.sample.json"));
     assert_eq!(

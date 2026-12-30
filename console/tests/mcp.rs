@@ -866,6 +866,59 @@ fn the_manual_leaves_mcp_to_the_server_no_page_there_and_no_link_to_it() {
     assert_eq!(linking, Vec::<PathBuf>::new());
 }
 
+// Harm: a reader loses something in 3.0 that nobody announced. The names are those of
+// the frozen lists, and of the units that the release installs.
+#[test]
+fn the_notice_names_all_of_mcp_with_what_takes_its_place() {
+    let read = |name: &str| fs::read_to_string(root().join(name)).unwrap();
+    let page = read("host/docs/contract.md");
+    let notice = page
+        .split("## Deprecated: the MCP server\n")
+        .nth(1)
+        .unwrap();
+    let notice = notice.split("\n## ").next().unwrap();
+    let rows: Vec<Vec<&str>> = notice
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+        .collect();
+    let lists: String = ["2.0", "2.1", "2.2", "2.3", "2.4"]
+        .map(|line| read(&format!("api/surface-{line}.txt")))
+        .concat();
+    let mut names: Vec<String> = lists
+        .lines()
+        .filter_map(|line| match line.split(' ').collect::<Vec<_>>()[..] {
+            ["tool", name] => Some(name.to_string()),
+            ["setting", name] if name.starts_with("TEHAS_MCP") => Some(name.to_string()),
+            ["command", "mcp", ..] => Some(line.replacen("command", "tehas", 1)),
+            _ => None,
+        })
+        .collect();
+    let units = fs::read_dir(root().join("host/systemd")).unwrap();
+    let units = units.map(|unit| unit.unwrap().file_name().into_string().unwrap());
+    names.extend(units.filter(|unit| unit.starts_with("tehas-mcp")));
+    assert!(names.len() > 25, "{names:?}");
+    for name in names {
+        let named = |row: &&Vec<&str>| row[0].split(", ").any(|one| one == format!("`{name}`"));
+        let row = rows.iter().find(named);
+        let row = row.unwrap_or_else(|| panic!("the notice does not name {name}"));
+        assert!(row.len() == 2 && !row[1].is_empty(), "{row:?}");
+    }
+}
+
+#[test]
+fn a_server_that_starts_says_once_that_it_is_deprecated_and_one_that_is_off_says_nothing() {
+    let h = Host::new("deprecated");
+    h.set_env(&["TEHAS_MCP=1", &format!("TEHAS_MCP_KEYS={KEY1}")]);
+    let r = h.serve();
+    rc(&r, 0);
+    assert_eq!(r.out.matches("deprecated").count(), 1, "{}", r.out);
+    h.reset();
+    let r = h.serve();
+    rc(&r, 0);
+    lacks(&r.out, "deprecated");
+}
+
 // tehasbot mcp serve gives the binary no --io-timeout, so the only deadline a
 // host ever waits is the default the manual states.
 #[test]

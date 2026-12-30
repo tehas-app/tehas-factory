@@ -48,6 +48,9 @@ All of it is read-only. Work is submitted and authorized on the code host, as
 
 ## Ask this factory over MCP
 
+MCP is deprecated from 2.4 and leaves the factory in 3.0, which has no MCP server:
+[what takes its place](/contract#deprecated-the-mcp-server). Until then it works as before.
+
 A factory can also answer questions about itself over MCP, when its owner has
 switched that on. Every tool is read only. The server is at
 `https://<domain>/mcp`, over Streamable HTTP, and every request needs the header

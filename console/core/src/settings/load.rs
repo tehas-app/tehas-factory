@@ -1737,24 +1737,14 @@ mod tests {
         assert_eq!(vars.text("TEHAS_MCP"), "0");
     }
 
-    /// The switch of the read interface is the host's: off and unset load, and
-    /// on is refused while the feature is building, with the host's file.
+    /// The switch of the read interface is the host's, and off when unset.
     #[test]
-    fn the_read_server_is_refused_on_and_loads_off() {
-        for off in ["off", "0", ""] {
-            let mut vars = start(&[("TEHAS_READ_SERVER", off)]);
+    fn the_read_server_loads_on_and_off() {
+        for (given, word) in [("on", "1"), ("1", "1"), ("off", "0"), ("0", "0"), ("", "")] {
+            let mut vars = start(&[("TEHAS_READ_SERVER", given)]);
             assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1000"), Ok(()));
-            let word = if off.is_empty() { "" } else { "0" };
             assert_eq!(vars.text("TEHAS_READ_SERVER"), word);
         }
-        assert_eq!(
-            load(
-                &mut start(&[("TEHAS_READ_SERVER", "on")]),
-                &mut Fake::with(&[]),
-                "1000"
-            ),
-            Err("TEHAS_READ_SERVER is on and read-interface is still being built in this release: set it to off or take the line out (see /h/.config/tehas/env)".into())
-        );
     }
 
     #[test]
