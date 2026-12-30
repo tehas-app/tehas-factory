@@ -108,6 +108,7 @@ use tehas_core::queue_lists::{
     listed, slim, AWAITING, CLOSED_AT, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED,
 };
 use tehas_core::retry::{passing, Budget};
+use tehas_core::served::Folders;
 use tehas_core::time;
 use tehas_ops::operator::operator_site_once;
 use tehas_ports::{
@@ -787,6 +788,8 @@ fn with_read_only(s: J, starts: Option<Vec<StartRecord>>) -> J {
 
 fn put(live: &Path, file: &J) -> Result<(), String> {
     let text = format!("{}\n", file.pretty());
+    // Anyone is served this file.
+    let text = Folders::of_this_run(live.parent().unwrap_or(live)).hidden(&text);
     write_atomic(
         &live.join("status.json"),
         text.as_bytes(),

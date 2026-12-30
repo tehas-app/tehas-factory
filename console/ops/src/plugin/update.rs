@@ -782,6 +782,8 @@ fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {
         }
     } else {
         let text = format!("{}\n", serde_json::json!({"api": 1, "plugins": menu}));
+        // Anyone is served this file.
+        let text = tehas_core::served::Folders::of_this_run(home).hidden(&text);
         let new = file.with_file_name(format!("{}.new", Live::Plugins.name()));
         fs::create_dir_all(Home::new(home).live_dir())
             .and_then(|()| fs::write(&new, text))

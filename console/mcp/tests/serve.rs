@@ -1258,6 +1258,21 @@ fn a_served_log_masks_the_values_given_as_sums() {
     );
 }
 
+/// The harm: a secret below the home, set after the cycle began, stands open in the
+/// answer, for the file of a console names the home in its shape.
+#[test]
+fn a_served_log_masks_a_value_whose_home_is_named_in_its_shape() {
+    let home = std::env::var("HOME").unwrap();
+    let value = format!("{home}/keys/Hq7vNc3Xs9Jd2Wr5TbLp");
+    let text = tehas_core::served::Folders::of_env().in_shape(&format!("one\nuses {value}.\n"));
+    assert!(!text.contains(&home), "{text}");
+    let line = tehas_core::mask::sums_line_of(std::slice::from_ref(&value), &[3; 16]);
+    assert_eq!(
+        served_text("shape", &text, &[], Some(("TEHAS_MCP_MASK", &line))),
+        "one\nuses ***.\n"
+    );
+}
+
 // A private key across lines served through the tool: its header and footer
 // are plain text of their own and its body lines are plain base64 of their
 // own, so the line-by-line rule of the old reader saw none of them. The

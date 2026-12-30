@@ -337,6 +337,8 @@ fn cut(t: &str) -> String {
 /// Writes the file whole: a side file renamed into place. The edge serves no
 /// *.new, so a half-written file is never public.
 fn put(out: &Path, body: &str) -> std::io::Result<()> {
+    // Anyone is served this file.
+    let body = tehas_core::served::Folders::of_file(out).hidden(body);
     tehas_core::file::write_atomic(out, body.as_bytes(), 0o644, &Temp::Pid)
 }
 

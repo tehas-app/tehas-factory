@@ -9,6 +9,7 @@
 //!     Loads no settings.
 
 use crate::snapshot::Cursor;
+use std::path::PathBuf;
 use tehas_core::home::Home;
 
 // How many of the last non-empty lines the answer keeps.
@@ -80,6 +81,14 @@ pub fn home() -> Option<String> {
     }
 }
 
+/// Without the home of the account the mask does not know each secret in the form that
+/// a console file has it in, so nothing of the file is shown.
+fn may_show(account: Option<PathBuf>) -> Result<(), &'static str> {
+    account.map(drop).ok_or(
+        "HOME is not set and the system has no home for this account, so nothing is shown: set HOME",
+    )
+}
+
 pub fn main(given: &[String]) -> u8 {
     let asked = match words(given) {
         Ok(a) => a,
@@ -89,6 +98,10 @@ pub fn main(given: &[String]) -> u8 {
         eprintln!("tehas console: neither TEHAS_HOME nor HOME is set");
         return 64;
     };
+    if let Err(why) = may_show(tehas_core::served::account()) {
+        eprintln!("tehas console: {why}");
+        return 1;
+    }
     let live = Home::new(&here).live_dir();
     let Some(body) = crate::snapshot::console_of(&live, &asked.issue, LINES, asked.after.as_ref())
     else {
@@ -108,11 +121,17 @@ pub fn main(given: &[String]) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{words, Cursor};
+    use super::{may_show, words, Cursor};
     use crate::commands::JSON_FLAG;
 
     fn words_of(given: &[&str]) -> Vec<String> {
         given.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn without_a_home_of_the_account_nothing_is_shown() {
+        assert_eq!(may_show(Some("/home/account".into())), Ok(()));
+        assert!(may_show(None).unwrap_err().contains("nothing is shown"));
     }
 
     #[test]
