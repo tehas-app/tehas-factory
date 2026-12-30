@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
 use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
@@ -44,7 +45,7 @@ use tehas_core::refresh::Request;
 use tehas_core::sandbox::{self, Identity, Kind, Paths, HANDOFF_SECONDS};
 use tehas_core::slice::{self, Load};
 use tehas_core::verb::{End, Verb};
-use tehas_core::{lock, opened_changes, time};
+use tehas_core::{call, lock, opened_changes, time};
 use tehas_forge_supervise::rules::{Merging, Why};
 
 /// What of the protocol a killed cycle leaves as its evidence.
@@ -129,6 +130,14 @@ fn bounded(grace: u64, wait: u64, words: &[String]) -> Command {
     cmd.args(words);
     cmd.stdin(Stdio::null());
     cmd
+}
+
+/// The same for a call whose words are read: it comes back at its bound, also when
+/// something that the program started still holds its output.
+fn read(grace: u64, wait: u64, words: &[String]) -> call::Ran {
+    let mut cmd = Command::new(&words[0]);
+    cmd.args(&words[1..]);
+    call::read_grace(cmd, Duration::from_secs(wait), Duration::from_secs(grace))
 }
 
 fn code(status: std::io::Result<std::process::ExitStatus>) -> i32 {
@@ -511,16 +520,8 @@ pub fn check(c: &Check) -> i32 {
     let image = env("PI_ENSEMBLE_IMAGE");
     // What the image supports, asked before anything is moved or fetched, and
     // checked below, once everything the cycle is given is known.
-    let asked = bounded(10, c.caps_wait, &sandbox::capabilities(&image))
-        .stderr(Stdio::null())
-        .output();
-    let (answer, caps_rc) = match asked {
-        Ok(o) => (
-            String::from_utf8_lossy(&o.stdout).into_owned(),
-            o.status.code().unwrap_or(127),
-        ),
-        Err(_) => (String::new(), 127),
-    };
+    let asked = read(10, c.caps_wait, &sandbox::capabilities(&image));
+    let (caps_rc, answer) = (asked.code(), asked.out);
     // No step starts after the deadline: the cycle parks with a handoff instead.
     // The one driver names its two features its own way.
     let (channel, by_deadline) = ("leanHandoffHost", " leanDeadline");
@@ -904,7 +905,7 @@ fn may_merge(mut env: Vec<String>) -> Vec<String> {
 }
 
 fn git_out(tree: &str, args: &[&str]) -> String {
-    git_call::run(tree.as_ref(), args, std::time::Duration::from_secs(60)).out
+    git_call::run(tree.as_ref(), args, Duration::from_secs(60)).out
 }
 
 /// The product's dependencies, installed in the workspace in the sandbox
@@ -1567,11 +1568,7 @@ fn inspect(r: &Record) -> Option<(String, Option<String>)> {
     .iter()
     .map(|w| w.to_string())
     .collect();
-    let out = bounded(5, r.stop_wait, &words)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    image_of(&String::from_utf8_lossy(&out.stdout))
+    image_of(&read(5, r.stop_wait, &words).answer()?)
 }
 
 /// The id and the commit in the line `inspect` printed. None for anything that
@@ -1682,8 +1679,7 @@ pub fn record(home: &Path, r: &Record) -> Result<Vec<String>, i32> {
     // command holds the issue's lock, so no cycle owns it. It would work on with
     // the bot's token, and Docker would refuse the name.
     let words = ["docker", "rm", "-f", &r.name].map(String::from);
-    let out = bounded(10, r.stop_wait, &words).output();
-    if let Some(line) = removed_said(&r.name, &out) {
+    if let Some(line) = removed_said(&r.name, &read(10, r.stop_wait, &words)) {
         eprintln!("{line}");
     }
     if r.stop.came() {
@@ -1795,33 +1791,27 @@ fn wipe_protocol(file: &dyn Fn(&str) -> PathBuf, issue: u64) -> Vec<String> {
 /// its cycle, or why it could not be removed. None when there was none: docker
 /// names on its output each container it removed, and may end with 0 for one
 /// that is not there.
-fn removed_said(name: &str, out: &std::io::Result<std::process::Output>) -> Option<String> {
-    let out = match out {
-        Ok(o) => o,
-        Err(e) => {
-            return Some(format!(
-                "tehas work: could not run docker rm -f {name}: {e}"
-            ))
-        }
-    };
-    let err = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() {
-        return (!out.stdout.trim_ascii().is_empty()).then(|| {
+fn removed_said(name: &str, ran: &call::Ran) -> Option<String> {
+    if ran.not_started() {
+        return Some(format!(
+            "tehas work: could not run docker rm -f {name}: {}",
+            ran.err
+        ));
+    }
+    if ran.ok() {
+        return (!ran.out.trim_ascii().is_empty()).then(|| {
             format!(
             "tehas work: removed the container {name}, which outlived the cycle that started it"
         )
         });
     }
-    if err.contains("No such container") {
+    if ran.err.contains("No such container") {
         return None;
     }
-    let why = err.lines().next().unwrap_or("").trim();
-    let rc = out
-        .status
-        .code()
-        .map_or("a signal".to_string(), |c| format!("exit {c}"));
+    let why = ran.err.lines().next().unwrap_or("").trim();
     Some(format!(
-        "tehas work: could not remove the container {name} ({rc}): {why}"
+        "tehas work: could not remove the container {name} (exit {}): {why}",
+        ran.code()
     ))
 }
 
@@ -2016,7 +2006,7 @@ pub(crate) mod tests {
 
     #[test]
     fn docker_rm_of_the_cycle_name_is_said_unless_there_was_none() {
-        let sh = |script: &str| Command::new("sh").args(["-c", script]).output();
+        let sh = |script: &str| read(1, 20, &["sh", "-c", script].map(String::from));
         assert!(removed_said("c", &sh("echo c"))
             .unwrap()
             .contains("removed the container c"));
@@ -2030,8 +2020,21 @@ pub(crate) mod tests {
             refused.ends_with("(exit 1): daemon not running"),
             "{refused}"
         );
-        let gone = Err(std::io::Error::other("no timeout"));
+        let gone = read(1, 20, &["/nonexistent/docker".to_string()]);
         assert!(removed_said("c", &gone).unwrap().contains("could not run"));
+        let late = read(1, 1, &["sleep", "60"].map(String::from));
+        let late = removed_said("c", &late).unwrap();
+        assert!(late.contains("(exit 124)"), "{late}");
+    }
+
+    #[test]
+    fn a_question_to_docker_does_not_wait_for_what_docker_left_running() {
+        let began = std::time::Instant::now();
+        let held = ["sh", "-c", "sleep 60 & echo '{}'"].map(String::from);
+        let ran = read(1, 1, &held);
+        assert!(began.elapsed() < Duration::from_secs(40));
+        assert_eq!(ran.code(), 124, "it was not read to its end");
+        assert_eq!(ran.answer(), None);
     }
 
     #[test]

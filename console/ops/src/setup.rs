@@ -48,6 +48,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
+use tehas_core::call;
 use tehas_core::exit;
 use tehas_core::file::runnable;
 use tehas_core::git_call::{self, At};
@@ -3044,6 +3046,9 @@ fn open_assignee_child(
 /// gives its own.
 pub const FETCH_LIMIT: &str = "120";
 
+/// How long the look at the product's branch on the host may take, as a fetch.
+const PEEK_LIMIT: Duration = Duration::from_secs(120);
+
 /// What [`the_factory_git`] is asked to start. Every git call of setup
 /// and init-product that needs a credential comes through it, and so is
 /// had the token pair the run lends its children: the clone and the
@@ -3308,22 +3313,27 @@ pub fn the_factory_git(vars: &Vars, ask: FactoryGit<'_>) -> Result<FactoryRan, S
     };
     command.env("TEHAS_CREDENTIAL_DIR", &cred.1);
     if reads {
-        let done = command
-            .output()
-            .map_err(|e| format!("git could not start: {e}"))?;
-        let out = String::from_utf8_lossy(&done.stdout)
-            .trim_end_matches('\n')
-            .to_string();
-        Ok(FactoryRan::Git {
-            rc: status_of(Ok(done.status)),
-            out,
-        })
+        peeked(command, PEEK_LIMIT)
     } else {
         Ok(FactoryRan::Git {
             rc: status_of(command.status()),
             out: String::new(),
         })
     }
+}
+
+/// What the look at a branch of the host gives. A person waits for it at a
+/// terminal, and an empty answer lets the push go on: one that was not read to
+/// its end is no answer, and has the status of a call past its limit.
+fn peeked(command: Command, limit: Duration) -> Result<FactoryRan, String> {
+    let done = call::read_beside(command, limit);
+    if done.not_started() {
+        return Err(done.err);
+    }
+    Ok(FactoryRan::Git {
+        rc: u8::try_from(done.code()).unwrap_or(exit::FAILED),
+        out: done.out.trim_end_matches('\n').to_string(),
+    })
 }
 
 /// The credential token of the factory's git and of the children it
@@ -9864,6 +9874,25 @@ mod tests {
         );
         let said = git_calls(&record);
         assert!(said.contains("GH_TOKEN=<unset>"), "no load token: {said}");
+    }
+
+    #[test]
+    fn a_look_at_the_branch_that_is_late_or_cut_off_is_no_absence() {
+        let sh = |script: &str, limit: u64| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            peeked(command, Duration::from_secs(limit)).map(|ran| (ran.rc(), ran.out()))
+        };
+        let began = std::time::Instant::now();
+        assert_eq!(sh("printf 'a\\n'", 20), Ok((0, "a".into())));
+        assert_eq!(sh("exit 0", 20), Ok((0, String::new())), "no such branch");
+        assert_eq!(sh("exit 128", 20), Ok((128, String::new())));
+        assert_eq!(sh("exec sleep 60", 1), Ok((124, String::new())));
+        // git is gone, and a helper that it left still holds its output.
+        assert_eq!(sh("sleep 60 & exit 0", 1), Ok((124, String::new())));
+        assert!(began.elapsed() < Duration::from_secs(40));
+        let none = peeked(Command::new("/nonexistent/git"), Duration::from_secs(1));
+        assert!(none.err().unwrap().contains("could not be run"));
     }
 
     /// The push rides the cycle's kept folder, and carries the helper

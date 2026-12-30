@@ -73,7 +73,7 @@ use tehas_core::settings::renamed;
 use tehas_core::settings::rules::{self, Setting, When, TABLE};
 use tehas_core::settings::INSTANCE_SETTINGS;
 
-/// fd 3 keeps the pipe from everything the file starts. `set -a` is off for the
+/// fd 3 keeps the list from everything the file starts. `set -a` is off for the
 /// list, so its own two names stay out of it. The list is made with builtins:
 /// the file's PATH may hold nothing. Standard input is the file that keeps what
 /// the shell says while it reads "$0" ([`complaint`]); it moves to fd 4, and
@@ -107,31 +107,42 @@ impl Host for Real {
             .iter()
             .filter(|(name, _)| *name != b"BASH_ENV")
             .map(|(k, v)| (OsStr::from_bytes(k), OsStr::from_bytes(v)));
-        // In memory, not a pipe: what the file leaves running may hold it open.
-        let done = memfd_create("tehas-said", MemfdFlags::CLOEXEC)
-            .map_err(io::Error::from)
-            .and_then(|fd| {
-                let said = File::from(fd);
-                let done = Command::new(&self.bash)
-                    .args(["-c", SOURCE, file])
-                    .env_clear()
-                    .envs(env)
-                    .stdin(said.try_clone()?)
-                    .stderr(Stdio::inherit())
-                    .output()?;
-                Ok((done, said))
-            });
+        // Both in memory, not a pipe: what the file leaves running may hold them open. A
+        // background subshell of it has the list's too, whatever SOURCE closes: bash
+        // keeps a copy of fd 3 for itself while it reads the file.
+        let in_memory = |name: &str| {
+            memfd_create(name, MemfdFlags::CLOEXEC)
+                .map(File::from)
+                .map_err(io::Error::from)
+        };
+        let whole = |file: &mut File| {
+            let mut all = Vec::new();
+            file.rewind().and_then(|()| file.read_to_end(&mut all))?;
+            io::Result::Ok(all)
+        };
+        let done = in_memory("tehas-said").and_then(|said| {
+            let mut list = in_memory("tehas-settings")?;
+            let status = Command::new(&self.bash)
+                .args(["-c", SOURCE, file])
+                .env_clear()
+                .envs(env)
+                .stdin(said.try_clone()?)
+                .stdout(list.try_clone()?)
+                .stderr(Stdio::inherit())
+                .status()?;
+            Ok((status, whole(&mut list)?, said))
+        });
         match done {
-            Ok((done, mut said)) => {
-                let mut words = Vec::new();
-                let read = said.rewind().and_then(|()| said.read_to_end(&mut words));
+            Ok((status, list, mut said)) => {
+                let read = whole(&mut said);
+                let words = read.as_deref().unwrap_or_default();
                 if read.is_err() || !words.is_empty() {
                     self.complained = true;
-                    eprintln!("tehas: {}", complaint(file, &words));
+                    eprintln!("tehas: {}", complaint(file, words));
                 }
                 Sourced {
-                    vars: pairs(&done.stdout),
-                    ok: done.status.success() && !done.stdout.is_empty(),
+                    vars: pairs(&list),
+                    ok: status.success() && !list.is_empty(),
                 }
             }
             Err(_) => Sourced {
@@ -1163,6 +1174,28 @@ mod tests {
             !found.iter().any(|l| l.contains("TEHAS_BOT_LOGIN")),
             "the file names an upstream, so the line the load reads is not listed: {found:?}"
         );
+    }
+
+    /// The harm: a poll and an update stood still for as long as something that the
+    /// settings file had put in the background went on.
+    #[test]
+    fn what_a_settings_file_leaves_running_is_not_waited_for() {
+        let d = tehas_core::testdir::TestDir::new("settings-left");
+        let file = d.join("settings.env");
+        let path = std::env::var("PATH").unwrap();
+        let begun = std::time::Instant::now();
+        for left in [
+            "sleep 60 &",
+            "( sleep 60; : ) &",
+            "for i in 1 2; do sleep 30; done &",
+            "f() { sleep 60; :; }; f &",
+        ] {
+            fs::write(&file, format!("{left}\nTEHAS_REPO=acme/widget\n")).unwrap();
+            let vars = Vars::new([(b"PATH".to_vec(), path.clone().into_bytes())]);
+            let got = source_of(&file.to_string_lossy(), &vars, "bash").unwrap();
+            assert_eq!(got.text("TEHAS_REPO"), "acme/widget", "{left}");
+        }
+        assert!(begun.elapsed().as_secs() < 25, "{:?}", begun.elapsed());
     }
 
     /// Every line the list names is decided from the values the load's
