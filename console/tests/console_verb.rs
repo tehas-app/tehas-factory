@@ -57,6 +57,45 @@ fn the_plain_answer_prints_the_masked_lines() {
     assert_eq!(err, "");
 }
 
+/// The harm: the verb is started with no HOME, does not know the home that a console
+/// file has in its shape, and shows the end of a secret below it.
+#[test]
+fn with_no_home_set_it_shows_no_more_than_with_it() {
+    let d = TestDir::new("console-verb-env");
+    let home = d.path().join("tehas");
+    let live = Home::new(&home).live_dir();
+    fs::create_dir_all(&live).unwrap();
+    // The home that the system has for this account.
+    let system = Command::new("/bin/bash")
+        .args(["-c", "echo ~"])
+        .env_clear()
+        .output()
+        .unwrap();
+    let account = String::from_utf8(system.stdout).unwrap().trim().to_string();
+    assert!(account.starts_with('/') && account.len() > 1, "{account}");
+    let secret = format!("{account}/keys/Zt6nLp3QwV8y");
+    let folders = tehas_core::served::Folders::of(&home, Some(Path::new(&account)));
+    fs::write(
+        live.join("console-7.txt"),
+        folders.in_shape(&format!("uses {secret} here\n")),
+    )
+    .unwrap();
+    let shown = |set: Option<&str>| {
+        let mut c = Command::new(CONSOLE);
+        c.arg("front").arg(d.path().join("libexec"));
+        c.args(["1000", "/bin/bash", "tehas", "console", "7"]);
+        c.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("TEHAS_HOME", &home);
+        c.env("LATE_SECRET", &secret)
+            .envs(set.map(|home| ("HOME", home)));
+        String::from_utf8(c.output().unwrap().stdout).unwrap()
+    };
+    for set in [Some(account.as_str()), Some(""), None] {
+        assert_eq!(shown(set), "uses *** here\n", "HOME {set:?}");
+    }
+}
+
 /// No file of that issue's name: the answer is 1, and the line says so.
 #[test]
 fn no_console_file_of_the_issue_is_one() {

@@ -233,11 +233,15 @@ fn a_start_without_all_that_it_needs_is_78_and_repeats_no_word() {
 /// The exit of the health run's question to `at` for the server of `host`, and what
 /// it says.
 fn probed(host: &Host, at: SocketAddr) -> (Option<i32>, String) {
-    let mut asks = host.command();
-    asks.arg("probe").arg("--home").arg(host.root.path());
-    let out = asks.args(["--at", &at.to_string()]).output().unwrap();
+    let out = probe(host, at);
     let why = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.code(), why)
+}
+
+fn probe(host: &Host, at: SocketAddr) -> Output {
+    let mut asks = host.command();
+    asks.arg("probe").arg("--home").arg(host.root.path());
+    asks.args(["--at", &at.to_string()]).output().unwrap()
 }
 
 /// A port, and who takes the one that comes there.
@@ -266,7 +270,7 @@ fn a_probe_takes_a_401_of_the_factorys_own_certificate_and_nothing_else() {
     let program = host.start();
     for (asks, code, why) in [
         (&host, 0, ""),
-        (&other, 1, "shows another certificate than read/current.pem"),
+        (&other, 1, "has not this factory's certificate and its key"),
     ] {
         let server = program.client();
         let (at, ended) = port(move |tcp| joined(tcp, server));
@@ -306,8 +310,13 @@ fn a_probe_takes_a_401_of_the_factorys_own_certificate_and_nothing_else() {
         let mut server = ServerConnection::new(Arc::new(config)).unwrap();
         assert!(server.complete_io(&mut &tcp).is_err());
     });
-    let (is, said) = probed(&host, at);
-    assert_eq!(is, Some(1));
+    let out = probe(&host, at);
+    let [why, said] = [&out.stdout, &out.stderr].map(|t| String::from_utf8_lossy(t));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        why.trim(),
+        "who answers has not this factory's certificate and its key"
+    );
     assert!(said.contains("BadSignature"), "{said}");
     ended.join().unwrap();
     // One that takes the connection and says nothing, and nobody.
@@ -324,7 +333,7 @@ fn a_probe_takes_a_401_of_the_factorys_own_certificate_and_nothing_else() {
     ended.join().unwrap();
     let (is, said) = probed(&host, at);
     assert_eq!(is, Some(1));
-    assert!(said.contains("refused"), "{said}");
+    assert_eq!(said, "nobody listens there");
     std::fs::remove_file(host.read.path(ReadFile::Current)).unwrap();
     let (is, said) = probed(&host, at);
     assert_eq!(is, Some(1));

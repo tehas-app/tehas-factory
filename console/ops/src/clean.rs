@@ -774,28 +774,27 @@ fn tag_and_id(line: &str) -> (&str, &str) {
 
 /// The size and creation time docker gives each of <ids>, from one
 /// `docker image inspect` for all of them. An id docker does not answer for is
-/// absent: docker still prints the others when one is gone, so its status is
-/// not read.
+/// absent: docker still prints the others when one is gone and ends with 1. One
+/// that was cut off says nothing of any.
 fn image_facts(ids: &[&str]) -> HashMap<String, (u64, String)> {
-    let mut facts = HashMap::new();
     if ids.is_empty() {
+        return HashMap::new();
+    }
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format"])
+        .arg("{{.Id}} {{.Size}} {{.Created}}")
+        .args(ids);
+    let (wait, grace) = (Duration::from_secs(600), Duration::from_secs(30));
+    facts_said(&call::read_grace(cmd, wait, grace))
+}
+
+/// The facts in what docker `ran`.
+fn facts_said(ran: &call::Ran) -> HashMap<String, (u64, String)> {
+    let mut facts = HashMap::new();
+    if ran.unread || !matches!(ran.status, Some(0 | 1)) {
         return facts;
     }
-    let Ok(o) = bounded("30", "600", "docker")
-        .args([
-            "image",
-            "inspect",
-            "--format",
-            "{{.Id}} {{.Size}} {{.Created}}",
-        ])
-        .args(ids)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return facts;
-    };
-    for line in String::from_utf8_lossy(&o.stdout).lines() {
+    for line in ran.out.lines() {
         let mut f = line.splitn(3, ' ');
         let (Some(id), Some(size)) = (f.next(), f.next()) else {
             continue;
@@ -2253,6 +2252,29 @@ impl Run {
 mod tests {
     use super::*;
     use tehas_core::testdir::TestDir;
+
+    /// An image that is gone takes the others' facts from nobody; an answer that was
+    /// cut off, or that another program may go on with, has none.
+    #[test]
+    fn the_facts_of_images_are_whole_or_none() {
+        let said = |script: &str, wait| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let grace = Duration::from_millis(300);
+            facts_said(&call::read_grace(cmd, Duration::from_millis(wait), grace))
+        };
+        let one = [("sha256:a".to_string(), (5, "2026-12-01".to_string()))];
+        let line = "echo 'sha256:a 5 2026-12-01'";
+        for whole in [line.to_string(), format!("{line}; exit 1")] {
+            assert_eq!(said(&whole, 60_000), HashMap::from(one.clone()), "{whole}");
+        }
+        for cut in [
+            format!("{line}; exec sleep 30"),
+            format!("setsid sleep 3 & {line}"),
+        ] {
+            assert_eq!(said(&cut, 500), HashMap::new(), "{cut}");
+        }
+    }
 
     #[test]
     fn the_help_names_the_command_a_cycle_cleans_with() {

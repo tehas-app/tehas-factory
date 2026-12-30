@@ -573,6 +573,73 @@ fn a_marker_that_cannot_be_removed_is_named_as_a_removal() {
     assert!(line.starts_with("remove live/health.down: "), "{line}");
 }
 
+/// The harm: a page that anyone can open has the name of the account, in the path
+/// that a program put into a reason.
+#[test]
+fn no_text_of_a_published_report_names_the_home() {
+    let (home, _locks) = fixture_home();
+    let at = home.path().display().to_string();
+    let account = tehas_core::served::account().unwrap();
+    let account = account.display().to_string();
+    let texts = |status: &str| {
+        serde_json::json!({
+            "status": status,
+            "output": format!("holding: the limit cannot be read ({at}/state/limit.json)."),
+            "hold": format!("holding: {at}/a and {at}"),
+            "checks": {
+                "slice": {"hold": format!("holding: {at}/state/limit.json")},
+                "read": {"reason": format!("{at}/read-log/keys.log is gone; {at}/read/current.pem")},
+                "units": [at],
+                "mask": {"reason": format!("{account}/.config/tehas/env, ({account}")},
+            },
+        })
+        .to_string()
+    };
+    let file = home.path().join("report");
+    fs::write(&file, texts("warn")).unwrap();
+    let file = file.to_str().unwrap();
+    publish(&home, NOW, &["--health", file, "--dispatch", file]).unwrap();
+    for name in ["health.json", "dispatch.json"] {
+        let text = read(&home, name);
+        assert!(!text.contains(&at), "{name}: {text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let reason = "~/tehas/read-log/keys.log is gone; ~/tehas/read/current.pem";
+        assert_eq!(v["checks"]["read"]["reason"], reason);
+        assert_eq!(v["checks"]["units"][0], "~/tehas");
+        assert_eq!(v["checks"]["mask"]["reason"], "~/.config/tehas/env, (~");
+        assert_eq!(v["status"], "warn");
+    }
+}
+
+/// The harm: the driver's notice is cut to its length inside the name of the account, and
+/// anyone is served the rest of it.
+#[test]
+fn a_notice_that_is_cut_inside_the_home_names_no_piece_of_it() {
+    let home = home("beat-cut");
+    let (_lock, _) = start_by(&home, 41, "alice", "approved", 1000);
+    let account = tehas_core::served::account().unwrap();
+    let account = account.display().to_string();
+    let name_at = account.rfind('/').unwrap() + 1;
+    for within in 1..account.len() - name_at {
+        let front = "n ".repeat(200)[..300 - name_at - within].to_string();
+        let notice = format!("{front}{account}/x");
+        beat(
+            &home,
+            1000 + within as i64,
+            41,
+            true,
+            "running",
+            "build",
+            &notice,
+        );
+        publish(&home, NOW, &[]).unwrap();
+        let running = read(&home, "running.json");
+        assert!(running.contains("n n "), "{running}");
+        let piece = &account[..name_at + 1];
+        assert!(!running.contains(piece), "{within}: {running}");
+    }
+}
+
 #[test]
 fn a_report_that_is_not_an_object_writes_nothing() {
     let home = home("publish-bad");

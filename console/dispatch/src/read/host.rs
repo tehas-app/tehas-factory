@@ -80,7 +80,7 @@ pub fn turn(home: &Path, n: u64, systemctl: &str) -> (bool, bool) {
         ],
         Duration::from_secs(30),
     );
-    let active = !r.ok()
+    let active = !r.whole()
         || matches!(
             r.out.trim(),
             "active" | "activating" | "deactivating" | "reloading"
@@ -310,22 +310,17 @@ pub fn hostname() -> String {
         .unwrap_or_default()
 }
 
-fn secs(var: &str, default: u64) -> Duration {
-    let n = std::env::var(var)
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|n| (1..=99).contains(n))
-        .unwrap_or(default);
-    Duration::from_secs(n)
-}
-
 /// What `console slice ok` and `slice room` read of the host, in the shape
 /// the snapshot's slice takes: systemctl show, docker info, the cgroup
 /// files, nproc and the running cycles' cid files.
 pub fn slice(home: &Path, running: &[u64]) -> Value {
-    let wait = secs("TEHAS_SLICE_WAIT", 10);
     let root = std::env::var("TEHAS_CGROUP_ROOT").unwrap_or_else(|_| "/sys/fs/cgroup".into());
     let mut v = json!({"root": root});
+    // As `tehas_core::slice` reads it: with a time that is none nothing answers, and no
+    // cycle is started that would end on the same setting.
+    let Ok(wait) = tehas_core::slice::wait() else {
+        return v;
+    };
     let a = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let show = run(
         "systemctl",
@@ -341,7 +336,7 @@ pub fn slice(home: &Path, running: &[u64]) -> Value {
         ]),
         wait,
     );
-    if show.ok() && !show.out.trim().is_empty() {
+    if show.whole() && !show.out.trim().is_empty() {
         let mut m = serde_json::Map::new();
         for line in show.out.lines() {
             if let Some((k, val)) = line.split_once('=') {
@@ -357,7 +352,7 @@ pub fn slice(home: &Path, running: &[u64]) -> Value {
         &a(&["info", "--format", "{{.CgroupDriver}} {{.CgroupVersion}}"]),
         wait,
     );
-    if docker.ok() {
+    if docker.whole() {
         v["docker"] = json!(docker.out.lines().next().unwrap_or(""));
     }
     let root = Path::new(&root);
@@ -365,7 +360,7 @@ pub fn slice(home: &Path, running: &[u64]) -> Value {
         v["controllers"] = json!(t.lines().next().unwrap_or(""));
     }
     let nproc = run("nproc", &[], wait);
-    if nproc.ok() {
+    if nproc.whole() {
         v["cpus"] = json!(nproc.out.trim());
     }
     let dir = root.join("tehas.slice");
@@ -407,7 +402,7 @@ pub fn disk(home: &Path) -> Value {
     let kb = tehas_core::disk::free_kb(&home.to_string_lossy(), |program, args| {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let r = run(program, &args, wait);
-        r.ok().then_some(r.out)
+        r.answer()
     });
     kb.map_or(Value::Null, |kb| json!(kb))
 }

@@ -218,6 +218,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -359,6 +360,7 @@ fn reopened(out: File, path: &str, keys: &mut mask::KeyState) -> io::Result<File
 }
 
 fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
+    render::written_to(Path::new(&args.out));
     let mut out = open_out(&args.out)?;
     // One key state for the file: a key printed over several entries is
     // masked in each.

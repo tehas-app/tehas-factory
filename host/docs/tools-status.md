@@ -340,7 +340,8 @@ one per line. The object, its fields and the samples stand in
 [api.md](/api#tehas-console); the command loads no settings. No
 adapter call, no model call, no Docker call, and nothing is written.
 
-Exit 0 when the lines printed; 1 when there is no console file of that
+Exit 0 when the lines printed; 1 when no home of the account is known, by `HOME` or by the
+system, or when there is no console file of that
 issue; 64 on a bad argument, or when neither `TEHAS_HOME` nor `HOME` is
 set.
 

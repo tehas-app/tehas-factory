@@ -188,12 +188,16 @@ impl Keeper {
     fn found(&mut self, done: Result<(), String>) -> bool {
         let problem = done.err().map(|why| {
             format!(
-                "who reads which log cannot be written to {}, so the read server gives no log: {why}",
-                self.folder.log_dir().display()
+                "who reads which log cannot be written down, so the read server gives no log: {why}"
             )
         });
         match (&problem, self.problem.is_some()) {
-            (Some(why), false) => say(&format!("WARN: {why}")),
+            // The journal is for a person on the host: it has the folder, which the
+            // served health file leaves out.
+            (Some(why), false) => say(&format!(
+                "WARN: {why} ({})",
+                self.folder.log_dir().display()
+            )),
             (None, true) => say("who reads which log is written again"),
             _ => {}
         }
