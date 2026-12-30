@@ -29,6 +29,7 @@ use tehas_core::testing::write_exe;
 use tehas_core::time::{iso, now};
 use tehas_ops::read_serve;
 use tehas_ops::read_serve::look::{Bad, Clock, Looks};
+use tehas_ops::read_serve::masked;
 use tehas_ops::read_serve::switch::Switch;
 
 /// For what must come: long, so that a busy machine is no failure.
@@ -625,6 +626,17 @@ fn a_start_that_ends_leaves_what_the_server_before_it_wrote_down() {
     assert_ne!(known(), first);
 }
 
+/// The harm: a server runs whose mask nobody can check later, for a reason that a
+/// person has to mend.
+#[test]
+fn a_start_that_cannot_write_what_its_mask_is_made_from_starts_no_part() {
+    let host = Host::new("read-serve-no-note");
+    // No file can take the place of a folder that holds one.
+    let note = host.0.at().state(State::ReadMasked);
+    fs::create_dir_all(note.join("held")).unwrap();
+    host.refuses(1, "could not write what the mask is made from");
+}
+
 /// The harm: a container that was left serves the port in place of the new one,
 /// with the old mask.
 #[test]
@@ -972,6 +984,10 @@ impl Both {
     }
 
     fn start_with(&self, looks: Looks) -> JoinHandle<u8> {
+        self.start_noting(looks, masked::note)
+    }
+
+    fn start_noting(&self, looks: Looks, note: masked::Note) -> JoinHandle<u8> {
         for name in ["front.pid", "run.pid"] {
             let _ = fs::remove_file(self.host.at(name));
         }
@@ -983,6 +999,7 @@ impl Both {
             private: vec![],
             sums: tehas_core::mask::sums_line_of(&[], &[7; 16]),
             settings: Default::default(),
+            note,
         };
         let docker = self.host.at("bin").join(DOCKER_BIN).display().to_string();
         let at = self.at;
@@ -1040,6 +1057,34 @@ fn when_one_part_dies_the_other_is_ended_and_both_come_back() {
     let (front, _, _held) = both.serves();
     kill(&front);
     run.join().unwrap();
+}
+
+/// The harm: on a full disk nobody can read the factory, or the server that runs is
+/// judged by the note of the one before it.
+#[test]
+fn without_room_for_its_note_it_serves_and_the_older_note_is_gone() {
+    let both = Both::new();
+    let note = both.host.0.at().state(State::ReadMasked);
+    let run = both.start();
+    let (_, docker, _held) = both.serves();
+    assert!(note.exists());
+    kill(&docker);
+    assert_eq!(run.join().unwrap(), 1);
+
+    let run = both.start_noting(looks(|| Ok(())), |_, _| Err(ErrorKind::StorageFull.into()));
+    let (_, docker, _held) = both.serves();
+    assert!(!note.exists());
+    kill(&docker);
+    assert_eq!(run.join().unwrap(), 1);
+
+    let run = both.start_noting(looks(|| Ok(())), |_, _| {
+        Err(ErrorKind::PermissionDenied.into())
+    });
+    // One that serves all the same is a red here, and no wait without an end.
+    until("the end of the command", || run.is_finished().then_some(()));
+    assert_eq!(run.join().unwrap(), 1);
+    assert!(!both.host.at("front.pid").exists(), "a part was started");
+    assert!(refuses(both.at));
 }
 
 /// The harm: a start without end while another program has the port.
