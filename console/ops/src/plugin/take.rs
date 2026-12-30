@@ -134,8 +134,8 @@ fn bounded(x: &mut dyn Exec, until: Instant, repo: &Path, args: &[&str]) -> Resu
     // one line. What git says of a pack can be cut to begin so, but it ends
     // with a line of its own.
     let before = ["timeout: ", "env: ", "prlimit: "];
-    let alone = done.err.lines().count() == 1;
-    if (alone && before.iter().any(|p| done.err.starts_with(p)))
+    let alone = done.words().lines().count() == 1;
+    if (alone && before.iter().any(|p| done.words().starts_with(p)))
         || matches!(done.exit, Some(125..=127))
     {
         return Err(Stop::Host(format!(
@@ -175,7 +175,7 @@ const HOSTS: [&str; 4] = [
 /// How the host failed git, where git says so. Only its last line is git's
 /// own: one before it can hold words of the pack.
 fn failed(done: &Done) -> Option<String> {
-    let last = done.err.lines().last().filter(|_| !done.ok)?;
+    let last = done.words().lines().last().filter(|_| !done.ok)?;
     HOSTS
         .iter()
         .find(|h| last.starts_with("fatal: ") && last.ends_with(*h))
@@ -889,6 +889,24 @@ mod tests {
             let done = run(exit, err).unwrap();
             assert!(matches!(judged(&done), Stop::Refused(_)), "{err}");
         }
+        // The host's fault is seen where the mask hides something in the words.
+        let hidden = crate::plugin::exec::fake::hides(
+            "error: robot@host.example\nfatal: write error: No space left on device",
+        );
+        assert!(failed(&hidden).is_some_and(|why| why.contains("No space left")));
+        // So is a program that did not start.
+        struct Hides;
+        impl Exec for Hides {
+            fn run(&mut self, _: &Cmd) -> Done {
+                crate::plugin::exec::fake::hides("timeout: failed to run robot@host.example")
+            }
+        }
+        let until = Instant::now() + std::time::Duration::from_secs(60);
+        let got = bounded(&mut Hides, until, Path::new("/nonexistent"), &["gc"]);
+        assert!(
+            matches!(got, Err(Stop::Host(_))),
+            "a program that did not start is taken for an answer: {got:?}"
+        );
         let long = format!("error: object {}: badTree: why\nfatal: x", "a".repeat(40));
         let done = Done {
             err: long,

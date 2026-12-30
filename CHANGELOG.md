@@ -397,6 +397,35 @@ They are for a host on v2.3.2 that was installed from a release (it has `~/tehas
 
 17. Take the label `tehas:lean` off where it is on, or the first poll takes `tehas:ready` off there. Take `tehas:refine` off too: v2.3.2 opens a planning session for it, and it holds no start there, so take `tehas:ready` or `tehas:blocked` off as well where you want no cycle. Then start the units as that page says, all but `tehas-read.service`, and `tehas limit clear`. Put `tehas:ready` on again where it was given on 2.4: v2.3.2 does not start an approval that names lean.
 
+## v2.3.4 (2026-12-30)
+
+The fourth patch of tehas 2.3. What git says when a plugin is refused goes through the mask of secrets. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.5.
+
+### Changes
+
+- `tehas status` and the health file name a tehas unit of the factory's user that systemd has failed. The question to systemd lacked its command, so systemd refused it, `checks.units` was `null` and a failed unit was never told. The units of a single cycle, and of a single fetch for the MCP server, are left out: how a cycle ended is told on its issue. The units that root installs, such as the adapter host's, are not looked at.
+- When the limit of a factory cannot be read, the hold of the dispatcher names the command that sets it, `tehas limit`, in place of the path of a file.
+- The list of `tehas plugin`, `tehas update` and the hold of a cycle's start pass the reason of a plugin's refusal through the mask, and what git says in it. Where the mask hides something in the reason, `***` stands in its place, and beside it, where git said them, the words of a known fault, such as `Could not resolve host`. To read what git says, fetch the plugin's repository by hand on the host.
+- The state of a pull request, the channel of a handoff and the build that a cycle's result names go through the mask. Each is given whole or as `withheld`, as the result's status and step are.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.5`, then `sudo industry factory upgrade <project> --tag v2.3.4`. An industry takes no factory newer than the one that it carries. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From v2.3.2 or older, bring the host's tree of Pi to the pinned one as the page of v2.3.3 says. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.4`. The update starts the services anew by itself.
+
+The update clears the mark of a unit that failed before it. When a tehas unit of the factory's user fails after the update, `tehas status` now warns: `systemd gave up on <unit>`, with the command that helps.
+
+**What was written before stays as it is,** the lines of a log among them. If you find a secret there, make it anew where it is used.
+
+### Known issues
+
+The known issues on the page of v2.3.3 stand. Two can cost work, one that is said again here and one that the pages before did not name:
+
+- A retry can lose the work of the cycle before it (tehas-app/tehas-factory#6205, tehas-app/tehas-factory#6245). It moves the old workspace aside and removes it at its end, also when docker did not start the new container. What was pushed is safe. If you want work that was not pushed, copy the workspace, `~/tehas/work/<name>-<issue>`, with `cp -a` to a place outside `~/tehas/work` soon: before the next cycle of the issue starts, before the issue is closed, by you or by a merge, before `tehas stop` on it, and within seven days of its last cycle (`TEHAS_WORKSPACE_KEEP_DAYS`), for each of these removes it or puts other work at its path. A retry chosen in an answer to the bot's question starts a cycle, and so does a refresh of the issue's pull request (`tehas refresh`), which a program may ask for. Run no git command inside the copy. Fetch from it into a clone of your own, as the manual says under [Taking work out of a kept workspace](https://github.com/tehas-app/tehas-factory/blob/v2.3.4/host/docs/troubleshooting.md#taking-work-out-of-a-kept-workspace), with the path of your copy in place of the one in its commands.
+- **A folder of your project that is named like build output loses work that is not committed.** When a cycle ends, and in the hourly clean-up, tehas removes every folder in the issue's kept workspace whose name is in `TEHAS_CLEAN_DIRS`, at any depth: `target` and `node_modules` are two of them. A folder of your own by such a name, such as `src/target/`, goes too, and so does what the cycle changed in it and did not commit; what is committed or pushed stays in git (tehas-app/tehas-factory#6250).
+  **What to do today:** if your project has such a folder, set the list without that name in the factory's `instance.env`. It is in the folder that `~/.config/tehas/instance-dir` names, or in `~/.config/tehas` where there is no such file. Behind an industry, change it in the factory's folder of the settings repository instead, for industry writes that one over the one on the machine. For `target`: `TEHAS_CLEAN_DIRS="node_modules __pycache__ .venv .pytest_cache .mypy_cache .next .turbo .gradle"`. It worked when `~/tehas/libexec/console settings load "$(id -u)" | grep CLEAN_DIRS`, run as the factory's user, prints the list without that name. It holds for the cycles that start after that. Build output by that name then stays on the disk until its workspace is removed, but for the folders that cargo marks as its own cache, which still go.
+
 ## v2.3.3 (2026-12-30)
 
 The third patch of tehas 2.3, a security fix: a secret in a word of a run or in a failure cause is hidden or withheld in the analytics. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.4.

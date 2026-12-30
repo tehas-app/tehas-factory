@@ -240,8 +240,8 @@ fn held_plugin(
     entries: &[gate::HeldEntry],
 ) -> GateStep {
     let off = format!("tehas plugin disable {plugin}");
-    // A refusal can hold a text of the plugin.
-    let why = tehas_core::text::coded(why);
+    // A refusal can hold a text of the plugin or of git.
+    let why = tehas_core::text::coded(&tehas_core::text::masked_seen(why));
     let why = if why.contains(&off) {
         why
     } else {
@@ -1296,5 +1296,19 @@ mod tests {
         assert_eq!(of(&["product", "keep"]), Some(pin.url.clone()));
         assert_eq!(of(&["product"]), None);
         assert_eq!(of(&[]), None);
+    }
+
+    /// The mask comes before the codes: a character that is not seen, written as
+    /// its code, would part a value for the mask.
+    #[test]
+    fn a_hold_masks_its_reason_before_it_writes_codes() {
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        let (a, b) = token.split_at(9);
+        let why = format!("git says {a}\u{200b}{b} here");
+        let home = Path::new("/nonexistent/tehas");
+        let step = held_plugin(&[(0, 7)], "plugin guard", "guard", &why, vec![], home, &[]);
+        let text = &step.held[0].text;
+        assert!(text.contains("plugin guard: ***; to end"), "{text}");
+        assert!(!text.contains(&token[12..24]), "{text}");
     }
 }

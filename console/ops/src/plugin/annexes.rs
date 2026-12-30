@@ -36,6 +36,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::path::Path;
+use tehas_core::plugin::state::Refusal;
 use tehas_core::plugin::vetted::embedded::Package;
 use tehas_core::plugin::vetted::{Blessing, VouchedAnnex};
 use tehas_core::sum::sha256_hex;
@@ -82,7 +83,7 @@ pub(super) struct Delivery {
     pub name: String,
     /// The commit the vouch names.
     pub commit: String,
-    pub standing: Result<Held, String>,
+    pub standing: Result<Held, Refusal>,
 }
 
 /// Every plugin the vouched set names, with its standing, and the lines
@@ -132,6 +133,7 @@ pub(super) fn read(
         match read {
             Ok((package, files)) => stand(&mut out, blessing, v, &package, &files),
             Err(why) => {
+                let why = Refusal::of(why);
                 out.lines.push(format!(
                     "plugins: the annex {} is refused, so none of its plugins stands \
                      embedded: {why}",
@@ -159,7 +161,8 @@ fn stand(
 ) {
     for (name, commit) in &v.plugins {
         // The plugin feature is on: the caller reads nothing with it off.
-        let standing = blessing.standing(true, package, name).map(|_| {
+        let standing = blessing.standing(true, package, name);
+        let standing = standing.map_err(Refusal::of).map(|_| {
             // The package was read from these bytes, so a standing root's
             // manifest and index are these.
             let of = |want: &str| {
@@ -188,7 +191,7 @@ fn delivery(
     v: &VouchedAnnex,
     name: &str,
     commit: &str,
-    standing: Result<Held, String>,
+    standing: Result<Held, Refusal>,
 ) -> Delivery {
     Delivery {
         annex: v.annex.to_string(),

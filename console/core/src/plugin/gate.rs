@@ -6,7 +6,7 @@
 //! all hold the act, whatever the grant's policy. Only an answer that came
 //! back allows, and only when it says `allow`.
 
-use crate::text::disarm;
+use crate::text::{disarm, masked_seen};
 use tehas_ports::events::{GateAnswer, Verdict, Why};
 
 /// The most bytes of a run's answer that are read. A whole answer, its why
@@ -100,10 +100,23 @@ impl Gated {
         match self {
             Gated::Allow => None,
             Gated::Refused(why) => {
-                Some(format!("plugin {plugin} refused: {}", disarm(why.as_str())))
+                Some(format!("plugin {plugin} refused: {}", shown(why.as_str())))
             }
             Gated::Unavailable(no) => Some(format!("plugin {plugin} unavailable: {}", no.reason())),
         }
+    }
+}
+
+/// The reason as it is shown. A separator that [`disarm`] takes away parts one
+/// value for the mask, and is the edge by which it knows another. So the mask
+/// reads the text with the separators and without, and where it hides something
+/// in either, nothing of the text is shown.
+fn shown(why: &str) -> String {
+    let joined = disarm(why);
+    if masked_seen(why) == why && masked_seen(&joined) == joined {
+        joined.into_owned()
+    } else {
+        "***".to_string()
     }
 }
 
@@ -427,6 +440,43 @@ mod tests {
             let text = returned(&answer.to_string()).text(PLUGIN).expect("held");
             assert!(!crate::text::has_marker(&text), "{text}");
             assert!(text.starts_with("plugin guard refused: "), "{text}");
+        }
+    }
+
+    /// A refusal's why is masked before it is disarmed, and one with a hidden value is
+    /// not shown.
+    #[test]
+    fn a_refusals_why_is_masked() {
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        let why = format!("no start with {token} in the file");
+        let answer = json!({"api": 1, "answer": "refuse", "why": why});
+        let text = returned(&answer.to_string()).text(PLUGIN).expect("held");
+        assert!(!text.contains(&token[4..20]), "{text}");
+        assert_eq!(text, "plugin guard refused: ***");
+        // A separator of lines that disarm takes away keeps no value from the
+        // mask, wherever it stands between the letters.
+        for c in ['\u{2028}', '\u{2029}'] {
+            for at in 1..token.len() {
+                let (a, b) = token.split_at(at);
+                let why = format!("no start with {a}{c}{b} in the file");
+                let answer = json!({"api": 1, "answer": "refuse", "why": why});
+                let text = returned(&answer.to_string()).text(PLUGIN).expect("held");
+                let joined: String = text.chars().filter(|x| *x != c).collect();
+                assert!(!joined.contains(&token[4..20]), "{c:?} at {at}: {text}");
+            }
+            // Both kinds in one text: nothing of it.
+            let (a, b) = token.split_at(16);
+            let why = format!("{a}{c}{b}{c}SIGNING_KEY=madeUp0123456789value");
+            let answer = json!({"api": 1, "answer": "refuse", "why": why});
+            let text = returned(&answer.to_string()).text(PLUGIN).expect("held");
+            assert_eq!(text, "plugin guard refused: ***");
+            // Nor does it take the edge away by which a setting is known.
+            for name in ["SIGNING_KEY", "DB_CREDENTIAL"] {
+                let why = format!("it read{c}{name}=madeUp0123456789value{c}and more");
+                let answer = json!({"api": 1, "answer": "refuse", "why": why});
+                let text = returned(&answer.to_string()).text(PLUGIN).expect("held");
+                assert!(!text.contains("madeUp0123"), "{c:?} {name}: {text}");
+            }
         }
     }
 

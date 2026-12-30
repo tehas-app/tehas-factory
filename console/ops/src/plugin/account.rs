@@ -99,9 +99,8 @@ fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>, cmd: &Cmd) ->
     let Some((repo, without)) = asked else {
         // Another host's words stay git's own, but for the one end that has a
         // cure and that a cut would hide.
-        if let Some(url) = cmd.asks.as_deref().filter(|_| moved(&done.err)) {
-            done.why = Some(elsewhere(url));
-            done.err = String::new();
+        if let Some(url) = cmd.asks.as_deref().filter(|_| moved(done.words())) {
+            done.told(elsewhere(url));
         }
         return done;
     };
@@ -114,8 +113,8 @@ fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>, cmd: &Cmd) ->
             "git ended with {end}, asked with the account of the adapter's app"
         ));
     }
-    if done.why.is_some() {
-        done.err = String::new();
+    if let Some(why) = done.why.take() {
+        done.told(why);
     }
     done
 }
@@ -136,7 +135,7 @@ fn why(done: &Done, repo: &str, without: Option<NoReader>) -> Option<String> {
         return Some("it did not end in its time".to_string());
     }
     // The repository's own name is none of git's words.
-    let words = done.err.replace(repo, "");
+    let words = done.words().replace(repo, "");
     let said = |all: &[&str]| all.iter().any(|w| words.contains(w));
     if said(&["not our ref", "couldn't find remote ref"]) {
         return Some(format!("{repo} has no such commit"));
@@ -257,6 +256,37 @@ mod tests {
 
     fn token(repo: &str) -> Reader {
         Ok(("test-u".to_string(), Secret::new(format!("test-{repo}"))))
+    }
+
+    /// What git said decides as it came, where the mask hides something in it too.
+    #[test]
+    fn words_that_are_not_shown_still_say_what_failed() {
+        use super::super::exec::fake::hides;
+        for (said, want) in [
+            (
+                "fatal: robot@host.example: upload-pack: not our ref 01",
+                "has no such commit",
+            ),
+            (
+                "fatal: robot@host.example returned error: 301",
+                "its address of today",
+            ),
+            (
+                "fatal: robot@host.example server certificate",
+                "certificate",
+            ),
+            (
+                "fatal: robot@host.example: Authentication failed",
+                "is private or is not there",
+            ),
+        ] {
+            let done = hides(said);
+            let why = why(&done, "a/b", Some(NoReader::NotInstalled)).unwrap_or_default();
+            assert!(
+                why.contains(want) && !why.contains("robot"),
+                "{want}: {why}"
+            );
+        }
     }
 
     #[test]

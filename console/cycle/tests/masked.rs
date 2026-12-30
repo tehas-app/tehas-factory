@@ -57,10 +57,21 @@ fn a_secret_is_in_no_word_of_the_outcome() {
     secrets();
     for secret in [TWO_LINES, SIGNS] {
         let entry = json!({"status": secret, "cap": format!("step-failed:{secret}"),
-            "failedStep": secret, "parkReason": secret, "steps": [{"step": secret}]});
-        let text = result(&entry);
-        let o = runner::outcome(&text, 7).unwrap();
+            "failedStep": secret, "parkReason": secret, "steps": [{"step": secret}],
+            "prState": secret, "handoff": {"channel": secret}});
+        let mut text: serde_json::Value = serde_json::from_str(&result(&entry)).unwrap();
+        text["buildCommit"] = secret.into();
+        text["buildVersion"] = secret.into();
+        let o = runner::outcome(&text.to_string(), 7).unwrap();
         clean(&format!("{o:?}"));
+        // The comment of a park names the state.
+        let made = [
+            &o.pr_state,
+            &o.handoff_channel,
+            &o.build_commit,
+            &o.build_version,
+        ];
+        assert_eq!(made, ["withheld"; 4]);
         let words = [&o.status, &o.failed_step, &o.last_step, &o.park_reason];
         assert_eq!(words, ["withheld"; 4]);
         assert_eq!(o.cap, "withheld");
