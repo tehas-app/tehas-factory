@@ -1039,10 +1039,10 @@ fn word(v: &Loose<String>, max: usize) -> Option<String> {
     v.get().and_then(|s| masked(s, max))
 }
 
-/// A text of a run as a word: masked by the rule tehas-cycle uses too, then
-/// filtered to [A-Za-z0-9_.:-], then cut.
+/// A text of a run as a word of [A-Za-z0-9_.:-], whole or withheld, by the rule that
+/// tehas-cycle has for its record too.
 fn masked(s: &str, max: usize) -> Option<String> {
-    mask::word(s, in_word, max)
+    Some(mask::whole_word(s, in_word, max)).filter(|w| !w.is_empty())
 }
 
 fn in_word(c: char) -> bool {
@@ -1126,6 +1126,9 @@ fn is_ipv6(found: &str) -> bool {
 /// so a cut never leaves part of a secret the mask would have known whole.
 pub fn cause(c: &str) -> String {
     let line = mask::one_line_by(c, CAUSE_CHARS, &in_one_line);
+    if mask::holds_a_value(&line, |_| true) {
+        return mask::WITHHELD.to_string();
+    }
     line.chars().take(CAUSE_CHARS).collect()
 }
 
