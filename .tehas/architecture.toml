@@ -143,8 +143,8 @@ allowed = [
   "console/plugin-gate/**",
   "console/plugin-manifest/**",
 ]
-max = 378
-why = "378 measured before the second step of the core split; it goes to 0 as the plugin code leaves core"
+max = 361
+why = "361 after the second step of the core split (378 before it); it goes to 0 as the plugin code leaves core"
 [[check]]
 id = "core-names-plugin"
 rule = "R5"
@@ -152,16 +152,16 @@ what = "lines of core outside plugin/ that name crate::plugin (the core split, t
 pattern = '\bcrate::plugin\b|\bcrate::\{[^}]*\bplugin\b'
 files = ["console/core/src/**/*.rs"]
 allowed = ["console/core/src/plugin.rs", "console/core/src/plugin/**"]
-max = 74
-why = "74 measured before the second step of the core split, which takes these edges away"
+max = 13
+why = "13 after the second step of the core split (74 before it): 10 lines of fuzz.rs and 2 of testing.rs, which move with the plugin code in the third step, and one line of features.rs"
 [[check]]
 id = "core-plugin-lines"
 rule = "R5"
 what = "lines under core/src/plugin/ (the core split, tehas-app/tehas-factory#3776)"
 pattern = '^'
 files = ["console/core/src/plugin/**/*.rs"]
-max = 48173
-why = "48173 measured before the second step of the core split; the code moves to a crate of its own"
+max = 47221
+why = "47221 after the second step of the core split (48173 before it); the code moves to a crate of its own"
 [[report]]
 id = "public-items"
 rule = "R5"
