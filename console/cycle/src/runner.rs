@@ -235,8 +235,8 @@ fn in_plain(c: char) -> bool {
     c.is_ascii_alphanumeric() || "_.:/-".contains(c)
 }
 
-/// What names a branch, a pull request or a build: read by its own shape by
-/// whoever uses it, so it is filtered only.
+/// What names a branch or a pull request: read by its own shape by whoever uses
+/// it, so it is filtered only.
 fn plain(v: &Loose<String>) -> String {
     kept(v.str(), in_plain)
 }
@@ -353,8 +353,8 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         last_step,
         park_reason: said(&e.park_reason),
         handoff_body: mask::text(handoff.body.str(), BODY_MOST),
-        handoff_channel: plain(&handoff.channel),
-        pr_state: plain(&e.pr_state),
+        handoff_channel: said(&handoff.channel),
+        pr_state: said(&e.pr_state),
         branch: plain(&e.branch),
         pr_url: plain(&e.pr_url),
         resumable: e.resumable.get() == Some(&true),
@@ -366,8 +366,8 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
             turns: n(usage.turns.get()),
             dispatches: n(usage.dispatches.get()),
         },
-        build_commit: plain(&o.build_commit),
-        build_version: plain(&o.build_version),
+        build_commit: said(&o.build_commit),
+        build_version: said(&o.build_version),
     })
 }
 
