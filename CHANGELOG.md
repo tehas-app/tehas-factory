@@ -43,12 +43,16 @@ journalctl --user --no-pager | grep -E "$old"
 grep -rE "$old" ~/tehas/logs
 ```
 
-**If you know which secret stood in a wrong setting, look for it by itself.** This finds it in the files as well, and prints their names alone. Type or paste the secret when the first line waits; it is not shown:
+The adapter host writes to the journal of the system, which the factory's user does not see. On the factory's own machine, also without an industry, run
 
 ```
-read -rs secret
-grep -rlaF -f <(printf '%s\n' "$secret") ~/tehas/logs ~/tehas/live ~/tehas/state
-unset secret
+sudo journalctl --no-pager | grep -E 'TEHAS_REPO .+ is not owner/name'
+```
+
+**If you know which secret stood in a wrong setting, look for it by itself.** This finds it in the files as well. Run this one line, then type or paste the secret and press Enter; it is not shown. It prints the names of the files that hold it, and nothing where none does:
+
+```
+read -rs secret; grep -rlaF -f <(printf '%s\n' "$secret") ~/tehas/logs ~/tehas/live ~/tehas/state; unset secret
 ```
 
 `live/health.json`, `live/rukas.json`, `state/rukas-target` and `state/branch-check` are written anew by the first polls after the update and hold no such value then; `state/check-product.json` when `tehas check-product` runs again. The state store, `state/tehas.db`, and the analytics keep what each cycle ran with, and nothing takes a value out of them: make that secret anew.
