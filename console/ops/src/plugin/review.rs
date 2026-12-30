@@ -420,15 +420,17 @@ fn write_dist(base: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
     Ok(())
 }
 
-/// The command that reads one address with no credential: no run-commands
-/// file of the account, https only, no redirects, no timeout slack past a
-/// minute.
+/// The command that reads one address with no credential: `-q` as curl's
+/// first argument keeps the account's `~/.curlrc` out; `--config /dev/null`
+/// adds only an empty file. https only, no redirects, no timeout slack past
+/// a minute.
 fn curl(url: &str) -> Cmd {
     Cmd::new(
         "timeout",
         vec![
             "60".into(),
             "curl".into(),
+            "-q".into(),
             "--silent".into(),
             "--show-error".into(),
             "--fail".into(),
@@ -650,6 +652,14 @@ mod tests {
         ModelFile {
             json: json!({"providers": {"local": {"baseUrl": "http://127.0.0.1:8080/v1"}, "far": {"baseUrl": "https://llm.example/v1"}}}),
         }
+    }
+
+    #[test]
+    fn curl_keeps_the_account_settings_file_out() {
+        assert_eq!(
+            curl("https://example.test/library").line(),
+            "timeout 60 curl -q --silent --show-error --fail --proto =https --max-redirs 0 --config /dev/null https://example.test/library"
+        );
     }
 
     fn sample(name: &str) -> Value {
@@ -1135,7 +1145,7 @@ mod tests {
         assert!(x.ran_cmd("curl"), "the registry is read through curl");
         assert!(x.ran_cmd("tar"), "and the file is read out of the tarball");
         assert!(
-            x.ran.iter().any(|l| l.contains("--config /dev/null")),
+            x.ran.iter().any(|l| l.contains("curl -q ")),
             "no run-commands file of the account: {:?}",
             x.ran
         );
