@@ -425,19 +425,14 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
             }
         }
         // The bundle first, the list last: the list's own bytes stand for
-        // the accepted pair, so a run that dies between the two renames
-        // leaves the old list and bundle, not half a new pair.
-        match fs::rename(&staged_bundle, &bundle_at)
-            .and_then(|()| fs::rename(&staged_list, &list_at))
-        {
+        // the accepted pair. A list rename failure leaves the new bundle
+        // beside the old list, which the reader refuses as a mismatched pair.
+        match store_pair(&staged_bundle, &bundle_at, &staged_list, &list_at) {
             Ok(()) => said.lines.push(format!(
                 "plugins: the vetted list is accepted at serial {}",
                 parsed.serial
             )),
-            Err(why) => said.lines.push(format!(
-                "plugins: the vetted list of {} was fetched and verified but not stored: {why}",
-                signer.repository
-            )),
+            Err(why) => said.lines.push(why.line(&signer.repository)),
         }
         return;
     }
@@ -452,6 +447,36 @@ fn stage(list: &Path, bundle: &Path, list_bytes: &[u8], bundle_bytes: &[u8]) -> 
         .and_then(|()| write_atomic(list, list_bytes, 0o644, &Temp::Predictable))
         .and_then(|()| write_atomic(bundle, bundle_bytes, 0o644, &Temp::Predictable))
         .map_err(|e| format!("{e}"))
+}
+
+/// Which rename of the accepted pair failed.
+enum PairStoreError {
+    Bundle(std::io::Error),
+    List(std::io::Error),
+}
+
+impl PairStoreError {
+    fn line(&self, repository: &str) -> String {
+        match self {
+            PairStoreError::Bundle(why) => format!(
+                "plugins: the vetted list of {repository} was fetched and verified but not stored: {why}"
+            ),
+            PairStoreError::List(why) => format!(
+                "plugins: the vetted list of {repository} was fetched and verified; the new bundle is stored, but the list was not stored: {why}; the next tehas update fetches both again"
+            ),
+        }
+    }
+}
+
+/// Store the candidate's bundle first and its list last, naming which rename failed.
+fn store_pair(
+    staged_bundle: &Path,
+    bundle_at: &Path,
+    staged_list: &Path,
+    list_at: &Path,
+) -> Result<(), PairStoreError> {
+    fs::rename(staged_bundle, bundle_at).map_err(PairStoreError::Bundle)?;
+    fs::rename(staged_list, list_at).map_err(PairStoreError::List)
 }
 
 fn plugins(
@@ -964,6 +989,84 @@ pub(super) mod tests {
         assert!(!Home::new(home.path())
             .state(HomeState::VettedListStaging)
             .exists());
+    }
+
+    /// A bundle rename failure leaves the old pair whole and keeps the
+    /// refusal line of the update path.
+    #[test]
+    fn a_bundle_rename_failure_keeps_the_old_pair_and_says_not_stored() {
+        let home = TestDir::new("plugin-update-pair-bundle-rename");
+        let at = Home::new(home.path());
+        let (list_at, bundle_at) = (
+            at.state(HomeState::VettedList),
+            at.state(HomeState::VettedBundle),
+        );
+        let (staged_list, staged_bundle) = (
+            at.state(HomeState::VettedListStaging),
+            at.state(HomeState::VettedBundleStaging),
+        );
+        fs::create_dir_all(list_at.parent().unwrap()).unwrap();
+        fs::write(&list_at, list_json(1)).unwrap();
+        fs::write(&bundle_at, b"bundle old").unwrap();
+        fs::write(&staged_list, list_json(2)).unwrap();
+
+        let error = store_pair(&staged_bundle, &bundle_at, &staged_list, &list_at).unwrap_err();
+        assert!(matches!(&error, PairStoreError::Bundle(_)));
+        assert_eq!(fs::read(&list_at).unwrap(), list_json(1).into_bytes());
+        assert_eq!(fs::read(&bundle_at).unwrap(), b"bundle old");
+        assert_eq!(fs::read(&staged_list).unwrap(), list_json(2).into_bytes());
+
+        let PairStoreError::Bundle(why) = &error else {
+            unreachable!()
+        };
+        assert_eq!(
+            error.line(SIGNER_REPO),
+            format!(
+                "plugins: the vetted list of {SIGNER_REPO} was fetched and verified but not stored: {why}"
+            )
+        );
+    }
+
+    /// A list rename failure leaves the new bundle beside the old list;
+    /// the refusal line describes that pair and the next fetch.
+    #[test]
+    fn a_list_rename_failure_says_the_new_bundle_stored() {
+        let home = TestDir::new("plugin-update-pair-list-rename");
+        let at = Home::new(home.path());
+        let (list_at, bundle_at) = (
+            at.state(HomeState::VettedList),
+            at.state(HomeState::VettedBundle),
+        );
+        let (staged_list, staged_bundle) = (
+            at.state(HomeState::VettedListStaging),
+            at.state(HomeState::VettedBundleStaging),
+        );
+        fs::create_dir_all(list_at.parent().unwrap()).unwrap();
+        fs::write(&list_at, list_json(1)).unwrap();
+        fs::write(&bundle_at, b"bundle old").unwrap();
+        fs::write(&staged_bundle, b"bundle new").unwrap();
+
+        let error = store_pair(&staged_bundle, &bundle_at, &staged_list, &list_at).unwrap_err();
+        assert!(matches!(&error, PairStoreError::List(_)));
+        assert_eq!(fs::read(&list_at).unwrap(), list_json(1).into_bytes());
+        assert_eq!(fs::read(&bundle_at).unwrap(), b"bundle new");
+
+        let PairStoreError::List(why) = &error else {
+            unreachable!()
+        };
+        let line = error.line(SIGNER_REPO);
+        assert!(line.contains("the new bundle is stored"), "{line}");
+        assert!(line.contains("the list was not stored"), "{line}");
+        assert!(!line.contains("in force"), "{line}");
+        assert!(line.contains(&why.to_string()), "{line}");
+        assert!(
+            line.contains("the next tehas update fetches both again"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("was fetched and verified but not stored"),
+            "{line}"
+        );
     }
 
     /// A candidate whose signature check refuses it changes nothing: the
