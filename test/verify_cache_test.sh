@@ -10,7 +10,7 @@ g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
 fresh() {
   rm -rf "$tree" "$T/wt" "$T/calls/suite" "$T/calls/cargo" "$T/suite_rc" "$T/touch"
   mkdir -p "$tree/scripts" && : >"$tree/scripts/architecture.py"
-  cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/"
+  cp "$T_ROOT/scripts/verify.sh" "$T_ROOT/scripts/target-ref.sh" "$tree/scripts/"
   for s in check-generic check-bash-lines check-test-lines; do printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/$s.sh"; done
   # The selection names one test file: a change to scripts/verify.sh itself
   # asks for the whole gate, which would run cargo test whatever the case is

@@ -38,13 +38,18 @@
 # step, so that one run names every fault. TEHAS_VERIFY_STOP=1 makes any mode
 # stop at the first failure, TEHAS_VERIFY_STOP=0 makes none.
 #
-# The branch the work targets is TEHAS_VERIFY_BASE when it is set. Otherwise
-# it is the branch that origin/HEAD names, where that is there and is not main:
-# a cycle's clone names the project's branch so, and no other is looked at, for
-# one that already holds part of the work would leave that part out. Else it is
-# the one of origin/main, origin/refactor/* and origin/release/* whose
-# merge base with HEAD is the newest, the current branch's own remote branch
-# left out, and origin/main when none is newer. It reads only local refs.
+# The branch the work targets is what scripts/target-ref.sh says:
+# TEHAS_VERIFY_BASE when it is set, else one of the local refs of origin.
+# A file that moved is the change in both places. When nothing differs from
+# the merge base with that branch and nothing is untracked, --changed chooses
+# no test, says so on a skip line, and runs the other steps. With
+# TEHAS_VERIFY_REFUSE_EMPTY=1 it refuses such a run, and fails: the work is in
+# the base already, as when the base is HEAD, holds HEAD, or took a pull
+# request's head by a fast forward, so a pass would check nothing. CI sets it
+# for a pull request (.github/workflows/verify.yml), and a person may. Lean
+# must not: it runs the fast gate again at its base, where nothing differs,
+# and takes a red there for a red the head did not make, whatever failed
+# (trail-openers/pi-rukas#3263). A change not yet committed is the change.
 # Every mode runs the architecture test (scripts/architecture.py) with --base
 # the merge base with that branch, on the files git would commit now, untracked
 # ones included. No merge base fails that step, and so does a standard the
@@ -248,31 +253,19 @@ mode=${1:-}
 mode=${mode#--}
 mode=${mode:-plain}
 
-target_ref() {
-  local r to own best=origin/main best_mb mb
-  if [ -n "${TEHAS_VERIFY_BASE:-}" ]; then
-    echo "$TEHAS_VERIFY_BASE"
-    return
+base_ref=$(scripts/target-ref.sh)
+# --changed: the paths the change touched, before a kept pass can answer for
+# them. -z, for git quotes a name that is not ASCII; --no-renames, for a moved
+# file changed the place it left too.
+touched=()
+base=$(git merge-base HEAD "$base_ref" 2>/dev/null)
+if [ "$changed" = 1 ] && [ -n "$base" ]; then
+  mapfile -t -d '' touched < <({ git diff --name-only --no-renames -z "$base" && git ls-files -z --others --exclude-standard; } | sort -zu)
+  if [ "${#touched[@]}" = 0 ] && [ "${TEHAS_VERIFY_REFUSE_EMPTY:-}" = 1 ]; then
+    echo "FAIL  the change: the work is already in $base_ref: nothing differs from the merge base with it, so there is nothing to compare"
+    exit 1
   fi
-  own=origin/$(git symbolic-ref -q --short HEAD)
-  best_mb=$(git merge-base HEAD origin/main 2>/dev/null)
-  # origin/HEAD comes first, and not at all where its branch is gone.
-  while read -r r to; do
-    if [ "$r" = origin/HEAD ]; then
-      [ "${to:-origin/main}" = origin/main ] && continue
-      echo "$to"
-      return
-    fi
-    [ "$r" = "$own" ] && continue
-    mb=$(git merge-base HEAD "$r" 2>/dev/null) || continue
-    # Newer: the merge base so far is an ancestor of this one.
-    if [ -z "$best_mb" ] || { [ "$mb" != "$best_mb" ] && git merge-base --is-ancestor "$best_mb" "$mb"; }; then
-      best=$r best_mb=$mb
-    fi
-  done < <(git for-each-ref --format='%(refname:lstrip=2) %(symref:lstrip=2)' refs/remotes/origin/HEAD refs/remotes/origin/refactor/ refs/remotes/origin/release/ 2>/dev/null)
-  echo "$best"
-}
-base_ref=$(target_ref)
+fi
 
 # A tree that passed is not checked again: the same files, tracked or not, in
 # the same mode, from the same merge base for --changed, with the same tools.
@@ -451,13 +444,11 @@ has() { command -v "$1" >/dev/null 2>&1; }
 # --changed: the paths the change touched and what scripts/select-tests.sh
 # makes of them. A selection that needs everything turns into the plain gate.
 cargo_wanted=1 tests=() nodes=() paths=() omitted=() crates=()
-base=$(git merge-base HEAD "$base_ref" 2>/dev/null)
 if [ "$changed" = 1 ]; then
   sel=
   if [ -z "$base" ]; then
     sel="full there is no merge base with $base_ref"
   else
-    mapfile -t touched < <({ git diff --name-only "$base" && git ls-files --others --exclude-standard; } | sort -u)
     for p in "${touched[@]}"; do
       [ -e "$p" ] && paths+=("$p")
     done
@@ -483,6 +474,7 @@ if [ "$changed" = 1 ]; then
     [ "${#crates[@]}" = 0 ] || what=", the crates ${crates[*]}"
     echo "note  ${#touched[@]} changed paths since ${base:0:12} on $base_ref: ${#tests[@]} test files, ${#nodes[@]} front page files$what"
     [ "${#omitted[@]}" = 0 ] || echo "note  left to the full gate: ${omitted[*]}"
+    [ "${#touched[@]}" != 0 ] || echo "skip  the tests of the change (nothing differs from the merge base with $base_ref; TEHAS_VERIFY_REFUSE_EMPTY=1 refuses such a run)"
   fi
 fi
 

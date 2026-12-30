@@ -22,7 +22,7 @@ t_xtask || {
 fresh() {
   rm -rf "$repo"
   mkdir -p "$repo/scripts" "$repo/test/fixtures/headless-x" "$repo/lib" "$repo/libexec" "$repo/docs" "$repo/host/fun"
-  cp "$T_ROOT/scripts/test.sh" "$T_ROOT/scripts/verify.sh" "$repo/scripts/"
+  cp "$T_ROOT/scripts/test.sh" "$T_ROOT/scripts/verify.sh" "$T_ROOT/scripts/target-ref.sh" "$repo/scripts/"
   printf '#!/usr/bin/env bash\nexec "%s" select-tests --root "$(cd "$(dirname "$0")/.." && pwd)" "$@"\n' "$T_XTASK" >"$repo/scripts/select-tests.sh"
   chmod +x "$repo/scripts/select-tests.sh"
   for s in check-generic check-bash-lines check-test-lines; do printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/$s.sh" && chmod +x "$repo/scripts/$s.sh"; done
@@ -284,13 +284,10 @@ t_eq "$t_rc" 0
 [ -e "$T/ran-c_test.sh" ] || t_bad "the new c_test.sh did not run"
 [ ! -e "$T/ran-a_test.sh" ] || t_bad "a_test.sh ran"
 
-t_case "verify.sh --changed with no change runs no test file"
+t_case "verify.sh --changed with no change runs no test file and says so, and is refused where TEHAS_VERIFY_REFUSE_EMPTY=1 asks"
 gitrepo
-t_run "cd '$repo' && bash scripts/verify.sh --changed"
-t_eq "$t_rc" 0
-t_contains "$t_out" "note  0 changed paths"
-t_contains "$t_out" "skip  shellcheck and the shell tests"
-t_lacks "$t_out" "ok    shellcheck"
+t_run "cd '$repo' && bash scripts/verify.sh --changed"; t_eq "$t_rc" 0; t_contains "$t_out" "note  0 changed paths"; t_contains "$t_out" "skip  the tests of the change (nothing differs from the merge base with origin/main;"; t_lacks "$t_out" "ok    shellcheck"
+t_run "cd '$repo' && TEHAS_VERIFY_REFUSE_EMPTY=1 bash scripts/verify.sh --changed"; t_eq "$t_rc" 1; t_contains "$t_out" "FAIL  the change: the work is already in origin/main: nothing differs from the merge base with it, so there is nothing to compare"
 [ ! -e "$T/ran-a_test.sh" ] || t_bad "a_test.sh ran"
 
 t_case "verify.sh --changed names a change with no test file and no linted script as a skip, not ok"

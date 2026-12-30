@@ -11,7 +11,7 @@ g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
 fresh() { # the exit status of the stub test.sh
   rm -rf "$tree" "$T/test-args"
   mkdir -p "$tree/scripts" && : >"$tree/scripts/architecture.py"
-  cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/"
+  cp "$T_ROOT/scripts/verify.sh" "$T_ROOT/scripts/target-ref.sh" "$tree/scripts/"
   for s in check-generic check-bash-lines check-test-lines select-tests; do
     printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/$s.sh"
   done
@@ -28,25 +28,17 @@ t_stub node 'exit 0'
 
 t_case "paths with nothing to test or lint are a skip line, not ok"
 fresh 3 && echo note >"$tree/notes.md"
-t_run "$gate"
-t_eq "$t_rc" 0
-t_eq "$(cat "$T/test-args")" "notes.md"
-t_contains "$t_out" "skip  shellcheck and the shell tests (no test file or shell script among the change)"
-t_lacks "$t_out" "ok    shellcheck"
+t_run "$gate"; t_eq "$t_rc" 0; t_eq "$(cat "$T/test-args")" "notes.md"
+t_contains "$t_out" "skip  shellcheck and the shell tests (no test file or shell script among the change)"; t_lacks "$t_out" "ok    shellcheck"
 
 t_case "a change with no path to give is a skip line and runs no test"
-fresh 0
-t_run "$gate"
-t_eq "$t_rc" 0
-t_eq "$(test -e "$T/test-args" && echo ran)" ""
-t_contains "$t_out" "skip  shellcheck and the shell tests (no test file or shell script among the change)"
+fresh 0; echo gone >"$tree/gone.md" && g add -A && g commit -q -m gone && g update-ref refs/remotes/origin/main HEAD && g rm -q gone.md && g commit -q -m work
+t_run "$gate"; t_eq "$t_rc" 0; t_eq "$(test -e "$T/test-args" && echo ran)" ""; t_contains "$t_out" "skip  shellcheck and the shell tests (no test file or shell script among the change)"
 
 t_case "paths that ran a check are ok"
 fresh 0 && echo note >"$tree/notes.md"
-t_run "$gate"
-t_eq "$t_rc" 0
-t_contains "$t_out" "ok    shellcheck and the shell tests of the change"
-t_lacks "$t_out" "skip  shellcheck"
+t_run "$gate"; t_eq "$t_rc" 0
+t_contains "$t_out" "ok    shellcheck and the shell tests of the change"; t_lacks "$t_out" "skip  shellcheck"
 
 t_case "a failed check fails the gate"
 fresh 1 && echo note >"$tree/notes.md"
@@ -54,7 +46,7 @@ t_run "$gate"
 t_eq "$t_rc" 1
 t_contains "$t_out" "FAIL  shellcheck and the shell tests of the change"
 
-t_case "a branch off a second base measures from that base, or from TEHAS_VERIFY_BASE"
+t_case "a branch off a second base measures from that base, or from TEHAS_VERIFY_BASE; with the work in the base already it chooses no test, and is refused where TEHAS_VERIFY_REFUSE_EMPTY=1 asks; a change not yet committed is the change"
 fresh 0
 echo a >"$tree/a.md" && g add -A && g commit -q -m second && g update-ref refs/remotes/origin/release/x HEAD
 echo b >"$tree/b.md" && g add -A && g commit -q -m work
@@ -63,6 +55,17 @@ t_eq "$(cat "$T/test-args")" "b.md"
 t_contains "$t_out" "on origin/release/x"
 t_run "export TEHAS_VERIFY_BASE=origin/main; $gate"
 t_eq "$(cat "$T/test-args")" "a.md b.md"
+rm "$T/test-args"; t_run "export TEHAS_VERIFY_BASE=HEAD; $gate"; t_eq "$t_rc:$(test -e "$T/test-args" && echo ran)" 0:; t_contains "$t_out" "skip  the tests of the change (nothing differs from the merge base with HEAD;"; t_run "export TEHAS_VERIFY_BASE=HEAD TEHAS_VERIFY_REFUSE_EMPTY=1; $gate"; t_eq "$t_rc:$(test -e "$T/test-args" && echo ran)" 1:; t_contains "$t_out" "FAIL  the change: the work is already in HEAD: nothing differs from the merge base with it, so there is nothing to compare"
+g update-ref refs/remotes/origin/release/x HEAD && g checkout -q HEAD~1; t_run "export TEHAS_VERIFY_REFUSE_EMPTY=1; $gate"; t_eq "$t_rc:$(test -e "$T/test-args" && echo ran)" 1:; t_contains "$t_out" "FAIL  the change: the work is already in origin/release/x"
+echo note >"$tree/notes.md"; t_run "export TEHAS_VERIFY_BASE=HEAD; $gate"; t_eq "$t_rc:$(cat "$T/test-args")" 0:notes.md
+
+t_case "lean's run at its base, a worktree of the base where nothing differs, is green after a head red for a reason of its own, never refused"
+fresh 0; printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$tree/scripts/test.sh"; g commit -q -am red; t_run "$gate"; t_eq "$t_rc" 1; t_contains "$t_out" "FAIL  shellcheck and the shell tests of the change"
+g worktree add -q --detach "$tree/.worktrees/lean-1-baseline-base" origin/main; t_run "cd '$tree/.worktrees/lean-1-baseline-base' && TEHAS_VERIFY_FRESH=1 TEHAS_VERIFY_LOGS='$T/logs' scripts/verify.sh --changed"; t_eq "$t_rc" 0; t_lacks "$t_out" "FAIL"
+
+t_case "a file that moved, its name not ASCII, is the change in both places"
+fresh 0; mkdir "$tree/a" "$tree/b"; echo x >"$tree/a/ä.rs"; printf '%s\n' '#!/usr/bin/env bash' "echo \"\$*\" >'$T/sel-args'" >"$tree/scripts/select-tests.sh"; g add -A; g commit -q -m a; g update-ref refs/remotes/origin/main HEAD; g mv a/ä.rs b/ä.rs; g commit -q -m moved
+t_run "$gate"; t_eq "$t_rc:$(cat "$T/sel-args")" "0:a/ä.rs b/ä.rs"
 
 t_case "nothing to check in a run that is no --changed one still fails"
 fresh 3
@@ -76,9 +79,9 @@ arch() { local m w=FAIL; [ "$1" = 1 ] || w="ok  "; for m in --changed ''; do t_r
 t_case "the architecture test passes a clean change"; fresh 0 && std v2 && echo note >"$tree/notes.md" && arch 0 "ok    the architecture test"
 t_case "a planted breach, untracked yet, fails the architecture test"; fresh 0 && std v2 && echo 'call("/api/x")' >"$tree/src/b.rs" && arch 1 "routes (R1): 1 places, 0 allowed"
 t_case "a base that is not here fails the architecture test, never passes it"; fresh 0 && std v2 && arch 1 "no merge base of HEAD with origin/gone here" TEHAS_VERIFY_BASE=origin/gone
-t_case "a standard neither fetched nor cached fails the architecture test"; fresh 0 && std std5 && arch 1 "cannot read the line's head" "XDG_CACHE_HOME='$T/c' TEHAS_STANDARD_FROM='$T/none'"
+t_case "a standard neither fetched nor cached fails the architecture test"; fresh 0 && std std5 && echo note >"$tree/notes.md" && arch 1 "cannot read the line's head" "XDG_CACHE_HOME='$T/c' TEHAS_STANDARD_FROM='$T/none'"
 t_case "a tree without the script fails the architecture test"; fresh 0 && rm "$tree/scripts/architecture.py" && arch 1 "can't open file"
-t_case "a fetch of the standard that hangs ends at its bound and fails"; fresh 0 && std std5 && arch 1 "did not end within 2 s: the fetch of the standard hangs" "XDG_CACHE_HOME='$T/c2' TEHAS_VERIFY_STANDARD_SECONDS=2 TEHAS_STANDARD_FROM=ssh://h/r GIT_SSH_VARIANT=simple GIT_SSH_COMMAND='sleep 20;:'"
+t_case "a fetch of the standard that hangs ends at its bound and fails"; fresh 0 && std std5 && echo note >"$tree/notes.md" && arch 1 "did not end within 2 s: the fetch of the standard hangs" "XDG_CACHE_HOME='$T/c2' TEHAS_VERIFY_STANDARD_SECONDS=2 TEHAS_STANDARD_FROM=ssh://h/r GIT_SSH_VARIANT=simple GIT_SSH_COMMAND='sleep 20;:'"
 t_case "a run at a cached standard passes, says so on a note line, and is not kept"; fresh 0 && echo 'print("Warning: s could not be reached; the checks ran at the last resolution of v4, cached at c.")' >"$tree/scripts/architecture.py" && arch 0 $'ok    the architecture test (scripts/architecture.py)\nnote  Warning: s could not be reached; the checks ran at the last resolution of v4'
 t_run "cd '$tree' && TEHAS_VERIFY_LOGS='$T/logs' scripts/verify.sh --changed && scripts/verify.sh --changed"; t_eq "$t_rc" 0; t_lacks "$t_out" "this tree passed already"
 

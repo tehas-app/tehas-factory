@@ -31,11 +31,11 @@ fn checkout(name: &str, suite: &str) -> (TestDir, PathBuf) {
         fs::create_dir_all(d.join(dir)).unwrap();
     }
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    copy_exe(
-        repo.join("scripts/verify.sh"),
-        tree.join("scripts/verify.sh"),
-    )
-    .unwrap();
+    // The gate and the script that names the branch its change is measured from.
+    for script in ["verify.sh", "target-ref.sh"] {
+        let at = format!("scripts/{script}");
+        copy_exe(repo.join(&at), tree.join(&at)).unwrap();
+    }
     for (script, body) in [
         ("check-generic", ""),
         ("check-bash-lines", ""),
