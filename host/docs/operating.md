@@ -1884,7 +1884,14 @@ finishes, and the poll still gives up work that is finished: it stops a cycle
 whose issue is closed or whose pull request is merged or closed, stops one nobody
 has heard from, and clears an issue marked `tehas:running` with no cycle behind
 it. A paused factory therefore keeps no slot and no model time for work it has
-already done. `tehas status` prints one line for the flag, with when it was
+already done.
+
+A pause is no stop of every write. Each poll still ends with its tidy, which takes
+[the state labels](#3-what-happens-next) off closed issues, also those that another factory
+or a person left there, and gives `tehas:shipped` to those a merged pull request closed. For
+a factory that writes nothing to the code host, see [Read-only](#read-only).
+
+`tehas status` prints one line for the flag, with when it was
 written and why; the dashboard says the factory is
 paused and, while a cycle is still running, that it is finishing that issue.
 
