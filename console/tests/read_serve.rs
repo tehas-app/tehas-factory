@@ -1190,6 +1190,8 @@ fn a_clock_that_jumps_while_it_runs_closes_the_port_and_writes_no_time() {
     assert!(!run.is_finished());
 
     ahead.store(120 + 2 * HOUR, Ordering::SeqCst);
+    // A port that stays open is a red here, and no wait without an end.
+    until("the end of the command", || run.is_finished().then_some(()));
     assert_eq!(run.join().unwrap(), 78);
     assert!(refuses(both.at));
     assert_eq!(both.host.read().written(), Written::At(begun + 120));
