@@ -71,9 +71,22 @@ impl Ran {
         self.status == Some(0)
     }
 
-    /// What it printed, where it ended well and was read to its end.
+    /// Whether it ended well and was read to its end.
+    pub fn whole(&self) -> bool {
+        self.ok() && !self.unread
+    }
+
+    /// What it printed, where it is whole.
     pub fn answer(self) -> Option<String> {
-        (self.ok() && !self.unread).then_some(self.out)
+        self.whole().then_some(self.out)
+    }
+
+    /// [`Ran::answer`] as `$(...)` of a shell gives it, without the ends of line
+    /// behind it.
+    pub fn printed(self) -> Option<String> {
+        let mut said = self.answer()?;
+        said.truncate(said.trim_end_matches('\n').len());
+        Some(said)
     }
 
     /// Whether there was no such program, or it could not be started.
@@ -223,6 +236,19 @@ pub fn read_grace(cmd: Command, bound: Duration, grace: Duration) -> Ran {
     Ran::of(&program, run_read(cmd, None, caps))
 }
 
+/// [`read`] for a command that a person waits for at a terminal: it stays in the group
+/// of who asks, so a Ctrl-C ends it too. At its bound the program alone is ended, and
+/// what it left running is not.
+pub fn read_beside(mut cmd: Command, bound: Duration) -> Ran {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let caps = Caps {
+        bound,
+        grace: GRACE,
+        ceiling: None,
+    };
+    Ran::of(&program, run_in(&mut cmd, None, caps, false))
+}
+
 /// The times and the cap of one capped run, riding together: the bound, the
 /// grace between TERM and KILL, and the ceiling on the bytes of the answer
 /// when there is one.
@@ -281,8 +307,12 @@ pub(crate) fn run_read(mut cmd: Command, input: Option<&str>, caps: Caps) -> Opt
     // A group of its own, as run_grace_env: a program that starts another one
     // leaves it holding the pipes when it goes, so the group is signalled
     // rather than the child alone.
+    run_in(cmd.process_group(0), input, caps, true)
+}
+
+/// `cmd` run and read, `leads` a group of its own or not.
+fn run_in(cmd: &mut Command, input: Option<&str>, caps: Caps, leads: bool) -> Option<Ended> {
     let mut child = cmd
-        .process_group(0)
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -306,7 +336,7 @@ pub(crate) fn run_read(mut cmd: Command, input: Option<&str>, caps: Caps) -> Opt
     let began = Instant::now();
     let out = Reading::of(child.stdout.take(), caps.ceiling);
     let err = Reading::of(child.stderr.take(), Some(MOST_ERR));
-    let status = wait(&mut child, caps.bound, caps.grace, true);
+    let status = wait(&mut child, caps.bound, caps.grace, leads);
     // One that did not heed the TERM: its group has had it, and its grace.
     let forced = began.elapsed() >= caps.bound.saturating_add(caps.grace);
     let read_by = |end: Duration| {
@@ -327,11 +357,11 @@ pub(crate) fn run_read(mut cmd: Command, input: Option<&str>, caps: Caps) -> Opt
         whole = [out.ended(), err.ended()];
         let mut killed = caps.bound.saturating_add(caps.grace);
         // A program that ran out of its time has had the TERM.
-        if status.is_some() && !forced {
+        if leads && status.is_some() && !forced {
             killed = began.elapsed().saturating_add(caps.grace);
             signal("-TERM", &group);
         }
-        if !read_by(killed) {
+        if leads && !read_by(killed) {
             signal("-KILL", &group);
             read_by(began.elapsed() + KILLED);
         }
@@ -1031,6 +1061,37 @@ mod tests {
         }
     }
 
+    /// A command that stays beside its caller is in the caller's group, and ends by its
+    /// bound all the same. What it left running holds the call no longer than that.
+    #[test]
+    fn a_command_beside_its_caller_shares_its_group_and_ends_in_time() {
+        let sh = |script: &str| {
+            let mut cmd = Command::new("bash");
+            cmd.args(["-c", script]);
+            cmd
+        };
+        let group = "ps -o pgid= -p $$ | tr -d ' '";
+        let long = Duration::from_secs(60);
+        let own = Command::new("ps")
+            .args(["-o", "pgid=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        let own = String::from_utf8(own.stdout).unwrap();
+        let beside = read_beside(sh(group), long).printed();
+        assert_eq!(beside.as_deref(), Some(own.trim()));
+        assert_ne!(read(sh(group), long).printed(), beside);
+        let ms = Duration::from_millis(400);
+        for script in [
+            "exec sleep 30",
+            "setsid sleep 3 & echo half",
+            "sleep 3 & echo half",
+        ] {
+            let began = Instant::now();
+            assert_eq!(read_beside(sh(script), ms).answer(), None, "{script}");
+            assert!(began.elapsed() < Duration::from_secs(2), "{script}");
+        }
+    }
+
     /// An answer is what a program said that ended well and was read to its end.
     #[test]
     fn an_answer_is_whole_or_none() {
@@ -1042,6 +1103,7 @@ mod tests {
         };
         for (script, answer) in [
             ("echo out", Some("out\n")),
+            ("printf 'a\\nb\\n\\n'", Some("a\nb\n\n")),
             ("echo out; exit 3", None),
             ("setsid sleep 3 & echo out", None),
             ("echo out; sleep 3", None),
@@ -1049,6 +1111,8 @@ mod tests {
             let ran = said("bash", script);
             assert!(!ran.not_started(), "{script}");
             assert_eq!(ran.answer().as_deref(), answer, "{script}");
+            let printed = said("bash", script).printed();
+            assert_eq!(printed.as_deref(), answer.map(str::trim_end), "{script}");
         }
         assert!(said("/nonexistent/bash", "").not_started());
     }

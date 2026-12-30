@@ -144,10 +144,8 @@ fn commit_of(cmd: &[&str], image: &str, bound: Duration) -> Option<String> {
         "{{index .Config.Labels \"tehas.rukas\"}}|{{index .Config.Labels \"tehas.rukas.images\"}}";
     let args = strings(cmd, &["image", "inspect", "--format", format, image]);
     let out = run_full(cmd[0], &args, None, bound, READ_GRACE, &[]);
-    if !out.ok() {
-        return None;
-    }
-    let commit = out.out.lines().next()?.split('|').next()?;
+    let said = out.answer()?;
+    let commit = said.lines().next()?.split('|').next()?;
     let shaped = (7..=40).contains(&commit.len())
         && commit
             .bytes()

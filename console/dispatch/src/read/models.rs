@@ -129,7 +129,7 @@ pub fn images(m: &Models, url: &str, key: &str, server: &dyn ModelServer) -> Val
         ],
         Duration::from_secs(30),
     );
-    let line = if r.ok() {
+    let line = if r.whole() {
         r.out.lines().next().unwrap_or("").to_string()
     } else {
         String::new()
@@ -195,7 +195,7 @@ pub fn continues() -> bool {
         Duration::from_secs(wait),
     );
     let caps: Value = serde_json::from_str(&r.out).unwrap_or(Value::Null);
-    r.ok() && caps.pointer("/features/continuePr") == Some(&json!(true))
+    r.whole() && caps.pointer("/features/continuePr") == Some(&json!(true))
 }
 
 #[cfg(test)]

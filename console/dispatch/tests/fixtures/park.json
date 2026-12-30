@@ -1225,10 +1225,11 @@
    ],
    "expect": {
     "log": [
+     "would update the checkout, and refresh the code index first where that is due",
      "would run a cycle for #7 (retry answered by alice)"
     ],
     "nothing": true,
-    "picked": [],
+    "picked": [7],
     "exit": 0
    }
   },

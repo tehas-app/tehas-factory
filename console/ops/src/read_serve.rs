@@ -190,7 +190,7 @@ fn cpus(of_host: u32) -> String {
 
 /// Docker's own count: this process may itself be bound to fewer.
 fn processors(docker: &str) -> Result<u32, Refused> {
-    mcp::stdout_of(Command::new(docker).args(["info", "--format", "{{.NCPU}}"]))
+    mcp::stdout_of(docker, &["info", "--format", "{{.NCPU}}"])
         .and_then(|count| count.trim().parse().ok())
         .filter(|count| *count > 0)
         .ok_or(failed(
@@ -357,14 +357,10 @@ fn quiet(docker: &str, words: &[&str]) -> bool {
 fn no_container(docker: &str) -> Result<(), Refused> {
     quiet(docker, &["rm", "-f", NAME]);
     let filter = format!("name=^/?{NAME}$");
-    let left = mcp::stdout_of(Command::new(docker).args([
-        "ps",
-        "-a",
-        "--filter",
-        &filter,
-        "--format",
-        "{{.Names}}",
-    ]));
+    let left = mcp::stdout_of(
+        docker,
+        &["ps", "-a", "--filter", &filter, "--format", "{{.Names}}"],
+    );
     match left.as_deref() {
         Some("") => Ok(()),
         Some(_) => Err(failed(format!("could not remove the container {NAME}"))),
@@ -491,7 +487,7 @@ pub(crate) fn served(home: &Path, addr: &str) -> Served {
         };
     }
     let silent = match mcp::probe_addr(addr, PORT) {
-        None => Some(format!("TEHAS_HOST_ADDR {addr} names no address")),
+        None => Some("TEHAS_HOST_ADDR names no address".to_string()),
         Some(at) => asked(&program, home, at).map(|why| {
             format!("the read server does not answer on {at}: {why}: see the journal of tehas-read.service")
         }),

@@ -71,6 +71,9 @@ fn given(args: &[String]) -> Option<(PathBuf, SocketAddr)> {
     }
 }
 
+/// In fixed words, for the health file that anyone is served has them. What the system
+/// or the TLS library says goes to standard error, for a person who runs the probe: the
+/// health run drops it.
 fn why_of(e: &io::Error) -> String {
     match e.kind() {
         ErrorKind::WouldBlock | ErrorKind::TimedOut => {
@@ -79,9 +82,15 @@ fn why_of(e: &io::Error) -> String {
         ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset => {
             "the connection ended with no answer".to_string()
         }
-        // The rest is the system's or the TLS library's word on this host's own
-        // server.
-        _ => e.to_string(),
+        ErrorKind::ConnectionRefused => "nobody listens there".to_string(),
+        ErrorKind::InvalidData => {
+            say(&e.to_string());
+            "who answers has not this factory's certificate and its key".to_string()
+        }
+        _ => {
+            say(&e.to_string());
+            "it cannot be reached".to_string()
+        }
     }
 }
 
@@ -118,4 +127,54 @@ pub fn main(args: &[String]) -> u8 {
     };
     let _ = writeln!(io::stdout(), "{why}");
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{given, why_of};
+    use std::io::ErrorKind;
+
+    /// What the health file says of a server that gave no good answer, in fixed words.
+    #[test]
+    fn each_way_to_get_no_answer_has_its_words() {
+        for (kind, words) in [
+            (ErrorKind::TimedOut, "no answer within 2 s"),
+            (ErrorKind::WouldBlock, "no answer within 2 s"),
+            (
+                ErrorKind::UnexpectedEof,
+                "the connection ended with no answer",
+            ),
+            (
+                ErrorKind::ConnectionReset,
+                "the connection ended with no answer",
+            ),
+            (ErrorKind::ConnectionRefused, "nobody listens there"),
+            (
+                ErrorKind::InvalidData,
+                "who answers has not this factory's certificate and its key",
+            ),
+            (ErrorKind::PermissionDenied, "it cannot be reached"),
+        ] {
+            assert_eq!(why_of(&kind.into()), words, "{kind:?}");
+        }
+    }
+
+    /// The harm: a word that is not known is passed over, and another question is asked
+    /// than the caller meant.
+    #[test]
+    fn its_two_arguments_are_taken_by_their_names_alone() {
+        let of = |words: [&str; 4]| given(&words.map(String::from));
+        let (dir, at) = ("/srv/f", "127.0.0.1:443");
+        let is = of(["--home", dir, "--at", at]).unwrap();
+        assert_eq!(is, (dir.into(), at.parse().unwrap()));
+        for wrong in [
+            ["--hom", dir, "--at", at],
+            ["--home", dir, "--to", at],
+            ["--at", at, "--home", dir],
+            ["--home", dir, "--at", "nowhere"],
+        ] {
+            assert_eq!(of(wrong), None, "{wrong:?}");
+        }
+        assert_eq!(given(&[]), None);
+    }
 }

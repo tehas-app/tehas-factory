@@ -381,6 +381,8 @@ pub struct PlanView {
     pub refused: Option<Vec<u64>>,
     pub held: Option<Vec<u64>>,
     pub opened: Opened,
+    /// How many turns it had.
+    pub turns: u64,
 }
 
 /// How much of the hold of refreshes on record a poll reads: a longer one
@@ -412,6 +414,7 @@ pub(crate) fn plan_view(view: &Value) -> Option<PlanView> {
         refused: ids("millwright_refused"),
         held: ids("held"),
         opened: Record::of(view).unwrap_or_default().opened,
+        turns: view.get("turns").and_then(Value::as_u64).unwrap_or(0),
     })
 }
 
@@ -2130,7 +2133,8 @@ fn issue(v: &Value) -> Issue {
             let text = |v: &Value| v.as_str().map(str::to_string);
             let planning = |row: &Value| {
                 let mut view = plan_view(&shape(row))?;
-                view.opened = plan_view(row)?.opened;
+                let of_row = plan_view(row)?;
+                (view.opened, view.turns) = (of_row.opened, of_row.turns);
                 Some(Planning {
                     comment_id: match row.get("comment_id") {
                         None | Some(Value::Null) => String::new(),

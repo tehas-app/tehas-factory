@@ -5,6 +5,7 @@
 use super::vet;
 use crate::plugin::hosts;
 use crate::plugin::manifest;
+use crate::testing::processor_time;
 
 const MAIN: &str =
     "import { fs } from \"tehas\";\nexport function run(ctx) { fs.write(\"/out/a\", ctx); }\n";
@@ -676,10 +677,10 @@ fn a_deep_or_wide_page_is_read_in_bounded_time_on_a_default_thread() {
     let (deep, wide, took) = std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(move || {
-            let start = std::time::Instant::now();
+            let start = processor_time();
             let deep = refusals(&shipped(&[("dist/view/index.html", &deep)]));
             let wide = refusals(&shipped(&[("dist/view/index.html", &wide)]));
-            (deep, wide, start.elapsed())
+            (deep, wide, processor_time() - start)
         })
         .unwrap()
         .join()
@@ -693,7 +694,7 @@ fn a_deep_or_wide_page_is_read_in_bounded_time_on_a_default_thread() {
         !wide.iter().any(|w| w.starts_with("dist/view/index.html")),
         "{wide:#?}"
     );
-    assert!(took.as_secs() < 20, "{took:?}");
+    assert!(took.as_secs() < 20, "{took:?} of processor time");
 }
 
 /// The fifth review: an SVG attribute that takes a CSS `url()` (`fill`,

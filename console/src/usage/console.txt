@@ -23,5 +23,6 @@ new cycle of the issue wrote the file again since, and the lines start it
 over.
 host/docs/api.md says what each field means.
 
-Exit: 0 the lines printed; 1 there is no console file of that issue; 64 an
+Exit: 0 the lines printed; 1 there is no console file of that issue, or neither
+HOME nor the system names a home of the account; 64 an
 argument it does not know, or neither TEHAS_HOME nor HOME is set.

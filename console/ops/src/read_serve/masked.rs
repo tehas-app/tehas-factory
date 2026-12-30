@@ -135,5 +135,11 @@ mod tests {
         // One that holds no word of the mask.
         fs::write(account.join(".config/tehas/instance-dir"), "/i").unwrap();
         assert_eq!(why(), None);
+        // A file that cannot be looked at is not one that is gone.
+        let folder = models.parent().unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        assert_eq!(why(), None);
+        fs::write(folder, "").unwrap();
+        assert_eq!(why().unwrap(), changed);
     }
 }

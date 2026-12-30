@@ -22,6 +22,7 @@ use tehas_adapter_api::http::wire::{
     Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
 };
 use tehas_adapter_api::http::Gate;
+use tehas_core::testing::processor_time;
 use tehas_ports::{At, Secret, Sent, Token};
 
 use crate::egress::direct::Direct;
@@ -1886,14 +1887,6 @@ fn answered_by(act: Act, answer: u32, wait: Duration) -> (Result<Incoming, Fault
         ..spec()
     };
     (send(&mut up, &s), f)
-}
-
-/// The processor time this thread has used so far. A thread that waits for a
-/// processor uses none, so a busy machine adds nothing to what a law reads.
-fn processor_time() -> Duration {
-    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
-    let nanos = stat.split(' ').next().and_then(|n| n.parse().ok());
-    Duration::from_nanos(nanos.expect("a count of nanoseconds"))
 }
 
 /// The fake upstream that will answer by `act`, and the upstream on it,

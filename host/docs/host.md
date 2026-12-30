@@ -2234,6 +2234,9 @@ factory's logs, and the docs server has no sign-in. So by default the server
 does not serve it: `/live/console-<n>.txt` answers 404, and the console panel
 of the dashboard stays empty; the dashboard still marks the cycle live or
 ended. The setting changes nothing else under `/live/`.
+In a path below the home of the factory's account it shows an `x` for each letter of
+that home, a `0` for each digit and a `_` for a letter that is not ASCII, `/xxxx/xx/notes`:
+the name of the account is left out.
 `TEHAS_SITE_CONSOLE=on` in `instance.env` serves the console to anyone who can
 reach the site, for an instance whose site is also its demo. A full key of
 [the MCP server](/mcp-server) reads the console either way, with

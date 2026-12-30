@@ -23,6 +23,7 @@
 use crate::file::read_regular;
 use crate::kept::{self, Holds};
 use crate::secret::secret_name;
+use crate::served::Folders;
 use regex::{Captures, Regex};
 use std::cmp::Reverse;
 use std::io::Write;
@@ -48,6 +49,8 @@ mod kept_tests;
 mod line_end_tests;
 #[cfg(test)]
 mod place_tests;
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 mod short_tests;
 #[cfg(test)]
@@ -1760,6 +1763,15 @@ fn marker_name(name: &str) -> bool {
 /// log's lines alone: a log read line by line never shows the value whole.
 /// The whole text masks do not hold them.
 fn secret_list(vars: impl Iterator<Item = (String, String)>, models: &[String]) -> Held {
+    secret_list_of(vars, models, &Folders::of_env())
+}
+
+// The same with the folders given that a console file names in their shape alone.
+fn secret_list_of(
+    vars: impl Iterator<Item = (String, String)>,
+    models: &[String],
+    folders: &Folders,
+) -> Held {
     let given: Vec<(bool, String)> = vars
         .filter(|(name, _)| secret_name(name))
         .map(|(name, value)| (is_list(&name), without_format(&value)))
@@ -1778,30 +1790,40 @@ fn secret_list(vars: impl Iterator<Item = (String, String)>, models: &[String]) 
             lines.extend(value.lines().map(str::to_string));
         }
     }
-    let forms = whole.iter().flat_map(|value| line_end_forms(value));
-    let forms = kept(forms.collect());
-    let whole = longest_first(kept(whole));
-    let forms = forms.into_iter().filter(|v| !whole.contains(v)).collect();
-    let lines = longest_first(kept(lines))
-        .into_iter()
+    let ends = whole.iter().flat_map(|value| line_end_forms(value));
+    let forms = kept(ends.collect());
+    let (whole, lines) = (longest_first(kept(whole)), longest_first(kept(lines)));
+    // One step over all that is held, so that no form is left without the one that a
+    // file has it in. The bound was asked of the value: its form with `~` can be shorter.
+    let held = whole.iter().chain(&lines).chain(&forms);
+    let in_files = held.flat_map(|value| folders.forms_in_files(value));
+    let in_files = as_masked(in_files.filter(|form| !marker_piece(form)).collect());
+    let forms: Vec<String> = forms.into_iter().filter(|v| !whole.contains(v)).collect();
+    let is_new = |v: &String| !whole.contains(v) && !forms.contains(v);
+    let in_files = in_files.into_iter().filter(is_new).collect();
+    let lines = (lines.into_iter())
         .filter(|line| !whole.contains(line))
         .collect();
     Held {
         whole,
         lines,
         forms,
+        in_files,
     }
 }
 
-// The values trimmed, and those the bound keeps: each of them, and each as
-// the key block rule and the kept markers leave the text it is hidden from,
-// so a value that holds a marker is still matched whole.
+// The values trimmed, and those the bound keeps.
 fn kept(values: Vec<String>) -> Vec<String> {
-    let kept: Vec<String> = values
+    let kept = values
         .into_iter()
         .map(|value| value.trim().to_string())
-        .filter(|v| v.chars().count() >= SHORTEST_SECRET && !marker_piece(v))
-        .collect();
+        .filter(|v| v.chars().count() >= SHORTEST_SECRET && !marker_piece(v));
+    as_masked(kept.collect())
+}
+
+// Each of the values, and each as the key block rule and the kept markers leave
+// the text it is hidden from, so a value that holds a marker is still matched whole.
+fn as_masked(kept: Vec<String>) -> Vec<String> {
     let mut all = kept.clone();
     for value in kept {
         let (guarded, _) = guard_markers(&value);
@@ -1892,11 +1914,18 @@ struct Held {
     lines: Vec<String>,
     // The other forms of the values, for every mask: line_end_forms.
     forms: Vec<String>,
+    // Those of the values, the lines and the forms that have a folder in them which a
+    // served file names in another way, for every mask: Folders::forms_in_files.
+    in_files: Vec<String>,
 }
 
 impl Held {
     fn both(&self) -> Vec<String> {
         longest_first(self.whole.iter().chain(&self.lines).cloned().collect())
+    }
+
+    fn all_forms(&self) -> Vec<String> {
+        longest_first(self.forms.iter().chain(&self.in_files).cloned().collect())
     }
 }
 
@@ -1974,15 +2003,15 @@ fn build(alternation: &str) -> Option<Regex> {
 
 fn secret_masks(vars: impl Iterator<Item = (String, String)>, models: &[String]) -> Masks {
     let held = secret_list(vars, models);
-    let whole = held_values(&held.whole, &held.forms, &build);
+    let whole = held_values(&held.whole, &held.all_forms(), &build);
     let longest = |of: &[String]| of.iter().map(String::len).max().unwrap_or(0);
     let given = longest(&held.whole);
     Masks {
         given,
-        longest: given.max(longest(&held.forms)),
+        longest: given.max(longest(&held.all_forms())),
         reach: read::reach(&held, &whole),
         whole,
-        lines: held_values(&held.both(), &held.forms, &build),
+        lines: held_values(&held.both(), &held.all_forms(), &build),
     }
 }
 
@@ -1999,7 +2028,7 @@ fn secret_values_by(
     build: &dyn Fn(&str) -> Option<Regex>,
 ) -> Values {
     let held = secret_list(vars, models);
-    held_values(&held.whole, &held.forms, build)
+    held_values(&held.whole, &held.all_forms(), build)
 }
 
 // The steps of the values, and those of their forms after them.
@@ -2060,17 +2089,24 @@ pub fn sums_line(salt: &[u8; 16]) -> String {
 
 // The forms of a value are in the line as long as it has room for them, the
 // shortest first: they never make it one that sums::parse refuses, and none
-// takes the place of a value or of a line.
+// takes the place of a value or of a line. Those of the served files come after the
+// others and take the place of none of them.
 fn summed(held: Held, salt: &[u8; 16]) -> String {
     let Held {
         whole,
         lines,
-        mut forms,
+        forms,
+        in_files,
     } = held;
-    forms.retain(|form| form.len() <= sums::LONGEST_VALUE);
-    let room = sums::MOST_SUMS.saturating_sub(whole.len() + lines.len());
-    // The shortest are the last.
-    forms.drain(..forms.len().saturating_sub(room));
+    let mut room = sums::MOST_SUMS.saturating_sub(whole.len() + lines.len());
+    let mut fitting = |mut forms: Vec<String>| {
+        forms.retain(|form| form.len() <= sums::LONGEST_VALUE);
+        // The shortest are the last.
+        forms.drain(..forms.len().saturating_sub(room));
+        room -= forms.len();
+        forms
+    };
+    let forms = [fitting(forms), fitting(in_files)].concat();
     sums::line_with(&whole, &lines, &forms, salt)
 }
 
