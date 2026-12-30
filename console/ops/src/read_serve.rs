@@ -487,7 +487,7 @@ pub(crate) fn served(home: &Path, addr: &str) -> Served {
         };
     }
     let silent = match mcp::probe_addr(addr, PORT) {
-        None => Some(format!("TEHAS_HOST_ADDR {addr} names no address")),
+        None => Some("TEHAS_HOST_ADDR names no address".to_string()),
         Some(at) => asked(&program, home, at).map(|why| {
             format!("the read server does not answer on {at}: {why}: see the journal of tehas-read.service")
         }),

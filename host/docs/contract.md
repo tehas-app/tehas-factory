@@ -3229,7 +3229,7 @@ The command loads no settings, so it has no 78.
 | Status | When |
 | --- | --- |
 | 0 | The lines of the issue's console file printed |
-| 1 | There is no console file of that issue |
+| 1 | There is no console file of that issue, or the system has no home for the account and `HOME` is not set: then it shows nothing |
 | 64 | A bad argument, or neither `TEHAS_HOME` nor `HOME` is set. It loads no settings, so there is no 78 |
 
 ### tehas history

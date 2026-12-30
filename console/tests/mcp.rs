@@ -5,6 +5,8 @@
 //! tehas-cycle in the home. Each test is a case of the shell file it
 //! replaced, by the same name.
 
+mod built;
+
 use regex::Regex;
 use std::cell::RefCell;
 use std::fs::{self, File, FileTimes};
@@ -886,4 +888,109 @@ fn the_flag_is_the_binarys_not_the_containers_the_run_line_does_not_hold_it() {
     let r = h.serve();
     rc(&r, 0);
     lacks(&h.docker(), "--io-timeout");
+}
+
+/// The harm: a secret below the home of the account, set after a cycle began, stands open
+/// in what the MCP server gives of the cycle's console. Each step by its real program: the
+/// console writes the file and does not know the secret, `tehasbot mcp serve` makes the
+/// sums that it gives the container, and the server answers with them.
+#[test]
+fn a_secret_set_after_a_cycle_began_is_hidden_in_the_console_that_the_server_gives() {
+    let h = Host::new("late");
+    let account = h.t.join("home").display().to_string();
+    let secret = format!("{account}/keys/Zt6nLp3QwV8y");
+    let live = Home::new(&h.th).live_dir();
+    // The writer.
+    let log = h.t.join("work-7.ndjson");
+    let line = serde_json::json!({"v": 1, "kind": "log", "message": format!("uses {secret} here")});
+    fs::write(&log, format!("{line}\n")).unwrap();
+    let out = live.join("console-7.txt");
+    let mut writes = Command::new(env!("CARGO_BIN_EXE_console"))
+        .args(["--progress", log.to_str().unwrap(), "--runs"])
+        .arg(h.t.join("runs"))
+        .arg("--out")
+        .arg(&out)
+        .args(["--since", "0"])
+        .env("HOME", &account)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let written = || fs::read_to_string(&out).unwrap_or_default();
+    let begun = std::time::Instant::now();
+    while !written().contains("here") && begun.elapsed().as_secs() < 20 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    writes.kill().unwrap();
+    writes.wait().unwrap();
+    let file = written();
+    assert!(file.contains("keys/Zt6nLp3QwV8y here"), "{file}");
+    assert!(!file.contains(&account), "{file}");
+    // The program on the host.
+    h.set_env(&[
+        "TEHAS_MCP=1",
+        &format!("TEHAS_MCP_KEYS={KEY1}"),
+        &format!("LATE_PASSWORD={secret}"),
+    ]);
+    let r = h.serve();
+    rc(&r, 0);
+    let sums = h.seen("mask.seen").trim().to_string();
+    lacks(&sums, "Zt6nLp3QwV8y");
+    // The server, as the container runs it: with the sums and with no home.
+    let running = serde_json::json!({"cycles": [{"issue": 7, "running": true, "console": "console-7.txt",
+        "attempt": 1, "status": "working", "step": "build"}], "last": null});
+    fs::write(live.join("running.json"), running.to_string()).unwrap();
+    for dir in ["mcp", "logs"] {
+        fs::create_dir_all(h.th.join(dir)).unwrap();
+    }
+    static BUILT: Once = Once::new();
+    let mut server = Command::new(built::built("tehas-mcp", &BUILT))
+        .arg("--live")
+        .arg(&live)
+        .arg("--sessions")
+        .arg(h.th.join("mcp"))
+        .arg("--logs")
+        .arg(h.th.join("logs"))
+        .args(["--listen", "127.0.0.1:0", "--server-version", "v1.2.3"])
+        .env_clear()
+        .env("TEHAS_MCP_KEYS", KEY1)
+        .env("TEHAS_MCP_MASK", &sums)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    let mut said = std::io::BufReader::new(server.stderr.take().unwrap());
+    std::io::BufRead::read_line(&mut said, &mut first).unwrap();
+    let at = first
+        .split(" listening on ")
+        .nth(1)
+        .and_then(|s| s.split(',').next());
+    let asks = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "factory_console", "arguments": {"issue": 7},
+        "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}});
+    let answer = Command::new("curl")
+        .args([
+            "-sS",
+            "--noproxy",
+            "*",
+            "--max-time",
+            "20",
+            "-H",
+            "Content-Type: application/json",
+        ])
+        .args(["-H", &format!("Authorization: Bearer {KEY1}")])
+        .args([
+            "-H",
+            "MCP-Protocol-Version: 2026-07-28",
+            "-H",
+            "Mcp-Method: tools/call",
+        ])
+        .args(["-H", "Mcp-Name: factory_console", "-d", &asks.to_string()])
+        .arg(format!("http://{}/mcp", at.unwrap_or("127.0.0.1:1").trim()))
+        .output();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let answer = answer.unwrap();
+    let answer = String::from_utf8_lossy(&[answer.stdout, answer.stderr].concat()).into_owned();
+    assert!(answer.contains("uses *** here"), "{first}{answer}");
+    assert!(!answer.contains("Zt6nLp3QwV8y"), "{answer}");
 }

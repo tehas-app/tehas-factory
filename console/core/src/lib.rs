@@ -84,6 +84,7 @@ pub mod rukas;
 pub mod runstream;
 pub mod sandbox;
 pub mod secret;
+pub mod served;
 pub mod session_credit;
 pub mod settings;
 pub mod size;

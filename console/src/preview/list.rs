@@ -520,7 +520,12 @@ impl Preview {
         let Some(list) = self.list() else {
             return false;
         };
-        edge::put(&self.live.join("previews.json"), &pretty(&list)).is_ok()
+        let file = self.live.join("previews.json");
+        // Anyone is served this file.
+        let text = pretty(&list);
+        let text = String::from_utf8_lossy(&text);
+        let text = tehas_core::served::Folders::of_file(&file).hidden(&text);
+        edge::put(&file, text.as_bytes()).is_ok()
     }
 
     pub(super) fn write_sweep(&self, removed: u64) -> bool {
