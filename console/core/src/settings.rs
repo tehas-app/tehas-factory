@@ -312,6 +312,21 @@ mod tests {
     use std::fs;
     use std::time::Instant;
 
+    /// The rules quote nothing. Where one does, the mask stands behind it.
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_reason_with_a_token_in_it_is_masked_whole() {
+        let looks = ["ghp", "_kV7qm2Zr9tLw4xB8nC3dF6gH1jK5pQ0sT7uY"].concat();
+        assert_eq!(
+            invalid("TEHAS_X", &format!("not {looks}")),
+            "TEHAS_X is not valid: ***"
+        );
+        assert_eq!(
+            invalid("TEHAS_X", "expected on or off"),
+            "TEHAS_X is not valid: expected on or off"
+        );
+    }
+
     #[test]
     fn a_failed_word_is_said_below_the_length_of_a_secret() {
         for word in ["Abcdefg", "10s", "8x", "-1", "2.5g"] {

@@ -81,6 +81,8 @@ impl Host {
         let home = self.w.t().join("h");
         let out = Command::new(env!("CARGO_BIN_EXE_console"))
             .args(words)
+            // A home that is no path is a folder where the program runs.
+            .current_dir(&home)
             .env_clear()
             .env("PATH", self.w.t().join("path"))
             .env("HOME", &home)
