@@ -1284,7 +1284,8 @@ fn masks_alone(line: &str) -> String {
 
 /// A cause shows nothing that the masks hide in its whole line, also where it is
 /// cut. What is hidden makes a line shorter, so words from behind the cut may
-/// move into it: the whole line shows those too.
+/// move into it: the whole line shows those too. It is withheld whole only where that
+/// line holds a value still, by its letters and digits.
 #[test]
 fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
     // The mask reads the environment once for a process: this law has one of
@@ -1311,8 +1312,18 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
             .map(str::to_string)
             .collect()
     };
+    let bare = |s: &str| {
+        let read = |s: &str| s.replace(|c: char| !c.is_ascii_alphanumeric(), "");
+        [read(s), read(&s.replace(r"\r", " ").replace(r"\n", " "))]
+    };
+    let holds_a_value = |s: &str| {
+        let shown = bare(s);
+        let held = LAW_SECRETS.iter().flat_map(|(_, value)| bare(value));
+        held.into_iter()
+            .any(|value| shown.iter().any(|s| s.contains(&value)))
+    };
     let mut broken = Vec::new();
-    let mut cut = 0;
+    let (mut cut, mut withheld) = (0, 0);
     let short = law_texts();
     // Of each few one that is longer than a cause.
     let long: Vec<String> = short.chunks(6).map(|few| few.join(" ")).collect();
@@ -1322,6 +1333,13 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
         let (new, old) = (run::cause(text), masks_alone(&line));
+        if new == tehas_core::mask::WITHHELD {
+            withheld += 1;
+            if !holds_a_value(&old) {
+                broken.push(format!("withheld: {text:?}\n  old {old:?}"));
+            }
+            continue;
+        }
         // Each word stands in the old line as often, alone or inside another.
         let more = |w: &&String| new.matches(w.as_str()).count() > old.matches(w.as_str()).count();
         if let Some(w) = words(&new).iter().find(more) {
@@ -1342,6 +1360,7 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
         }
     }
     assert!(cut > 1000, "only {cut} texts were cut");
+    assert!(withheld > 10, "only {withheld} were withheld");
     assert!(
         broken.is_empty(),
         "{} texts, the first:\n{}",
