@@ -21,7 +21,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## v2.3.5 (2026-12-31)
 
-The fifth and last patch of tehas 2.3, a security fix: the line that refuses the value of a setting goes through the mask of secrets. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.
+The fifth patch of tehas 2.3, a security fix: the line that refuses the value of a setting goes through the mask of secrets. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.
 
 ### Changes
 
@@ -41,7 +41,13 @@ journalctl --user --no-pager | grep 'is not valid: '
 grep -r 'is not valid: ' ~/tehas/logs
 ```
 
-If a line shows a token, a password or a key, make that secret anew where it was issued, and make the old one invalid there. Then put the new one where it belongs. Do this also when the setting itself was mended long ago, for the line stays in the journal. No such line, or none with a secret in it: nothing to do.
+**Others can have read such a line.** The dispatcher's log is where `factory_events` of the MCP server takes its answers from, so an agent or a program that asks there was given the line too. And an industry that finds such a value in a factory's settings, at a create or an upgrade, says why in the journal of its own host. There, run
+
+```
+sudo journalctl --no-pager | grep -E 'tehas [^ ]+ refuses: |is not valid: '
+```
+
+If a line shows a token, a password or a key, make that secret anew where it was issued, and make the old one invalid there. Then put the new one where it belongs. Do this also when the setting itself was mended long ago, for the line stays where it was written. No such line, or none with a secret in it: nothing to do.
 
 ### Known issues
 
