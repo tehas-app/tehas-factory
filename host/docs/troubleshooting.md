@@ -453,10 +453,12 @@ Run `tehas dispatch --dry-run` and read what it prints.
   A 5xx was tried once more already, and the line ends `(tried 2 times)`.
   The poll ends there on purpose: the pause switch, the limit and the
   labeller check are never decided on an answer that did not come. Where the
-  read is `the open work of the queue` and there are too many open issues
+  read is `the open work of the queue` and there are too many issues in it
   for one read, the line says so and what to do: close the ones that are done
-  with. A project of about 300 open issues is normally read whole where the
-  site answers in time. When it
+  with. Only open issues that carry a label of tehas count, however many others
+  are open; `epic` is not one of them. About 300 of them are normally read
+  where the site answers in time. Above that no poll reads the queue and
+  nothing starts. When it
   repeats, `tehas status` shows an `adapter` line with the count of the last
   ten minutes; github.com's status page is often green through these.
 - `ERROR: unreadable comments of #N` (or `edit record of #N`, `pull requests
@@ -631,7 +633,7 @@ The common ones:
 | `` lean read no `pi-spec v1` block in this issue's text `` | A lean run found no block it could read (runner exit 11, kind `no-spec`). The poll saw one before it started the cycle, so the text changed since, or lean did not read the block the poll read. Lean posts nothing of its own | Check that the issue holds one fenced `pi-spec v1` block of valid JSON, or run pi-rukas's `/plan` to write it, then apply `tehas:ready` |
 | `lean stopped on the repository's setup, not on this issue` | A lean run refused the repository's `.pi/work.json` (runner exit 10, kind `setup`): the file does not load, it sets no `verify.test`, or that command writes no test report lean can read. The issue's text is fine. The comment says this in tehas's words, not lean's | A person fixes `.pi/work.json`; see [the lean driver's settings](/new-project#the-lean-drivers-settings). Then apply `tehas:ready` |
 | `Lean's direct attempt kept no change` | A lean run handed back from its direct step (runner exit 10, kind `direct-empty`): the attempt left no change to keep, so nothing was built | Restate the issue so an attempt can keep a change, close it if it already holds, or apply `tehas:ready` to retry |
-| `Lean left its pull request a draft` | A lean run handed back with a draft pull request: its gate did not clear the head it pushed. A draft never waits for a merge | Read the reason in the comment and the pull request before you retry |
+| `Lean left its pull request a draft` | A lean run handed back with a draft pull request: its gate did not clear the head it pushed. A draft never waits for a merge | Read the reason in the comment and the pull request before you retry. When it says that a check was killed or timed out, see [how long a check may take](/operating#the-gates-bound-and-the-cycles-at-once) |
 | `` GitHub does not show its pull request as a draft, but lean says it is `<state>`, not `ready` `` | A lean run handed back a pull request that its own result does not call `ready`: its gate never cleared the head it pushed, a check of the pull request was red or did not end in time, or a `manual` or unrun `command` criterion holds it a draft. It does not wait for a merge | Read lean's reason that follows in the comment, then fix the pull request by hand or retry from a clean start |
 | A lean park with no pull request (`` driver `lean` `` in the comment) | Lean handed back before it opened one: it ran out of build rounds, a step ran out of its budget, the cycle's deadline came, or its gate stayed red. The comment carries lean's failure kind and reason | Read the reason; fix the spec block or the budgets in [`.pi/work.json`](/new-project#the-lean-drivers-settings), then retry from a clean start |
 

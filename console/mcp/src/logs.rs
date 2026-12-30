@@ -11,15 +11,15 @@
 use crate::args::{Arg, Args, Shape};
 use crate::error::{self, Absent, BadSource, Fault, ReadError, SourceFile};
 use crate::sessions;
-use crate::snapshot::{LogRow, SearchResume, Session, Snapshot};
+use crate::snapshot::{LogRow, Row, SearchResume, Session, Snapshot};
 use crate::tools::{self, Dirs, Output};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, Take, Write};
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use tehas_core::file::base64;
@@ -108,6 +108,20 @@ fn each_once(id: &str, listed: &[LogRow]) -> Result<(), ReadError> {
         })),
         None => Ok(()),
     }
+}
+
+/// Whether `logs_of` gives every log that the record of `s` lists. It passes over
+/// an entry with no word, or with one its kind does not have.
+fn lists_served_logs(s: &Session) -> bool {
+    let words = words_of(s.text("kind").unwrap_or(""));
+    let served = |l: &LogRow| l.word().is_some_and(|w| words.contains(&w));
+    s.logs_read() && s.logs().iter().all(served)
+}
+
+/// Whether a record is of `issue`. None when it does not say so in a way that can
+/// be read: then it may be.
+fn is_of(s: Option<&Session>, issue: u64) -> Option<bool> {
+    Some(s?.whole("issue")? == issue)
 }
 
 /// The logs of one session that the tool serves: the words its kind has, each
@@ -246,6 +260,16 @@ fn is_issue(n: &str, issue: u64) -> bool {
         && n.parse() == Ok(issue)
 }
 
+/// What stands at `path` to read, and no link. A pipe that was put there since the
+/// look would hold the opening until somebody writes.
+fn open_at_once(path: &Path) -> std::io::Result<File> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    File::options()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+}
+
 /// A plain file of at most `max` bytes, never one through a link, and its
 /// size.
 pub(crate) fn open_plain(path: &Path, max: u64) -> Result<(std::fs::File, u64), Fault> {
@@ -256,7 +280,7 @@ pub(crate) fn open_plain(path: &Path, max: u64) -> Result<(std::fs::File, u64), 
     if meta.len() > max {
         return Err(Fault::TooLarge);
     }
-    let f = std::fs::File::open(path).map_err(|_| Fault::Unreadable)?;
+    let f = open_at_once(path).map_err(|_| Fault::Unreadable)?;
     // The file opened is the one checked, not a link put in its place since.
     let opened = f.metadata().map_err(|_| Fault::Unreadable)?;
     if opened.dev() != meta.dev() || opened.ino() != meta.ino() || !opened.is_file() {
@@ -270,11 +294,18 @@ pub(crate) fn open_plain(path: &Path, max: u64) -> Result<(std::fs::File, u64), 
 /// ends where the count ended, also when the file grows meanwhile.
 fn open_log(path: &Path) -> Result<(BufReader<Take<File>>, u64), Fault> {
     let (mut f, _) = open_plain(path, LOG_MAX)?;
+    let size = counted(&mut f)?;
+    f.rewind().map_err(|_| Fault::Unreadable)?;
+    Ok((BufReader::new(f.take(size)), size))
+}
+
+/// The bytes of `log`, or the bound that it passes.
+fn counted(log: &mut impl Read) -> Result<u64, Fault> {
     let mut held = [0; 64 * 1024];
     let (mut size, mut lines) = (0u64, 0usize);
     loop {
-        let n = match f.read(&mut held) {
-            Ok(0) => break,
+        let n = match log.read(&mut held) {
+            Ok(0) => return Ok(size),
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return Err(Fault::Unreadable),
@@ -289,8 +320,6 @@ fn open_log(path: &Path) -> Result<(BufReader<Take<File>>, u64), Fault> {
             return Err(Fault::TooManyLines);
         }
     }
-    f.rewind().map_err(|_| Fault::Unreadable)?;
-    Ok((BufReader::new(f.take(size)), size))
 }
 
 /// The file masked, its lines masked as one whole by the core's line rule.
@@ -400,9 +429,9 @@ pub fn search_tool() -> Value {
     let text = |desc: &str| json!({"type": "string", "description": desc});
     described(
         "factory_search",
-        "The lines of the masked logs of the last 30 days that hold a fixed string, of one issue's sessions or of sessions named by id: not a pattern, and not a regular expression. Each match names its session, its log by word, the line cut to 400 characters, and its offset in masked bytes, which is one to give factory_log. When the answer stops early it gives next, the session, the word and the offset of the rest; read on with that session's logs. A search that comes to a file over 16 MiB or of more than 1,000,000 lines is refused, and two logs are sent at a time, as for factory_log.",
+        "The lines of the masked logs of the last 30 days that hold a fixed string, of one issue's sessions or of sessions named by id: not a pattern, and not a regular expression. Each match names its session, its log by word, the line cut to 400 characters, and its offset in masked bytes, which is one to give factory_log. When the answer stops early it gives next, the session, the word and the offset of the rest; read on with that session's logs. The logs behind that one were not searched. A search that comes to a file over 16 MiB or of more than 1,000,000 lines is refused, and two logs are sent at a time, as for factory_log.",
         json!({"type": "object", "properties": {
-            "text": {"type": "string", "minLength": TEXT_MIN, "maxLength": TEXT_MAX, "description": "The fixed string a line must contain, 3 to 200 characters."},
+            "text": {"type": "string", "minLength": TEXT_MIN, "maxLength": TEXT_MAX, "description": "The fixed string a line must contain, 3 to 200 characters. One with a line break is refused."},
             "issue": {"type": "integer", "minimum": 1, "maximum": tools::ISSUE_MAX, "description": "The issue whose sessions to search. Give this or ids."},
             "ids": {"type": "array", "items": {"type": "string", "pattern": sessions::ID.as_str()}, "maxItems": IDS_MAX, "description": "The sessions to search, at most 50 ids from factory_sessions. Give this or issue."},
             "files": {"type": "array", "items": {"type": "string", "enum": WORDS}, "description": "Only these logs, by word. All the logs of each session without it."},
@@ -422,6 +451,7 @@ pub fn search_tool() -> Value {
                 }}),
                 "The matches, in the order the sessions were read.",
             ),
+            "whole": {"type": "boolean", "description": "True when the search read to the end of all the logs asked for, so no line was left unread. Then there is no next. False when it stopped at its limit of matches or of bytes, or when the snapshot has a record that cannot be read and may be a session of the issue, or that lists a log in a way that cannot be read. It speaks of the logs that are there: it is also true when there was none to read, as for an issue with no session, or for a run whose logs were deleted after 7 days. A cycle that still runs is not searched. False without next: search fewer sessions or files, or read the logs with factory_log."},
             "next": json!({"type": "object", "description": "Where the reading stopped: the rest of that session's log follows from there.", "properties": {
                 "id": text("The session it stopped in."),
                 "file": text("The word of its log."),
@@ -565,30 +595,68 @@ impl LogArgs {
                 "offset and bytes are for plain reads, not gzip",
             ));
         }
-        let offset = match args.get("offset") {
-            Arg::Absent => 0,
-            v => v
-                .whole()
-                .ok_or_else(|| error::value("offset", "is an integer of at least 0"))?,
-        };
-        let bytes = match args.get("bytes") {
-            Arg::Absent => PLAIN_MAX,
-            v => v
-                .whole()
-                .filter(|n| (1..=PLAIN_MAX).contains(n))
-                .ok_or_else(|| error::range("bytes", PLAIN_MAX))?,
-        };
         Ok(LogArgs {
             asked,
             word,
             gzip,
-            offset,
-            bytes,
+            offset: offset_of(args)?,
+            bytes: bytes_of(args, 1)?,
+        })
+    }
+
+    /// The log `file` of the run `id`, as an address of the read interface
+    /// names it.
+    pub(crate) fn of_address(id: &str, file: &str) -> Result<Self, ReadError> {
+        LogArgs::read(&Args::from(json!({"id": id, "file": file})))
+    }
+
+    /// The part of it that is asked for there. With 0 bytes that is its size
+    /// alone.
+    pub(crate) fn part(self, args: &Args) -> Result<Self, ReadError> {
+        Ok(LogArgs {
+            offset: offset_of(args)?,
+            bytes: bytes_of(args, 0)?,
+            ..self
         })
     }
 }
 
+fn offset_of(args: &Args) -> Result<u64, ReadError> {
+    match args.get("offset") {
+        Arg::Absent => Ok(0),
+        v => v
+            .whole()
+            .ok_or_else(|| error::value("offset", "is an integer of at least 0")),
+    }
+}
+
+fn bytes_of(args: &Args, least: u64) -> Result<u64, ReadError> {
+    match args.get("bytes") {
+        Arg::Absent => Ok(PLAIN_MAX),
+        v => v
+            .whole()
+            .filter(|n| (least..=PLAIN_MAX).contains(n))
+            .ok_or_else(|| error::range("bytes", PLAIN_MAX)),
+    }
+}
+
 pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), ReadError> {
+    let place = acquire().ok_or(ReadError::Busy)?;
+    Ok((find(dirs, args)?.read()?, place))
+}
+
+/// The log that a call names, found and not yet opened, and the part of it to
+/// give.
+pub(crate) struct Log {
+    id: String,
+    word: &'static str,
+    path: PathBuf,
+    gzip: bool,
+    offset: u64,
+    bytes: u64,
+}
+
+pub(crate) fn find(dirs: &Dirs, args: &LogArgs) -> Result<Log, ReadError> {
     let LogArgs {
         ref asked,
         word,
@@ -597,7 +665,6 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), Re
         bytes,
     } = *args;
 
-    let place = acquire().ok_or(ReadError::Busy)?;
     let (s, logs_unread) = session_of(dirs, asked)?;
     let id = s.text("id").unwrap_or("");
     let kind = s.text("kind").unwrap_or("");
@@ -625,50 +692,84 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), Re
     if !name_ok(kind, issue, word, name) {
         return Err(SourceFile::RunLog(word).bad(Fault::LogName));
     }
-    // A plain read answers only its piece, and a few bytes more: `piece`
-    // moves the start and the end on by at most a character, and a text
-    // that holds a byte past the piece is one with a `next`. The reading
-    // itself is the whole bounded file: it reads and masks all of it, so
-    // on a 16 MiB log the mask covers all 16 MiB and LOG_MAX is what
-    // bounds the work; the answer stays the piece.
-    let upto = if gzip {
-        u64::MAX
-    } else {
-        offset.saturating_add(bytes).saturating_add(8)
-    };
-    let unread = |fault| SourceFile::RunLog(word).bad(fault);
-    let (text, size) = masked_upto(&dirs.logs.join(name), upto).map_err(unread)?;
+    Ok(Log {
+        id: id.to_string(),
+        word,
+        path: dirs.logs.join(name),
+        gzip,
+        offset,
+        bytes,
+    })
+}
 
-    let mut out = Map::new();
-    out.insert("api".into(), json!(1));
-    out.insert("id".into(), json!(id));
-    out.insert("file".into(), json!(word));
-    out.insert("size".into(), json!(size));
-    if gzip {
-        let mut z = GzEncoder::new(Vec::new(), Compression::default());
-        z.write_all(text.as_bytes())
-            .map_err(|_| unread(Fault::Uncompressed))?;
-        drop(text);
-        let z = z.finish().map_err(|_| unread(Fault::Uncompressed))?;
-        out.insert("gzipBytes".into(), json!(z.len()));
-        let blob = Output::Blob {
-            meta: Value::Object(out),
-            uri: format!("tehas://sessions/{id}/{word}.gz"),
-            mime: "application/gzip",
-            blob: base64(&z),
+impl Log {
+    /// The id of the run it is of.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn word(&self) -> &'static str {
+        self.word
+    }
+
+    /// The file read and masked whole, and then the part taken out.
+    pub(crate) fn read(&self) -> Result<Output, ReadError> {
+        let Log {
+            ref id,
+            word,
+            ref path,
+            gzip,
+            offset,
+            bytes,
+        } = *self;
+        // A plain read answers only its piece, and a few bytes more: `piece`
+        // moves the start and the end on by at most a character, and a text
+        // that holds a byte past the piece is one with a `next`. The reading
+        // itself is the whole bounded file: it reads and masks all of it, so
+        // on a 16 MiB log the mask covers all 16 MiB and LOG_MAX is what
+        // bounds the work; the answer stays the piece.
+        let upto = if gzip {
+            u64::MAX
+        } else {
+            offset.saturating_add(bytes).saturating_add(8)
         };
-        return Ok((blob, place));
+        let unread = |fault| SourceFile::RunLog(word).bad(fault);
+        let (text, size) = masked_upto(path, upto).map_err(unread)?;
+
+        let mut out = Map::new();
+        out.insert("api".into(), json!(1));
+        out.insert("id".into(), json!(id));
+        out.insert("file".into(), json!(word));
+        out.insert("size".into(), json!(size));
+        if gzip {
+            let mut z = GzEncoder::new(Vec::new(), Compression::default());
+            z.write_all(text.as_bytes())
+                .map_err(|_| unread(Fault::Uncompressed))?;
+            drop(text);
+            let z = z.finish().map_err(|_| unread(Fault::Uncompressed))?;
+            out.insert("gzipBytes".into(), json!(z.len()));
+            let blob = Output::Blob {
+                meta: Value::Object(out),
+                uri: format!("tehas://sessions/{id}/{word}.gz"),
+                mime: "application/gzip",
+                blob: base64(&z),
+            };
+            return Ok(blob);
+        }
+        if offset > size {
+            return Err(ReadError::PastEnd { size });
+        }
+        let (start, end) = piece(&text, offset as usize, bytes as usize);
+        // A piece is never empty before the end. With 0 bytes nothing of the text
+        // is asked for, so there is nothing to read on either.
+        let end = if bytes == 0 { start } else { end };
+        out.insert("offset".into(), json!(start));
+        if bytes > 0 && end < text.len() {
+            out.insert("next".into(), json!(end));
+        }
+        out.insert("text".into(), json!(&text[start..end]));
+        Ok(Output::Json(Value::Object(out)))
     }
-    if offset > size {
-        return Err(ReadError::PastEnd { size });
-    }
-    let (start, end) = piece(&text, offset as usize, bytes as usize);
-    out.insert("offset".into(), json!(start));
-    if end < text.len() {
-        out.insert("next".into(), json!(end));
-    }
-    out.insert("text".into(), json!(&text[start..end]));
-    Ok((Output::Json(Value::Object(out)), place))
 }
 
 /// What `factory_search` takes: the text, the sessions to read by their
@@ -710,6 +811,14 @@ impl SearchArgs {
             Some(t) => t,
             None => return Err(error::value("text", "is a string of 3 to 200 characters")),
         };
+        // The logs are read line by line, so no log would ever hold such a text, and
+        // the answer would say that all was read and nothing found.
+        if text.contains('\n') {
+            return Err(error::value(
+                "text",
+                "has a line break, and a search goes line by line: ask for a part of one line",
+            ));
+        }
         let (issue, ids) = (args.get("issue"), args.get("ids"));
         if !issue.is_absent() && !ids.is_absent() {
             return Err(error::choice(
@@ -800,13 +909,26 @@ pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, Log
     // The sessions of the snapshot the call names, in the snapshot's own order:
     // newest first, which is the order the matches of the answer come in.
     let snap = Snapshot::open(&dirs.sessions, tools::now())?;
+    // No record is passed over that may be a session of the issue.
+    let mut all_known = true;
     let mut wanted: Vec<Session> = match (&issue, &ids) {
         (Some(n), _) => {
             let mut runs = snap.sessions();
-            let of_issue = runs
-                .by_ref()
-                .filter(|s| s.whole("issue") == Some(*n))
-                .collect();
+            let mut of_issue = Vec::new();
+            while let Some(row) = runs.row() {
+                match row {
+                    Row::Run(s) => match is_of(Some(&s), *n) {
+                        Some(true) => of_issue.push(s),
+                        Some(false) => {}
+                        None => all_known = false,
+                    },
+                    Row::Misfit(s) => {
+                        if is_of(s.as_ref(), *n) != Some(false) {
+                            all_known = false;
+                        }
+                    }
+                }
+            }
             runs.whole()?;
             of_issue
         }
@@ -862,7 +984,8 @@ pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, Log
         });
     }
     let read = wanted.len() as u64;
-    let (found, next) = search(dirs, &wanted, text, files.as_deref(), limit, CALL_BYTES)?;
+    let Searched { found, next, whole } =
+        search(dirs, &wanted, text, files.as_deref(), limit, CALL_BYTES)?;
 
     let matches: Vec<Value> = found
         .iter()
@@ -881,6 +1004,7 @@ pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, Log
     out.insert("stale".into(), json!(snap.stale));
     out.insert("sessions".into(), json!(read));
     out.insert("matches".into(), Value::Array(matches));
+    out.insert("whole".into(), json!(whole && all_known));
     if let Some(r) = next {
         out.insert(
             "next".into(),
@@ -1179,6 +1303,15 @@ pub struct Found<'a> {
     pub line: String,
 }
 
+/// What a search answers.
+pub struct Searched<'a> {
+    pub found: Vec<Found<'a>>,
+    pub next: Option<Resume<'a>>,
+    /// Neither `limit` nor the cap stopped it, and the records list no log that it
+    /// passed over. Without a `next` it may be false.
+    pub whole: bool,
+}
+
 /// The lines of the logs of `sessions` that hold `text`, a fixed string, not a
 /// pattern, and where the reading got to. Each session is one snapshot row;
 /// nothing here opens a file a row's `logs` list does not name.
@@ -1187,7 +1320,7 @@ pub struct Found<'a> {
 /// cannot find what the mask takes out. It stops when `limit` matches are found
 /// or `byte_cap` raw bytes have been read, whichever comes first, and says so
 /// with the `Resume` of where it got to - the record, the word of its log and
-/// the offset of the rest in masked bytes - and gives `None` when every log was
+/// the offset of the rest in masked bytes - and gives no `next` when every log was
 /// read to its end. `files`, when given, narrows the search to the words named.
 ///
 /// The way on of a search that stopped is the same call with the `Resume` put on
@@ -1208,7 +1341,7 @@ pub fn search<'a>(
     files: Option<&'a [&'a str]>,
     limit: u64,
     byte_cap: u64,
-) -> Result<(Vec<Found<'a>>, Option<Resume<'a>>), ReadError> {
+) -> Result<Searched<'a>, ReadError> {
     let len = text.chars().count();
     if !(TEXT_MIN..=TEXT_MAX).contains(&len) {
         return Err(error::value(
@@ -1267,7 +1400,7 @@ pub fn search<'a>(
     // it has left, whatever session the rest belongs to.
     let mut left = byte_cap;
     let mut found = Vec::new();
-    let mut next = None;
+    let mut whole = sessions.iter().all(lists_served_logs);
     for (id, logs) in &logs {
         for l in logs {
             let want = (limit as usize).saturating_sub(found.len());
@@ -1289,12 +1422,16 @@ pub fn search<'a>(
                 if found.len() as u64 == limit {
                     // The match just taken is in the answer, so the rest starts
                     // at the line after it.
-                    next = Some(Resume {
+                    let next = Some(Resume {
                         id,
                         word: l.word,
                         offset: line.end,
                     });
-                    return Ok((found, next));
+                    return Ok(Searched {
+                        found,
+                        next,
+                        whole: false,
+                    });
                 }
             }
             if stopped {
@@ -1311,20 +1448,27 @@ pub fn search<'a>(
                 // lines the answer holds, or by a later call.
                 let Some(end) = last_end else {
                     left = 0;
+                    whole = false;
                     continue;
                 };
-                return Ok((
+                let next = Some(Resume {
+                    id,
+                    word: l.word,
+                    offset: end,
+                });
+                return Ok(Searched {
                     found,
-                    Some(Resume {
-                        id,
-                        word: l.word,
-                        offset: end,
-                    }),
-                ));
+                    next,
+                    whole: false,
+                });
             }
         }
     }
-    Ok((found, next))
+    Ok(Searched {
+        found,
+        next: None,
+        whole,
+    })
 }
 
 /// From `offset` moved on to a character, at most `n` bytes cut back to one,
@@ -1526,7 +1670,34 @@ mod tests {
         assert_eq!(of(LOG_MAX + 1), Err(Fault::TooLarge));
     }
 
-    /// A log that grows while it is read is served as far as it was counted.
+    /// A log that grows past the most bytes while it is counted is refused, a signal
+    /// does not end the count, and another fault does.
+    #[test]
+    fn the_count_goes_on_after_a_signal_alone() {
+        struct Says(Vec<std::io::Result<usize>>);
+        impl Read for Says {
+            fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.pop().unwrap_or(Ok(0))?;
+                to[..n].fill(b'x');
+                Ok(n)
+            }
+        }
+        let of = |mut says: Vec<std::io::Result<usize>>| {
+            says.reverse();
+            counted(&mut Says(says))
+        };
+        let signal = || Err(ErrorKind::Interrupted.into());
+        assert_eq!(of(vec![Ok(3), signal(), Ok(4)]), Ok(7));
+        let broken = || Err(std::io::Error::other("broken"));
+        assert_eq!(of(vec![Ok(3), broken(), Ok(4)]), Err(Fault::Unreadable));
+        let piece = 64 * 1024;
+        let most = LOG_MAX as usize / piece;
+        let whole = || (0..most).map(|_| Ok(piece));
+        assert_eq!(of(whole().collect()), Ok(LOG_MAX));
+        assert_eq!(of(whole().chain([Ok(1)]).collect()), Err(Fault::TooLarge));
+    }
+
+    /// A log is read to where its count ended.
     #[test]
     fn a_log_is_read_as_far_as_it_was_counted() {
         let dir = tehas_core::testdir::TestDir::new("log-grows");
@@ -1553,6 +1724,22 @@ mod tests {
             scan(&path.with_extension("gone"), 0, 0, "line", 1).map(|got| got.read),
             Err(Fault::Missing)
         );
+    }
+
+    /// The harm: a pipe in the place of a log holds the turn of all logs for good.
+    #[test]
+    fn a_pipe_is_opened_without_waiting_and_a_link_is_not_followed() {
+        let (dir, path) = a_log(1);
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(open_at_once(&pipe).is_ok()));
+        let opened = told.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(opened, Ok(true), "it waits for a writer");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(open_at_once(&link).is_err());
     }
 
     /// A second call waits for its turn, and a panic gives it back.

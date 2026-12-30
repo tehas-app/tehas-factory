@@ -494,8 +494,8 @@ systemctl --user stop tehas-cycle@12      # stop the cycle for issue 12
 A stop ends the container. The issue gets `needs-human-attention`, and the
 console shows the cycle as interrupted.
 
-`tehas stop 12` asks that unit to stop and takes away what the cycle left on the
-host: its container, its workspace, its transcripts, and the files in
+`tehas stop 12` asks that unit to stop, or the process of a cycle that you began
+with `tehas work 12`, and takes away what the cycle left on the host: its container, its workspace, its transcripts, and the files in
 `~/tehas/state` that make this host think the cycle still runs, is owed, or is
 parked. It keeps the cycle's record and its logs. Its last step is the issue's
 own: when the host part went clean, `tehas:running` comes off it. A parked issue
@@ -677,17 +677,20 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   the checks of the pull request are what judge its content. And where someone
   changes the pull request's base in the moment between the host's last read
   and the merge, the merge goes into the new base. A branch protected for
-  people's approval holds in all three.
+  people's approval holds in all three. Before you let cycles merge, protect the
+  branch with required checks: [before a cycle may
+  merge](/new-project#before-a-cycle-may-merge).
 - A protected branch can hold a pull request whose listed checks have passed:
-  for an approval, or for a required check that has not reported. Lean calls
-  that a draft and does not say which it is; tehas puts the issue in
-  `tehas:awaiting-merge` too, and the comment names both and says that lean
-  stopped before its last run of the full gate. From pi-rukas 2.2.1 on lean asks
-  GitHub which checks the branch requires. The `gh` of a cycle does not answer
-  that yet, so the comment says that lean could not read them, also when only an
-  approval is missing. Look on the pull request: approve it if every required
-  check has passed, and see to a required check that has not reported. Where
-  lean can read them, the comment names the missing checks.
+  for an approval, or for a required check that has not reported. From pi-rukas
+  2.2.1 on lean asks GitHub which checks the branch requires. Where only an
+  approval is missing, lean runs its last full gate, the pull request is ready,
+  and the merge stays with a person. Where a required check has not reported,
+  lean stops before that gate and leaves a draft; tehas puts the issue in
+  `tehas:awaiting-merge` too, and the comment names the check: see to it on the
+  pull request. The comment says that lean could not read the checks where
+  GitHub refuses the question, and for a branch whose name has a `%` or one of
+  `! ' ( )` in it, which a cycle's `gh` does not ask about. Then look on the pull
+  request which of the two is missing.
 - A check that goes red while lean watches the pull request hands the run back
   to a person. A pull request that conflicts
   or falls behind after the run is tehas's, not lean's: the dispatcher starts
@@ -1548,7 +1551,11 @@ not installed, so an empty one is not a poll that exits 0, and either way
 `tehasbot dispatch` stops with exit 78. The poll checks the model keys before it
 acts. `tehas help dispatch` is the whole of the rules. A poll
 is, in order: the lock, the
-snapshot of the queue (the open issues read on the board in pages of 25,
+snapshot of the queue (the open issues that carry a label of tehas, read on
+the board in pages of 25, with the epics they are parts of and those that
+`tehas start` approved or that a refresh, a finish in doubt or an owed retry
+names, read by number; up to 100 changes since the last poll,
+for the titles that ask for the `epic` label,
 beside the closed issues that still carry the running mark, the repository's
 marks and, when asked, the issue types on the tickets, and the open pull
 requests on the code host, and the repository's own name with one call
@@ -1879,7 +1886,14 @@ finishes, and the poll still gives up work that is finished: it stops a cycle
 whose issue is closed or whose pull request is merged or closed, stops one nobody
 has heard from, and clears an issue marked `tehas:running` with no cycle behind
 it. A paused factory therefore keeps no slot and no model time for work it has
-already done. `tehas status` prints one line for the flag, with when it was
+already done.
+
+A pause is no stop of every write. Each poll still ends with its tidy, which takes
+[the state labels](#3-what-happens-next) off closed issues, also those that another factory
+or a person left there, and gives `tehas:shipped` to those a merged pull request closed. For
+a factory that writes nothing to the code host, see [Read-only](#read-only).
+
+`tehas status` prints one line for the flag, with when it was
 written and why; the dashboard says the factory is
 paused and, while a cycle is still running, that it is finishing that issue.
 
@@ -2214,51 +2228,76 @@ changes, and `released: cycles may start again` once when it ends.
 
 ### The gate's bound and the cycles at once
 
-`TEHAS_VERIFY_TIMEOUT` bounds one run of the product's gate, the whole gate
-on the combined tree included (pi-rukas's `PI_ENSEMBLE_VERIFY_SUITE_TIMEOUT_MS`,
-which tehas sets from it). How long a run takes depends on how many cycles
-share the host. Each container's quota
-is the host's CPUs less one, but busy gates share those CPUs about equally:
-with `TEHAS_MAX_CYCLES` cycles running their gates at once, each gets
-about the host's CPUs less one over that count. Three numbers have to agree:
+How long a check may take, and what a person can set for it:
 
-- the gate's wall time on this host, measured with that many cycles running;
-- `TEHAS_VERIFY_TIMEOUT`, at or above that time with a margin;
-- `TEHAS_MAX_CYCLES`, no higher than keeps the gate inside the bound.
+| The check | Its bound | What sets it | When it is cut |
+| --- | --- | --- | --- |
+| The gate after the build: `verify.fast`, `verify.roster` and `verify.full` of `.pi/work.json` | 30 minutes for each run of a command | `verify.tierMinutes` in `.pi/work.json`, from pi-rukas 3.0.1. An older one ignores it | The gate's answer is `unknown`. Nothing certifies the change, so the pull request stays a draft and the run is handed back before the last check |
+| The last check, lean's `ci` step: it waits for the checks of the pull request, then runs `verify.full` once more | 30 minutes for the wait, as long again for the run, and once more at the base when it is red | `budgets.ci.minutes` in `.pi/work.json` | The run is handed back |
+| `tehas check-product --sandbox`, before any cycle: the gates in one container | 1800 seconds for all of them together | `TEHAS_VERIFY_TIMEOUT` in `instance.env` | `FAIL sandbox`, with `did not end within <n>s` and, for a command of `.pi/work.json`, its name |
+| The whole cycle | 21600 seconds | `TEHAS_WORK_TIMEOUT`. [More than 21600 gives no more time](/host#time-limits). Near its end a check gets less than its own bound | The run is handed back |
+| Silence: no new line in any log of the cycle | 3600 seconds | `TEHAS_WORK_STALL`. Keep it above `TEHAS_VERIFY_TIMEOUT` and above the longest silence below: lean writes nothing while a check runs or while it waits for one | The cycle is stopped as `stalled` |
 
-A bound below the gate's time under load parks cycles with
-`verify-timeout:<step>` for code that was never judged. On 26 Oct 2026 three
-cycles shared a quota of 15 CPUs with a bound of 30 minutes: the load average
-was about 21, the whole gate ran 26 and 47 minutes, neither run gave a verdict
-on the code, and each of the two cycles spent more than 2 hours to park.
+**A check of more than 30 minutes needs four settings, not one.** With the first alone the
+cycle ends one step later:
 
-The host records each run of the gate in `~/tehas/state/analytics.db` (see
-[Analytics](/analytics#run-gate-runs)). The longest runs, by the number of
-other cycles running when the cycle started:
+1. `verify.tierMinutes`, above the longest single run, with a margin.
+2. `budgets.ci.minutes`, as much: the last check runs `verify.full` once more.
+3. `TEHAS_WORK_STALL`, in seconds, above the longest silence, or tehas stops a healthy cycle as
+   `stalled`. There are two. In the gate: the roster runs at the change and can run at its base, then
+   come `verify.fast` and `verify.full`, and a red one runs again and once at the base. In the last
+   check: up to three times `budgets.ci.minutes`. The defaults make 60 minutes there without a red one,
+   which is the whole 3600 seconds. When you raise `budgets.ci.minutes`, for whatever reason, raise
+   this too. The simplest is 21600, as much as the cycle has: then only the bounds of the checks and the
+   cycle's own limit end one that hangs.
+4. `TEHAS_WORK_TIMEOUT`, so that the build, the gate and the review all fit, 21600 at most. Of that
+   setting 31 minutes are kept: 8 before the deadline, 15 for the review and 8 for the handoff. When the
+   gate after the build starts, **all its runs together** get half of the rest, and one run of the
+   roster half of that.
+
+Reckon it before you set them. With 21600 seconds and a gate that starts 90 minutes into the cycle,
+all runs together have 119 minutes and one run of the roster has 59. A roster of 45 minutes, at the change
+and at its base, a `verify.fast` of 5 and a `verify.full` of 45 make 140, and are cut, though
+each is far below its own bound. A red gate can also bring one more round of work and the whole gate
+once more.
+
+When the roster's run was green and was the same command as `verify.full`, or ran the whole tree
+with the same runner, the gate after the build does not run `verify.full` as well.
+
+**See it beforehand.** `tehas check-product --sandbox` runs `verify.fast`, `verify.full` and
+`.pi/smoke-cmd` in the sandbox image, one after the other, and `TEHAS_VERIFY_TIMEOUT` bounds the three together: keep it
+above their sum, and below `TEHAS_WORK_STALL`. Run the check with `time` in front while as many cycles run as
+you allow. It does not run the roster: run the command of `verify.roster` by hand, with a folder for
+`{dir}` and a file for `{report}`, and take its time twice. When one of them comes near 30 minutes, set the
+four above, or better do one of these:
+
+- Make it faster: a test runner that uses all CPUs, or a tool that the image lacks, added in
+  [the sandbox image](/new-project#5-the-sandbox-image).
+- Give `verify.full` the part that a change must pass, and leave the rest to the checks of the
+  pull request. Lean waits for those as long as `budgets.ci.minutes` says.
+- Lower `TEHAS_MAX_CYCLES`. How long a run takes depends on how many cycles share the
+  host: a container's quota is the host's CPUs less one, and busy gates share those CPUs
+  about equally, so with fewer cycles each gate gets more.
+
+**A big suite can fill `/tmp`.** In a cycle's container `/tmp` is in memory, half of the container's
+limit. Test programs that write much there and run as many at once as there are CPUs can fill it, and
+then tests are red for no fault of the change: `No space left on device` in the words of a red test is the
+sign. Let the gate run fewer at once. For Rust, this line in the instance's `sandbox.Dockerfile` does it for
+`cargo test`; `cargo nextest` does not read it, and wants `NEXTEST_TEST_THREADS`:
 
 ```
-sqlite3 ~/tehas/state/analytics.db "SELECT r.concurrent, g.tier, count(*), max(g.ms) / 60000 AS max_minutes FROM run_gate_runs g JOIN runs r ON r.id = g.run_id GROUP BY 1, 2"
+ENV RUST_TEST_THREADS=4
 ```
 
-When `max_minutes` at the cycles you run is near the bound or above it, do
-one of two things, and write the number in `instance.env` with the
-measurement beside it:
+The checks take longer with it, so take their time again and reckon as above.
 
-- Raise `TEHAS_VERIFY_TIMEOUT` to the longest run plus a margin. Keep
-  `TEHAS_WORK_STALL` above it, which the settings check enforces, and leave
-  `TEHAS_WORK_TIMEOUT` room for the gate runs of every step.
-- Or lower `TEHAS_MAX_CYCLES` until the gate fits the bound. Fewer
-  cycles run, and each gate gets a bigger share.
+**See that the settings took effect.** A green `tehas check-product` does not show it: that check reads
+no minutes from `.pi/work.json` and does not ask for the version of pi-rukas. Look at two things: that `checks.harness` of
+[the health file](/tools-health#tehasbot-health) names pi-rukas 3.0.1 or later, for `tehas update` moves it with
+the sandbox image; and that `.pi/work.json` with the new minutes is merged into the branch that cycles
+start from, for lean reads it there and nowhere else.
 
 What this repository's own gate takes is measured on [The host](/host#the-gate-under-load).
-
-A step can take more than one bound today. The pi-rukas the factory pins was
-seen to start the whole gate on the combined tree after the fast gate had
-already been stopped at the bound, so one step spent two bounds, and its
-`gate-hang` report said `hung in no named test` while it listed the processes
-still alive. Both are for pi-rukas to change: on a bound kill, go to the
-handoff with what it has, and name the test file still running. Until then,
-size `TEHAS_WORK_TIMEOUT` for two bounds a step.
 
 ## Kinds as issue types
 
@@ -2867,7 +2906,10 @@ api`](/api#tehas-api) names it `millwright`.
   keeps it: its characters outside the field's set, then its first bytes up to
   the field's bound (`step` 40 of `[A-Za-z0-9_.-]`, `cap` 80 of those and `:`,
   `park_reason` and `failure_kind` 40 of `[a-z-]`, `failure_cause` 60 of the
-  set of `cap`). Two parks with the same
+  set of `cap`). Of a lean cycle `step` is the one before it handed the issue
+  back, such as `ci`, and when its own check was red the cause is
+  `ci:full`, the one check that pi-rukas 3.0 names, so two stops on it have the
+  same `sig`. Two parks with the same
   `sig` stopped the same way. The free text of a park stays out of the
   marker. Only the bot's comments count: a reader ignores the line in
   anyone else's.
@@ -3412,8 +3454,11 @@ The release workflow asks for that run once more before it builds, in its job
 `gate`: with the proofs for a release candidate and a final, with or without
 them for an alpha and a beta, started on a branch the tag may stand on, and
 with the `release-gate.yml` of the tagged commit. It
-takes every run that `tag-release` takes. The job looks five times, for the list
-may lag behind. When it says that the answer is not known, run the job again.
+takes every run that `tag-release` takes. The job asks GitHub for the list of the
+runs without a filter, and each run that fits for its own state, for a filtered
+list can lag behind by many minutes. It looks five times. When it says that a run
+has not ended, wait until that one is green and run the job again. When it says
+that the answer is not known, run the job again.
 When it says that the commit a run was started on is gone, start a new run of
 the gate on the tagged commit.
 When it names two versions of `release-gate.yml`, start the gate again from a

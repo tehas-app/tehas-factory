@@ -641,10 +641,69 @@ fn a_start_of_any_other_how_never_passes_continue_pr_also_when_the_image_takes_i
         lacks(&r.out, "a run by hand");
         assert_eq!(
             from_image(&w),
-            format!("{} {RUNNER} work-lean 7 --timeout 360 --json ", w.image),
+            format!(
+                "{} {RUNNER} work-lean 7 --timeout 360 --json --base main ",
+                w.image
+            ),
             "{how}"
         );
     }
+}
+
+/// The product gets a branch `release` beside its default one.
+fn release(w: &World) {
+    git_out(&w.upstream, &["branch", "release"]);
+    w.fetched();
+}
+
+/// The driver opens its pull request into the default branch the code host names
+/// unless it is told another, and the host's own word of it can be older. So it
+/// is told the branch the cycle starts from, whichever way that is known.
+#[test]
+fn a_start_tells_the_driver_the_branch_it_starts_from() {
+    for (set, moved, base) in [
+        (Some("release"), false, "release"),
+        (Some("main"), false, "main"),
+        (None, false, "main"),
+        // The default moved on the code host after the installation.
+        (None, true, "main"),
+        (Some("main"), true, "main"),
+    ] {
+        let w = world(&format!("base-{}-{moved}", set.unwrap_or("none")));
+        caps_fresh(&w);
+        release(&w);
+        if moved {
+            git_out(&w.upstream, &["checkout", "-q", "release"]);
+        }
+        if let Some(set) = set {
+            w.land_on(set);
+        }
+        let r = w.work7();
+        assert_eq!(r.rc, 2, "{set:?}: {}", r.out);
+        assert_eq!(
+            from_image(&w),
+            format!(
+                "{} {RUNNER} work-lean 7 --timeout 360 --json --base {base} ",
+                w.image
+            ),
+            "{set:?} {moved}"
+        );
+    }
+}
+
+/// An image whose driver takes no `--base` could open the pull request into
+/// another branch: the start is refused.
+#[test]
+fn an_image_that_takes_no_base_starts_nothing() {
+    let w = world("base-lacking");
+    caps_fresh(&w);
+    w.caps_edit(|v| {
+        let lean = &mut v["verbs"]["work-lean"]["flags"];
+        lean.as_array_mut().unwrap().retain(|f| f != "--base");
+    });
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "the flag --base");
 }
 
 /// A branch of a pull request that writes `file`, and main moved on with
@@ -801,6 +860,25 @@ fn an_image_without_the_host_handoff_channel_stops_the_cycle() {
     caps_fresh(&w);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
+}
+
+/// pi-rukas ends a run after 6 hours by itself, without the run's own result. So
+/// the deadline lies before that, also where the limit is allowed to be longer.
+#[test]
+fn a_limit_over_the_runners_six_hours_moves_the_deadline_no_further_and_is_said() {
+    let said =
+        "but pi-rukas ends a run after 6 hours by itself: the cycle's deadline counts from 21600s";
+    for (limit, told) in [("21600", false), ("21601", true), ("25200", true)] {
+        let w = world(&format!("limit-{limit}"));
+        w.minimal(&[&format!("TEHAS_WORK_TIMEOUT={limit}")]);
+        caps_fresh(&w);
+        let before = now();
+        let r = w.work7();
+        assert_eq!(r.rc, 2, "{}", r.out);
+        deadline_in(&w, before, 21600 - 480);
+        let line = format!("tehas work: TEHAS_WORK_TIMEOUT is {limit}s, {said}");
+        assert_eq!(r.out.contains(&line), told, "{limit}: {}", r.out);
+    }
 }
 
 /// The deadline given is `seconds` after `before`, within a minute.
@@ -1100,9 +1178,15 @@ fn the_cycles_log_names_the_provider_retry_its_pi_runs_with() {
 }
 
 #[test]
-fn the_products_own_pi_settings_json_is_merged_over_the_hosts_as_pi_merges_them() {
+fn the_products_own_pi_settings_json_counts_only_where_the_host_trusts_every_project() {
     let w = world("retry-merge");
     let prod = w.path("prod");
+    let host = fs::read_to_string(w.path("home/.pi/agent/settings.json")).unwrap();
+    let trust = |word: &str| {
+        let mut settings: serde_json::Value = serde_json::from_str(&host).unwrap();
+        settings["defaultProjectTrust"] = word.into();
+        w.fs("home/.pi/agent/settings.json", settings.to_string());
+    };
     w.fs(
         "prod/.pi/settings.json",
         "{\"retry\":{\"provider\":{\"maxRetries\":2}},\"httpIdleTimeoutMs\":120000}\n",
@@ -1112,12 +1196,22 @@ fn the_products_own_pi_settings_json_is_merged_over_the_hosts_as_pi_merges_them(
         env!("CARGO_BIN_EXE_tehas-cycle"),
         prod.display()
     );
+    // Pi reads no file of a project that nobody has trusted, whatever it holds.
+    let own = "provider retry: timeoutMs=600000 maxRetries=8 maxRetryDelayMs=60000 httpIdleTimeoutMs=unset agentMaxRetries=10 agentBaseDelayMs=5000 agentMaxDelayMs=120000";
+    assert_eq!(w.sh(&retry).out, own);
+    for word in ["ask", "never"] {
+        trust(word);
+        assert_eq!(w.sh(&retry).out, own, "{word}");
+    }
+    trust("always");
     let r = w.sh(&retry);
     assert_eq!(r.out, "provider retry: timeoutMs=600000 maxRetries=2 maxRetryDelayMs=60000 httpIdleTimeoutMs=120000 agentMaxRetries=10 agentBaseDelayMs=5000 agentMaxDelayMs=120000");
     w.fs("prod/.pi/settings.json", "{\"retry\":\n");
     let r = w.sh(&retry);
     has(&r.out, "provider retry: unknown");
-    has(&r.out, "is not JSON");
+    has(&r.out, "prod/.pi/settings.json is not JSON");
+    trust("ask");
+    assert_eq!(w.sh(&retry).out, own);
     w.rm("home/.pi/agent/settings.json");
     let r = w.sh(&retry);
     assert_eq!(

@@ -333,7 +333,18 @@ same lock and has no unit. Then the command stops and removes nothing, names the
 finish's process and exits 1: wait until it has ended, or end it with `kill` and
 that number, and run the command again.
 
-Before it asks the unit to stop, it writes `state/cycles/12.stopped`: the time
+A cycle that a person began with `tehas work 12` has no unit. Where the lock is
+held and systemd says that the unit is inactive or failed, the command finds the
+process that holds the lock, sends it the TERM that a stop of the unit sends,
+waits up to 40 seconds for it, and says `stopped the cycle of #12, process
+<pid>`. One that has not ended by then is named and left whole, exit 1: the end
+of its container can take some minutes, so wait until it has ended and run the
+command again. Any other process that holds the lock gets no signal: it is
+named, nothing is removed, and the command exits 1. Where a cycle was killed, its
+container `tehas-work-12` works on and holds the lock. The command names it: end
+that container with `docker rm -f tehas-work-12` and run the command again.
+
+Before it asks the unit or the process to stop, it writes `state/cycles/12.stopped`: the time
 and the account that ran it. The cycle's record then says "A person stopped it
 with `tehas stop` (<account>, at <UTC time>)", and its status stays
 `interrupted`. When the file cannot be written, the stop goes through and says
@@ -362,6 +373,13 @@ It keeps the cycle's record and every log: its record, history, park and
 approval in the state store, `state/cycles/12.json`, `.manifest.json`, `.runner_exit` and
 `.status`, and everything under `~/tehas/logs/`. A cycle stopped by hand did not
 end well, and nothing here records its pi-rukas as proven.
+
+First it asks systemd and docker what is at work. When one of them does not
+answer, it says which, stops and removes nothing, and exits 1. When docker hangs
+and the cycle has to end now, stop its unit yourself with `systemctl --user stop
+tehas-cycle@12`, or send a TERM to a `tehas work 12` that you began. That ends
+the cycle, which stops its container as far as docker lets it, and removes
+nothing here. Run `tehas stop 12` when docker answers again.
 
 It prints one line for each thing it stopped or removed, and
 `nothing to stop for #12` when there is nothing to do, so running it twice is
@@ -400,7 +418,7 @@ as `#12 is not an issue; tehas stops only issues`, exit 1, and nothing is
 taken off: no read failed, so no warning about the labels is said.
 
 Exit 0 when the leftovers are gone or there was nothing to do, 1 when the cycle
-still holds its lock after the stop, a finish of the issue is at work, something could not be removed,
+still holds its lock after the stop, a process that is no cycle of the issue holds it, a finish of the issue is at work, something could not be removed,
 `tehas:running` could not be read or taken off the issue,
 `needs-human-attention` could not be put on it, or a cycle of that
 issue took its lock again before the label was read, the number is not an
@@ -745,7 +763,7 @@ tehas read-key remove <id> [--json]
 tehas read-key remove --all [--json]
 ```
 
-The keys of the read interface, which will answer programs that read this
+The keys of [the read interface](/read-interface), which will answer programs that read this
 factory with plain JSON. It is still being built
 ([what it leaves visible](/contract#read-interface)): keys can be made and
 taken out, and nothing answers them yet. The two lists of keys of
@@ -827,11 +845,17 @@ stays so when the clock is set back, but only while the system says that its
 clock is synchronised and the time in `~/tehas/read/alive` fits it, so a clock
 that is far ahead ends no key for good.
 
+What tells of a key is kept while the key is in the list and 90 days after it was taken
+out, and the counts of strangers for 90 days. The journal of `tehas-read.service` has
+lines of the same each minute, at most 60 and one for the rest of each key.
+
 | File | What it holds |
 | --- | --- |
 | `~/tehas/read/keys.json` | The id, the name, the rights, the dates and the hash of each key. A folder of mode 0700 and a file of 0600; the command refuses the folder when others can open it |
 | `~/tehas/read/alive` | The time: written with the first key or certificate, then once a minute by the server while it runs, and by `tehas read confirm` |
 | `~/tehas/read-log/keys.log` | A line of JSON for each key made, and one more when it was taken out: id, name, rights, `made`, `ends`, `removed`. So a loss that is noticed late can still be traced. Each line is written before the list changes. Do not shorten the file: without the line of a removal the keys are closed |
+| `~/tehas/read-log/access-<day>.log` | Who read what on that day, written by `tehasbot read serve`: a line of JSON for each key, run and file of a log, with the first and last time and the count, and counts of the other routes, of the refusals and of requests without a good key. The first read of a log is in it before the log is sent. When it cannot be written, no log is given. One with lines that do not read is kept as `access-<day>.log.aside-<time>-<number>` and the rest goes on: it counts in the 512 MiB and is never shortened, so take it away once you have looked at it. Docker keeps the same words of the server, ids of keys and runs among them, in the log of the container `tehas-read`, 20 MB at most, until that container ends |
+| `~/tehas/read-log/access-key-<id>.log` | The reads of older days of that key, one line for each run. The files are shortened to it when all of the folder nears 512 MiB |
 
 With `--json` each prints one object: `api/read-key-make.schema.json` has
 `id`, `name`, `rights`, `made`, `ends`, `key` and `sameName`, the number of keys
@@ -854,7 +878,7 @@ tehas read-cert switch --to <pin> [--json]
 tehas read confirm
 ```
 
-The certificate of the read interface, which is still being built
+The certificate of [the read interface](/read-interface), which is still being built
 ([what it leaves visible](/contract#read-interface)). The commands work also
 while the interface is off.
 

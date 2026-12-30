@@ -5,6 +5,7 @@
 
 use crate::args::{Arg, Args};
 use crate::error::{self, Absent, BadSource, Fault, ReadError, SourceFile};
+use crate::logs::open_plain;
 use crate::read::schema::Schema;
 use crate::snapshot::{Fact, Loose, Many, Row, Scalar, Session, Snapshot};
 use crate::spec::Spec;
@@ -13,7 +14,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::sync::LazyLock;
+use tehas_core::links;
 use tehas_core::queue_lists::{AWAITING, COMPLETED, QUEUED, RUNNING, STOPPED};
 use tehas_ports::events::FaultClass;
 use tehas_ports::{Actor, BlueprintNo, Caller, ChangeNo, Cite, CodeHost, Ref, Scope};
@@ -371,7 +374,14 @@ pub fn tools() -> Vec<Value> {
 /// Where a person opens an issue and its pull request, as the code host
 /// links them (`Cites::link`). With no code host for the repository, or a
 /// number that is no item's, nothing is linked.
-pub struct Linker(Option<Box<dyn CodeHost + Send>>);
+pub struct Linker(MadeBy);
+
+enum MadeBy {
+    Nothing,
+    Site(Box<dyn CodeHost + Send>),
+    /// The host made them.
+    File(links::Links),
+}
 
 /// Who the server reads as: the factory's account at read scope, which the
 /// site gives no write handle. A link is made with no request.
@@ -384,28 +394,52 @@ impl Linker {
     /// The links of the repository `repo` names: the code host's read
     /// handle of the site `links` makes. A site that makes none links
     /// nothing.
-    pub fn of(links: Links, repo: Option<&str>) -> Linker {
+    pub fn of(site: Links, repo: Option<&str>) -> Linker {
         Linker(
-            repo.and_then(links)
-                .and_then(|site| site.code_host(&READER, CALLER).ok()),
+            repo.and_then(site)
+                .and_then(|site| site.code_host(&READER, CALLER).ok())
+                .map_or(MadeBy::Nothing, MadeBy::Site),
         )
     }
 
-    fn link(&self, what: Cite) -> Option<String> {
-        Some(self.0.as_ref()?.link(&what)?.as_str().to_string())
+    /// Those in the host's file, for the server that has no way to the code host.
+    /// Without a good file of the repository that the status names, or without a
+    /// status, nothing is linked, and the answer is the same but for that.
+    fn kept(dirs: &Dirs) -> Linker {
+        let repo = live::<Status>(dirs, "status.json").map(|found| found.read.repo.into_inner());
+        let file = open_plain(&dirs.sessions.join(links::FILE), links::BOUND)
+            .ok()
+            .and_then(|(file, _)| std::io::read_to_string(file.take(links::BOUND)).ok())
+            .and_then(|text| links::Links::read(text.as_bytes()));
+        match (repo, file) {
+            (Ok(Some(repo)), Some(file)) if file.repo == repo => Linker(MadeBy::File(file)),
+            _ => Linker(MadeBy::Nothing),
+        }
     }
 
     /// The link of issue `issue`.
     pub fn issue(&self, issue: i64) -> Option<String> {
-        let no = BlueprintNo::new(u64::try_from(issue).ok()?)?;
-        self.link(Cite::Blueprint(Ref::Here(no)))
+        let no = u64::try_from(issue).ok()?;
+        match &self.0 {
+            MadeBy::Nothing => None,
+            MadeBy::Site(site) => link(&**site, Cite::Blueprint(Ref::Here(BlueprintNo::new(no)?))),
+            MadeBy::File(links) => links.issues.get(&no).cloned(),
+        }
     }
 
     /// The link of pull request `pr`.
     pub fn pr(&self, pr: i64) -> Option<String> {
-        let no = ChangeNo::new(u64::try_from(pr).ok()?)?;
-        self.link(Cite::Change(Ref::Here(no)))
+        let no = u64::try_from(pr).ok()?;
+        match &self.0 {
+            MadeBy::Nothing => None,
+            MadeBy::Site(site) => link(&**site, Cite::Change(Ref::Here(ChangeNo::new(no)?))),
+            MadeBy::File(links) => links.changes.get(&no).cloned(),
+        }
     }
+}
+
+fn link(site: &dyn CodeHost, what: Cite) -> Option<String> {
+    Some(site.link(&what)?.as_str().to_string())
 }
 
 /// The session `id` as the snapshot has it, inside the window. The id is
@@ -646,27 +680,26 @@ impl From<ListAnswer> for Map<String, Value> {
     }
 }
 
-/// The links that the tools give of `dirs`, or none for the read interface,
-/// which reads no file for them.
+/// The links that the tools give of `dirs`, or those of the read interface.
 type Linking = fn(&Dirs) -> Result<Linker, ReadError>;
 
-fn unlinked(_: &Dirs) -> Result<Linker, ReadError> {
-    Ok(Linker(None))
+fn kept(dirs: &Dirs) -> Result<Linker, ReadError> {
+    Ok(Linker::kept(dirs))
 }
 
 pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ReadError> {
     list_by(dirs, asked, linker, None)
 }
 
-/// The list of the read interface: without links, and a run that does not fit
-/// `own`, its schema there, is left out and counted, as one that misfits the
+/// The list of the read interface, with the links that the host made. A run that does
+/// not fit `own`, its schema there, is left out and counted, as one that misfits the
 /// tool's.
 pub(crate) fn read_list(
     dirs: &Dirs,
     asked: &ListArgs,
     own: &Schema,
 ) -> Result<ListAnswer, ReadError> {
-    list_by(dirs, asked, unlinked, Some(own))
+    list_by(dirs, asked, kept, Some(own))
 }
 
 fn list_by(
@@ -821,9 +854,9 @@ pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ReadErr
     one_by(dirs, asked, linker)
 }
 
-/// The run of the read interface, without links.
+/// The run of the read interface, with the links that the host made.
 pub(crate) fn read_one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ReadError> {
-    one_by(dirs, asked, unlinked)
+    one_by(dirs, asked, kept)
 }
 
 fn one_by(dirs: &Dirs, asked: &OneArgs, linking: Linking) -> Result<SessionAnswer, ReadError> {

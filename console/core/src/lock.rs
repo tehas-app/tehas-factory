@@ -132,6 +132,65 @@ pub fn held_in(dir: &Path) -> Vec<String> {
     held
 }
 
+/// Whether a descriptor of the process at `proc`, a folder of /proc, holds the
+/// lock of `path`: taken there or handed down to it. fdinfo lists the locks of
+/// each open file.
+pub fn held_in_process(path: &Path, proc: &Path) -> bool {
+    let Ok(want) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(fds) = fs::read_dir(proc.join("fd")) else {
+        return false;
+    };
+    fds.flatten().any(|fd| {
+        let same = fs::metadata(fd.path())
+            .is_ok_and(|m| m.is_file() && m.dev() == want.dev() && m.ino() == want.ino());
+        same && fs::read_to_string(proc.join("fdinfo").join(fd.file_name())).is_ok_and(|info| {
+            info.lines()
+                .any(|l| l.starts_with("lock:") && l.contains(" FLOCK "))
+        })
+    })
+}
+
+/// A process that holds a lock, with its command line.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: u32,
+    /// The program's name, as the kernel has it.
+    pub program: String,
+    /// What it was started with, the program first.
+    pub words: Vec<String>,
+}
+
+impl Holder {
+    /// The process `pid`, when it holds the lock of `path` now.
+    pub fn of(path: &Path, pid: u32) -> Option<Holder> {
+        let proc = Path::new("/proc").join(pid.to_string());
+        if !held_in_process(path, &proc) {
+            return None;
+        }
+        let program = fs::read_to_string(proc.join("comm")).ok()?;
+        let words = fs::read(proc.join("cmdline")).ok()?;
+        let words = String::from_utf8_lossy(&words);
+        let words = words.split_terminator('\0').map(str::to_string);
+        Some(Holder {
+            pid,
+            program: program.trim_end().to_string(),
+            words: words.collect(),
+        })
+    }
+}
+
+/// The processes that hold the lock of `path`, by number. The descriptors of
+/// another account's process are not to be read, so none of those is here.
+pub fn holders(path: &Path) -> Vec<Holder> {
+    let pids = fs::read_dir("/proc").into_iter().flatten().flatten();
+    let pids = pids.filter_map(|e| e.file_name().to_str()?.parse().ok());
+    let mut found: Vec<Holder> = pids.filter_map(|pid| Holder::of(path, pid)).collect();
+    found.sort_by_key(|h| h.pid);
+    found
+}
+
 /// What one probe of one path found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Probe {
@@ -199,6 +258,24 @@ mod tests {
         let p = d.join(format!("{n}.lock"));
         fs::write(&p, b"").unwrap();
         p
+    }
+
+    #[test]
+    fn a_holder_is_found_by_the_lock_and_not_by_the_open_file() {
+        let d = TestDir::new("holders");
+        let (p, other) = (lock_file(&d, 1), lock_file(&d, 2));
+        let _open = File::open(&p).unwrap();
+        assert_eq!(holders(&p), []);
+        let _other = try_lock(&other).unwrap().unwrap();
+        assert_eq!(holders(&p), []);
+        assert_eq!(holders(&d.join("no.lock")), []);
+        let _held = try_lock(&p).unwrap().unwrap();
+        let me = std::process::id();
+        // Children that other tests start share it until their exec.
+        let found = holders(&p);
+        let mine = found.iter().find(|h| h.pid == me).expect("this process");
+        assert_eq!(mine.words, std::env::args().collect::<Vec<_>>());
+        assert_eq!(Holder::of(&p, me).as_ref(), Some(mine));
     }
 
     #[test]

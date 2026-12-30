@@ -74,9 +74,10 @@ would serve the container less: the socket is not served, the image has no
 switch for it or a `gh` of its own before it, the upstream does not know the
 scope words below, or the App lacks a permission the calls are lent. The start's
 log and `tehas status` say which. The variable chooses a program and takes no
-right away: the container still holds its token, for git and for `gh pr ready`,
-which tehas-forge does not serve and the plugin's `gh` sends for a cycle. That
-line is not in the journal and is none of the cycle's 50 writes. tehas-forge
+right away: the container still holds its token, for git and for `gh pr ready`
+and the two reads of what a branch requires, which tehas-forge does not serve and
+the plugin's `gh` sends for a cycle ([their forms](/tools-adapter#tehas-forge)).
+None of the three is in the journal or counts among the cycle's 50 writes. tehas-forge
 itself holds no token. A dev session keeps the plugin's `gh` through 2.3; that
 changes in 2.4.
 
@@ -2207,17 +2208,17 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: if the log says there are no label pins, or that a
   label has no pin, run `tehas labels`.
-- **An idle poll makes 6 GitHub calls by default.** #3449, #3821.
+- **An idle poll makes 7 GitHub calls by default.** #3449, #3821.
   Corrected in 2.3: this row said 5, and left out the search that
   `console tidy run` makes at the end of each poll. No call was added; it was
   so in v2.2.3 already.
   The poll reads the issue queue through the ports, as smaller reads in
-  place of one large page. An idle poll makes 6 GitHub calls by default, the
+  place of one large page. An idle poll makes 7 GitHub calls by default, the
   one of its tidy among them, where 1.x made 1. `TEHAS_ISSUE_TYPES` adds one
   and `TEHAS_BRANCH_CHECK` adds one. Open issues that ask for nothing add
   none. These are the calls that `tehas status` shows. GitHub may count more
-  requests: its plugin asks for the open issues 25 at a time, so more than 25
-  of them cost one request more for each further 25. The credit judge asks the
+  requests: its plugin asks for the open issues that carry a label of tehas 25
+  at a time, so more than 25 of them cost one request more for each further 25. The credit judge asks the
   repository's labels again only when it read an issue's history, so an idle
   poll asks them once.
   `TEHAS_POLL_BUDGET` counts time and writes, not
@@ -2225,9 +2226,10 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories.
   Adopter action: a host that shares its GitHub rate limit with other
-  tools plans for 6 calls for each idle poll by default, 7 with
-  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both, and for one
-  request more for each further 25 open issues past the first 25.
+  tools plans for 7 calls for each idle poll by default, 8 with
+  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 9 with both, and for one
+  request more for each further 25 open issues with a label of tehas past the
+  first 25.
   `TEHAS_POLL_BUDGET` needs no change.
 - **A failed write that names a rate limit is read before it is sent
   again.** #3583.
@@ -3110,8 +3112,8 @@ and promise nothing** until the release that ships the feature
   and `missing` keep it shut until `tehas read confirm`, and `clock` until the
   system calls its clock synchronised. A reader that cannot connect asks here
   whether the port is shut for that.
-- `checks.read` of the health file: `on`, `ends`, `reason` and `closed`.
-  `installed` and `answers` are not there yet (tehas-app/tehas-factory#5939).
+- `checks.read` of the health file: `on`, `installed`, `answers`, `ends`,
+  `reason` and `closed`.
 - `state` of a key in what `tehas read-key list --json` prints: `good`, `ended`,
   `unknown`, `removed` or `closed`. Only `good` is good, and a reader takes a
   key with a word that it does not know as not good.
@@ -3431,7 +3433,7 @@ it, in the constants of `exit::remote`:
 | Status | When |
 | --- | --- |
 | 0 | The cycle is stopped and its leftovers are gone, or there was nothing to do |
-| 1 | The cycle still holds its lock, a finish of the issue is at work, a stop or a removal failed, the number is not an issue (a pull request's, or no item's), the label could not be read or taken off, `needs-human-attention` could not be put on, or the state store could not be read or written |
+| 1 | systemd or docker did not answer, the cycle still holds its lock, a process that is no cycle of the issue holds it, a finish of the issue is at work, a stop or a removal failed, the number is not an issue (a pull request's, or no item's), the label could not be read or taken off, `needs-human-attention` could not be put on, or the state store could not be read or written |
 | 64 | No issue number, one that is not a positive number, or an argument it does not know |
 | 78 | The settings are missing or malformed, or the state store is not installed or cannot be used |
 
@@ -3633,8 +3635,9 @@ The update's plugins step asks each signing repository the release names for the
 
 ### gh in the container of a cycle or a planning turn
 
-With `TEHAS_GH=forge`, where `gh` is tehas-forge. A cycle's `gh pr ready N` has
-the statuses of the plugin's `gh`, and 1 where nothing was sent.
+With `TEHAS_GH=forge`, where `gh` is tehas-forge. A cycle's `gh pr ready N` and its
+two reads of what a branch requires have the statuses of the plugin's `gh`, and 1
+where nothing was sent.
 
 | Status | When |
 | --- | --- |

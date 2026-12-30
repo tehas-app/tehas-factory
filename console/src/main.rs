@@ -23,6 +23,12 @@
 //! watch loop of tehas work reads them instead of starting processes over the
 //! log every tick, see src/now.rs.
 //!
+//!   console --progress <ndjson> ... --parent <pid>
+//!
+//! With --parent it ends too when the process of that number is no longer the one
+//! that started it. It holds the lock of the cycle, as every program that a cycle
+//! starts does, so one that went on after a cycle was killed would hold the issue.
+//!
 //!   console --mask [--private <name>]...
 //!
 //! The mask alone: standard input to standard output, for tehas-cycle work's own
@@ -180,6 +186,7 @@ mod front;
 mod history;
 mod label;
 mod labels;
+mod links;
 mod login_token;
 mod notice;
 mod now;
@@ -231,6 +238,8 @@ struct Args {
     since: SystemTime,
     // The file of the step and the notice, when one was asked for.
     now: Option<String>,
+    // The process it ends with, when one was named.
+    parent: Option<u32>,
 }
 
 // Takes every `--private <name>` out of the arguments.
@@ -265,7 +274,16 @@ fn args(given: &[String]) -> Result<Args, String> {
         .ok_or(format!(
             "console: --since is not a time in seconds: {since}"
         ))?;
+    let parent = match given.iter().any(|a| a == "--parent") {
+        false => None,
+        true => {
+            let pid = value("parent")?;
+            let read = pid.parse().ok();
+            Some(read.ok_or(format!("console: --parent is not a process: {pid}"))?)
+        }
+    };
     Ok(Args {
+        parent,
         progress: value("progress")?,
         runs: value("runs")?,
         out: value("out")?,
@@ -723,6 +741,20 @@ mod wiring {
             self.site(refused)?
                 .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
+                .map_err(|_| refused.to_string())
+        }
+
+        /// What makes the links on the run's one site: the code host's read
+        /// handle, as the MCP server has it, so both give one link.
+        pub(crate) fn cites(
+            &self,
+            caller: &'static str,
+        ) -> Result<Box<dyn tehas_ports::Cites + '_>, String> {
+            use tehas_ports::{Actor, Caller, Scope};
+            let refused = "no site serves the code host port";
+            self.site(refused)?
+                .code_host(&Actor::Ours(Scope::Read), Caller::new(caller))
+                .map(|h| h as Box<dyn tehas_ports::Cites>)
                 .map_err(|_| refused.to_string())
         }
 
@@ -1975,6 +2007,9 @@ fn main() -> ExitCode {
             complain(&format!("console: cannot listen for signal {signal}: {e}"));
             return ExitCode::FAILURE;
         }
+    }
+    if let Some(parent) = args.parent {
+        tehas_cycle::renew::stop_when_orphaned(parent, Arc::clone(&stop));
     }
     match run(&args, &stop) {
         Ok(()) => ExitCode::SUCCESS,

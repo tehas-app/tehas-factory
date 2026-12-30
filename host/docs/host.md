@@ -41,7 +41,7 @@ on [the contract](/contract).
 | `~/tehas/items/`                     | A page and the files of each item, which the edge router serves on port 8081. Nothing in this version writes them, and `tehas update` removes the `protolab/` directory an earlier version left |
 | `~/tehas/preview/`                   | The state of each preview, and a bare clone the pull requests' commits are fetched into, written by `tehasbot preview` |
 | `~/tehas/logs/`, `state/`, `live/`, `tmp/` | Logs, state, dashboard data, scratch. `state/` holds the dispatch lock, status files, the files a planning turn passes on (`plan-<issue>.json.out`, `.json.rc`, `.json.lock` and `.json.image`), the state store (`tehas.db`), which holds what each start rests on, each cycle's record and its history, each park and the id of its question, each planning session and the history of its turns, and the manifest of each start's images (`cycles/<issue>.manifest.json`, with `cycles/<issue>.comments.json` when the cycle had it). What each refining session filed is kept in `state/refined.jsonl`, the last 500 lines. What the last real poll decided of each issue it could start, and the holds between issues it read, is `state/starts.json`, mode 600, which [`tehas order --json`](/api#start-reasons) and [`tehas blockers`](/api#tehas-blockers) read. The commit the branch's check was last read red on is `state/branch-red.json`, mode 600, there only while that word stands. No cycle, planning or manual container is given it; the indexing container is given `state/index` to write |
-| `~/tehas/mcp/`                       | The two files `tehasbot status` asks `analytics` to write for the MCP server: the sessions snapshot `sessions.jsonl` and the outcomes counts `outcomes.jsonl`, each with a `.stamp` line beside it that says why it need not be written again. Mode 700: the snapshot holds what the agents saw, and neither is published |
+| `~/tehas/mcp/`                       | The two files `tehasbot status` asks `analytics` to write for the MCP server: the sessions snapshot `sessions.jsonl` and the outcomes counts `outcomes.jsonl`, each with a `.stamp` line beside it that says why it need not be written again. While the read interface is on, `tehasbot status` writes `links.json` beside them: where a person opens the issues and pull requests that the snapshot names. Mode 700: the snapshot holds what the agents saw, and none of the files is published |
 | `~/tehas/state/tehas.db`, `state/backup/` | The state store's database and the copies made of it before each migration. See [The state store](#the-state-store) |
 | `~/tehas/state/imported-<YYYYMMDD>/` | The record files of an older tehas that a v0.30 `install.sh` imported into the state store that day, each under its path in `state/`. Nothing reads them, and this release imports nothing; remove the directory once satisfied. See [The state store](#the-state-store) |
 | `~/tehas/state/index`                | The code index `tehas index` builds, under the name of the tree it was made from. The indexing container is given it to write; no cycle, planning or manual container is given it, and a cycle is given a copy of it in its own state directory |
@@ -486,9 +486,9 @@ cd ~/tehas/platform && ./bootstrap.sh user
 ```
 
 The line is printed only by the run that copied the file. After that only
-`--check` says it, as `Dependencies: NOT OK`, and only for a tool at another
-version: a changed npm lockfile with the same version is not reported there
-(see [Bootstrap](/bootstrap#3-check)).
+`--check` says it, as `Dependencies: NOT OK`: for a tool at another version, and
+for an npm tool of the same version whose installed lockfile is not the pinned
+one, with `not the pinned tree` (see [Bootstrap](/bootstrap#3-check)).
 
 On a host installed from a checkout pi-rukas is followed, not pinned, so its
 commit can move with no `versions.env` to copy; a release pins one commit,
@@ -918,15 +918,17 @@ Three files name a model and they do different things:
 | Where                                                    | Controls                                                         |
 | -------------------------------------------------------- | ---------------------------------------------------------------- |
 | `PI_ENSEMBLE_SUBAGENT_MODEL`, `_PROVIDER` in `instance.env` | The session, the agent driving the cycle, and every subagent role that has no model of its own |
-| `.pi/settings.json` in the product repository, optional  | Provider and model of the session, over the instance's           |
+| `.pi/settings.json` in the product repository, optional  | Provider and model of a session of `tehas dev`. A cycle does not read it, unless the instance's settings of Pi trust every project |
 | `PI_ENSEMBLE_MODEL_<ROLE>`, `PI_ENSEMBLE_PROVIDER_<ROLE>` in `instance.env` | One role                                       |
 | `models.json` in the instance directory                  | What the provider is and which models it offers                  |
 
 Child agents do not inherit the session's model. Without the instance setting
 they fall back to the first model in `models.json`, which may be a small one.
-Changing the instance setting does not change the session's model.
-`./install.sh --check` verifies that both named models are listed in
-`models.json`.
+A changed instance setting reaches the session with the next install, which
+writes it into Pi's settings, unless the instance's own `settings.json` names a model.
+`./install.sh --check` verifies that the models the instance sets for the agents are
+listed in `models.json`; [tehas check-product](/tools-setup#tehas-check-product)
+looks at the one a product names.
 
 In the example every role and the session use `qwen3.8-flash-next` on the
 provider `fleet`.
@@ -1039,8 +1041,9 @@ Pi's defaults give up after about 80 s. These values keep trying for at least
 dispatcher does not count model slots before it starts a cycle: how busy the
 model is changes faster than a poll.
 
-A product's own `.pi/settings.json` is merged over it, so a product can change
-these for its cycles. `tehas work` writes the values in effect to the cycle's
+A product's own `.pi/settings.json` does not change these for its cycles: Pi
+takes that file only of a project that a person has trusted, and a cycle has
+nobody to ask. `tehas work` writes the values in effect to the cycle's
 preflight log and prints them:
 
 ```
@@ -1077,8 +1080,8 @@ PI_ENSEMBLE_PROVIDER_CODE_REVIEW_SPECIALIST=fleet
 | `OPS`                    | Makes the branch, writes the handoff            |
 
 These are the roles the pinned pi-rukas reads a model for. The session (the
-project manager, which plans) is not among them: its model is the product's
-`.pi/settings.json`. The six lenses are one role, so they share one model;
+project manager, which plans) is not among them: its model is the instance's,
+`PI_ENSEMBLE_SUBAGENT_MODEL`. The six lenses are one role, so they share one model;
 the pinned pi-rukas cannot give one lens a model of its own.
 
 - A role that is not set uses `PI_ENSEMBLE_SUBAGENT_MODEL`. With none set,
@@ -1169,15 +1172,12 @@ the same for memory: `nproc` knows nothing of the ceiling, and a pool sized to
 The share also sets how many runs of the gate pi-rukas makes at once inside the
 cycle: `tehas work` passes `PI_ENSEMBLE_VERIFY_CONCURRENCY`, one for each two
 whole CPUs of the share and each 2 GiB of the memory ceiling, the lower, at
-least 1. That is pi-rukas's own rule for a host, applied to the container. A
-run that waits for another does not count its wait against
-`TEHAS_VERIFY_TIMEOUT`.
+least 1. That is pi-rukas's own rule for a host, applied to the container.
 
 ### The gate under load
 
-How long a gate takes depends on what else the host runs, so
-`TEHAS_VERIFY_TIMEOUT` is sized against the gate measured with the cycles the
-instance lets run at once (see [The gate's bound and the cycles at
+How long a gate takes depends on what else the host runs, so the cycles the
+instance lets run at once are chosen by the gate measured beside that many (see [The gate's bound and the cycles at
 once](/operating#the-gates-bound-and-the-cycles-at-once)). This repository's
 `scripts/test.sh` also holds its next test file while the host's load average
 is at the machine's CPUs or above, so on a busy host its tests run one file at a time
@@ -1192,11 +1192,11 @@ it, the load average between 15 and 36 throughout:
 | A fresh checkout: the workspace built first | 55 minutes (3313 s) | passed |
 | A second run beside it, started 22 minutes later, the workspace mostly built | 36 minutes (2143 s) | passed |
 
-Both are above the default bound of 30 minutes. On 26 Oct 2026, with three
-cycles at once on the tehas-tehas host, the gate ran 26 and 47 minutes in a
-cycle. On a host that runs four cycles of this repository at once, a bound of
-3600 seconds, with `TEHAS_WORK_STALL` above it, fits both runs above, the
-first with little margin; a bound of 1800 fits only with fewer cycles at once.
+Both are above the 30 minutes that a cycle gives a check without a setting. On 26 Oct 2026, with
+three cycles at once on the tehas-tehas host, the gate ran 26 and 47 minutes in a
+cycle. So on such a host this repository's gate needs [the settings for a long check](/operating#the-gates-bound-and-the-cycles-at-once). With fewer
+cycles at once and `cargo-nextest` in the sandbox image it is faster; measure it
+there before you start one.
 
 The floor is a priority when the slice frees memory, not a guarantee against
 the whole host: when the host itself runs short, the host comes first. With
@@ -1350,7 +1350,12 @@ It may be at most
 `TEHAS_WORK_TIMEOUT`, so no child outlives the cycle that spawned it: a longer
 one is refused with 78, because tehas would only see such a child when the
 cycle itself ended. Before the limit comes the cycle's deadline,
-`PI_ENSEMBLE_CYCLE_DEADLINE`: `TEHAS_WORK_TIMEOUT` less the handoff allowance.
+`PI_ENSEMBLE_CYCLE_DEADLINE`: `TEHAS_WORK_TIMEOUT` less the handoff allowance, and
+never later than 21600 seconds less it. For pi-rukas ends a run after 6 hours by
+itself, as `driver-wedged` and without the run's own result, and no setting moves that.
+So a limit over 21600 gives a cycle no more time to work. Where it is set, `tehas work` writes
+`TEHAS_WORK_TIMEOUT is <n>s, but pi-rukas ends a run after 6 hours by itself: the
+cycle's deadline counts from 21600s` into the cycle's log, and the cycle ends in order as with 21600.
 The allowance is 8 minutes, and pi-rukas is given it as
 `PI_ENSEMBLE_HANDOFF_TIMEOUT_MS`, so both sides count the same time for the
 handoff. pi-rukas bounds every step by the deadline. After it pi-rukas starts
@@ -1416,7 +1421,8 @@ the same way, with `the adapter's answer for its labels could not be read
 `tehas-cycle@.service` stops a cycle after 8 hours (`RuntimeMaxSec`), as the
 last bound for a hang that none of these reaches. The stop is a TERM, and the
 cycle is reported as one that stopped. A unit cannot read the instance's
-settings, so `TEHAS_WORK_TIMEOUT` may be at most 25200, 7 hours: a longer one
+settings, so `TEHAS_WORK_TIMEOUT` may be at most 25200, 7 hours (what lies over 21600 gives
+no more time, as said above): a longer one
 is refused with exit 78. The hour between is for the stop and the report.
 The 8 hours are wall-clock time from the unit's start, and time a cycle spends
 frozen counts toward them.
@@ -1509,6 +1515,27 @@ Cycles that run side by side know nothing of each other:
   `~/tehas/work/<name>-<issue>.state`. Removing those two directories is a
   person's call too, and nothing moves what is in them: a manual session starts
   a new history in `~/tehas/dev/<name>.state/sessions`, and so does a cycle.
+
+### The model key in a container
+
+A cycle, a planning turn and a `tehas dev` session call the model themselves, so
+their container is given the key of each endpoint that `models.json` names, as the
+variable `TEHAS_MODEL_KEY_<NAME>`. Everything in a container runs as one user. So
+what runs there can read the key: the agents, the project's gates and tests, and the
+packages they load. The same holds for the cycle's own token of the adapter's app,
+which reaches the product repository alone and lasts an hour. The container that
+installs the product's dependencies before a cycle, and the gates of
+`tehas check-product --sandbox`, are given neither.
+
+What to do:
+
+- Give each factory a key of its own, which opens the model and nothing else.
+- Set a limit and a budget for it where the key is made. tehas sets none.
+- Set `TEHAS_EGRESS=on`, so that a container reaches only the hosts of
+  [the list below](#where-a-container-may-connect). The code host and the package
+  registries are on it, so it narrows where a key can go and does not replace the limit.
+- To change a key, make a new one, put it in `~/.config/tehas/env` and revoke the
+  old one. A cycle that runs keeps the key it started with.
 
 ### Where a container may connect
 
@@ -1745,7 +1772,7 @@ removed by its own name (see [tehasbot clean](/tools-clean#tehasbot-clean)).
 A build first asks the base image's runner what it supports,
 `pi-rukas-headless --capabilities`. A base that does not speak the contract
 versions `tehas work` reads (exit codes 2, result schema 5, stable NDJSON 1),
-or whose `work-lean` verb does not take `--timeout` and `--json`, is
+or whose `work-lean` verb does not take `--timeout`, `--json` and `--base`, is
 not built on: the build exits 1 and names each gap. Whether the answer lists
 `PI_ENSEMBLE_ISSUE_IMAGES` for manifest format 1, the manifest tehas writes
 beside a cycle's images, is recorded as the label `tehas.rukas.images`. The
@@ -2284,10 +2311,10 @@ in the logs, within [its limits](#what-the-mask-reads).
 | What an agent can do as the bot        | With the narrowed token: push the branch, open and edit pull requests, and read issues. Its `gh issue create`, `edit` and `comment` go through the host, by forge.sock or the relay, which comments only on the cycle's own issue and on issues the cycle created, edits only issues it created during that cycle, never sets labels, assignees or state, refuses any text with `<!-- tehas:` in it, and allows 50 writes a cycle. The relay is a host channel under the rule that a container's mounts and variables are not widened ([the relay](/adapter-app#the-relay-is-a-security-channel)). So a comment is the factory's question only if the host has its id on record in `~/tehas/state`, which no cycle or planning container is given, and an answer counts only by who gave it |
 | Where an agent's conversation is kept  | In the container's own sessions directory: `~/tehas/work/<name>-<issue>.state/sessions` for a cycle, `~/tehas/dev/<name>.state/sessions` for a manual session. No other container reads or writes it, and a cycle's goes with its workspace |
 | Does the token enter the cycle         | No container is given a token as a variable. Every agent in a cycle's container, and the push check before it, signs from the two files of the cycle's credential folder: the token and the name git sends with it. The folder is kept fresh in `~/tehas/state/adapter-cycle` and given to the container read-only; the token is a second installation token of the app, for the product repository only, with Contents and Pull requests write, Issues read and Metadata read, narrowed to that (#1814). git runs the helper `/usr/local/bin/tehas-git-credential` with the one origin of the vetted entry, and the helper answers from those two files and nothing else. The cycle acts as the app's `<slug>[bot]`. Without the folder no cycle starts; with a token in it and no name beside it the host completes the folder where it stands: the name, known on the host without an ask, goes in beside the kept token and the cycle starts. Only a token past its time is minted anew. Neither the app's own installation token nor its `~/tehas/state/github` reaches a cycle. Issues are read-only for it, so a cycle cannot label an issue or comment on one with this token. A planning turn and a manual session sign the same way from `~/tehas/state/adapter-session` (read-only). A manual session started with `tehas dev --disposable --login <login>` is given none of these: it acts as that person, with the token its caller keeps in `~/tehas/state/adapter-logins/<login>` (read-only). pi-rukas pushes the branch and opens the pull request from inside, as the app's `<slug>[bot]`. Agent code can do anything the token can. So do the model endpoints' tokens that `models.json` names, as `TEHAS_MODEL_KEY_*`: Pi sends them. Agent code can read them and call the endpoints with them |
-| What else enters the container         | `PI_ENSEMBLE_*` settings, the bot's git name and email, the host aliases. Not the rest of the host environment                          |
+| What else enters the container         | The keys of the model endpoints that `models.json` names, as `TEHAS_MODEL_KEY_<NAME>` ([below](#the-model-key-in-a-container)), `PI_ENSEMBLE_*` settings, the bot's git name and email, the host aliases, and with `TEHAS_EGRESS=on` the proxy's address. Not the rest of the host environment |
 | Host paths mounted                     | The cycle's own workspace, `~/tehas/work/<name>-<issue>`, at the same path in every container; its own transcripts, `~/.pi/agent/ensemble-runs/issue-<issue>`; its own state directory, `~/tehas/work/<name>-<issue>.state` (read-write); its own `models.json` from that directory, `mcp.json`, Pi's `settings.json` (read-only). Only the last two are the same host file in every container; nothing one container writes is mounted for another |
 | Not reachable from the container       | The Docker socket, SSH keys, `~/.config/tehas`, the platform checkout, the product checkout, the instance directory                     |
-| What the host runs from the workspace  | Nothing but the cleaner's one bounded `git rev-parse` of a worktree's gitdir, which reads no config of the tree and takes nothing from it. Every other git the host runs is in the product checkout, which no container has written. It reads three files of the workspace, as data: the product's `.pi/settings.json`, for the retry line of the cycle's log, and the runner's record of the attempt, `.pi/work-state/<issue>.json` or `.pi/lean-state/<issue>.json`. Each only as a plain file with no link on the way, and only up to a size bound. A cycle's outcome is the runner's result, from its standard output |
+| What the host runs from the workspace  | Nothing but the cleaner's one bounded `git rev-parse` of a worktree's gitdir, which reads no config of the tree and takes nothing from it. Every other git the host runs is in the product checkout, which no container has written. It reads three files of the workspace, as data: the product's `.pi/settings.json`, for the retry line of the cycle's log and only where the host's settings of Pi trust every project, and the runner's record of the attempt, `.pi/work-state/<issue>.json` or `.pi/lean-state/<issue>.json`. Each only as a plain file with no link on the way, and only up to a size bound. A cycle's outcome is the runner's result, from its standard output |
 | The indexing container                 | `tehas index` runs the indexer, not an agent: a clone of the product read-only, and `~/tehas/state/index` to write, which no other container is given; no network, no token, no capabilities and `no-new-privileges` |
 | The network                            | Not restricted by default: the container reaches the code host, the model endpoint and whatever else the host can route to. With `TEHAS_EGRESS=on`, only the hosts of the egress proxy's list, through the proxy. See [Where a container may connect](#where-a-container-may-connect) |
 | Merging                                | The token can merge where the repository lets it, and a cycle that was told to merge does. Asked through the host, a cycle's merge goes through only where the instance and the repository both allow it, and only of the cycle's own pull request into the branch it started from; a program that uses the token itself passes none of that. The host looks at no checks and no reviews: only the protection rule of the branch, below, holds a merge back. The dispatcher never merges |

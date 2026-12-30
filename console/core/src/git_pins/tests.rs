@@ -3,6 +3,7 @@ use crate::testdir::TestDir;
 use crate::testing::{DOCKER_BIN, GIT_BIN};
 use std::fs;
 use std::path::Path;
+use std::process::Stdio;
 
 /// A git for these cases: it reads words, settings and hooks as the version in
 /// the file `version` does, and starts each hook that is left by writing its
@@ -33,6 +34,28 @@ while read -r event name; do
   echo "$event" >>"$d/ran"
 done <"$d/hooks"
 "#;
+
+/// A question whose git left a helper running is answered in its time all the same.
+#[test]
+fn a_question_does_not_wait_for_a_helper() {
+    let asked = |script: &str| {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        let began = std::time::Instant::now();
+        let said = answer_in(cmd, Duration::from_millis(500));
+        assert!(began.elapsed() < Duration::from_secs(6), "{script}");
+        said
+    };
+    let said = Some((Some(1), "said\n".to_string()));
+    assert_eq!(asked("echo said; exit 1"), said);
+    // What the helper had still to say is not known, so it is no answer.
+    assert_eq!(asked("sleep 20 & echo said; exit 1"), None);
+    assert_eq!(ASKED, Duration::from_secs(45));
+    assert_eq!(asked("setsid sleep 8 & echo said"), None);
+    assert_eq!(asked("echo said; sleep 20"), None);
+    assert_eq!(asked("head -c 70000 /dev/zero"), None);
+    assert_eq!(asked("printf '\\377'"), None);
+}
 
 struct Host(TestDir);
 
@@ -125,11 +148,9 @@ fn the_words_of_every_call_are_enough_for_a_git_that_reads_events() {
 fn a_push_leaves_the_submodules_alone_whatever_the_settings_say() {
     let d = TestDir::new("git-pins-push");
     let git = |dir: &str, pins: &[&str], words: &[&str]| {
-        let mut cmd = Command::new(GIT_BIN);
+        let mut cmd = crate::testing::git();
         cmd.arg("-C").arg(d.path()).args(["-C", dir]);
         cmd.args(["-c", "user.name=t", "-c", "user.email=t@example.org"]);
-        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1");
         cmd.args(pins).args(words).output().unwrap()
     };
     let done = |dir: &str, words: &[&str]| {

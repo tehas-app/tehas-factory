@@ -30,6 +30,7 @@ use tehas_core::events::{
     EditRecord, Event, Events, LabelState,
 };
 use tehas_core::hold::{Held, HELD_ACCOUNT};
+use tehas_core::log_line;
 use tehas_core::text::{disarm, masked};
 use tehas_core::time::from_iso;
 use tehas_ports::{BlueprintNo, FinishMarker, FinishResult, Marker};
@@ -286,7 +287,7 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
 }
 
 /// How the `clear` of a doubt ends where the ask is over and its label off.
-const ASK_AGAIN: &str = "; once that is done, ask for the finish again";
+pub(crate) const ASK_AGAIN: &str = "; once that is done, ask for the finish again";
 /// The same where nothing makes the account count: a person's ask rests on no
 /// approval.
 const OWN_ASK: &str = "; a listed person's own ask for the finish runs it without that";
@@ -421,8 +422,9 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
     let ev: &[Event] = match &a.events {
         Events::Read(v) => v,
         _ => {
-            return Verdict::Wait(format!(
-                "wait #{n}: {LABEL} waits: its label events could not be read"
+            return Verdict::Wait(log_line::wait(
+                n,
+                format!("{LABEL} waits: its label events could not be read"),
             ))
         }
     };
@@ -440,18 +442,19 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
     let reason = match reason_of(a, &who, &at) {
         Ok(r) => r,
         Err(why) if why.is_empty() => {
-            return Verdict::Wait(format!(
-                "wait #{n}: {LABEL} waits: its comments could not be read"
+            return Verdict::Wait(log_line::wait(
+                n,
+                format!("{LABEL} waits: its comments could not be read"),
             ))
         }
         Err(why) if why == NO_EDITOR || why == NO_ID => {
-            return Verdict::Wait(format!("wait #{n}: {LABEL} waits: {why}"))
+            return Verdict::Wait(log_line::wait(n, format!("{LABEL} waits: {why}")))
         }
         Err(why) => return refuse(why),
     };
     if how == "millwright" {
         match approval_holds(c, a) {
-            Err(why) => return Verdict::Wait(format!("wait #{n}: {LABEL} waits: {why}")),
+            Err(why) => return Verdict::Wait(log_line::wait(n, format!("{LABEL} waits: {why}"))),
             Ok(Some(why)) => return refuse(format!("the millwright may not ask it: {why}")),
             Ok(None) => {}
         }
@@ -593,9 +596,8 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
                     _ => Ok(()),
                 };
                 if let Err(Halt::Unread(why)) = stands {
-                    hands.log(format!(
-                        "wait #{n}: {LABEL} waits: {why}; an allowed account's own {LABEL} runs it without that"
-                    ));
+                    hands.log(log_line::wait(n, format!("{LABEL} waits: {why}; an allowed account's own {LABEL} runs it without that"
+                    )));
                     continue;
                 }
                 if !hands.unlabel(n) {

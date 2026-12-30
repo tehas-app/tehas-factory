@@ -128,6 +128,11 @@ pub enum State {
     /// The exit status of the last push probe the poll started, until a poll
     /// has said it.
     PushProbeRc,
+    /// What the keeper of the read interface's access log last said of it.
+    ReadKeeper,
+    /// The files that the read server's mask was made from, each with the time of
+    /// its last change then.
+    ReadMasked,
     /// The local records of starts a read-only host made.
     ReadOnly,
     /// The writes a read-only host did not make.
@@ -148,6 +153,8 @@ pub enum State {
     Starts,
     /// The state store.
     StoreDb,
+    /// Up to where the dispatcher has read the titles of the changed issues.
+    TitlesRead,
     /// The hold that stops an update.
     UpdateHold,
     /// Held while `tehas update` runs.
@@ -227,6 +234,8 @@ impl State {
             State::PushProbe => "state/push-probe",
             State::PushProbeLock => "state/push-probe.lock",
             State::PushProbeRc => "state/push-probe.rc",
+            State::ReadKeeper => "state/read-keeper.json",
+            State::ReadMasked => "state/read-masked.json",
             State::ReadOnly => "state/read-only",
             State::ReadOnlyLog => "state/read-only.log",
             State::Refined => "state/refined.jsonl",
@@ -237,6 +246,7 @@ impl State {
             State::RukasTarget => "state/rukas-target",
             State::Starts => "state/starts.json",
             State::StoreDb => "state/tehas.db",
+            State::TitlesRead => "state/titles-read",
             State::UpdateHold => "state/update-hold",
             State::UpdateLock => "state/update.lock",
             State::UpdatePending => "state/update-pending",
@@ -657,6 +667,8 @@ mod tests {
             (State::PushProbeLock, "/h/state/push-probe.lock"),
             (State::PushProbeRc, "/h/state/push-probe.rc"),
             (State::ReadOnly, "/h/state/read-only"),
+            (State::ReadKeeper, "/h/state/read-keeper.json"),
+            (State::ReadMasked, "/h/state/read-masked.json"),
             (State::ReadOnlyLog, "/h/state/read-only.log"),
             (State::Refined, "/h/state/refined.jsonl"),
             (State::RefreshHeld, "/h/state/refresh/.held"),
@@ -666,6 +678,7 @@ mod tests {
             (State::RukasTarget, "/h/state/rukas-target"),
             (State::Starts, "/h/state/starts.json"),
             (State::StoreDb, "/h/state/tehas.db"),
+            (State::TitlesRead, "/h/state/titles-read"),
             (State::UpdateHold, "/h/state/update-hold"),
             (State::UpdateLock, "/h/state/update.lock"),
             (State::UpdatePending, "/h/state/update-pending"),

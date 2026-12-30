@@ -141,14 +141,14 @@ t_contains "$recipe" 'tar -xJf /tmp/node.tar.xz -C /opt/tehas-node --strip-compo
 t_lacks "$recipe" 'tar -xJf /tmp/node.tar.xz -C /usr/local '
 t_contains "$recipe" 'for b in node npm npx; do ln -sf "/opt/tehas-node/bin/$b" "/usr/local/bin/$b"; done'
 # A global npm install still lands in /usr/local, on PATH, as before the move.
-t_contains "$recipe" "printf 'prefix=/usr/local\n' >/opt/tehas-node/etc/npmrc"
-t_contains "$recipe" 'test "$(npm prefix -g)" = /usr/local'
+t_contains "$recipe" $'printf \'prefix=/usr/local\\n\' >/opt/tehas-node/etc/npmrc \\\n && test "$(npm prefix -g)" = /usr/local'
 # tehas's node starts a node script bin by its path, not a product's node.
 t_contains "$recipe" 'exec /opt/tehas-node/bin/node %s "$@"'
 t_lacks "$recipe" 'ln -sf "$PWD/node_modules/.bin/$bin" "/usr/local/bin/$bin"'
 # The build proves it: a node first on PATH that only fails.
 t_contains "$recipe" 'printf '"'"'#!/bin/sh\nexit 97\n'"'"' >/tmp/no-node/node'
 t_contains "$recipe" 'PATH=/tmp/no-node:$PATH pi --version'
+t_contains "$recipe" '&& if takes; then echo "base: pi $PI_VERSION takes the settings of a project that nobody trusted"'
 
 t_case "the recipe's links run a node script on tehas's node and link anything else (#2607)"
 # The recipe's loop, run by sh against a scratch tree.
@@ -239,12 +239,13 @@ done
 
 t_case "a base whose contract tehas work cannot use is not built on, and each gap is named"
 reset
-jq '.contracts.resultSchema.version = 6 | .verbs["work-lean"].flags -= ["--timeout"]' "$caps" >"$fx/caps.json"
+jq '.contracts.resultSchema.version = 6 | .verbs["work-lean"].flags -= ["--timeout", "--base"]' "$caps" >"$fx/caps.json"
 t_run "$build"
 t_eq "$t_rc" 1
 t_contains "$t_out" "does not support what tehas work needs, not building"
 t_contains "$t_out" "result schema version 6, not 5"
 t_contains "$t_out" "the flag --timeout"
+t_contains "$t_out" "the flag --base"
 t_lacks "$(t_calls docker)" "build --build-arg"
 
 t_case "a lean answer that names no restart anywhere still builds"

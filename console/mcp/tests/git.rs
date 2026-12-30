@@ -5,19 +5,15 @@ use mcp::args::Args;
 use mcp::git::{ask, call_in, fetch_report, open, FetchReport, BLAME, FETCH_FILE, LOG, SHOW};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::process::Command;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::GIT_BIN;
 
 /// git in `dir`, with no config but the repository's own and fixed times,
 /// so the commits of a fixture are the same on every machine.
 fn git(dir: &Path, args: &[&str], when: u32) -> String {
     let date = format!("{} +0000", 1_700_000_000 + when * 60);
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .args(args)
         .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_AUTHOR_NAME", "Ada")
         .env("GIT_AUTHOR_EMAIL", "ada@example.org")
         .env("GIT_COMMITTER_NAME", "Ada")

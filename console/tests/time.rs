@@ -77,13 +77,6 @@ const EXEMPT: [(&str, &str); 11] = [
     ("xtask/src/run.rs", "seed of a scratch name"),
 ];
 
-/// The code a host runs: the file up to its inline test module. A test may
-/// hold a clock of its own.
-fn host_code(text: &str) -> &str {
-    text.find("#[cfg(test)]\nmod tests {")
-        .map_or(text, |at| &text[..at])
-}
-
 #[test]
 fn the_workspace_reads_the_time_only_through_core() {
     let mut found = Vec::new();
@@ -99,7 +92,8 @@ fn the_workspace_reads_the_time_only_through_core() {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{rel}: {e}"));
-        let text = host_code(&text);
+        // The code a host runs: a test may hold a clock of its own.
+        let text = tehas_core::testing::product_code(&text);
         // `std::time::now` is not spelled out in the sources, so it is the
         // shape a re-introduced private clock of a file would take: `use
         // std::time::now as now` answers the same question `SystemTime::now`
@@ -139,15 +133,6 @@ fn the_guard_reads_the_sources_it_claims_to() {
     for (rel, _) in EXEMPT {
         assert!(source(rel).is_file(), "console/{rel} is not there");
     }
-}
-
-#[test]
-fn the_host_code_stops_at_the_inline_test_module() {
-    let text = "fn a() {}\n#[cfg(test)]\nmod tests {\n    SystemTime::now();\n}\n";
-    assert_eq!(host_code(text), "fn a() {}\n");
-    // A test module in a file of its own leaves the file whole.
-    let text = "#[cfg(test)]\nmod tests;\nfn b() { SystemTime::now(); }\n";
-    assert_eq!(host_code(text), text);
 }
 
 #[test]

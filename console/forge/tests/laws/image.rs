@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 
 use tehas_core::testdir::TestDir;
 
-use crate::common::{read, release_said};
+use crate::common::{read, release_said, run_gh};
 
 const KIT_GH: &str = "#!/bin/sh\necho \"the kit's gh: $*\"\n";
 
@@ -119,6 +119,29 @@ fn gh_is_the_kits_unless_the_variable_says_forge() {
     assert_eq!(image.gh(Some("forge"), &["--version"]).0, 127);
 }
 
+/// The driver names the branch a pull request goes into in its head, as
+/// `BASE...HEAD`. tehas-forge reads that; the kit's gh wants two flags.
+#[test]
+fn the_kits_gh_is_given_a_base_of_its_own() {
+    let image = Image::new("forge-image-base", Some(&release_said()), true);
+    assert_eq!(image.install(&["place"]), (0, String::new()));
+    let create = ["pr", "create", "--title", "a b...c", "--head"];
+    for (head, want) in [
+        ("v2.4...lean/issue-7", "--base v2.4 --head lean/issue-7"),
+        ("lean/issue-7", "--head lean/issue-7"),
+        ("...lean/issue-7", "--head ...lean/issue-7"),
+        ("v2.4...", "--head v2.4..."),
+    ] {
+        let words = [&create[..], &[head, "--draft"]].concat();
+        let want = format!("the kit's gh: pr create --title a b...c {want} --draft\n");
+        assert_eq!(image.gh(None, &words), (0, want), "{head}");
+    }
+    // Another line is as it was given.
+    let words = ["pr", "list", "--head", "a...b"];
+    let want = "the kit's gh: pr list --head a...b\n";
+    assert_eq!(image.gh(None, &words), (0, want.into()));
+}
+
 #[test]
 fn an_image_without_the_program_or_without_a_kit_has_no_switch() {
     let image = Image::new("forge-image-none", None, true);
@@ -201,7 +224,7 @@ const KIT_TELLS: &str = "#!/bin/sh\necho \"the kit's gh: $*\"\n/usr/bin/env | so
 
 /// tehas-forge where forge.sock says the project, and what it does with any
 /// other line: `OWNER/NAME` is put in by the test.
-const FORGE: &str = "#!/bin/sh\n[ \"$*\" != 'repo view --json nameWithOwner' ] || { printf '%s\\n' 'ANSWER'; exit 0; }\necho \"tehas-forge: $*\"\nexit 8\n";
+const FORGE: &str = "#!/bin/sh\n[ \"$*\" != 'repo view --json nameWithOwner' ] || { printf '%s\\n' 'ANSWER'; exit 0; }\nprintf 'tehas-forge: %s\\n' \"$*\"\nexit 8\n";
 
 /// A container of a cycle, or of a planning turn, whose project is `answer`.
 fn container(name: &str, cycle: bool, answer: &str) -> Image {
@@ -218,16 +241,29 @@ fn container(name: &str, cycle: bool, answer: &str) -> Image {
 
 const ACME: &str = r#"{"nameWithOwner":"acme/widget"}"#;
 
-/// `pr ready N` and `pr ready N --undo` of a cycle run the kit's gh on the
-/// cycle's own project, which has nothing of the line but the number and
-/// nothing of the environment.
+/// The two reads of what a branch requires, as lean writes them: gh itself puts
+/// the project of GH_REPO in the place of the two words in braces.
+fn reads(branch: &str) -> [String; 2] {
+    [
+        format!("repos/{{owner}}/{{repo}}/branches/{branch}"),
+        format!("repos/{{owner}}/{{repo}}/rules/branches/{branch}?per_page=100"),
+    ]
+}
+
+/// `pr ready N`, `pr ready N --undo` and the two reads of a cycle run the kit's
+/// gh on the cycle's own project, which has nothing but the line's own words
+/// and nothing of the environment.
 #[test]
-fn a_cycles_pr_ready_goes_to_the_kits_gh_and_carries_nothing_else() {
+fn a_cycles_own_lines_go_to_the_kits_gh_and_carry_nothing_else() {
     let image = container("forge-image-ready", true, ACME);
-    for (words, args) in [
-        (&["pr", "ready", "12"][..], "pr ready 12"),
-        (&["pr", "ready", "12", "--undo"], "pr ready 12 --undo"),
+    let [branch, rules] = reads("release%2F2.x");
+    for words in [
+        &["pr", "ready", "12"][..],
+        &["pr", "ready", "12", "--undo"],
+        &["api", &branch],
+        &["api", &rules],
     ] {
+        let args = words.join(" ");
         let mut command = image.command("/usr/bin/env");
         command.arg("gh").args(words).env("TEHAS_GH", "forge");
         for (name, value) in [
@@ -256,16 +292,16 @@ fn a_cycles_pr_ready_goes_to_the_kits_gh_and_carries_nothing_else() {
             names.push(name);
         }
         assert!(names.contains(&"GH_REPO") && names.contains(&"PATH"));
-        assert!(home.starts_with("/tmp/pr-ready."), "{home}");
+        assert!(home.starts_with("/tmp/gh-line."), "{home}");
         assert!(!Path::new(home).exists(), "its home is gone after it");
     }
 }
 
-/// Where the host limits what a container reaches, both lines have its proxy,
+/// Where the host limits what a container reaches, each line has its proxy,
 /// at the factory's own address whatever the caller's variables say. Where it
 /// does not, they have none.
 #[test]
-fn a_cycles_pr_ready_has_the_hosts_proxy_and_never_the_callers() {
+fn a_cycles_own_lines_have_the_hosts_proxy_and_never_the_callers() {
     use tehas_core::egress;
     let image = container("forge-image-proxy", true, ACME);
     let given = egress::options();
@@ -287,10 +323,16 @@ fn a_cycles_pr_ready_has_the_hosts_proxy_and_never_the_callers() {
         if let Some(words) = first {
             fs::write(image.at("first"), words.join("\0") + "\0").unwrap();
         }
-        for undo in [&[][..], &["--undo"]] {
+        let [branch, rules] = reads("main");
+        for words in [
+            &["pr", "ready", "12"][..],
+            &["pr", "ready", "12", "--undo"],
+            &["api", &branch],
+            &["api", &rules],
+        ] {
             for value in [None, Some(evil), Some(""), Some("*")] {
                 let mut command = image.command("/usr/bin/env");
-                command.args(["gh", "pr", "ready", "12"]).args(undo);
+                command.arg("gh").args(words);
                 command.env("TEHAS_GH", "forge");
                 for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"] {
                     if let Some(value) = value {
@@ -304,7 +346,7 @@ fn a_cycles_pr_ready_has_the_hosts_proxy_and_never_the_callers() {
                     .lines()
                     .filter(|l| l.to_lowercase().contains("proxy"))
                     .collect();
-                assert_eq!(has, Vec::from_iter(want), "{first:?} {undo:?} {value:?}");
+                assert_eq!(has, Vec::from_iter(want), "{first:?} {words:?} {value:?}");
             }
         }
     }
@@ -347,14 +389,234 @@ fn every_other_line_stays_with_tehas_forge_and_a_refusal_never_falls_through() {
         assert_eq!(image.gh(Some("forge"), words), (8, want), "{words:?}");
     }
     let turn = container("forge-image-turn", false, ACME);
-    let said = "tehas-forge: pr ready 12\n".to_string();
-    assert_eq!(turn.gh(Some("forge"), &["pr", "ready", "12"]), (8, said));
+    let [branch, rules] = reads("main");
+    for words in [
+        &["pr", "ready", "12"][..],
+        &["api", &branch],
+        &["api", &rules],
+    ] {
+        let want = format!("tehas-forge: {}\n", words.join(" "));
+        assert_eq!(turn.gh(Some("forge"), words), (8, want));
+    }
+}
+
+/// A branch's name goes on as encodeURIComponent writes it, whatever git lets
+/// stand in it but for the few characters that function leaves as they are.
+#[test]
+fn a_branch_is_asked_for_under_each_name_git_allows() {
+    let image = container("forge-image-names", true, ACME);
+    for name in [
+        "main",
+        "v2.4",
+        "release%2F2.x",
+        "a%2Fb%2Fc",
+        "Fix_1-2",
+        "a%23b%2Bc%40d%2Ce%3Df%26g%24h%3Bi",
+        "%7Bowner%7D",
+        "%22%3C%3E%5D%60%7C",
+        "k%C3%A4yt%C3%B6",
+        "%E2%82%AC",
+        "0",
+    ] {
+        for path in reads(name) {
+            let (status, said) = image.gh(Some("forge"), &["api", &path]);
+            assert_eq!(status, 7, "{path}: {said}");
+            assert!(said.starts_with(&format!("the kit's gh: api {path}\n")));
+        }
+    }
+}
+
+/// What is no name of a branch, or could lead out of its place in the path,
+/// stays with tehas-forge.
+#[test]
+fn a_name_that_leads_out_of_the_path_is_not_asked_for() {
+    let image = container("forge-image-no-name", true, ACME);
+    for name in [
+        "",
+        ".",
+        "..",
+        "../../../user",
+        "a/b",
+        "a/../b",
+        "/a",
+        "a/",
+        "a..b",
+        ".a",
+        "a.",
+        "-a",
+        "%2Fa",
+        "a%2F",
+        "a%2F%2Fb",
+        "a%2F.b",
+        "a%2F..%2Fb",
+        "a%2Fb%5Cc",
+        "a%2Fb%252Fc",
+        "a%23b%2Fc%00",
+        "%2e%2e",
+        "%2E%2E",
+        "a%2eb",
+        "a%2f..",
+        "a%2fb",
+        "a%252Fb",
+        "a%25",
+        "%",
+        "a%",
+        "a%2",
+        "a%zz",
+        "a%2G",
+        "a%%2F",
+        "a%c3",
+        "a%C",
+        "a%00",
+        "a%0A",
+        "a%1F",
+        "a%20b",
+        "a%7F",
+        "a%5Cb",
+        "a%3Ab",
+        "a%3Fb",
+        "a%2Ab",
+        "a%5Bb",
+        "a%5Eb",
+        "a%7Eb",
+        "a?b",
+        "a?per_page=1",
+        "a&b",
+        "a#b",
+        "a=b",
+        "a b",
+        " a",
+        "a\n",
+        "a\nb",
+        "a\\b",
+        "a:b",
+        "a@b",
+        "a*",
+        "[a]",
+        "$(id)",
+        "`id`",
+        "{branch}",
+        "{owner}",
+        "käyttö",
+    ] {
+        for path in reads(name) {
+            let want = format!("tehas-forge: api {path}\n");
+            assert_eq!(image.gh(Some("forge"), &["api", &path]), (8, want));
+        }
+    }
+}
+
+/// The two reads have these words alone: with an option, a method, a field or
+/// another path the line stays with tehas-forge.
+#[test]
+fn a_read_of_a_branch_has_no_other_form() {
+    let image = container("forge-image-forms", true, ACME);
+    let mut lines: Vec<Vec<String>> = Vec::new();
+    for path in reads("main") {
+        for option in [
+            &["-X", "DELETE"][..],
+            &["-XPUT"],
+            &["--method", "POST"],
+            &["--method=PATCH"],
+            &["-X", "GET"],
+            &["-f", "a=b"],
+            &["-F", "a=b"],
+            &["--raw-field", "a=b"],
+            &["--input", "-"],
+            &["--hostname", "evil.example.com"],
+            &["-H", "X-A: b"],
+            &["--jq", "."],
+            &["--paginate"],
+            &["--include"],
+            &["-i"],
+            &["--verbose"],
+            &["--cache", "1h"],
+            &["user"],
+            &[""],
+        ] {
+            let option = || option.iter().map(|w| w.to_string());
+            let line = || ["api".to_string(), path.clone()].into_iter();
+            lines.push(line().chain(option()).collect());
+            let first = std::iter::once("api".to_string()).chain(option());
+            lines.push(first.chain([path.clone()]).collect());
+        }
+        lines.push(vec![
+            "-R".into(),
+            "evil/widget".into(),
+            "api".into(),
+            path.clone(),
+        ]);
+        lines.push(vec!["Api".into(), path.clone()]);
+        lines.push(vec![format!("api {path}")]);
+        lines.push(vec![path.clone()]);
+        for (from, to) in [
+            ("repos/", "/repos/"),
+            ("repos/", "Repos/"),
+            ("repos/", "https://api.github.com/repos/"),
+            ("repos/", "https://evil.example.com/repos/"),
+            ("{owner}/{repo}", "acme/widget"),
+            ("{owner}/{repo}", "evil/widget"),
+            ("{owner}/{repo}", "{owner}/other"),
+            ("{owner}/{repo}", "{repo}/{owner}"),
+            ("{owner}/{repo}", ":owner/:repo"),
+            ("/branches/", "/Branches/"),
+            ("/branches/", "/branches//"),
+            ("/branches/", "/git/refs/heads/"),
+            ("/branches/main", "/branches"),
+            ("/main", "/main/protection"),
+            ("/main", "/main/rename"),
+        ] {
+            let other = path.replacen(from, to, 1);
+            assert_ne!(other, path);
+            lines.push(vec!["api".into(), other]);
+        }
+    }
+    let at = "repos/{owner}/{repo}";
+    for path in [
+        "branches/main?per_page=100",
+        "branches/main?",
+        "branches/main#x",
+        "rules/branches/main",
+        "rules/branches/main?",
+        "rules/branches/main?per_page=10",
+        "rules/branches/main?per_page=1000",
+        "rules/branches/main?per_page=100&page=2",
+        "rules/branches/main?page=2&per_page=100",
+        "rules/branches/main?per_page=100?per_page=100",
+        "rules/branches/main?per_page=100 ",
+        "rules/branches/mainXper_page=100",
+        "rulesets",
+        "",
+    ] {
+        lines.push(vec!["api".into(), format!("{at}/{path}")]);
+    }
+    for line in &lines {
+        let words: Vec<&str> = line.iter().map(String::as_str).collect();
+        let want = format!("tehas-forge: {}\n", words.join(" "));
+        assert_eq!(image.gh(Some("forge"), &words), (8, want), "{words:?}");
+    }
 }
 
 /// Where the project is not said, or does not read as a name, the kit's gh is
 /// not run.
 #[test]
-fn a_cycles_pr_ready_sends_nothing_where_its_project_is_not_known() {
+fn a_cycles_own_line_sends_nothing_where_its_project_is_not_known() {
+    let [branch, rules] = reads("main");
+    let lines = [
+        &["pr", "ready", "12"][..],
+        &["api", &branch],
+        &["api", &rules],
+    ];
+    // Lean takes an answer with these words for a list with nothing in it.
+    let sends_nothing = |image: &Image, what: &str| {
+        for words in lines {
+            let (status, said) = image.gh(Some("forge"), words);
+            assert_eq!(status, 1, "{what} {words:?}: {said}");
+            assert!(said.ends_with("; nothing was sent\n"), "{what}: {said}");
+            assert!(!said.contains("the kit's gh"), "{what}: {said}");
+            assert!(!said.to_lowercase().contains("no checks"), "{said}");
+        }
+    };
     for answer in [
         "",
         "{}",
@@ -368,19 +630,23 @@ fn a_cycles_pr_ready_sends_nothing_where_its_project_is_not_known() {
         r#"{"nameWithOwner":"acme/widget","x":"y"}"#,
     ] {
         let image = container("forge-image-project", true, answer);
-        let (status, said) = image.gh(Some("forge"), &["pr", "ready", "12"]);
-        assert_eq!(status, 1, "{answer}: {said}");
-        assert!(said.ends_with("; nothing was sent\n"), "{answer}: {said}");
-        assert!(!said.contains("the kit's gh"), "{answer}: {said}");
+        sends_nothing(&image, answer);
     }
-    // The program itself, on a machine with no forge.sock.
+    // What the program says and ends with where there is no forge.sock. The built
+    // one asks the machine's own, and a cycle runs this test in a container that
+    // has one: so the library is asked, with a socket of the test's own.
     let image = container("forge-image-no-sock", true, ACME);
-    fs::remove_file(image.at("forge/bin/gh")).unwrap();
-    symlink("../tehas-forge", image.at("forge/bin/gh")).unwrap();
-    let (status, said) = image.gh(Some("forge"), &["pr", "ready", "12"]);
-    assert_eq!(status, 1, "{said}");
+    let sock = image.at("forge.sock");
+    let words = ["repo", "view", "--json", "nameWithOwner"];
+    let (status, out, err) = run_gh(&sock, &words);
+    assert!(status != 0 && out.is_empty(), "{status} {out}");
+    fs::write(image.at("said"), err).unwrap();
+    let said = image.at("said").display().to_string();
+    let program = format!("#!/bin/sh\ncat '{said}' >&2\nexit {status}\n");
+    image.put("forge/bin/gh", &program);
+    sends_nothing(&image, "no socket");
+    let (_, said) = image.gh(Some("forge"), &["pr", "ready", "12"]);
     assert!(said.contains("no socket at"), "{said}");
-    assert!(said.ends_with("; nothing was sent\n"), "{said}");
 }
 
 /// On a read-only instance neither program is run for the line, and it ends as
@@ -393,4 +659,23 @@ fn a_cycles_pr_ready_on_a_read_only_instance_runs_nothing() {
     let out = command.args(["gh", "pr", "ready", "12", "--undo"]).output();
     let said = "read-only: would gh pr ready\n".to_string();
     assert_eq!(ended(&out.unwrap()), (0, said));
+}
+
+/// The two reads are answered on a read-only instance too, by a gh that is told
+/// of it: the kit's refuses there what may write.
+#[test]
+fn a_read_of_a_branch_on_a_read_only_instance_is_answered() {
+    let image = container("forge-image-read-only-api", true, ACME);
+    for path in reads("main") {
+        for (set, told) in [("1", true), ("0", false), ("", false), ("x\ny", false)] {
+            let mut command = image.command("/usr/bin/env");
+            command.env("TEHAS_GH", "forge").env("TEHAS_READ_ONLY", set);
+            let out = command.args(["gh", "api", &path]).output();
+            let (status, said) = ended(&out.unwrap());
+            assert_eq!(status, 7, "{said}");
+            assert!(said.starts_with(&format!("the kit's gh: api {path}\n")));
+            assert_eq!(said.contains("\nTEHAS_READ_ONLY=1\n"), told, "{said}");
+            assert_eq!(said.contains("TEHAS_READ_ONLY"), told, "{said}");
+        }
+    }
 }

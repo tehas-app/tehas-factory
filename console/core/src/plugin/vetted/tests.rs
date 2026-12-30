@@ -3417,7 +3417,7 @@ fn the_older_reader_refuses_a_list_that_carries_external() {
     // for additions. Held with the check the schema tests share, on
     // the schema as it stood at 8269fa29f, before the field was added.
     let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
-    let old = std::process::Command::new(crate::testing::GIT_BIN)
+    let old = crate::testing::git()
         .current_dir(&root)
         .args(["show", "8269fa29f:api/vetted-list.schema.json"])
         .output()

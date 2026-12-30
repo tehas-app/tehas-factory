@@ -260,6 +260,8 @@ pub type Fields = BTreeMap<String, Scalar>;
 pub struct Session {
     scalars: BTreeMap<String, Scalar>,
     logs: Vec<LogRow>,
+    /// The line has a list of logs, and each entry of it is in `logs`.
+    logs_read: bool,
     steps: Option<Vec<Fields>>,
     roles: Option<Vec<Fields>>,
     filed: Option<Vec<Fields>>,
@@ -292,6 +294,8 @@ impl Session {
         for (k, v) in obj {
             match k.as_str() {
                 "logs" => {
+                    let list = v.as_array();
+                    s.logs_read = list.is_some_and(|l| l.iter().all(Value::is_object));
                     s.logs = v
                         .as_array()
                         .into_iter()
@@ -349,6 +353,12 @@ impl Session {
         &self.logs
     }
 
+    /// Whether `logs` is all that the line lists. A line with no list of logs, or
+    /// with an entry that is no object, may have logs that `logs` does not name.
+    pub fn logs_read(&self) -> bool {
+        self.logs_read
+    }
+
     pub fn steps(&self) -> Option<&[Fields]> {
         self.steps.as_deref()
     }
@@ -383,6 +393,7 @@ impl Session {
         Session {
             scalars,
             logs,
+            logs_read: true,
             steps: None,
             roles: None,
             filed: None,

@@ -1,5 +1,8 @@
 use super::*;
-use crate::read::world::{get, World};
+use crate::logs::LINES_MAX;
+use crate::read::log_places::LogPlaces;
+use crate::read::told::AccessLog;
+use crate::read::world::{get, World, ERR};
 use reader::{config, rest, send, status, tls, Tls};
 use rustls::crypto::{aws_lc_rs, SupportedKxGroup};
 use rustls::NamedGroup;
@@ -40,6 +43,8 @@ impl Door {
                 links: crate::tools::no_links,
             },
             keys: world.factory.keys.clone(),
+            logs: LogPlaces::default(),
+            access: AccessLog::of(|_, _, _| true),
         };
         let certificate = Certificate::open(world.factory.keys.clone()).unwrap();
         let server = Arc::new(Server {
@@ -97,6 +102,15 @@ impl Door {
     fn wait_until(&self, places: usize) {
         let since = Instant::now();
         while self.server.table().open.len() != places {
+            assert!(since.elapsed() < LONG);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Waits until this many answers with a log are in memory.
+    fn wait_until_held(&self, answers: usize) {
+        let since = Instant::now();
+        while self.server.factory.logs.counts().0 != answers {
             assert!(since.elapsed() < LONG);
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -531,4 +545,195 @@ fn the_server_ends_when_its_socket_is_gone_and_not_when_it_comes_back() {
     let since = Instant::now();
     door.shut();
     assert!(since.elapsed() >= GONE_AFTER);
+}
+
+const LOG: &str = "/v1/runs/work-7-1792485967/logs/err";
+
+/// The log of issue 7's run holds this.
+fn put_log(world: &World, text: &str) {
+    std::fs::write(world.factory.dirs.logs.join(ERR), text).unwrap();
+}
+
+/// A part of 1 MiB, which no socket takes whole. A longer word looks like a
+/// secret, and three stars are no large log.
+fn large_log(world: &World) {
+    put_log(world, &format!("{}\n", "x ".repeat(512)).repeat(1024));
+}
+
+// Harm: slow readers of logs fill the memory, or keep the logs from everyone.
+#[test]
+fn slow_readers_hold_the_places_of_their_answers_and_no_turn() {
+    let door = Door::open("slow-logs", TO_A_KEY, LONG);
+    large_log(&door.world);
+    let keys = [1, 2, 3, 4, 5].map(|n| door.world.key(n, &[Right::Logs]));
+    let slow = |key: &str| {
+        let mut tls = door.tls("192.0.2.1");
+        send(&mut tls, &get(LOG, key)).unwrap();
+        tls
+    };
+    let first = [slow(&keys[0]), slow(&keys[0])];
+    door.wait_until_held(2);
+    let refused = door.ask("192.0.2.1", &get(LOG, &keys[0]));
+    assert_eq!(status(&refused), "429");
+    assert!(refused.contains("\r\nRetry-After: 5\r\n"));
+    // Another key reads whole while the first two take nothing.
+    let whole = door.ask("192.0.2.2", &get(LOG, &keys[1]));
+    assert_eq!(status(&whole), "200");
+    assert!(whole.len() > 1 << 20);
+    let mut more = Vec::new();
+    for (n, key) in keys[1..4].iter().enumerate() {
+        for m in 1..=2 {
+            more.push(slow(key));
+            door.wait_until_held(2 * (n + 1) + m);
+        }
+    }
+    let ninth = door.ask("192.0.2.1", &get(LOG, &keys[4]));
+    assert_eq!(status(&ninth), "503");
+    assert!(ninth.contains(":busy\"") && ninth.contains("\r\nRetry-After: 5\r\n"));
+    // Two go away, and one takes all.
+    drop(first);
+    door.wait_until_held(6);
+    assert_eq!(status(&door.ask("192.0.2.1", &get(LOG, &keys[4]))), "200");
+    assert_eq!(rest(&mut more[0]).unwrap().len(), whole.len());
+    door.wait_until_held(5);
+    drop(more);
+    door.wait_until_held(0);
+    door.shut();
+}
+
+// Harm: a reader that takes nothing holds the memory of its answer for ever,
+// and one that has it all holds it until it ends.
+#[test]
+fn a_place_is_free_when_all_is_sent_or_the_time_is_over() {
+    let door = Door::open("log-ends", TO_A_KEY, Duration::from_millis(100));
+    let key = door.world.key(1, &[Right::Logs]);
+    // The kernel takes this one whole, and the client does not end.
+    let mut small = door.tls("192.0.2.1");
+    send(&mut small, &get(LOG, &key)).unwrap();
+    let mut first = [0; 9];
+    small.read_exact(&mut first).unwrap();
+    door.wait_until_held(0);
+    large_log(&door.world);
+    let mut large = door.tls("192.0.2.1");
+    send(&mut large, &get(LOG, &key)).unwrap();
+    door.wait_until_held(1);
+    door.wait_until_held(0);
+    assert!(rest(&mut large).is_err(), "it was sent whole");
+    drop(small);
+    door.wait_until(0);
+    door.shut();
+}
+
+/// A key that asks for `log` again at once, over two connections and without
+/// end, and a second key's read of it.
+fn beside_a_greedy_key(name: &str, log: &str) {
+    let door = Door::open(name, TO_A_KEY, LONG);
+    put_log(&door.world, log);
+    let keys = [1, 2].map(|n| door.world.key(n, &[Right::Logs]));
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    let reads = std::sync::atomic::AtomicUsize::new(0);
+    // One accepts, or two would take the lines of one another.
+    let gate = Mutex::new(());
+    let ask = |key: &str| {
+        let mut tls = {
+            let _one = gate.lock().unwrap();
+            door.tls("192.0.2.1")
+        };
+        send(&mut tls, &get(LOG, key)).unwrap();
+        rest(&mut tls).unwrap()
+    };
+    assert_eq!(status(&ask(&keys[0])), "200", "the log is not served");
+    use std::sync::atomic::Ordering::SeqCst;
+    let is_answered = std::thread::scope(|all| {
+        for _ in 0..2 {
+            all.spawn(|| {
+                while !is_over.load(SeqCst) {
+                    if status(&ask(&keys[0])) == "200" {
+                        reads.fetch_add(1, SeqCst);
+                    }
+                }
+            });
+        }
+        while reads.load(SeqCst) < 2 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let is_answered = (0..3).any(|at| {
+            if at > 0 {
+                // What Retry-After asks for.
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            status(&ask(&keys[1])) == "200"
+        });
+        is_over.store(true, SeqCst);
+        is_answered
+    });
+    door.shut();
+    assert!(is_answered, "not within three tries");
+}
+
+// Harm: one reader keeps the logs from all others.
+#[test]
+fn a_second_key_is_answered_within_its_first_three_tries() {
+    beside_a_greedy_key("greedy", &"a line of a log\n".repeat(20_000));
+}
+
+/// The largest log that is served, in bytes.
+const MOST: usize = crate::logs::LOG_MAX as usize;
+
+// Harm: a log that is slow to mask keeps the logs from all other keys.
+#[test]
+fn a_second_key_is_answered_beside_a_log_of_very_short_lines() {
+    let line = "a".repeat(MOST / LINES_MAX - 1) + "\n";
+    beside_a_greedy_key("greedy-short", &line.repeat(LINES_MAX));
+}
+
+#[test]
+fn a_second_key_is_answered_beside_a_log_of_a_plain_line_and_empty_ones() {
+    let log = "a plain line\n".to_string() + &"\n".repeat(LINES_MAX - 1);
+    beside_a_greedy_key("greedy-empty", &log);
+}
+
+// Harm: requests are in no line, or a stranger's connection is taken for an
+// answered one.
+#[test]
+fn each_connection_is_counted_once_as_answered_or_as_closed() {
+    use tehas_core::read_access::Told;
+    let door = Door::open("counted", Duration::from_millis(300), IO_TIMEOUT);
+    let key = door.world.key(1, &[Right::Status]);
+    for _ in 0..3 {
+        assert_eq!(
+            status(&door.ask("192.0.2.1", &get("/v1/endings", &key))),
+            "200"
+        );
+        assert_eq!(
+            status(&door.ask("192.0.2.1", "GET / HTTP/1.1\r\nHost: a")),
+            "401"
+        );
+    }
+    // One goes, one says nothing, and one speaks no TLS.
+    drop(door.client("192.0.2.1"));
+    wait_until_closed(&door.client("192.0.2.1"));
+    let mut plain = door.client("192.0.2.1");
+    plain.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+    wait_until_closed(&plain);
+    door.wait_until(0);
+    let mut lines: Vec<(String, u64)> = door
+        .server
+        .factory
+        .access
+        .lines()
+        .into_iter()
+        .map(|told| match told {
+            Told::Count { seen, count, .. } => {
+                let key = seen.key.as_ref().map_or("-", |key| key.text());
+                (format!("{key} {}", seen.status), count)
+            }
+            Told::Closed { count } => ("closed".to_string(), count),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    lines.sort();
+    let want = [("- 401", 3), ("01010101 200", 3), ("closed", 3)];
+    assert_eq!(lines, want.map(|(what, count)| (what.to_string(), count)));
+    door.shut();
 }

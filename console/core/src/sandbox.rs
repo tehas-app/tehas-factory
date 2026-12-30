@@ -59,6 +59,20 @@ const CYCLE_LEAVES_OUT: [&str; 9] = [
 /// whether the prose of AGENTS.md or CLAUDE.md gives leave to merge.
 pub const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
 
+/// The instance's setting that lets its cycles merge.
+pub const CYCLE_MERGE: &str = "TEHAS_CYCLE_MERGE";
+
+/// The product's file that asks for it. Lean, the driver of every cycle, has its
+/// checks from it too.
+pub const WORK_FILE: &str = ".pi/work.json";
+
+/// Whether the text of [`WORK_FILE`] asks that lean may merge: `"autoMerge":
+/// true`. An empty text, no key and a text that does not read are all a no.
+pub fn asks_for_merges(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|v| v["autoMerge"] == serde_json::Value::Bool(true))
+}
+
 /// The runner by its path in the image: the link to it on PATH does not find
 /// its own source (pi-rukas v0.12.80).
 pub const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
@@ -1017,21 +1031,36 @@ fn oddly(what: &str, rc: i32) -> String {
 
 /// The status of a question an image answers for itself, `words` whole.
 fn image_asked(words: Vec<String>, what: &str) -> Result<i32, String> {
-    let mut cmd = Command::new("timeout");
-    cmd.arg("-k");
-    cmd.arg("10");
-    cmd.arg("30");
-    for w in words {
-        cmd.arg(w);
-    }
-    cmd.stdin(Stdio::null());
+    let bound = std::time::Duration::from_secs(30);
+    image_asked_within(words, what, bound, crate::call::GRACE)
+}
+
+fn image_asked_within(
+    words: Vec<String>,
+    what: &str,
+    bound: std::time::Duration,
+    grace: std::time::Duration,
+) -> Result<i32, String> {
+    let (program, args) = words.split_first().ok_or("no question was made")?;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
     // The ask runs no git and signs nothing: the docker client of the
     // question carries no GH_TOKEN of the host's own environment
     // (tehas-app/tehas-factory#5087).
     cmd.env_remove("GH_TOKEN");
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    let rc = out.status.code().unwrap_or(NOT_EXECUTABLE);
-    let line = probe_line(&out.stderr);
+    let began = std::time::Instant::now();
+    let ran = crate::call::read_grace(cmd, bound, grace);
+    if ran.not_started() {
+        return Err(ran.err);
+    }
+    // 137 is one that had to be ended by force, but before its time another ended it.
+    let forced = ran.status == Some(137) && began.elapsed() >= bound;
+    let Some(rc) = ran.status.filter(|_| !forced) else {
+        return Err(format!(
+            "the image did not answer the question of its {what} in time"
+        ));
+    };
+    let line = probe_line(ran.err.as_bytes());
     if host_words(&line, rc) {
         return Err(if line.is_empty() {
             format!("the image could not be asked about its {what} (exit {rc})")
@@ -1163,27 +1192,47 @@ fn first_json_of(text: &[u8]) -> Option<serde_json::Value> {
 }
 
 /// The provider and agent retry and timeout a container's Pi runs with, as one
-/// line for the cycle's log: the host's settings.json that a container is
-/// mounted under the product's own .pi/settings.json in <host>, merged the way
-/// Pi merges them. A value neither sets is Pi's default.
+/// line for the cycle's log: those of the host's settings.json, which a
+/// container is given. Pi takes the product's own .pi/settings.json in <host>
+/// only of a project that is trusted, and a cycle has nobody to ask: so it counts
+/// here, merged the way Pi merges it, only where the host's file says that every
+/// project is trusted. A value that is not set is Pi's default.
 pub fn retry_line(host: &str) -> String {
     let global = format!("{}/settings.json", agent_dir());
     if !std::path::Path::new(&global).is_file() {
         return format!("provider retry: unknown, {global} is missing");
     }
-    let (project, text) = match project_settings(host) {
-        Ok(Some(text)) => (format!("{host}/.pi/settings.json"), text),
-        Ok(None) => ("/dev/null".to_string(), Vec::new()),
+    let not_json = |file: &str| format!("provider retry: unknown, {file} is not JSON");
+    let Some(g) = first_json(&global).filter(|g| g.is_object()) else {
+        return not_json(&global);
+    };
+    if g[TRUST.0] != TRUST.1 {
+        return retry_fields(&g).unwrap_or_else(|| not_json(&global));
+    }
+    let project = format!("{host}/.pi/settings.json");
+    let text = match project_settings(host) {
+        Ok(text) => text.unwrap_or_default(),
         Err(why) => return format!("provider retry: unknown, {why}"),
     };
-    let not_json = || format!("provider retry: unknown, {global} or {project} is not JSON");
-    let (Some(g), Some(p)) = (first_json(&global), first_json_of(&text)) else {
-        return not_json();
+    let Some(p) = first_json_of(&text).filter(|p| p.is_object()) else {
+        return not_json(&project);
     };
-    if !g.is_object() || !p.is_object() {
-        return not_json();
-    }
-    retry_fields(&merged(g, p)).unwrap_or_else(not_json)
+    retry_fields(&merged(g, p)).unwrap_or_else(|| not_json(&format!("{global} or {project}")))
+}
+
+/// The setting of Pi, and its value, that takes every project as trusted. Else Pi
+/// asks a person, and leaves a product's own .pi/settings.json alone in a cycle.
+const TRUST: (&str, &str) = ("defaultProjectTrust", "always");
+
+/// Whether Pi reads a product's own .pi/settings.json in a cycle, by the
+/// settings of Pi in `file`. A file that does not read trusts nothing.
+pub fn cycles_read_the_product_settings(file: &std::path::Path) -> bool {
+    first_json(&file.to_string_lossy()).is_some_and(|settings| settings[TRUST.0] == TRUST.1)
+}
+
+/// The settings of Pi on this host, which every container is given.
+pub fn host_settings() -> std::path::PathBuf {
+    format!("{}/settings.json", agent_dir()).into()
 }
 
 /// The line of retry_line from the merged settings; None when a key on a
@@ -1421,7 +1470,12 @@ pub fn clone(src: &str, tree: &str, branch: &str, depth: u32) -> bool {
     let upstream = format!("--set-upstream-to=origin/{branch}");
     let timed = |git: &str| {
         let mut cmd = Command::new("timeout");
-        cmd.args(["-k", "10", crate::depth::FETCH_WAIT, git]);
+        cmd.args([
+            "-k",
+            "10",
+            &crate::depth::FETCH_WAIT.as_secs().to_string(),
+            git,
+        ]);
         cmd
     };
     ran(git_call::git(At::New).args(["init", "-q", "-b", branch, tree]))
@@ -1757,6 +1811,25 @@ mod tests {
     /// docker or its daemon are not the absence of the file, and no start
     /// stops a cycle for a daemon it cannot reach here
     /// (tehas-app/tehas-factory#5087).
+    /// The first program of a container does not heed a TERM that it does not
+    /// handle, so a silent image is ended by force: that is no answer of its own.
+    #[test]
+    fn a_silent_image_is_told_as_out_of_time_and_not_by_a_status() {
+        let ms = std::time::Duration::from_millis;
+        let asked = |script: &str, bound| {
+            let words = ["bash", "-c", script].map(String::from).to_vec();
+            image_asked_within(words, "gh command", bound, ms(300))
+        };
+        let late = "the image did not answer the question of its gh command in time";
+        for silent in ["trap '' TERM; while :; do sleep 0.1; done", "exec sleep 30"] {
+            assert_eq!(asked(silent, ms(500)), Err(late.to_string()), "{silent}");
+        }
+        // One that another ended before its time is no silent one.
+        let long = std::time::Duration::from_secs(60);
+        assert_ne!(asked("kill -KILL $$", long), Err(late.to_string()));
+        assert_eq!(asked("exit 1", long), Ok(1));
+    }
+
     #[test]
     fn an_image_without_the_helper_answers_no_and_the_host_that_cannot_ask_answers_err() {
         let d = crate::testdir::TestDir::new("helper-ask");
@@ -2006,17 +2079,17 @@ mod tests {
         .unwrap();
         let count = container.count();
         let git = |args: &[&str]| {
-            let mut c = Command::new("git");
+            let mut c = crate::testing::git();
             c.args(["-C", t]).args(args);
             c.env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap_or_default());
-            c.env("HOME", d.join("home"))
+            c.envs([crate::testing::NO_SYSTEM])
+                .env("HOME", d.join("home"))
                 .env("GIT_TERMINAL_PROMPT", "0");
             // The receiving side of a local push is not given the keys, and
             // writes its reflog with this mail address instead of asking the
             // machine's resolver for the host's own name.
             c.env("EMAIL", crate::testing::EMAIL);
-            c.env("GIT_CONFIG_NOSYSTEM", "1");
             c.env("GIT_CONFIG_COUNT", count.to_string());
             for (i, (k, v)) in own.iter().enumerate() {
                 c.env(format!("GIT_CONFIG_KEY_{i}"), k.as_str())

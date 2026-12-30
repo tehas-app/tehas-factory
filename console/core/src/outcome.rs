@@ -20,6 +20,22 @@ pub const RUNNER: [&str; 6] = [
     "not-started",
 ];
 
+/// The step in which the lean driver gives a run back to a person, the last of
+/// every run that it gives back.
+const HANDBACK: &str = "handback";
+
+/// The step a run stopped in, of the steps of its result in their order: the
+/// last, or the one before it where lean gave the run back. Empty when the
+/// result names none. The cycle signs a park's marker with it, and analytics
+/// keeps it, from which `factory_park` gives the same signature.
+pub fn stopped_at<S: AsRef<str>>(steps: &[S]) -> &str {
+    let mut back = steps.iter().rev().map(AsRef::as_ref);
+    match back.next() {
+        Some(HANDBACK) => back.next().filter(|s| !s.is_empty()).unwrap_or(HANDBACK),
+        last => last.unwrap_or(""),
+    }
+}
+
 /// tehas's own words: for a cycle it stopped (`killed`, `stalled`,
 /// `timeout`, `stopped`), whose issue closed under it, that never ran
 /// (`refused`), or that died without saying so (`lost`).
@@ -336,6 +352,20 @@ mod tests {
         let s: BTreeSet<_> = words.iter().copied().collect();
         assert_eq!(s.len(), words.len(), "a word twice in {words:?}");
         s
+    }
+
+    #[test]
+    fn a_run_stopped_in_its_last_step_or_the_one_before_it_was_given_back() {
+        for (steps, at) in [
+            (&["ready", "ci", "handback"][..], "ci"),
+            (&["ready", "decline"][..], "decline"),
+            (&["handback", "review"][..], "review"),
+            (&["handback"][..], "handback"),
+            (&["", "handback"][..], "handback"),
+            (&[][..], ""),
+        ] {
+            assert_eq!(super::stopped_at(steps), at, "{steps:?}");
+        }
     }
 
     #[test]

@@ -20,12 +20,13 @@ use std::sync::{mpsc, Arc, Once};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tehas_core::features::TEST_VAR;
-use tehas_core::home::Socket;
+use tehas_core::home::{Socket, State};
 use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder, Written};
 use tehas_core::read_front::{Caller, LINE, SOCKET};
 use tehas_core::read_keys;
+use tehas_core::snapshot::SESSIONS_SHAPE;
 use tehas_core::testing::write_exe;
-use tehas_core::time::now;
+use tehas_core::time::{iso, now};
 use tehas_ops::read_serve;
 use tehas_ops::read_serve::look::{Bad, Clock, Looks};
 use tehas_ops::read_serve::switch::Switch;
@@ -106,7 +107,12 @@ impl Host {
 
     /// The program install.sh puts in the home.
     fn front(&self, body: &str) {
-        let text = format!("#!/bin/bash\nT='{}'\n{body}\n", self.0.t().display());
+        // The health run's question is no start.
+        let asked = "[ \"$1\" != probe ] || exit 1";
+        let text = format!(
+            "#!/bin/bash\n{asked}\nT='{}'\n{body}\n",
+            self.0.t().display()
+        );
         write_exe(self.0.home.join("libexec/tehas-read"), text).unwrap();
     }
 
@@ -174,7 +180,7 @@ fn the_container_has_no_network_and_four_folders_read_only_and_nothing_else() {
     let (home, door) = (host.0.home.display(), host.door());
     let (live, door) = (host.0.live.display(), door.display());
     let want = format!(
-        "run --rm --init --name tehas-read --user {user}:{group} --network none --read-only \
+        "run --rm --init --interactive --name tehas-read --user {user}:{group} --network none --read-only \
          --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --memory-swap 256m --pids-limit 128 \
          --cpus 2 --log-opt max-size=10m --log-opt max-file=2 \
          -v {live}:/tehas/live:ro -v {home}/mcp:/tehas/mcp:ro \
@@ -230,6 +236,10 @@ fn the_secret_values_reach_the_container_as_sums_by_name_and_are_counted() {
     );
     host.0.env("SOME_MODEL_TOKEN", token);
     let run = host.starts();
+    // The files are named for the health run, and nothing of what is in them.
+    let masked = fs::read_to_string(host.0.at().state(State::ReadMasked)).unwrap();
+    has(&masked, ".pi/agent/models.json");
+    lacks(&masked, literal);
     let sums = host.seen("mask.seen");
     assert_eq!(sums.split(' ').count(), none + 2);
     has(&run.out, &format!("hides {} secret values", none + 1));
@@ -473,9 +483,11 @@ fn the_setting_is_read_in_one_place() {
     let naming = |word: &str| {
         let mut found: Vec<String> = files
             .iter()
+            // Tests alone, which name the features of a release's frozen list.
+            .filter(|file| **file != root.join("xtask/src/relied/tests.rs"))
             .filter(|file| {
                 let text = fs::read_to_string(file).unwrap();
-                let product = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                let product = tehas_core::testing::product_code(&text);
                 let is_code = |line: &&str| !line.trim_start().starts_with("//");
                 product
                     .lines()
@@ -589,6 +601,28 @@ fn an_address_that_is_none_is_78_and_a_program_or_a_pin_that_is_missing_is_1() {
     fs::remove_dir(host.door()).unwrap();
     host.refuses(1, "run install.sh");
     assert!(host.door().is_dir());
+}
+
+/// The harm: the server that runs has the old mask, a second start that ended at once
+/// has written down the new settings, and nobody is told.
+#[test]
+fn a_start_that_ends_leaves_what_the_server_before_it_wrote_down() {
+    let host = Host::new("read-serve-again");
+    let known = || fs::read_to_string(host.0.at().state(State::ReadMasked)).ok();
+    fs::write(host.at("left"), "").unwrap();
+    host.refuses(1, "could not remove the container tehas-read");
+    assert_eq!(known(), None);
+    fs::remove_file(host.at("left")).unwrap();
+    host.starts();
+    let first = known();
+    assert!(first.is_some());
+    host.own(".pi/agent/models.json", "{\"providers\": {}}");
+    fs::write(host.at("left"), "").unwrap();
+    host.refuses(1, "could not remove the container tehas-read");
+    assert_eq!(known(), first);
+    fs::remove_file(host.at("left")).unwrap();
+    host.starts();
+    assert_ne!(known(), first);
 }
 
 /// The harm: a container that was left serves the port in place of the new one,
@@ -948,6 +982,7 @@ impl Both {
             cpus: "1".to_string(),
             private: vec![],
             sums: tehas_core::mask::sums_line_of(&[], &[7; 16]),
+            settings: Default::default(),
         };
         let docker = self.host.at("bin").join(DOCKER_BIN).display().to_string();
         let at = self.at;
@@ -1160,6 +1195,27 @@ fn a_clock_that_jumps_while_it_runs_closes_the_port_and_writes_no_time() {
     assert_eq!(both.host.read().written(), Written::At(begun + 120));
 }
 
+/// The harm: a health run while the container still starts is taken for the container.
+/// The port opens with nobody behind it, and a second later the start is over.
+#[test]
+fn a_health_run_during_a_start_opens_no_port_and_ends_nothing() {
+    let both = Both::new();
+    let run = both.start_with(looks(|| Ok(())));
+    let door = both.host.door().join(SOCKET);
+    until("the front's socket", || door.exists().then_some(()));
+    let health = both.host.0.sh("\"$T/tree/bin/tehasbot\" health");
+    let said = fs::read_to_string(both.host.0.at().live(tehas_core::home::Live::Health));
+    let said: serde_json::Value = serde_json::from_str(&said.expect(&health.out)).unwrap();
+    assert_eq!(said["checks"]["read"]["on"], true, "it did not ask: {said}");
+    // Longer than the front waits for a server that has gone.
+    thread::sleep(Duration::from_millis(1500));
+    assert!(refuses(both.at), "the port is open with nobody behind it");
+    assert!(!run.is_finished(), "the start is over");
+    let (front, _, _held) = both.serves();
+    kill(&front);
+    run.join().unwrap();
+}
+
 /// The harm: a container that died leaves the port open for as long as a look
 /// waits for a lock or a disk.
 #[test]
@@ -1211,6 +1267,10 @@ fn serves_from(host: &Host, door: &Path) {
 /// The answer to a request, by curl, empty without one. The header goes to it
 /// on its input.
 fn answer_of(at: SocketAddr, header: Option<&str>) -> String {
+    answer_at(at, "/v1/status", header)
+}
+
+fn answer_at(at: SocketAddr, address: &str, header: Option<&str>) -> String {
     let mut curl = Command::new("curl")
         .args(["-q", "-s", "-k", "--noproxy", "*", "--max-time", "10"])
         .args(["-K", "-"])
@@ -1218,7 +1278,7 @@ fn answer_of(at: SocketAddr, header: Option<&str>) -> String {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut asked = format!("url = \"https://{at}/v1/status\"\n");
+    let mut asked = format!("url = \"https://{at}{address}\"\n");
     if let Some(header) = header {
         asked.push_str(&format!("header = \"Authorization: Bearer {header}\"\n"));
     }
@@ -1257,6 +1317,76 @@ fn a_new_factory_refuses_every_request_until_a_key_is_made() {
     assert!(!answer.is_empty() && !answer.contains("no-key"));
     kill(&both.host.seen("run.pid"));
     assert_eq!(run.join().unwrap(), 1);
+}
+
+/// The harm: nobody hears the container any more, every log is refused until a
+/// person comes, and nothing says so. A new start mends it.
+#[test]
+fn a_container_that_says_nothing_any_more_is_started_anew() {
+    let quiet = STAYS.replace("sleep 0.4", "exec >&-; sleep 0.4");
+    let both = Both::of(Host::of(World::short()), &quiet);
+    let run = both.start();
+    until("the end", || run.is_finished().then_some(()));
+    assert_eq!(run.join().unwrap(), 1);
+    assert!(refuses(both.at));
+    assert!(!is_there(&both.host.seen("front.pid")));
+}
+
+/// The harm: a log goes out, and nobody can say later which key read it. Through
+/// both real programs: the server asks on its output and hears on its input.
+#[test]
+fn a_log_is_given_only_when_it_is_written_down_who_reads_it() {
+    let host = Host::of(World::short());
+    host.starts();
+    serves_from(&host, &host.door().join(SOCKET));
+    let home = host.0.home.clone();
+    let both = Both::of(host, SERVES);
+    let name = "work-7-261021-100000.jsonl.err";
+    fs::write(home.join("logs").join(name), "a line of it\n").unwrap();
+    let t = iso(now() - 600);
+    let head =
+        serde_json::json!({"api": 1, "days": 30, "generatedAt": t, "sessions": SESSIONS_SHAPE});
+    let run = serde_json::json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
+        "started": t, "logs": [{"word": "err", "name": name, "bytes": 1}]});
+    fs::write(home.join("mcp/sessions.jsonl"), format!("{head}\n{run}\n")).unwrap();
+    let words = [
+        "make",
+        "--name",
+        "north",
+        "--rights",
+        "logs,events",
+        "--json",
+    ];
+    let made = both.host.done("read-key", &words);
+    let made: serde_json::Value =
+        serde_json::from_str(&made[made.find('{').unwrap()..=made.rfind('}').unwrap()]).unwrap();
+    let (id, key) = (made["id"].as_str().unwrap(), made["key"].as_str());
+
+    let runs = both.start();
+    let log = || answer_at(both.at, "/v1/runs/work-7-1792485967/logs/err", key);
+    until("the log", || log().contains("a line of it").then_some(()));
+    let kept = fs::read_dir(home.join("read-log")).unwrap();
+    let kept = kept.map(|e| e.unwrap().path());
+    let is_day = |p: &PathBuf| p.to_string_lossy().contains("/access-2");
+    let kept: Vec<PathBuf> = kept.filter(is_day).collect();
+    let line = fs::read_to_string(&kept[0]).unwrap();
+    has(
+        &line,
+        &format!("\"key\":\"{id}\",\"run\":\"work-7-1792485967\",\"file\":\"err\""),
+    );
+    assert_eq!((line.lines().count(), mode(&kept[0])), (1, 0o600));
+    kill(&both.host.seen("run.pid"));
+    runs.join().unwrap();
+
+    // It cannot be written: no log, and the other route goes on.
+    fs::set_permissions(&kept[0], fs::Permissions::from_mode(0o644)).unwrap();
+    let runs = both.start();
+    let refused = until("a refusal", || Some(log()).filter(|said| !said.is_empty()));
+    has(&refused, ":no-source\"");
+    has(&refused, "\"source\":\"read-log\"");
+    lacks(&answer_at(both.at, "/v1/decisions", key), "read-log");
+    kill(&both.host.seen("run.pid"));
+    assert_eq!(runs.join().unwrap(), 1);
 }
 
 // --- another folder in the place of one that the container has ----------------------

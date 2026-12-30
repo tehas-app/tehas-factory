@@ -25,14 +25,14 @@ are on; pi-rukas reads the rest of it.
 | File                                                     | Purpose                                                                                                                                                                                                          | Required                                |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | `AGENTS.md`                                              | The rules agents work under: architecture rules, how to verify, commit style, what never to touch. No sentence granting merge rights: whether a cycle may merge is `.pi/work.json` and the factory's setting                                                 | Yes                                     |
-| `.pi/verify-cmd`                                         | Fast gate. The first line that is not empty or a comment is run in the cycle's worktree, 30 minute limit by default (`TEHAS_VERIFY_TIMEOUT`). Without it pi-rukas guesses from `package.json` or `Cargo.toml`, and for other stacks verifies nothing. `tehas work` checks the commit the cycle's clone was made at before the cycle starts: with no gate and neither `package.json` nor `Cargo.toml` there the cycle parks and nothing is pushed | Yes                                     |
+| `.pi/verify-cmd`                                         | Fast gate. The first line that is not empty or a comment is run in the cycle's worktree. Without it pi-rukas guesses from `package.json` or `Cargo.toml`, and for other stacks verifies nothing. `tehas work` checks the commit the cycle's clone was made at before the cycle starts: with no gate and neither `package.json` nor `Cargo.toml` there the cycle parks and nothing is pushed | Yes                                     |
 | `.pi/verify-cmd-full`                                    | Full gate, same format; stands in for CI                                                                                                                                                                         | Recommended                             |
 | `.pi/verify-cmd-fast`                                    | Optional developer's gate, same format. With it, pi-rukas tells the developer to run this command and not `.pi/verify-cmd`, and runs it ahead of `.pi/verify-cmd` wherever its driver gates |
 | `.pi/smoke-cmd`                                          | Proves the built product starts, same format                                                                                                                                                                     | Recommended                             |
 | `.pi/worktree-setup`                                     | POSIX `sh` script run in each new worktree with no arguments and no environment: install dependencies. Must exit 0. Run as `sh .pi/worktree-setup`, so its first line and its mode are not read: a bash script fails there | If a bare checkout cannot run the gates |
 | `.pi/work.json`                                          | The lean driver's settings: whether its cycles ask to merge, its gates, its budgets. Lean reads it, and the host reads `autoMerge`. See [`.pi/work.json`](#the-lean-drivers-settings) | Yes, with `verify.test`: without it lean stops at its setup check |
 | `.pi/install-cmd`                                        | The install of the product's dependencies, run at the root of the cycle's clone before the cycle, in place of the one tehas finds from the lockfiles (below). Same format as the gate                              | Only when the lockfiles cannot tell it  |
-| `.pi/settings.json`                                      | Provider and model of the session, when they are not the instance's                                                                                                                                              | Optional                                |
+| `.pi/settings.json`                                      | Provider and model of a session of `tehas dev`; a cycle does not read it                                                                                                                                              | Optional                                |
 | `.agents/skills/`                                        | Project skills: short instructions plus scripts for things agents get wrong                                                                                                                                      | Optional                                |
 
 Dependencies need no file. Before a cycle starts, `tehas work` installs them in
@@ -203,11 +203,16 @@ below says.
 - `autoMerge`, default `false`, asks that lean may merge its own pull request.
   The factory has to allow it too, with `TEHAS_CYCLE_MERGE=on` in its
   `instance.env`. Without either, a green run waits in `tehas:awaiting-merge`
-  for a person.
+  for a person. Protect the branch first:
+  [before a cycle may merge](#before-a-cycle-may-merge).
 - `verify.fast` and `verify.full` are shell commands run from the repository
   root, fast first. With the file there, lean does not read `.pi/verify-cmd`.
   `tehas work` still asks for `.pi/verify-cmd`, `package.json` or `Cargo.toml`
   before any cycle starts, lean's included.
+- `verify.tierMinutes` is how many minutes each run of the two, and of `verify.roster`, may
+  take: 30 without it. It needs pi-rukas 3.0.1; an older one ignores it. A check that is cut
+  leaves the pull request a draft. A longer one needs other settings too:
+  see [how long a check may take](/operating#the-gates-bound-and-the-cycles-at-once).
 - `verify.test` runs one test file: argv form with exactly one `{file}`, and no
   shell characters.
 - `verify.testDir` and `verify.testGlob` come as a pair or not at all. With
@@ -222,6 +227,35 @@ below says.
 
 A file that does not parse, or holds a field lean refuses, stops the run: it is
 not defaulted. The full reference is pi-rukas's `docs/configuration.md`.
+
+### Before a cycle may merge
+
+Only the protection of the branch at the code host holds a merge back
+([the host](/host#secrets-and-trust) has the details). So protect the branch that cycles start
+from before you set `autoMerge` and `TEHAS_CYCLE_MERGE`:
+
+1. On GitHub, make a ruleset or a branch protection rule for that branch. Require a pull
+   request before merging, and **require status checks to pass**.
+2. Name the checks that have to pass: those of the project's own CI that run on every pull
+   request. One that does not report on a pull request holds it open.
+3. Leave the factory's app off the list of those who may bypass the rule.
+
+To have a person look at each change too, require a review of the kind that the same page
+names. The merge then stays with a person.
+
+**See that it is so.** These print the names of the required checks, the first those of
+rulesets and the second those of a branch protection rule:
+
+```
+gh api repos/<owner>/<name>/rules/branches/<branch> \
+  --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
+gh api repos/<owner>/<name>/branches/<branch> \
+  --jq '.protection.required_status_checks.contexts[]?'
+```
+
+At least one of them has to name your checks. When both print nothing, no check is required,
+also where GitHub calls the branch protected: a rule can hold other things alone, such as
+the deletion of the branch. Neither shows who may bypass a rule: that stands on the rule's own page.
 
 ## The install
 
@@ -340,8 +374,8 @@ tehas check-product
 tehas init-product
 ```
 
-`tehas check-product` says which files of the contract above the default
-branch lacks, and exits 3 when one is missing. `tehas init-product` writes the
+`tehas check-product` says which files of the contract above the branch that
+cycles start from lacks, and exits 3 when one is missing. `tehas init-product` writes the
 missing `AGENTS.md`, `.pi/verify-cmd` and `.pi/worktree-setup` on a branch and
 opens a pull request with the bot. The gate is guessed from the stack: check
 it, then merge it. See [tehas check-product](/tools-setup#tehas-check-product).
@@ -395,8 +429,16 @@ After a change to the file, rebuild and check the gates again:
 
 ```
 ~/tehas/sandbox/build.sh
-tehas check-product --sandbox
+time tehas check-product --sandbox
 ```
+
+Look at the time too: a gate of more than 30 minutes needs settings of its own
+([how long a check may take](/operating#the-gates-bound-and-the-cycles-at-once)).
+When it says that a check or the gates `did not end within 1800s`, make the gate faster, or set
+them, before you start a cycle. A test runner
+that the image lacks is one cause: a large Rust workspace whose gate falls back
+from `cargo nextest` to `cargo test` runs its test programs one after another.
+Add the runner in `sandbox.Dockerfile`, with its version and checksum.
 
 #### The product's Node
 
@@ -425,8 +467,8 @@ the image.
 
 `tehas setup` builds the sandbox image when there is none, it is not on the commit `PI_RUKAS_FOLLOW` resolves to or it was not built from the instance's `sandbox.Dockerfile` as it is now, then runs `tehas check-product --sandbox` once. It runs the product's
 install and its own gates inside the image, as the unprivileged user, with
-nothing mounted but a clone made as a cycle's is, with `origin/main` and
-`origin/HEAD`, and checks the contract files first. The install runs at the root
+nothing mounted but a clone made as a cycle's is, with the branch that
+cycles start from as `origin/<branch>` and `origin/HEAD`, and checks the contract files first. The install runs at the root
 of the clone and the gates in a worktree of it, as in a cycle. Both containers
 get the limits a cycle's container gets on this host (see
 [Limits and concurrency](/host#limits-and-concurrency)): `--memory` is the
@@ -435,7 +477,8 @@ less one. No cpuset is set, so `nproc` inside still counts the host's CPUs, as
 in a cycle. When the slice cannot be used the check stops with 78 and the line
 `tehas work` would print, and starts nothing. By hand, for a product whose one
 lockfile is `extension/bun.lock`, with `$M` the memory ceiling and `$C` the
-CPUs, it is:
+CPUs, and with no `verify.fast` or `verify.full` in `.pi/work.json`, it is as below. With them, those
+two commands stand in the place of the line with `.pi/verify-cmd-full`, each in a `sh -c` of its own:
 
 ```
 T=~/tehas/tmp/contract-test
@@ -498,8 +541,10 @@ falls back to the first entry. A model needs only its `id`: `install.sh` fills
 `name` (the id), `input` (`["text"]`), `reasoning` (false) and a cost of zero,
 and gives a provider with no `compat` today's (`supportsDeveloperRole` and
 `supportsReasoningEffort` false). A key you give is kept. The session model is
-`PI_ENSEMBLE_SUBAGENT_MODEL` under `_PROVIDER`, unless the product's
-`.pi/settings.json` names another; that one must be listed too. An endpoint
+`PI_ENSEMBLE_SUBAGENT_MODEL` under `_PROVIDER`. A model that the product's
+`.pi/settings.json` names is not used by a cycle: Pi takes that file only of a
+project that a person has trusted, as in `tehas dev`. Only where the instance's
+own `settings.json` trusts every project does it count, and must be listed too. An endpoint
 that takes a key gets `"apiKey": "$TEHAS_MODEL_KEY_MAIN"` and the token in
 `~/.config/tehas/env`, never in `models.json`. A second endpoint for the same
 models goes in `backupBaseUrl`: see

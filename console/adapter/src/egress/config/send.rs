@@ -44,6 +44,7 @@ use tokio_rustls::TlsConnector;
 
 use super::app::App;
 use super::mint::{Mint, Word};
+use super::requests::{self, Own};
 use super::signin::SignIn;
 use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_MAX};
 
@@ -836,15 +837,7 @@ fn head(
     sink: bool,
 ) -> Result<Request<Full<Bytes>>, Fault> {
     let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
-    let method = match out.method {
-        "GET" => Method::GET,
-        "HEAD" => Method::HEAD,
-        "POST" => Method::POST,
-        "PUT" => Method::PUT,
-        "PATCH" => Method::PATCH,
-        "DELETE" => Method::DELETE,
-        _ => return Err(unformed()),
-    };
+    let method = requests::method(out.method).ok_or_else(unformed)?;
     let url = out.url;
     if url.scheme() != "https"
         || !url.username().is_empty()
@@ -862,16 +855,8 @@ fn head(
     if !path.starts_with('/') || !path.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(unformed());
     }
-    let class = match out.class {
-        Credential::Factory => "adapter",
-        Credential::Person => "person",
-        Credential::None => "none",
-        // The credential port's classes are not on the upstream's
-        // wire yet: a hop of one is no request this way can form
-        // (tehas-app/tehas-factory#5179).
-        Credential::App | Credential::Taken => return Err(unformed()),
-    };
-    let mut target = format!("/v2/{class}/{host}{path}");
+    let class = requests::class(out.class).ok_or_else(unformed)?;
+    let mut target = requests::call(class, host, path);
     if let Some(query) = url.query() {
         target.push('?');
         target.push_str(query);
@@ -1022,16 +1007,15 @@ pub(super) fn mint_answer(inner: &Inner, ask: &Mint<'_>) -> Result<Incoming, Fau
 /// of the bound leaves as words of its own.
 fn mint_head(inner: &Inner, ask: &Mint<'_>) -> Result<Request<Full<Bytes>>, Fault> {
     let scope = scope_of(Some(ask.bound)).ok_or(Fault::Upstream(Sent::No, Cause::Unformed))?;
-    let path = format!("/v2/mint/{scope}");
     let stamp = (ask.request, ask.until);
-    own_head(inner, Method::POST, &path, stamp, Some(&[]))
+    own_head(inner, Own::Mint(scope), stamp, Some(&[]))
 }
 
 /// The host's own App question and its answer, kept beside
 /// `mint_answer` so its head cannot drift (tehas-app/tehas-industry#3100).
 pub(super) fn app_answer(inner: &Inner, ask: &App<'_>) -> Result<Incoming, Fault> {
     let stamp = (ask.request, ask.until);
-    let request = own_head(inner, Method::GET, "/v2/app", stamp, None)?;
+    let request = own_head(inner, Own::App, stamp, None)?;
     let addresses = resolved_addresses(inner, ask.resolved)?;
     answered(
         &Dial::from(inner),
@@ -1052,9 +1036,8 @@ pub(super) fn sign_in_answer(inner: &Inner, ask: &SignIn<'_>) -> Result<Incoming
         text("code", ask.code.expose()),
         text("back", ask.back),
     ]));
-    let path = "/v2/signin/exchange";
     let stamp = (ask.request, ask.until);
-    let request = own_head(inner, Method::POST, path, stamp, Some(&body))?;
+    let request = own_head(inner, Own::SignIn, stamp, Some(&body))?;
     let addresses = resolved_addresses(inner, ask.resolved)?;
     answered(
         &Dial::from(inner),
@@ -1072,28 +1055,27 @@ pub(super) fn sign_in_answer(inner: &Inner, ask: &SignIn<'_>) -> Result<Incoming
 /// port method: it is no port call, and nothing in it crosses further.
 fn own_head(
     inner: &Inner,
-    method: Method,
-    path: &str,
+    own: Own<'_>,
     stamp: (Option<[u8; 16]>, SystemTime),
     body: Option<&[u8]>,
 ) -> Result<Request<Full<Bytes>>, Fault> {
     let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
-    let uri: Uri = path.parse().map_err(|_| unformed())?;
+    let uri: Uri = own.path().parse().map_err(|_| unformed())?;
     let id = stamp.0.ok_or_else(unformed)?;
     let secs = deadline_secs(stamp.1, (inner.clock)())?;
-    let own = stamped_headers(inner, id, secs)?;
+    let stamped = stamped_headers(inner, id, secs)?;
     let bytes = body.unwrap_or_default();
     if bytes.len() > REQUEST_MAX {
         return Err(unformed());
     }
     let mut request = Request::builder()
-        .method(method)
+        .method(own.method())
         .uri(uri)
         .version(Version::HTTP_11)
         .body(Full::new(Bytes::copy_from_slice(bytes)))
         .map_err(|_| unformed())?;
     let headers = request.headers_mut();
-    for (name, v) in own {
+    for (name, v) in stamped {
         headers.append(HeaderName::from_static(name), v);
     }
     if !bytes.is_empty() {

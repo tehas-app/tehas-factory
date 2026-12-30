@@ -195,8 +195,8 @@ pub fn stand_still(seconds: u64, stop: &AtomicBool, now: Now) {
 const PARENT_STEP: Duration = Duration::from_millis(500);
 
 /// Sets `stop` once this process's parent is no longer `parent`, on a thread
-/// of its own. A `tehas work` killed outright leaves its renewer to init, and
-/// the renewer holds the issue's lock it inherited: it ends with its cycle.
+/// of its own. A `tehas work` killed outright leaves its renewer and its console
+/// to init, and each holds the issue's lock it inherited: it ends with its cycle.
 pub fn stop_when_orphaned(parent: u32, stop: std::sync::Arc<AtomicBool>) {
     std::thread::spawn(move || watch_parent(parent, &stop, PARENT_STEP));
 }

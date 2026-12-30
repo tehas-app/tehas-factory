@@ -458,3 +458,10 @@ tool factory_sessions answer sessions[].retry
 
 # Whether the running cycles of tehas status --json are all of them.
 field status.runningKnown
+
+# The lowest industry that may install the release: api/requires.json.
+field requires.api
+field requires.industry
+
+# Whether a search read all the logs asked for.
+tool factory_search answer whole

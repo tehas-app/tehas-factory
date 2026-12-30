@@ -787,6 +787,83 @@ fn a_head_without_the_blessed_list_is_not_tagged() {
     assert_eq!(r.tags(), "v0.1.0");
 }
 
+/// From v2.4.0 on an industry reads which industry a release needs.
+#[test]
+fn a_head_that_does_not_say_which_industry_it_needs_is_not_tagged_even_dry() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    let alpha = ["--version", "v2.4.0", "--pre", "alpha", "--dry-run"];
+    let (code, heard) = r.tag(&alpha);
+    assert_eq!(code, 1, "{heard}");
+    says(
+        &heard,
+        "v2.4.0-alpha.1 has no api/requires.json; nothing was tagged",
+    );
+    let needs = |industry: &str| {
+        let text = format!("{{\"api\": 1, \"industry\": \"{industry}\"}}\n");
+        r.write("up/api/requires.json", &text);
+        r.commit(industry);
+        r.tag(&alpha)
+    };
+    let (code, heard) = needs("v2.3.2");
+    assert_eq!(code, 1, "{heard}");
+    says(&heard, "a release of v2.4 needs one of v2.4");
+    let (code, heard) = needs("v2.4.0-alpha.1");
+    assert_eq!(code, 1, "{heard}");
+    says(
+        &heard,
+        "v2.4.0-alpha.1 has no console/xtask/relied-on.json; nothing was tagged",
+    );
+    r.write("up/console/xtask/relied-on.json", "{}\n");
+    let (code, heard) = needs("v2.4.0-alpha.2");
+    assert_eq!(code, 0, "{heard}");
+    says(&heard, "would tag");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+/// The tag command holds a patch to the list of vX.Y.0, on its branch.
+#[test]
+fn a_patch_that_changes_what_an_industry_relies_on_is_not_tagged_even_dry() {
+    let r = Remote::new();
+    let needs = "{\"api\": 1, \"industry\": \"v2.4.0\"}\n";
+    let list = |store: u64| {
+        let text = format!("{{\"package\": [\"api\"], \"store\": {store}}}\n");
+        r.write("up/console/xtask/relied-on.json", &text);
+    };
+    r.write("up/api/requires.json", needs);
+    list(39);
+    r.commit("what an industry reads");
+    let text = "## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n\n\
+        ## v2.4.1\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone.\n";
+    r.changelog(text);
+    let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
+    up(&["tag", "v2.4.0"]);
+    up(&[
+        "push",
+        "--quiet",
+        "origin",
+        "v2.4.0",
+        "main:refs/heads/v2.4",
+    ]);
+    r.published
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .insert(0, "v2.4.0".to_string());
+    let patch = ["--patch", "--branch", "v2.4", "--dry-run"];
+    let (code, heard) = r.tag(&patch);
+    assert_eq!(code, 0, "{heard}");
+    list(40);
+    up(&["commit", "--quiet", "-am", "a step of the store"]);
+    up(&["push", "--quiet", "origin", "main:refs/heads/v2.4"]);
+    let (code, heard) = r.tag(&patch);
+    assert_eq!(code, 1, "{heard}");
+    says(
+        &heard,
+        "v2.4.1 changes what it relies on since v2.4.0: store: `39` is gone; store: `40` is new; nothing was tagged",
+    );
+}
+
 #[test]
 fn a_head_with_unparsable_default_entries_is_not_tagged_even_dry() {
     let r = Remote::new();
@@ -1406,6 +1483,12 @@ for t in $draft $pre v1.0.{77..1}; do echo $t; done | head -n \"$max\" |
 #[test]
 fn the_command_takes_the_roads_that_the_release_workflow_takes() {
     let r = Remote::new();
+    r.write(
+        "up/api/requires.json",
+        "{\"api\": 1, \"industry\": \"v2.4.0\"}\n",
+    );
+    r.write("up/console/xtask/relied-on.json", "{}\n");
+    r.commit("what an industry reads of every 2.4 of the table");
     r.changelog(TWO_MINORS);
     let origin = |a: &[&str]| r.git(&[&["-C", "work"], a].concat());
     origin(&["fetch", "--quiet", "origin"]);
@@ -3293,11 +3376,10 @@ fn a_prerelease_whose_tag_before_has_no_unreleased_section_is_not_tagged() {
 
 /// git as the fixtures run it: in `dir`, with no global identity.
 fn git_in(dir: &Path, a: &[&str]) -> String {
-    let o = Command::new("git")
+    let o = tehas_core::testing::git()
         .current_dir(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(a)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap();
     assert!(
@@ -3765,9 +3847,9 @@ fn the_live_ledger_is_refused_while_a_row_lacks_its_day() {
 
 const LEDGER_PATH: &str = ".tehas/riphub-live-ledger.tsv";
 const LEDGER_INDUSTRY_PATH: &str = ".tehas/riphub-live-ledger-industry.tsv";
-/// The 122 methods the live ledger holds today, sorted: the two ledger
+/// The 123 methods the live ledger holds today, sorted: the two ledger
 /// files together are exactly these, by name, none twice.
-const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.comments-by-id blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.merge-as code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.diff code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.merge-ways code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports runs.recent runs.run site.configure-instance site.mark-name site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.take-reports ticket-writes.unmark tickets.closed-since tickets.count tickets.delta tickets.find-marked tickets.history tickets.kinds tickets.label-names tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
+const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.comments-by-id blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item board.work-items code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.merge-as code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.diff code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.merge-ways code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports runs.recent runs.run site.configure-instance site.mark-name site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.take-reports ticket-writes.unmark tickets.closed-since tickets.count tickets.delta tickets.find-marked tickets.history tickets.kinds tickets.label-names tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
 
 /// The method names of one live ledger file of the repository, after its header.
 fn ledger_rows(path: &str) -> Vec<String> {
@@ -3784,12 +3866,12 @@ fn ledger_rows(path: &str) -> Vec<String> {
 fn no_ledger_row_stands_in_both_ledger_files() {
     let factory = ledger_rows(LEDGER_PATH);
     let industry = ledger_rows(LEDGER_INDUSTRY_PATH);
-    assert_eq!((factory.len(), industry.len()), (86, 36));
+    assert_eq!((factory.len(), industry.len()), (87, 36));
     assert!(factory.iter().all(|m| !industry.contains(m)));
 }
 
 #[test]
-fn the_two_ledger_files_together_hold_the_122_methods_of_today() {
+fn the_two_ledger_files_together_hold_the_123_methods_of_today() {
     let mut all = ledger_rows(LEDGER_PATH);
     all.extend(ledger_rows(LEDGER_INDUSTRY_PATH));
     all.sort();
@@ -3819,22 +3901,6 @@ fn shipped(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
-}
-
-/// `text` without its items for tests alone, which stand at a line's start.
-fn without_tests(text: &str) -> String {
-    let mut parts = text.split("\n#[cfg(test)]\n");
-    let mut kept = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        let one_line = part.lines().find(|l| !l.starts_with("#[")).unwrap_or("");
-        let end = match one_line.chars().last() {
-            Some(last @ (';' | '}')) => format!("{last}\n"),
-            _ => "\n}\n".to_string(),
-        };
-        kept.push('\n');
-        kept.push_str(part.split_once(&end).map_or("", |(_, rest)| rest));
-    }
-    kept
 }
 
 /// Whether `text` asks `method`, written `port.method-name`: by a call on a
@@ -3877,7 +3943,7 @@ fn a_method_that_a_core_calls_has_its_row_in_a_live_ledger() {
     let texts: Vec<(PathBuf, String)> = files
         .into_iter()
         .map(|path| {
-            let text = without_tests(&fs::read_to_string(&path).unwrap());
+            let text = tehas_core::testing::product_code(&fs::read_to_string(&path).unwrap());
             (path, text)
         })
         .collect();

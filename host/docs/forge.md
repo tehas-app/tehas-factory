@@ -30,7 +30,8 @@ ask the code host another way. Some calls are no questions of a port and still g
 the code host themselves: the token of the adapter's app and the lookups of its installation where
 no upstream is named, git's fetch and push, the download of a release by the
 installer, and the plugin's `gh` in a container, with the container's own token:
-a session's, a cycle's `gh pr ready`, and everything a cycle or a planning turn
+a session's, a cycle's `gh pr ready` and its two reads of what a branch requires,
+and everything a cycle or a planning turn
 asks with it where the start did not give it
 [tehas-forge](/tools-adapter#tehas-forge). What each question rides on is in
 [Outside the port today](#outside-the-port-today).

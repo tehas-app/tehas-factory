@@ -5,15 +5,22 @@
 use crate::common::SESSIONS_SHAPE;
 use crate::reader::{certificate, config, rest, send, status, tls};
 use crate::serve::{post_raw, Server};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use rustls::{ServerConnection, StreamOwned};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
-use std::time::Duration;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use tehas_core::home::Home;
 use tehas_core::mask::sums_line_of;
+use tehas_core::read_access::{line_of, Kept, Told};
 use tehas_core::read_folder::{Before, ReadFile, ReadFolder};
 use tehas_core::read_front::Caller;
 use tehas_core::read_keys::{self, Right};
@@ -63,13 +70,22 @@ impl Host {
     }
 
     fn key(&self) -> String {
-        let life = (0, now() + 86_400);
-        let made = read_keys::make([7; 4], [9; 32], "reader", &Right::ALL, life);
-        let (item, key) = made.unwrap();
-        let mut store = read_keys::Store::default();
-        store.items.push(item);
-        read_keys::save(&self.read.lock(LONG).unwrap(), &mut store).unwrap();
+        let [key] = self.keys([7]);
         key
+    }
+
+    /// The one list of keys, each with an id of its number.
+    fn keys<const N: usize>(&self, numbers: [u8; N]) -> [String; N] {
+        let life = (0, now() + 86_400);
+        let mut store = read_keys::Store::default();
+        let keys = numbers.map(|n| {
+            let made = read_keys::make([n; 4], [n + 2; 32], "reader", &Right::ALL, life);
+            let (item, key) = made.unwrap();
+            store.items.push(item);
+            key
+        });
+        read_keys::save(&self.read.lock(LONG).unwrap(), &mut store).unwrap();
+        keys
     }
 
     fn command(&self) -> Command {
@@ -78,7 +94,7 @@ impl Host {
             .env("HOME", self.root.path())
             .env("TEHAS_HOME", self.root.path())
             .env("TEHAS_MCP_MASK", sums_line_of(&[VALUE.into()], &[3; 16]))
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command
@@ -90,9 +106,11 @@ impl Host {
         let mut command = self.command();
         command.arg("serve").arg("--home").arg(self.root.path());
         command.arg("--front").arg(&socket);
-        let child = command.args(["--private", NAME]).spawn().unwrap();
+        let mut child = command.args(["--private", NAME]).spawn().unwrap();
+        let (says, hears) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
         Program {
             child,
+            says: std::thread::spawn(|| keeps_all(says, hears)),
             listener,
             socket,
             shown: self.shown.clone(),
@@ -100,8 +118,24 @@ impl Host {
     }
 }
 
+/// The part on the host that writes down who read which log: it says of each
+/// that it is done. All that the program said.
+fn keeps_all(says: ChildStdout, mut hears: ChildStdin) -> Vec<u8> {
+    let mut all = Vec::new();
+    for line in BufReader::new(says).split(b'\n') {
+        let line = line.unwrap();
+        if let Ok(Told::Read { n, .. }) = serde_json::from_slice(&line) {
+            hears.write_all(&line_of(&Kept { n, kept: true })).unwrap();
+        }
+        all.extend(line);
+        all.push(b'\n');
+    }
+    all
+}
+
 struct Program {
     child: Child,
+    says: JoinHandle<Vec<u8>>,
     listener: UnixListener,
     socket: PathBuf,
     shown: Vec<u8>,
@@ -128,7 +162,9 @@ impl Program {
     fn end(self) -> Output {
         drop(self.listener);
         std::fs::remove_file(self.socket).unwrap();
-        self.child.wait_with_output().unwrap()
+        let mut out = self.child.wait_with_output().unwrap();
+        out.stdout = self.says.join().unwrap();
+        out
     }
 }
 
@@ -153,7 +189,10 @@ fn a_start_without_all_that_it_needs_is_78_and_repeats_no_word() {
         text
     };
     let home = host.root.path().to_str().unwrap();
-    let words: [&[&str]; 11] = [
+    let words: [&[&str]; 14] = [
+        &["probe"],
+        &["probe", "--home", home, "--at", "Zq"],
+        &["probe", "--at", "127.0.0.1:1", "--home", home],
         &[],
         &["Zq"],
         &["--home", home, "--front", "/x"],
@@ -189,6 +228,108 @@ fn a_start_without_all_that_it_needs_is_78_and_repeats_no_word() {
     }
     std::fs::remove_file(host.read.path(ReadFile::Current)).unwrap();
     assert!(run(host.command().args(good)).contains("current.pem"));
+}
+
+/// The exit of the health run's question to `at` for the server of `host`, and what
+/// it says.
+fn probed(host: &Host, at: SocketAddr) -> (Option<i32>, String) {
+    let mut asks = host.command();
+    asks.arg("probe").arg("--home").arg(host.root.path());
+    let out = asks.args(["--at", &at.to_string()]).output().unwrap();
+    let why = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.code(), why)
+}
+
+/// A port, and who takes the one that comes there.
+fn port(takes: impl FnOnce(TcpStream) + Send + 'static) -> (SocketAddr, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    (
+        at,
+        std::thread::spawn(move || takes(listener.accept().unwrap().0)),
+    )
+}
+
+/// The port of the part on the host, for one client.
+fn joined(tcp: TcpStream, server: UnixStream) {
+    let (mut from, mut to) = (tcp.try_clone().unwrap(), server.try_clone().unwrap());
+    std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+    let _ = std::io::copy(&mut &server, &mut &tcp);
+}
+
+// Harm: the server is gone, stuck, or another program has its port, and the health
+// file says that all is well.
+#[test]
+fn a_probe_takes_a_401_of_the_factorys_own_certificate_and_nothing_else() {
+    let host = Host::new();
+    let other = Host::new();
+    let program = host.start();
+    for (asks, code, why) in [
+        (&host, 0, ""),
+        (&other, 1, "shows another certificate than read/current.pem"),
+    ] {
+        let server = program.client();
+        let (at, ended) = port(move |tcp| joined(tcp, server));
+        let (is, said) = probed(asks, at);
+        assert_eq!(is, Some(code), "{said}");
+        assert!(said.contains(why) && said.lines().count() < 2, "{said}");
+        ended.join().unwrap();
+    }
+    // Its own certificate, and another answer.
+    let file = std::fs::read(host.read.path(ReadFile::Current)).unwrap();
+    let (at, ended) = port(move |tcp| {
+        let shown = vec![CertificateDer::from_pem_slice(&file).unwrap()];
+        let key = PrivateKeyDer::from_pem_slice(&file).unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(shown, key);
+        let server = ServerConnection::new(Arc::new(config.unwrap())).unwrap();
+        let mut tls = StreamOwned::new(server, tcp);
+        let _ = tls.read(&mut [0; 1024]).unwrap();
+        tls.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+    });
+    let (is, said) = probed(&host, at);
+    assert_eq!(is, Some(1));
+    assert!(said.contains("as no read server does"), "{said}");
+    ended.join().unwrap();
+    // Its certificate, which anybody can have, from one without its private key.
+    let own = std::fs::read(host.read.path(ReadFile::Current)).unwrap();
+    let others = std::fs::read(other.read.path(ReadFile::Current)).unwrap();
+    let (at, ended) = port(move |tcp| {
+        let shown = vec![CertificateDer::from_pem_slice(&own).unwrap()];
+        let key = PrivateKeyDer::from_pem_slice(&others).unwrap();
+        let key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).unwrap();
+        let thief = SingleCertAndKey::from(CertifiedKey::new(shown, key));
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(thief));
+        let mut server = ServerConnection::new(Arc::new(config)).unwrap();
+        assert!(server.complete_io(&mut &tcp).is_err());
+    });
+    let (is, said) = probed(&host, at);
+    assert_eq!(is, Some(1));
+    assert!(said.contains("BadSignature"), "{said}");
+    ended.join().unwrap();
+    // One that takes the connection and says nothing, and nobody.
+    let (at, ended) = port(|mut tcp| {
+        let _ = tcp.read_to_end(&mut Vec::new());
+    });
+    let from = Instant::now();
+    assert_eq!(
+        probed(&host, at),
+        (Some(1), "no answer within 2 s".to_string())
+    );
+    // The health run waits for it. Far more than 2 s, for a busy machine.
+    assert!(from.elapsed() < Duration::from_secs(12));
+    ended.join().unwrap();
+    let (is, said) = probed(&host, at);
+    assert_eq!(is, Some(1));
+    assert!(said.contains("refused"), "{said}");
+    std::fs::remove_file(host.read.path(ReadFile::Current)).unwrap();
+    let (is, said) = probed(&host, at);
+    assert_eq!(is, Some(1));
+    assert!(said.contains("current.pem is missing"), "{said}");
+    program.end();
 }
 
 // Harm: the industry switches the server on before any key is made, and it
@@ -276,6 +417,11 @@ fn both_doors_mask_the_same_words_of_the_host() {
         ("/v1/events", "factory_events", "{}"),
         ("/v1/decisions", "factory_decisions", "{}"),
         ("/v1/issues/7/stop", "factory_park", r#"{"issue":7}"#),
+        (
+            "/v1/runs/work-7-1792485967/logs/result",
+            "factory_log",
+            r#"{"id":"work-7-1792485967","file":"result"}"#,
+        ),
     ] {
         let answer = program.ask(&get(address, &key));
         assert_eq!(status(&answer), "200", "{address}: {answer}");
@@ -308,6 +454,8 @@ fn a_planted_key_is_in_no_answer_and_in_no_word_of_the_program() {
         get("/v1/endings", &key),
         get(&format!("/v1/{key}"), &key),
         get(&format!("/v1/issues/{key}/stop"), &key),
+        get(&format!("/v1/runs/{key}/logs/err"), &key),
+        get(&format!("/v1/runs/work-7-1792485967/logs/{key}"), &key),
         get(&format!("/v1/status?{key}={key}"), &key),
         get(&format!("/v1/events?after={key}"), &key),
         get("/v1/status", &key).replacen("GET", &key, 1),
@@ -376,5 +524,57 @@ fn the_program_closes_a_silent_client_within_seconds() {
         .set_read_timeout(Some(Duration::from_secs(20)))
         .unwrap();
     assert_eq!(silent.read(&mut [0; 9]).unwrap(), 0);
+    program.end();
+}
+
+// Harm: readers of logs fill the container's memory, and the kernel ends the
+// server. Each answer is as large as one can be, for JSON makes six bytes of
+// one, and the last read masks a log as large as one can be.
+#[test]
+fn as_many_log_answers_as_there_can_be_stay_inside_the_containers_memory() {
+    let host = Host::new();
+    let err = "work-7-261021-100000.jsonl.err";
+    let log = host.root.join("logs").join(err);
+    let line = "\u{1}".repeat(1023) + "\n";
+    std::fs::write(&log, line.repeat(1024)).unwrap();
+    let t = iso(now() - 600);
+    let head = json!({"api": 1, "days": 30, "generatedAt": t, "sessions": SESSIONS_SHAPE});
+    let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7, "started": t,
+        "logs": [{"word": "err", "name": err, "bytes": 1}]});
+    let snapshot = host.root.join("mcp").join("sessions.jsonl");
+    std::fs::write(snapshot, format!("{head}\n{run}\n")).unwrap();
+    let keys = host.keys([1, 2, 3, 4]);
+    let program = host.start();
+    let ask = |key: &str| {
+        let mut tls = tls(program.client(), config(&host.shown, None), "tehas-read");
+        send(&mut tls, &get("/v1/runs/work-7-1792485967/logs/err", key)).unwrap();
+        // The first byte comes when the whole answer is in memory.
+        let mut start = [0; 12];
+        tls.read_exact(&mut start).unwrap();
+        (String::from_utf8_lossy(&start[9..]).into_owned(), tls)
+    };
+    let mut slow = Vec::new();
+    for at in 0..7 {
+        slow.push(ask(&keys[at / 2]));
+    }
+    std::fs::write(&log, line.repeat((16 << 10) - 1)).unwrap();
+    slow.push(ask(&keys[3]));
+    let mut refused = 0;
+    for key in keys.iter().cycle().take(24) {
+        refused += usize::from(ask(key).0 == "429");
+    }
+    assert_eq!(refused, 24);
+    let status = std::fs::read_to_string(format!("/proc/{}/status", program.child.id())).unwrap();
+    let most = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
+    let most: u64 = most
+        .and_then(|l| l.trim().strip_suffix(" kB"))
+        .and_then(|l| l.parse().ok())
+        .unwrap();
+    for (code, mut tls) in slow {
+        assert_eq!(code, "200");
+        let body = rest(&mut tls).unwrap();
+        assert!(body.len() > 6_200_000, "{}", body.len());
+    }
+    assert!(most < 256 << 10, "{most} KiB");
     program.end();
 }

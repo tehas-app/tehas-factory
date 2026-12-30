@@ -14,7 +14,7 @@ tehas work <issue> [--restart] [--driver lean|classic]
 ```
 
 The container's command is pi-rukas's one-shot runner,
-`/opt/pi-rukas/bin/pi-rukas-headless work-lean <issue> --timeout <minutes> --json`.
+`/opt/pi-rukas/bin/pi-rukas-headless work-lean <issue> --timeout <minutes> --json --base <branch>`.
 A restart passes the runner no extra flag: every cycle is a fresh clone, with
 no finished run for `--restart` to replace, and the dispatcher takes `needs-human-attention` off a
 restart itself. The flag keeps its name and marks the start as a restart.

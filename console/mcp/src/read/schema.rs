@@ -94,10 +94,11 @@ pub(super) const fn text(route: Route) -> &'static str {
         Route::Runs => include_str!("../../../../api/read-runs.schema.json"),
         Route::Run => include_str!("../../../../api/read-run.schema.json"),
         Route::Stop => include_str!("../../../../api/read-stop.schema.json"),
+        Route::Log => include_str!("../../../../api/read-log.schema.json"),
     }
 }
 
-static ALL: LazyLock<[Schema; 8]> = LazyLock::new(|| {
+static ALL: LazyLock<[Schema; 9]> = LazyLock::new(|| {
     Route::ALL.map(|route| serde_json::from_str(text(route)).expect("a schema of api/ reads"))
 });
 

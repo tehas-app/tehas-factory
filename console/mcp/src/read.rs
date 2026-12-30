@@ -8,13 +8,19 @@
 //! - `schema` and `facts`: what a route answers, held to its schema.
 //! - `respond`: one request and its answer, without the network.
 //! - `places`: who has a place, and who goes when there is none.
+//! - `log_places`: who reads a log, and how many of their answers there are.
+//! - `told`: what the part on the host hears of the requests, and its word that
+//!   a log may be given.
 //! - `tls` and `serve`: the certificate and the connections.
 //! - [`program`]: the command.
+//! - [`probe`]: whether the server answers, asked by the health run.
 //!
 //! No text of a client goes into an answer, an error or a log.
 
 mod facts;
+mod log_places;
 mod places;
+pub mod probe;
 pub mod program;
 pub mod refusal;
 mod request;
@@ -23,6 +29,7 @@ pub mod routes;
 pub(crate) mod schema;
 mod serve;
 mod tls;
+mod told;
 #[cfg(test)]
 mod world;
 

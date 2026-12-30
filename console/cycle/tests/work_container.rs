@@ -148,7 +148,10 @@ fn verb_line(w: &World) -> String {
 }
 
 fn lean(w: &World) -> String {
-    format!("{} {RUNNER} work-lean 7 --timeout 360 --json ", w.image)
+    format!(
+        "{} {RUNNER} work-lean 7 --timeout 360 --json --base main ",
+        w.image
+    )
 }
 
 /// A world with one start of #7 run, which the stub ends at once.
@@ -303,7 +306,10 @@ fn the_image_and_the_working_directory_come_from_the_settings() {
     let (w, _) = ran("image");
     has(
         &w.cycle_args().join(" "),
-        &format!("{} {RUNNER} work-lean 7 --timeout 360 --json", w.image),
+        &format!(
+            "{} {RUNNER} work-lean 7 --timeout 360 --json --base main",
+            w.image
+        ),
     );
     assert_eq!(w.after("-w"), [w.inside.to_string_lossy().into_owned()]);
 }
@@ -452,7 +458,9 @@ fn live_like(w: &World, end: &str) -> usize {
 #[test]
 fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_away() {
     let w = World::new("now-file");
-    w.container(r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}"; exit 0"#);
+    let notice = r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}""#;
+    w.container(notice);
+    w.container_waits_for_step("develop");
     let console = w.tree.join("libexec/console");
     w.fs("tree/libexec/console", NOW_CONSOLE);
     fs::set_permissions(&console, fs::Permissions::from_mode(0o755)).unwrap();
@@ -479,6 +487,7 @@ fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_a
     w.home_file(Home::new(&w.home).live_console_now(7), "stale\n");
     w.clear_calls();
     w.rm("now.step");
+    w.container(notice);
     w.work7();
     lacks(
         &w.row(&["cycle-show", "7"]).to_string(),
@@ -491,7 +500,7 @@ fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_a
 #[test]
 fn a_step_of_the_now_file_is_published_whole_or_not_at_all() {
     let w = World::new("now-step");
-    w.container(r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}"; exit 0"#);
+    let notice = r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}""#;
     let console = w.tree.join("libexec/console");
     w.fs("tree/libexec/console", NOW_CONSOLE);
     fs::set_permissions(&console, fs::Permissions::from_mode(0o755)).unwrap();
@@ -503,6 +512,8 @@ fn a_step_of_the_now_file_is_published_whole_or_not_at_all() {
         (token.replacen("QUJD", "QU:JD", 1), "withheld"),
     ] {
         w.fs("now.step", &step);
+        w.container(notice);
+        w.container_waits_for_step(&step);
         w.under_cycle();
         w.work7();
         let live = fs::read_to_string(w.live.join("cycles/7.json")).unwrap();
@@ -1495,7 +1506,7 @@ fn caps_lean(w: &World) {
     w.caps_good();
     w.caps_edit(|v| {
         v["version"] = json!("2.2.0");
-        v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
+        v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout", "--base"]});
         let f = v["features"].as_object_mut().unwrap();
         f.insert("workLeanResultSchema".into(), json!(5));
         f.insert("leanDeadline".into(), json!(true));

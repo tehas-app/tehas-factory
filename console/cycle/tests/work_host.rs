@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use tehas_core::home::Home;
-use tehas_core::testing::{DOCKER_BIN, GIT_BIN};
+use tehas_core::testing::DOCKER_BIN;
 use work::{git_out, has, lacks, root, slice_id, Run, World, RUNNER};
 
 fn kept(w: &World) -> PathBuf {
@@ -164,7 +164,7 @@ fn what_an_earlier_cycle_left_in_the_workspace_is_gone_and_the_host_runs_none_of
     }
     // The gate of the product is in the clone, as in the commit it was made at.
     assert_eq!(read(w.ws.join(".pi/verify-cmd")), "scripts/verify.sh");
-    let fsmonitor = Command::new(GIT_BIN)
+    let fsmonitor = tehas_core::testing::git()
         .arg("-C")
         .arg(&w.ws)
         .args(["config", "--get", "core.fsmonitor"])
@@ -315,7 +315,7 @@ fn under_tehasbot_cycle_the_lock_it_holds_is_handed_down_as_fd_9_and_the_cycle_s
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
         &w.cycle_args().join(" "),
-        &format!("{RUNNER} work-lean 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-lean 7 --timeout 360 --json --base main"),
     );
 }
 
@@ -390,6 +390,7 @@ step 3 of the cycle
 NOTICE
 mv "$now.new" "$now""#,
     );
+    w.container_waits_for_step("develop");
     // The view is published from the cycle's heartbeats.
     w.under_cycle();
     w.work7();
@@ -769,11 +770,18 @@ fn scope(w: &World, id: &str) -> PathBuf {
     w.path(&format!("cgroup/tehas.slice/docker-{id}.scope"))
 }
 
-/// A container that runs a second, then its scope goes with it, and half a
-/// second more.
-fn scope_goes(w: &World, tail: &str) {
+/// A container that runs until the watch has read its counts, then its scope
+/// goes with it, and it runs on until the watch has looked once more. The watch
+/// writes the list of the running cycles after each look, and once before the
+/// first: a list that is written anew twice comes after one.
+fn scope_goes(w: &World) {
     w.container(&format!(
-        r#""$nap" 1; rm -rf '{}'{tail}"#,
+        r#"looked() {{
+  rm -f "$live"
+  for _ in $(seq 2400); do [ ! -s "$live" ] || return 0; "$nap" 0.05; done
+}}
+live='{}'; looked; looked; rm -rf '{}'; looked; looked"#,
+        w.live.join("running.json").display(),
         scope(w, &w.cid).display()
     ));
 }
@@ -791,7 +799,7 @@ fn the_containers_oom_kill_count_is_printed_and_written_to_the_state_directory_a
         "low 0\nhigh 0\nmax 9\noom 9\noom_kill 9\n",
     );
     // The scope goes with the container: the count is the last one seen.
-    scope_goes(&w, r#"; "$nap" 0.5"#);
+    scope_goes(&w);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
@@ -846,14 +854,14 @@ fn a_kernel_log_that_cannot_be_read_or_says_fewer_leaves_the_count_of_the_scope(
     w.slice_good();
     w.slice_child(&w.cid, 1000, 0, "max", 3);
     w.fs("kernel.log", kill_line(&w.cid));
-    scope_goes(&w, "");
+    scope_goes(&w);
     w.work7();
     assert_eq!(read(&w.oom_file), "3");
     w.rm("kernel.log");
     w.fresh();
     w.slice_good();
     w.slice_child(&w.cid, 1000, 0, "max", 3);
-    scope_goes(&w, "");
+    scope_goes(&w);
     w.work7();
     assert_eq!(read(&w.oom_file), "3");
 }
@@ -868,7 +876,7 @@ fn the_starts_the_pids_limit_refused_are_printed_and_written_to_the_state_direct
     w.slice_child(&b, 1000, 0, "max", 0);
     fs::write(scope(&w, &w.cid).join("pids.events"), "max 41\n").unwrap();
     fs::write(scope(&w, &b).join("pids.events"), "max 7\n").unwrap();
-    scope_goes(&w, r#"; "$nap" 0.5"#);
+    scope_goes(&w);
     let r = w.work7();
     has(
         &r.out,

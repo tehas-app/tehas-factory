@@ -17,6 +17,7 @@
 //! binary or its image changed. Without `TEHAS_EGRESS=1` nothing here runs and
 //! a container has Docker's default bridge, as before.
 
+use crate::call;
 use crate::home::{Home, State};
 use crate::hostnet;
 use crate::lock::Held;
@@ -24,7 +25,7 @@ use crate::models::ModelFile;
 use crate::sandbox;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// The internal network of the containers, and the proxy's name on it.
@@ -389,19 +390,12 @@ fn docker(args: &[String]) -> Option<String> {
     bounded("docker", args, CALL_WAIT)
 }
 
-/// <program> with <args> under `timeout -k 5`: stdout when it ended 0 within
-/// <wait>.
+/// What <program> with <args> printed, when it ended 0 within <wait>.
 fn bounded(program: &str, args: &[String], wait: Duration) -> Option<String> {
-    let out = Command::new("timeout")
-        .args(["-k", "5", &wait.as_secs().to_string(), program])
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let said = call::read_grace(cmd, wait, Duration::from_secs(5)).answer()?;
+    Some(said.trim().to_string())
 }
 
 /// Take <file>'s lock within <wait>, held until the value drops, or say that

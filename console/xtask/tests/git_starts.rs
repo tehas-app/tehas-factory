@@ -212,13 +212,13 @@ const SCOPES: &[Scope] = &[
                         "git_call::git",
                     ),
                     ("console/cycle/src/index.rs", "here", "git_call::git"),
-                    ("console/cycle/src/prepare.rs", "", "git_call::{}"),
+                    ("console/cycle/src/prepare.rs", "", "git_call"),
                     (
                         "console/cycle/src/prepare.rs",
                         "git_identity",
                         "git_call::global",
                     ),
-                    ("console/cycle/src/prepare.rs", "git_out", "git_call::by"),
+                    ("console/cycle/src/prepare.rs", "git_out", "git_call::run"),
                     ("console/cycle/src/work.rs", "git_email", "git_call::global"),
                 ],
             ),
@@ -608,7 +608,7 @@ fn wrong(files: &[(String, String)]) -> Vec<String> {
 /// The files of the tree, those that git does not know yet too.
 fn tree() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let listed = Command::new(GIT_BIN)
+    let listed = tehas_core::testing::git()
         .arg("-C")
         .arg(&root)
         .args(["ls-files", "-z", "--cached", "--others"])

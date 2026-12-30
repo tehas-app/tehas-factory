@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use tehas_core::call;
 use tehas_core::grammar::commit_id;
 use tehas_core::home::Home;
 use tehas_ports::{Bound, ChangeFilter, ChangeStates, Outcome, Unread};
@@ -103,17 +104,14 @@ fn domain_name(name: &str) -> bool {
     name.contains('.') && name.split('.').all(label)
 }
 
-/// What Docker printed, whatever came of it: a listing that failed lists
-/// nothing.
+/// What Docker printed, when it ended well and in time: a listing that failed or
+/// was cut off, maybe within a name, lists nothing.
 pub fn docker_lines(args: &[&str]) -> String {
-    let out = Command::new("docker")
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    out.map_or(String::new(), |out| {
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    })
+    let mut cmd = Command::new("docker");
+    cmd.args(args);
+    call::read(cmd, call::SITE_BOUND)
+        .answer()
+        .unwrap_or_default()
 }
 
 /// Whether Docker did it. Nothing it prints is anyone's.

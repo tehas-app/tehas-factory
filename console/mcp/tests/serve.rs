@@ -11,7 +11,6 @@ use std::time::Duration;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::GIT_BIN;
 use tehas_core::time::iso;
 use tehas_ports::fake::{FakeSite, World};
 
@@ -1608,11 +1607,9 @@ fn served_decisions_mask_the_private_names_given() {
 fn the_git_tools_are_served_to_a_full_key_with_a_checkout() {
     let repo = TestDir::new("mcp-serve-checkout");
     let git = |args: &[&str]| {
-        let ok = Command::new(GIT_BIN)
+        let ok = tehas_core::testing::git()
             .args(args)
             .current_dir(&*repo)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_AUTHOR_NAME", "Ada")
             .env("GIT_AUTHOR_EMAIL", "ada@example.org")
             .env("GIT_COMMITTER_NAME", "Ada")
@@ -1717,13 +1714,13 @@ fn a_checkout_that_is_no_whole_repository_is_78() {
 fn a_handshake_asks_the_fetch_socket_for_a_fetch() {
     use std::io::Read;
     let repo = TestDir::new("mcp-serve-fetch");
-    let ok = Command::new(GIT_BIN)
+    let ok = tehas_core::testing::git()
         .args(["init", "-q", "-b", "main"])
         .current_dir(&*repo)
         .status()
         .unwrap()
         .success()
-        && Command::new(GIT_BIN)
+        && tehas_core::testing::git()
             .args([
                 "-c",
                 "user.name=A",
@@ -1736,8 +1733,6 @@ fn a_handshake_asks_the_fetch_socket_for_a_fetch() {
                 "one",
             ])
             .current_dir(&*repo)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .status()
             .unwrap()
             .success();

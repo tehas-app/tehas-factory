@@ -72,6 +72,9 @@ pub struct Sources<'a> {
     /// without words, and the poll records the class rather than class the
     /// line it logs. Empty when the failed read was not the queue's.
     pub faults: Vec<&'static str>,
+    /// Up to where the changed issues' titles were read (`read::titles`), for
+    /// the poll to keep once it may label. None where none were read.
+    pub titles_read: Option<super::titles::Place>,
 }
 
 /// The repository's current name as the code host names its project, None
@@ -154,7 +157,15 @@ fn queue_history() -> Vec<(tehas_ports::HappenedKind, tehas_ports::Window)> {
 /// The numbers of the open tickets this seam cannot give as issues come
 /// back beside it, each with the line of why: they hold a slot and are
 /// never started.
-fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, ReadFail> {
+///
+/// `on_record` are the issues that need no mark for a rule to act on them: those
+/// `tehas start` approved and those owed a retry.
+fn queue(
+    src: &mut Sources,
+    c: &Settings,
+    on_record: &[u64],
+    paused: bool,
+) -> Result<Queued, ReadFail> {
     use std::num::NonZeroU32;
     use tehas_ports::{
         BoardAsk, Bound, ChangeStates, Depth, Filter, Mark, Outcome, State, TicketKey, Window,
@@ -189,17 +200,45 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, ReadFail> {
     // rather than its events. The page answers it without, and the board
     // reads nothing apart for it.
     ask.marks_not_read = vec![tehas_ports::Mark::State(tehas_ports::State::Running)];
+    ask.filter.carrying_any = queue_marks();
+    let doubts = host::finish_doubts(src.home).into_iter().map(|h| h.issue);
+    let refreshes = host::requests(src.home).0.into_iter().map(|(n, _)| n);
+    // A paused poll labels nothing, so it leaves the titles to a later one.
+    let mut titled = Vec::new();
+    if let Some(tickets) = src.tickets.as_deref_mut().filter(|_| !paused) {
+        match super::titles::changed(tickets, src.home) {
+            Ok((found, next)) => (titled, src.titles_read) = (found, Some(next)),
+            Err(o) => src.said.push(format!(
+                "the issues that changed could not be read, so none gets the label {} from its title this poll: {}",
+                text::EPIC,
+                said_briefly(&o)
+            )),
+        }
+    }
+    let also: Vec<u64> = (doubts.chain(refreshes))
+        .chain(on_record.iter().copied())
+        .chain(titled)
+        .collect();
     let (work, met) = {
         let board = src.board.as_mut().ok_or_else(|| ReadFail {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
         })?;
-        let work = again_in_time(|| board.open_work(&ask, bound)).map_err(|o| {
+        let mut read = again_in_time(|| board.open_work(&ask, bound));
+        // An industry of an older release does not know the question by label.
+        // Every open issue is asked for then, as before there was one; the poll
+        // says at its end what to update.
+        if read.as_ref().is_err_and(unknown_query) {
+            ask.filter.carrying_any.clear();
+            read = again_in_time(|| board.open_work(&ask, bound));
+        }
+        let work = read.map_err(|o| {
             let more = unread_queue(&o, tehas_adapter_api::caller::too_long());
             let failed = fail("open work", o);
             ReadFail {
                 line: failed.line + &more,
             }
         })?;
+        let work = with_named(board.as_mut(), work, &ask, &also);
         let met = met_unknown();
         let work = from_labels(board.as_mut(), work, ask.changes, &mut src.said);
         board_met(board.as_mut(), met, &mut src.said);
@@ -345,6 +384,64 @@ fn own_open(
     )
 }
 
+/// The marks that put an issue in the queue: every one of ours but the epic
+/// mark, which asks for nothing. An issue without any is none of a poll's
+/// business, and a project can have thousands (#6108).
+fn queue_marks() -> Vec<tehas_ports::Mark> {
+    use tehas_ports::Mark;
+    let mut marks = Mark::closed();
+    marks.retain(|m| *m != Mark::Epic);
+    marks
+}
+
+/// The open work with the open issues beside it that the rules read for one of
+/// the queue and that need carry no mark themselves: the parent of each, whose
+/// approval its parts may start on, and `also`, which the host's own records
+/// name. They are read by number, all in
+/// one call, so what they cost follows the queue and not the project. A closed
+/// or missing one stays out, as the list of the open ones would leave it; one
+/// that could not be read stands as unread.
+fn with_named(
+    board: &mut dyn Board,
+    mut work: tehas_ports::OpenWork,
+    ask: &tehas_ports::BoardAsk,
+    also: &[u64],
+) -> tehas_ports::OpenWork {
+    use tehas_ports::{Filter, Ref, TicketKey, Whole};
+    let number = |key: &TicketKey| match key {
+        TicketKey::Number(n) => Some(*n),
+        TicketKey::Key(_) => None,
+    };
+    let items = work.items.items();
+    let listed: BTreeSet<NonZeroU64> = items.iter().filter_map(|(k, _)| number(k)).collect();
+    let parents =
+        items.iter().filter_map(
+            |(_, item)| match &item.as_ref().ok()?.ticket.digest.parent {
+                Some(Ref::Here(key)) => number(key),
+                _ => None,
+            },
+        );
+    let also = also.iter().filter_map(|n| NonZeroU64::new(*n));
+    let named: BTreeSet<NonZeroU64> = parents
+        .chain(also)
+        .filter(|n| !listed.contains(n))
+        .collect();
+    if named.is_empty() {
+        return work;
+    }
+    let mut ask = ask.clone();
+    ask.filter = Filter::default();
+    let keys: Vec<TicketKey> = named.into_iter().map(TicketKey::Number).collect();
+    let read = board.work_items(&keys, &ask);
+    let mut items = std::mem::take(&mut work.items).into_items();
+    items.extend(read.into_iter().filter(|(_, item)| match item {
+        Ok(item) => item.ticket.digest.state == tehas_ports::TicketState::Open,
+        Err(o) => *o != Outcome::NotFound,
+    }));
+    work.items = Whole::new(items);
+    work
+}
+
 /// The cut issues a poll reads again from their labels, past which the
 /// rest stay unread.
 const LABEL_READS_MAX: usize = credit::OWN_READS_MAX;
@@ -435,12 +532,12 @@ fn unread_queue(o: &Outcome, long: Option<tehas_adapter_api::caller::TooLong>) -
                 let mib = |n: u64| n.div_ceil(1 << 20);
                 format!(" ({} MiB, the bound is {} MiB)", mib(l.bytes), mib(l.most))
             });
-            format!("{long}: the open issues are too much for one read, {act}")
+            format!("{long}: the open issues with a label of tehas are too much for one read, {act}")
         }
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
-        } => format!("; where this comes at every poll, the site is slow, or the open issues are too many for the time of one read: {act}"),
+        } => format!("; where this comes at every poll, the site is slow, or the open issues with a label of tehas are too many for the time of one read: {act}"),
         _ => String::new(),
     }
 }
@@ -516,13 +613,23 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, ReadFail> {
     s["approval_said"] = json!(host::approval_said(home));
 
     s["order"] = store::order(&mut src.calls);
+    // A paused poll starts none of them, so it asks for none.
+    let hosts = (!paused(&s)).then(|| store::hosts(&mut src.calls));
+    // The parks owed a retry. One whose issue lost its labels is spent, which
+    // takes the issue's own read.
+    let owed = (!paused(&s)).then(|| store::owed(&mut src.calls));
+    let on_record: Vec<u64> = ([&hosts, &owed].into_iter().flatten())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|h| h.get("issue").and_then(Value::as_u64))
+        .collect();
     let Queued {
         queue: mut q,
         unread,
         work,
         marks,
         pulls_unread,
-    } = queue(src, c)?;
+    } = queue(src, c, &on_record, paused(&s))?;
     if let Some(why) = &pulls_unread {
         s["pulls_unread"] = json!(why);
     }
@@ -859,8 +966,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, ReadFail> {
     candidates.extend(numbers(&s["blocked"]));
     // The issues `tehas start` approved are candidates as the labelled ones
     // are, each open one with its labels. A paused poll asks nothing of them.
-    if !paused(&s) {
-        s["host_starts"] = match store::hosts(calls) {
+    if let Some(hosts) = hosts {
+        s["host_starts"] = match hosts {
             Value::Array(list) => list
                 .into_iter()
                 .filter_map(|mut h| {
@@ -1107,8 +1214,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, ReadFail> {
         issues[&n.to_string()]["events"] = r;
     }
 
-    // The parks owed a retry, and what they read of the issue.
-    s["owed"] = store::owed(calls);
+    // What the parks owed a retry read of the issue.
+    s["owed"] = json!(owed);
     // The issues this poll may begin a planning turn of, or that hold one.
     let may_plan = [
         ("plans", "number"),
@@ -2701,6 +2808,7 @@ esac"#,
             said: Vec::new(),
             credit: None,
             faults: Vec::new(),
+            titles_read: None,
         }
     }
 
@@ -2874,12 +2982,12 @@ esac"#,
         for (fault, line, kind) in [
             (
                 Fault::Cut,
-                "the answer is longer than its bound: the open issues are too much for one read, close the ones that are done with",
+                "the answer is longer than its bound: the open issues with a label of tehas are too much for one read, close the ones that are done with",
                 "the adapter's answer could not be read",
             ),
             (
                 Fault::Timeout,
-                "timed out before sending; where this comes at every poll, the site is slow, or the open issues are too many for the time of one read: close the ones that are done with",
+                "timed out before sending; where this comes at every poll, the site is slow, or the open issues with a label of tehas are too many for the time of one read: close the ones that are done with",
                 "the adapter did not answer in time",
             ),
             (
@@ -3033,9 +3141,14 @@ esac"#,
             .kind(tehas_ports::Kind::named("Improvement"))
             .ticket(40, |t| {
                 t.title("issue 40")
+                    .mark(tehas_ports::Mark::Choice(tehas_ports::Choice::Lean))
                     .kind(tehas_ports::Kind::named("Improvement"))
             })
-            .ticket(41, |t| t.title("issue 41").kind(tehas_ports::Kind::Task));
+            .ticket(41, |t| {
+                t.title("issue 41")
+                    .mark(tehas_ports::Mark::Choice(tehas_ports::Choice::Lean))
+                    .kind(tehas_ports::Kind::Task)
+            });
         let mut c = settings();
         c.improvement_type = Some("Improvement".into());
         let (snap, calls, _) = poll_q(&typed, &w, &[], &c);
@@ -3045,15 +3158,118 @@ esac"#,
             types.contains(&json!("Task")) && types.contains(&json!("Improvement")),
             "{types:?}"
         );
-        let improvement = json!([{"name": crate::decide::IMPROVEMENT}]);
+        let lean = json!([{"name": crate::decide::LEAN}]);
+        let improvement =
+            json!([{"name": crate::decide::LEAN}, {"name": crate::decide::IMPROVEMENT}]);
         assert_eq!(snap["issues"]["40"]["work"]["labels"], improvement);
         assert_eq!(snap["issues"]["40"]["view"]["labels"], improvement);
-        assert_eq!(snap["issues"]["41"]["work"]["labels"], json!([]));
+        assert_eq!(snap["issues"]["41"]["work"]["labels"], lean);
         assert!(!calls.iter().any(|c| c.contains("issues/40/events")));
 
         let (snap, _, _) = poll_q(&typed, &w, &[], &settings());
-        assert_eq!(snap["issues"]["40"]["work"]["labels"], json!([]));
+        assert_eq!(snap["issues"]["40"]["work"]["labels"], lean);
         assert!(snap.get("issue_types").is_none());
+    }
+
+    /// A poll reads whole the issues that carry a mark of the factory, and of
+    /// the others only those one of them or the host's records name (#6108).
+    #[test]
+    fn the_queue_is_the_marked_issues_and_the_ones_they_name() {
+        use tehas_ports::{Act, CloseReason, Mark, TicketKey};
+        let key = |n: u64| TicketKey::Number(n.try_into().unwrap());
+        let ready = Mark::Act(Act::Approve);
+        let many = (100..1100).fold(blocked_of(&[21]), |w, n| w.ticket(n, |t| t));
+        let queue = many
+            .ticket(30, |t| t.mark(ready.clone()))
+            .ticket(31, |t| t.title("Billing").part(key(30)))
+            .ticket(32, |t| t.mark(ready.clone()))
+            .ticket(33, |t| t.closed(CloseReason::Done).part(key(32)))
+            .ticket(34, |t| t.mark(Mark::Epic));
+        let (snap, _, _) = poll_q(&queue, &world(), &[], &settings());
+        let read = |n: u64| !snap["issues"][n.to_string()]["work"].is_null();
+        assert!(read(21) && read(30) && read(32), "the marked ones");
+        assert_eq!(
+            snap["issues"]["31"]["work"]["parts"],
+            json!([30]),
+            "the epic of #30, which carries no mark"
+        );
+        assert!(!read(33), "a closed epic is no open work");
+        assert!(!read(34), "the epic mark asks for nothing");
+        assert!((100..1100).all(|n| !read(n)), "the thousand others");
+    }
+
+    /// An epic that carries no mark and could not be read is unread and not
+    /// missing, so what rests on its approval waits. An issue that `tehas
+    /// start` approved and that is gone is none of the queue's.
+    #[test]
+    fn an_issue_named_by_the_queue_is_unread_or_not_there() {
+        use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op};
+        use tehas_ports::{Act, Actor, Caller, Mark, Scope, Site, TicketKey};
+        let _clock = crate::read::run::no_case_clock();
+        let queue = blocked_of(&[21])
+            .ticket(30, |t| t.mark(Mark::Act(Act::Approve)))
+            .ticket(31, |t| t.part(TicketKey::Number(30.try_into().unwrap())));
+        for refused in [true, false] {
+            let dir = host(&world());
+            let gone =
+                json!({"api": 1, "ok": true, "verb": "approval-hosts", "waiting": [{"issue": 99}]});
+            fixture(&dir, "approval-hosts", &gone);
+            let mut src = sources_of(&dir, &queue, true, false, None);
+            let mut site = Faulty::new(FakeSite::new(&queue));
+            if refused {
+                site = site.on(Op::Board(BoardOp::WorkItems), Fault::Forbidden);
+            }
+            let caller = Caller::new("test");
+            src.board = Some(site.board(&Actor::Ours(Scope::Full), caller).unwrap());
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the poll goes on: {}", f.line),
+            };
+            assert!(!snap["issues"]["30"]["work"].is_null(), "{refused}");
+            let unread = &snap["unread"];
+            assert_eq!(!unread["31"].is_null(), refused, "{unread}");
+            assert_eq!(!unread["99"].is_null(), refused, "{unread}");
+        }
+    }
+
+    /// A refused finish took its label off, so the report of the last poll is
+    /// what names the issue. A paused poll labels nothing and reads no titles.
+    #[test]
+    fn a_finish_in_doubt_is_read_and_a_paused_poll_leaves_the_titles() {
+        let queue = blocked_of(&[21])
+            .ticket(35, |t| t)
+            .ticket(36, |t| t.title("EPIC: Billing"));
+        for paused in [false, true] {
+            let _clock = crate::read::run::no_case_clock();
+            let dir = host(&world());
+            let mut src = sources_of(&dir, &queue, true, false, None);
+            let home = tehas_core::home::Home::new(src.home);
+            let clear = format!("Do it{}", crate::finish::ASK_AGAIN);
+            let held = json!({"issue": 35, "why": tehas_core::hold::HELD_ACCOUNT,
+                "text": "It does not count", "clear": clear});
+            let report = home.live(tehas_core::home::Live::Dispatch);
+            std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+            std::fs::write(report, json!({"held": [held]}).to_string()).unwrap();
+            if paused {
+                let flag = home.state(tehas_core::home::State::Pause);
+                std::fs::create_dir_all(flag.parent().unwrap()).unwrap();
+                std::fs::write(
+                    flag,
+                    r#"{"by":"a","at":"2026-10-02T00:00:00Z","reason":"r"}"#,
+                )
+                .unwrap();
+            }
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the poll goes on: {}", f.line),
+            };
+            assert_eq!(snap["finish_doubts"][0]["issue"], json!(35), "{paused}");
+            assert_eq!(src.titles_read.is_none(), paused);
+            assert_eq!(
+                snap["epic_titled"],
+                if paused { json!([]) } else { json!([36]) }
+            );
+        }
     }
 
     /// An open issue titled with the epic marker that lacks `epic` is listed for
@@ -4345,7 +4561,10 @@ esac"#,
         let queue = [21, 22, 23, 24]
             .iter()
             .fold(World::new().named("acme/widget"), |w, n| {
-                w.ticket(*n, |t| t.mark(tehas_ports::Mark::Unknown))
+                w.ticket(*n, |t| {
+                    t.mark(tehas_ports::Mark::Act(tehas_ports::Act::Approve))
+                        .mark(tehas_ports::Mark::Unknown)
+                })
             })
             .change(90, "feature/other-90", |c| {
                 c.body("Closes #23").author("app/tehas-bot")
@@ -4386,7 +4605,10 @@ esac"#,
         let queue = [21, 22]
             .iter()
             .fold(World::new().named("acme/widget"), |w, n| {
-                w.ticket(*n, |t| t.mark(tehas_ports::Mark::Unknown))
+                w.ticket(*n, |t| {
+                    t.mark(tehas_ports::Mark::Act(tehas_ports::Act::Approve))
+                        .mark(tehas_ports::Mark::Unknown)
+                })
             });
         let dir = host(&world());
         fixture(

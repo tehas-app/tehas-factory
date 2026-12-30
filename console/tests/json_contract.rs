@@ -681,7 +681,8 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// commands;
 /// console/core/src/plugin/vetted.rs the vetted list and its signers, and
 /// the law `the_named_hosts_file_fits_its_schema` of this file the hosts
-/// the release names for plugin distribution and their file.
+/// the release names for plugin distribution and their file, and
+/// `the_industry_that_a_release_needs_fits_its_schema` api/requires.json.
 const ELSEWHERE: &[&str] = &[
     "api",
     "work-order",
@@ -731,6 +732,7 @@ const ELSEWHERE: &[&str] = &[
     "vetted-list",
     "plugins-signers",
     "plugins-hosts",
+    "requires",
 ];
 
 /// The keywords test/schema.jq knows.
@@ -1178,6 +1180,31 @@ fn the_named_hosts_file_fits_its_schema() {
         "",
         "the shipped hosts file does not fit its schema"
     );
+}
+
+/// The shipped file fits, and what its reader refuses (the tests of
+/// console/xtask/src/requires.rs) the schema refuses too.
+#[test]
+fn the_industry_that_a_release_needs_fits_its_schema() {
+    assert_eq!(schema_errors("requires", &read(&api("requires.json"))), "");
+    let named = |tag: &str| format!(r#"{{"api": 1, "industry": "{tag}"}}"#);
+    for good in ["v2.4.0", "v2.4.10", "v2.4.0-alpha.10", "v2.4.0-rc.1"] {
+        assert_eq!(schema_errors("requires", &named(good)), "", "{good}");
+    }
+    for bad in [
+        r#"{"industry": "v2.4.0"}"#.to_string(),
+        r#"{"api": 1}"#.to_string(),
+        r#"{"api": 2, "industry": "v2.4.0"}"#.to_string(),
+        r#"{"api": 1, "industry": "v2.4.0", "x": 1}"#.to_string(),
+        named(""),
+        named("2.4.0"),
+        named("v2.4"),
+        named("v2.04.0"),
+        named("v2.4.0-alpha.01"),
+        named("v2.4.0-dev.1"),
+    ] {
+        assert_ne!(schema_errors("requires", &bad), "", "{bad}");
+    }
 }
 
 /// The reader of the hosts file and the schema of that file hold one

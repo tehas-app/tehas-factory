@@ -24,6 +24,63 @@ pub const DENIED: [&str; 5] = ["docker", "gh", "systemctl", "curl", "ssh"];
 /// One owner here; both harnesses re-export it, a case says `SYSTEMCTL_BIN`.
 pub const SYSTEMCTL_BIN: &str = "systemctl";
 
+/// What this repository asks of systemctl: the one table of the words that a
+/// stand-in takes. The real one refuses any other command and option before it
+/// asks systemd, and a stand-in that takes them hides that a call was never
+/// answered. The law in console/xtask/tests/systemctl.rs holds it to the real one.
+pub const SYSTEMCTL_COMMANDS: [&str; 10] = [
+    "daemon-reload",
+    "disable",
+    "enable",
+    "is-active",
+    "list-units",
+    "restart",
+    "show",
+    "start",
+    "stop",
+    "try-restart",
+];
+/// Its options, as a pattern of the shell. `-p` has a word after it.
+pub const SYSTEMCTL_OPTIONS: [&str; 9] = [
+    "--user",
+    "--now",
+    "--no-block",
+    "--failed",
+    "--plain",
+    "--no-legend",
+    "--value",
+    "--state=*",
+    "-p",
+];
+
+/// The front of a stand-in's script: it ends with 1 and the real one's words on a
+/// call that the real one refuses. With no command the units are listed.
+fn wrong_words_end_it() -> String {
+    let (commands, options) = (SYSTEMCTL_COMMANDS.join("|"), SYSTEMCTL_OPTIONS.join("|"));
+    format!(
+        "tehas_v= tehas_p=
+for tehas_w; do
+  if [ -n \"$tehas_p\" ]; then tehas_p=; continue; fi
+  case $tehas_w in
+    {options}) [ \"$tehas_w\" != -p ] || tehas_p=1 ;;
+    -*) echo \"${{0##*/}}: unrecognized option '$tehas_w'\" >&2; exit 1 ;;
+    {commands}) tehas_v=1 ;;
+    *) [ -n \"$tehas_v\" ] || {{ echo \"Unknown command verb '$tehas_w'\" >&2; exit 1; }} ;;
+  esac
+done
+"
+    )
+}
+
+/// `body` with [`wrong_words_end_it`] behind its first line, for a script of the
+/// shell that is a stand-in.
+fn with_the_table(body: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(body).ok()?;
+    let (first, rest) = text.split_once('\n')?;
+    let is_shell = first.starts_with("#!") && first.ends_with("sh");
+    is_shell.then(|| format!("{first}\n{}{rest}", wrong_words_end_it()).into_bytes())
+}
+
 /// The name of the docker program the tests stub and read the calls of.
 /// One owner here; a case says `DOCKER_BIN`.
 pub const DOCKER_BIN: &str = "docker";
@@ -41,6 +98,47 @@ pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];
 /// imports it from here.
 pub const GIT_BIN: &str = "git";
 
+/// The code of a Rust file that ships: `text` without its items for tests
+/// alone, wherever they stand, so a law that reads our sources sees the code
+/// behind a test module too. An item for tests begins at a line's start with
+/// `#[cfg(test)]` or `#[cfg(all(test, ..))]`, its docs and other attributes
+/// around that, and ends as rustfmt ends it. One inside another item stays: a
+/// law sees too much then, and never too little.
+/// The law in console/xtask/tests/product_code.rs holds this to a parser.
+pub fn product_code(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        if !["#[cfg(test)]", "#[cfg(all(test,"]
+            .iter()
+            .any(|begins| line.starts_with(begins))
+        {
+            kept.push_str(line);
+            continue;
+        }
+        // Its docs, comments and attributes in front.
+        while let Some(whole) = kept.strip_suffix('\n') {
+            let at = whole.rfind('\n').map_or(0, |at| at + 1);
+            if !["//", "#["].iter().any(|b| whole[at..].starts_with(b)) {
+                break;
+            }
+            kept.truncate(at);
+        }
+        let ended = |l: &str| l.ends_with([';', '}']);
+        // Its other attributes and comments, then its first line.
+        let first = lines
+            .by_ref()
+            .find(|l| !l.starts_with("#[") && !l.starts_with("//"));
+        if first.is_none_or(|l| ended(l.trim_end())) {
+            continue;
+        }
+        // Brackets alone: a line of a long text can begin with one too.
+        let last = |l: &str| ended(l) && l.chars().all(|c| "})];".contains(c));
+        lines.by_ref().find(|l| last(l.trim_end_matches('\n')));
+    }
+    kept
+}
+
 /// Give this process no more open files than most hosts give one, and make a
 /// folder below `dir` that is deeper than that: a removal that holds a file open
 /// for each folder on its way down does not come to its end.
@@ -53,16 +151,59 @@ pub fn deeper_than_open_files(dir: &Path) {
     std::fs::create_dir_all(dir.join("a/".repeat(1500))).unwrap();
 }
 
+/// What keeps the system's settings from git. A harness gives it to the programs
+/// that it starts, whose home is the test's own.
+pub const NO_SYSTEM: (&str, &str) = ("GIT_CONFIG_NOSYSTEM", "1");
+
+/// The settings of no machine: neither the system's nor the user's.
+const NO_SETTINGS: [(&str, &str); 3] = [
+    NO_SYSTEM,
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
+];
+
+/// What whoever starts the tests may have set for a git of their own, a hook's
+/// among them: it would name another repository, template or setting.
+const NOT_OURS: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_TEMPLATE_DIR",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+];
+
+/// The user's own lists, which git reads from their home also without settings.
+const NO_LISTS: [&str; 4] = [
+    "-c",
+    "core.excludesFile=/dev/null",
+    "-c",
+    "core.attributesFile=/dev/null",
+];
+
+/// git as every test starts it, with none of the machine's settings. A filter,
+/// a signature, a hook or a template that they name would run in the test or
+/// stand in its repository: the sandbox image names git-lfs
+/// (tehas-app/tehas-factory#6124). A test about such a setting names its own
+/// after this. `console/xtask/tests/git_tests.rs` is red for a test that starts
+/// git another way.
+pub fn git() -> Command {
+    let mut git = Command::new(GIT_BIN);
+    git.args(NO_LISTS).envs(NO_SETTINGS);
+    for name in NOT_OURS {
+        git.env_remove(name);
+    }
+    git
+}
+
 /// One command on the repository at `repo`, with no config but its
 /// own: its standard output, trimmed.
 #[cfg(test)]
 pub(crate) fn named_git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = git()
         .arg("-C")
         .arg(repo)
         .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")
@@ -131,11 +272,15 @@ pub fn names_programs(dir: &Path, marker: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Make `path` an executable (mode 0755) that holds `body`.
+/// Make `path` an executable (mode 0755) that holds `body`. A script of the name
+/// [`SYSTEMCTL_BIN`] refuses what the real one refuses ([`SYSTEMCTL_COMMANDS`]).
 pub fn write_exe(path: impl AsRef<Path>, body: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();
     let body_file = beside(path);
-    fs::write(&body_file, body)?;
+    let body = body.as_ref();
+    let is_stand_in = path.file_name().is_some_and(|name| name == SYSTEMCTL_BIN);
+    let guarded = is_stand_in.then(|| with_the_table(body)).flatten();
+    fs::write(&body_file, guarded.as_deref().unwrap_or(body))?;
     let made = install(&body_file, path);
     let _ = fs::remove_file(&body_file);
     made
@@ -208,6 +353,37 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
     )))
 }
 
+/// A test program has none of the machine's settings of git in its environment,
+/// before its first thread is there: the product's git that a test calls runs in
+/// this process, and what a test starts without another environment has them of it.
+#[used]
+#[link_section = ".init_array"]
+static SETTINGS: extern "C" fn() = {
+    extern "C" fn settings() {
+        if is_harness() {
+            for (name, value) in NO_SETTINGS {
+                std::env::set_var(name, value);
+            }
+            for name in NOT_OURS {
+                std::env::remove_var(name);
+            }
+        }
+    }
+    settings
+};
+
+/// Whether this process is a test program: `<crate>-<16 hex digits>`, as cargo
+/// names one alone. The kernel says after it that the file is gone, where it is.
+fn is_harness() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        let name = exe.file_name().map(|n| n.to_string_lossy().into_owned());
+        name.as_deref()
+            .map(|n| n.trim_end_matches(" (deleted)"))
+            .and_then(|n| n.rsplit_once('-'))
+            .is_some_and(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
+}
+
 /// A test program reads a plugin's code in a process apart as the shipped
 /// programs do, and is itself the reader it starts
 /// (`crate::plugin::apart`). Its `main` is the test harness's, so it is
@@ -218,16 +394,7 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
 #[link_section = ".init_array"]
 static READER: extern "C" fn() = {
     extern "C" fn reader() {
-        // `<crate>-<16 hex digits>`, as cargo names a test program alone. The
-        // kernel says after it that the file is gone, where it is.
-        let harness = std::env::current_exe().is_ok_and(|exe| {
-            let name = exe.file_name().map(|n| n.to_string_lossy().into_owned());
-            name.as_deref()
-                .map(|n| n.trim_end_matches(" (deleted)"))
-                .and_then(|n| n.rsplit_once('-'))
-                .is_some_and(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        });
-        if let Some(rc) = harness.then(crate::plugin::apart::asked).flatten() {
+        if let Some(rc) = is_harness().then(crate::plugin::apart::asked).flatten() {
             std::process::exit(rc.into());
         }
     }
@@ -351,9 +518,92 @@ pub fn cut_shows_no_more(line: &str, out: &str, than: &str, names: &[&str]) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_ships_stands_behind_a_test_item_too() {
+        let text = "fn a() {}\n\n/// Docs.\n// Why.\n#[cfg(test)]\n#[doc(hidden)]\nuse x::{\n    y,\n};\n#[cfg(test)]\nmod near;\nfn b(\n    n: u8,\n) {}\n#[cfg(test)]\nmod tests {\n    fn c() {\n    }\n    const D: &str = r#\"{[\n]}\"#;\n}\n#[cfg(not(test))]\nfn d() {}\n#[cfg(all(test, unix))]\nfn e(\n    n: u8,\n) -> u8 {\n    n\n}\nfn f() {}\n#[cfg(test)]\nmod last {}";
+        assert_eq!(
+            product_code(text),
+            "fn a() {}\n\nfn b(\n    n: u8,\n) {}\n#[cfg(not(test))]\nfn d() {}\nfn f() {}\n"
+        );
+    }
     use crate::testdir::TestDir;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+
+    /// The test starts itself in the environment of a machine with settings, and
+    /// looks there: what a test program starts with is not what it was given.
+    #[test]
+    fn a_test_program_has_none_of_the_machines_settings() {
+        const INSIDE: &str = "SETTINGS_OF_A_MACHINE";
+        if std::env::var_os(INSIDE).is_some() {
+            for (name, value) in NO_SETTINGS {
+                assert_eq!(std::env::var(name).as_deref(), Ok(value), "{name}");
+            }
+            for name in NOT_OURS {
+                assert_eq!(std::env::var_os(name), None, "{name}");
+            }
+            return;
+        }
+        let mut me = Command::new(std::env::current_exe().unwrap());
+        me.args([
+            "--exact",
+            "testing::tests::a_test_program_has_none_of_the_machines_settings",
+        ]);
+        me.env(INSIDE, "1");
+        for name in NO_SETTINGS.map(|(name, _)| name).iter().chain(&NOT_OURS) {
+            me.env(name, "/of/the/machine");
+        }
+        let out = me.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
+    /// The user's list of files to ignore and their attributes are no settings:
+    /// git reads them beside its settings.
+    #[test]
+    fn the_shared_git_reads_no_list_of_the_users() {
+        let d = TestDir::new("testing-lists");
+        let lists = d.join("home/git");
+        fs::create_dir_all(&lists).unwrap();
+        fs::write(lists.join("ignore"), "*.txt\n").unwrap();
+        fs::write(lists.join("attributes"), "*.txt text eol=crlf\n").unwrap();
+        let repo = d.join("repo");
+        let asked = |mut git: Command, args: &[&str]| {
+            git.arg("-C").arg(&repo).args(args);
+            git.env("XDG_CONFIG_HOME", d.join("home"));
+            let out = git.output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        fs::create_dir(&repo).unwrap();
+        asked(git(), &["init", "-q"]);
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        let ignored = ["status", "--porcelain", "--ignored"];
+        let eol = ["check-attr", "eol", "a.txt"];
+        // Without the shared maker's words the lists are read.
+        let bare = || {
+            let mut bare = Command::new(GIT_BIN);
+            bare.envs(NO_SETTINGS);
+            bare
+        };
+        assert_eq!(asked(bare(), &ignored), "!! a.txt\n");
+        assert_eq!(asked(bare(), &eol), "a.txt: eol: crlf\n");
+        assert_eq!(asked(git(), &ignored), "?? a.txt\n");
+        assert_eq!(asked(git(), &eol), "a.txt: eol: unspecified\n");
+    }
+
+    /// The shared maker names each itself: the settings that a test program has from its
+    /// start would hide it if it did not, and a test may change those.
+    #[test]
+    fn the_shared_maker_names_no_settings_of_the_machine() {
+        let made = git();
+        for (name, value) in NO_SETTINGS {
+            let held = made.get_envs().find(|(n, _)| *n == name);
+            assert_eq!(held, Some((name.as_ref(), Some(value.as_ref()))));
+        }
+    }
 
     #[test]
     fn a_written_exe_runs_while_other_threads_fork() {

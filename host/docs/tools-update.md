@@ -35,7 +35,10 @@ An industry passes on the questions of the factory release it was made with,
 and of every release before that. It refuses one it does not know, so a factory
 that is newer than its industry can read no issue.
 
-- To move forward, update the industry first, then the factories behind it.
+- To move forward, update the industry first, then the factories behind it. An
+  industry of 2.4 or later takes a factory to a later patch of its own minor
+  without a patch of its own, unless one of three things holds
+  ([Withdrawing a plugin version](/tools-releases#withdrawing-a-plugin-version)).
 - To go back, take the factories back first, then the industry.
 
 `tehas update` holds to the first of these. With the new version on the host
@@ -164,7 +167,12 @@ from `release:1.1` on, while 2.4 refuses every line before `release:2.2`. A
 `release:2.2`, `release:2` or `release:3` may go in again; without a line the
 host follows the pin of the release.
 
-**The way back to 2.3.** `tehas update --to` the 2.3 release you came from
+**The first poll after the update writes, also on a factory that is paused or drained.**
+It takes the state labels off issues that are closed, old ones too, as [each poll
+does](/operating#pause-and-resume).
+
+**The way back to 2.3.** The server of the read interface goes off first: see
+[going back from 2.4 to a 2.3](/operating#backups-and-restore). `tehas update --to` the 2.3 release you came from
 goes back, and the host runs classic again. Take the lean lines out of
 `instance.env` first: on 2.3 a leftover `TEHAS_LEAN=on` or `TEHAS_DRIVER=lean`
 stops every command with 78, because lean was still being built there. Take

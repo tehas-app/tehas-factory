@@ -942,13 +942,7 @@ mod tests {
         // The file without its test module: what stands there is law
         // text, not the road the law reads.
         let outside_tests = |path: &std::path::Path| -> String {
-            let text = std::fs::read_to_string(path).unwrap();
-            let lines: Vec<&str> = text.lines().collect();
-            let cut = lines
-                .windows(2)
-                .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].starts_with("mod "))
-                .unwrap_or(lines.len());
-            lines[..cut].join("\n")
+            tehas_core::testing::product_code(&std::fs::read_to_string(path).unwrap())
         };
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let here = outside_tests(&root.join("src/update/finish.rs"));

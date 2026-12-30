@@ -36,7 +36,7 @@ use std::sync::Arc;
 use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
 use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
-use tehas_core::git_call::{self, At};
+use tehas_core::git_call;
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
 use tehas_core::models;
@@ -165,10 +165,16 @@ fn list(state: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// pi-rukas ends a headless run after 6 hours by itself (its DEFAULT_WEDGE_MS), as
+/// `driver-wedged` and without the run's own result, and no setting of it moves that.
+const RUNNER_SECONDS: u64 = 21600;
+
 /// The deadline of a cycle, in seconds since the epoch: the time after which it
-/// starts no new step and parks. None when the limit leaves no room for the
-/// handoff before it.
+/// starts no new step and parks. It counts from `limit`, and from the runner's own
+/// end when that is sooner. None when the limit leaves no room for the handoff
+/// before it.
 pub fn deadline(now: i64, limit: u64) -> Option<i64> {
+    let limit = limit.min(RUNNER_SECONDS);
     (HANDOFF_SECONDS < limit).then(|| now + limit as i64 - HANDOFF_SECONDS as i64)
 }
 
@@ -178,8 +184,11 @@ pub fn deadline(now: i64, limit: u64) -> Option<i64> {
 /// finished record the flag supersedes, and the runner refuses it together
 /// with --continue-pr. The dispatcher takes needs-human-attention off a lean
 /// start itself. The never-takes check stays as the guard of a flag tehas
-/// should never pass.
-fn run_flags(limit: u64, restart: bool, refresh: bool, driver: Driver) -> Vec<String> {
+/// should never pass. `base` is the branch the cycle starts from, and its pull
+/// request goes into: told none, the runner takes the default branch that the
+/// code host names, which can be another. A refresh is told none: its pull
+/// request is open and has its base.
+fn run_flags(limit: u64, restart: bool, refresh: bool, driver: Driver, base: &str) -> Vec<String> {
     let mut flags = vec![
         "--timeout".to_string(),
         limit.div_ceil(60).to_string(),
@@ -190,6 +199,8 @@ fn run_flags(limit: u64, restart: bool, refresh: bool, driver: Driver) -> Vec<St
     }
     if refresh {
         flags.push("--continue-pr".to_string());
+    } else {
+        flags.extend(["--base".to_string(), base.to_string()]);
     }
     flags
 }
@@ -201,6 +212,8 @@ pub struct Check {
     pub record: String,
     pub restart: bool,
     pub driver: Driver,
+    /// The branch the cycle starts from, where its pull request goes.
+    pub base: String,
     /// state/cycles/<issue>.lean-refused: left when the image cannot run lean.
     pub lean_note: PathBuf,
     /// state/cycles/<issue>.refused: why the check refused the start, for the
@@ -513,6 +526,11 @@ pub fn check(c: &Check) -> i32 {
     let (channel, by_deadline) = ("leanHandoffHost", " leanDeadline");
     let mut features = channel.to_string();
     let last = deadline(time::now(), limit);
+    if limit > RUNNER_SECONDS {
+        say(&format!(
+            "tehas work: TEHAS_WORK_TIMEOUT is {limit}s, but pi-rukas ends a run after 6 hours by itself: the cycle's deadline counts from {RUNNER_SECONDS}s"
+        ));
+    }
     match last {
         Some(_) => features.push_str(by_deadline),
         None => say(&format!(
@@ -565,7 +583,7 @@ pub fn check(c: &Check) -> i32 {
         .unwrap_or(Value::Null);
     // A refresh is refused below unless the image lists --continue-pr for
     // work-lean. A restart passes no flag (run_flags).
-    let flags = run_flags(limit, c.restart, refresh, c.driver);
+    let flags = run_flags(limit, c.restart, refresh, c.driver, &c.base);
     let verb = c.driver.verb();
     let mut names = String::new();
     for word in vars.iter().filter(|w| w.starts_with("PI_ENSEMBLE_")) {
@@ -847,9 +865,6 @@ fn has_gate(tree: &str, branch: &str) -> bool {
         .is_empty()
 }
 
-/// The instance's setting that lets its cycles merge.
-pub const CYCLE_MERGE: &str = "TEHAS_CYCLE_MERGE";
-
 /// What the cycle of `issue` prepared in `file` may merge, by what [`tree`]
 /// settled there for the branch it starts from, and the pull requests that are
 /// its own: the one it continues and those its earlier attempts opened. A file
@@ -869,13 +884,12 @@ pub fn merging(home: &Path, issue: u64, file: &Path, branch: &str) -> (Merging, 
     (may, own)
 }
 
-/// Whether the repository asks that lean may merge: `"autoMerge": true` in its
-/// .pi/work.json, at the base's commit the clone was made at. What the branch
-/// of a pull request says there never counts, also when the cycle goes on with
-/// that branch. No file, no key and a file that cannot be read are all a no.
+/// Whether the repository asks that lean may merge ([`sandbox::asks_for_merges`]),
+/// at the base's commit the clone was made at. What the branch of a pull request
+/// says there never counts, also when the cycle goes on with that branch.
 fn asks_for_merges(tree: &str, branch: &str) -> bool {
-    let file = git_out(tree, &["show", &format!("origin/{branch}:.pi/work.json")]);
-    serde_json::from_str::<Value>(&file).is_ok_and(|v| v["autoMerge"] == json!(true))
+    let file = format!("origin/{branch}:{}", sandbox::WORK_FILE);
+    sandbox::asks_for_merges(&git_out(tree, &["show", &file]))
 }
 
 /// The container's -e options without the one that forbids lean to merge.
@@ -890,13 +904,7 @@ fn may_merge(mut env: Vec<String>) -> Vec<String> {
 }
 
 fn git_out(tree: &str, args: &[&str]) -> String {
-    let timed = |git: &str| bounded(10, 60, &[git.to_string()]);
-    let out = git_call::by(timed, At::Checkout(tree.as_ref()))
-        .args(args)
-        .stderr(Stdio::null())
-        .output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    git_call::run(tree.as_ref(), args, std::time::Duration::from_secs(60)).out
 }
 
 /// The product's dependencies, installed in the workspace in the sandbox
@@ -1424,7 +1432,10 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
     }
     // Settled here and kept in the host's own file: nothing a container writes
     // is read for it, and a change during the run counts from the next start.
-    let (setting, file) = (env(CYCLE_MERGE) == "1", asks_for_merges(&tree, &t.branch));
+    let (setting, file) = (
+        env(sandbox::CYCLE_MERGE) == "1",
+        asks_for_merges(&tree, &t.branch),
+    );
     state["merging"] = json!({"setting": setting, "file": file});
     if setting && file {
         state["env"] = json!(may_merge(list(&state, "env")));
@@ -2336,6 +2347,10 @@ pub(crate) mod tests {
     fn the_deadline_keeps_the_handoff_clear_of_the_limit() {
         for (limit, want) in [
             (21600, Some(1000 + 21600 - 480)),
+            // The runner ends a run after 6 hours by itself, whatever the limit.
+            (21601, Some(1000 + 21600 - 480)),
+            (25200, Some(1000 + 21600 - 480)),
+            (21599, Some(1000 + 21599 - 480)),
             (481, Some(1001)),
             (480, None),
             (479, None),
@@ -2349,13 +2364,21 @@ pub(crate) mod tests {
     #[test]
     fn the_runner_is_given_whole_minutes_at_least_one() {
         assert_eq!(
-            run_flags(21600, false, false, Driver::Lean),
-            ["--timeout", "360", "--json"]
+            run_flags(21600, false, false, Driver::Lean, "main"),
+            ["--timeout", "360", "--json", "--base", "main"]
         );
-        assert_eq!(run_flags(1, false, false, Driver::Lean)[1], "1");
-        assert_eq!(run_flags(61, false, false, Driver::Lean)[1], "2");
         assert_eq!(
-            run_flags(60, true, true, Driver::Lean),
+            run_flags(21600, false, false, Driver::Lean, "v2"),
+            ["--timeout", "360", "--json", "--base", "v2"]
+        );
+        assert_eq!(
+            run_flags(60, false, true, Driver::Lean, "v2"),
+            ["--timeout", "1", "--json", "--continue-pr"]
+        );
+        assert_eq!(run_flags(1, false, false, Driver::Lean, "main")[1], "1");
+        assert_eq!(run_flags(61, false, false, Driver::Lean, "main")[1], "2");
+        assert_eq!(
+            run_flags(60, true, true, Driver::Lean, "main"),
             ["--timeout", "1", "--json", "--continue-pr"]
         );
     }
@@ -2365,13 +2388,13 @@ pub(crate) mod tests {
         // Every cycle is a fresh clone, so a lean run has no finished record
         // for --restart to supersede.
         assert_eq!(
-            run_flags(21600, true, false, Driver::Lean),
-            ["--timeout", "360", "--json"]
+            run_flags(21600, true, false, Driver::Lean, "main"),
+            ["--timeout", "360", "--json", "--base", "main"]
         );
         // A refresh still asks for --continue-pr, which the image's answer
         // then takes or refuses.
         assert_eq!(
-            run_flags(60, true, true, Driver::Lean),
+            run_flags(60, true, true, Driver::Lean, "main"),
             ["--timeout", "1", "--json", "--continue-pr"]
         );
     }

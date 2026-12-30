@@ -9,7 +9,7 @@ mod common;
 use common::{has, no_pinned_tool_ran, served_world};
 
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(args)

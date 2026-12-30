@@ -271,14 +271,22 @@ fn a_text_and_a_comment_are_each_one_write() {
 
 /// What no adapter or no list serves yet is refused with nothing asked.
 #[test]
-fn drafts_and_labels_are_refused_and_ask_nothing() {
+fn what_nothing_serves_yet_is_refused_and_asks_nothing() {
     let ready = "refused unsupported: the code host's adapter makes no pull request a draft or ready for review yet";
     let labels = "refused unsupported: no container's supervisor lets a pull request's labels be changed yet";
+    let required = "refused unsupported: no port says yet what a branch requires of a pull request";
     for (line, why) in [
         ("pr ready 7", ready),
         ("pr ready 7 --undo", ready),
         ("pr edit 7 --add-label x", labels),
         ("pr edit 7 --remove-label x", labels),
+        // What lean asks, from pi-rukas 2.2.1 on, for the checks a branch
+        // requires. It takes "no checks reported" for an answer.
+        ("api repos/{owner}/{repo}/branches/release%2F2.x", required),
+        (
+            "api repos/{owner}/{repo}/rules/branches/release%2F2.x?per_page=100",
+            required,
+        ),
     ] {
         let args: Vec<&str> = line.split(' ').collect();
         unasked(|sock| {
