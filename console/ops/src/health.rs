@@ -28,7 +28,7 @@
 //! flag, the limit and the locks of the planning turns. What only the store or
 //! systemd know comes in as arguments, as the shell got it: the open planning
 //! sessions (`store plan-show --open`), the failed tehas units (`systemctl
-//! --user --failed --plain --no-legend`, left out when systemd did not answer
+//! --user list-units --failed --plain --no-legend`, left out when systemd did not answer
 //! with a list, empty or not), the store's newest backup (`store
 //! backup --show`, left out when the store did not answer) and the idle polls
 //! over their budget (`store poll-idle --budget`, left out when it refused).
@@ -213,14 +213,15 @@ impl Step {
     }
 }
 
-/// `systemctl --user --failed --plain --no-legend 'tehas-*'` of <program>
+/// `systemctl --user list-units --failed --plain --no-legend 'tehas-*'` of <program>
 /// under the same 10 s bound the shell gave it. The production caller names
 /// `systemctl` and the host's PATH answers it; a test names a stub of its own,
 /// which is the only seam this read has. Nothing on the read's own answers is
 /// trusted beyond the list: each line is one unit name.
 fn failed_units_of(program: &Path) -> Option<String> {
     let mut cmd = bounded("2", "10", program);
-    cmd.args(["--user", "--failed", "--plain", "--no-legend", "tehas-*"])
+    cmd.args(["--user", "list-units", "--failed", "--plain"])
+        .args(["--no-legend", "tehas-*"])
         .stdin(Stdio::null());
     let (rc, said) = merged(&mut cmd);
     if rc != 0 {
@@ -691,6 +692,9 @@ mod run_tests {
         /// The units read of a host whose systemd answers <text>. The case of
         /// a systemd that does not answer is the report's own.
         fn units(&mut self, text: &str) {
+            // As systemd: the first word that is no option is the command, and
+            // without it the name of the units was taken for one.
+            const VERB: &str = r#"for w; do case "$w" in -*) ;; list-units) break ;; *) echo "Unknown command verb '$w'" >&2; exit 1 ;; esac; done"#;
             // The empty list is systemd answering that nothing failed: no
             // line, which is what --no-legend prints for no unit.
             let said = if text.is_empty() {
@@ -698,7 +702,11 @@ mod run_tests {
             } else {
                 format!("printf '%s\n' '{text}'")
             };
-            write_exe(self.systemctl(), format!("#!/usr/bin/env bash\n{said}\n")).unwrap();
+            write_exe(
+                self.systemctl(),
+                format!("#!/usr/bin/env bash\n{VERB}\n{said}\n"),
+            )
+            .unwrap();
         }
 
         /// The stub systemd of this home, named by the run rather than read
@@ -1633,13 +1641,25 @@ fn pause_flag(home: &Path) -> J {
     }
 }
 
-/// The failed tehas units, from what systemctl printed. No `--units` is null:
-/// systemd did not answer, which is not the same as none having failed.
+/// The units that are started for one piece of work, by the front of their names:
+/// a cycle, and one fetch of the MCP server's checkout. systemd keeps one that
+/// ended with another status than 0 as failed, and that is no fault of a host: a
+/// cycle's end is told on its issue, and nobody starts it by hand. A planning turn
+/// and the index run leave no unit behind.
+const OF_ONE_PIECE_OF_WORK: [&str; 2] = ["tehas-cycle@", "tehas-mcp-fetch@"];
+
+/// The failed units that stand on this host, from what systemctl printed. No
+/// `--units` is null: systemd did not answer, which is not the same as none having
+/// failed.
 fn units(text: &str) -> J {
+    let stands = |unit: &&str| {
+        let of_work = |front: &&str| unit.starts_with(*front);
+        unit.starts_with("tehas-") && !OF_ONE_PIECE_OF_WORK.iter().any(of_work)
+    };
     J::Arr(
         text.split('\n')
             .map(|l| l.split(' ').next().unwrap_or(""))
-            .filter(|u| u.starts_with("tehas-"))
+            .filter(stands)
             .map(J::str)
             .collect(),
     )
@@ -3299,7 +3319,10 @@ mod tests {
         let h = home("units");
         let g = Given {
             units: Some(
-                "tehas-dispatch.path loaded failed failed Dispatch\nother.service x\n".into(),
+                "tehas-cycle@7.service loaded failed failed Cycle\n\
+                 tehas-dispatch.path loaded failed failed Dispatch\n\
+                 tehas-mcp-fetch@3-9-1000.service loaded failed failed Fetch\nother.service x\n"
+                    .into(),
             ),
             ..Given::default()
         };
@@ -3311,6 +3334,14 @@ mod tests {
             h.report(&g).at(&["checks", "units"]).dump(),
             r#"["tehas-dispatch.path"]"#
         );
+        // Ended cycles alone are nothing to tell.
+        let ended = "tehas-cycle@7.service loaded failed failed Cycle\n";
+        let g = Given {
+            units: Some(ended.into()),
+            ..Given::default()
+        };
+        assert_eq!(h.report(&g).at(&["checks", "units"]).dump(), "[]");
+        assert_eq!(said(&h.report(&g)).0, "pass");
         // An empty text is a read that found nothing: an empty list, no warning.
         let g = Given {
             units: Some(String::new()),

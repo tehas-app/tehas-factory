@@ -652,7 +652,7 @@ fn no_failed_tehas_unit_is_no_warning() {
     assert_eq!(hc(&w, ".checks.units"), "[]");
     has(
         &w.calls(SYSTEMCTL_BIN),
-        "--user --failed --plain --no-legend tehas-*",
+        "--user list-units --failed --plain --no-legend tehas-*",
     );
 }
 
@@ -680,7 +680,7 @@ fn systemd_not_answering_the_failed_units_is_no_check_and_no_warning() {
     assert_eq!(hr(&w, ".status"), "pass");
     has(
         &w.calls(SYSTEMCTL_BIN),
-        "--user --failed --plain --no-legend tehas-*",
+        "--user list-units --failed --plain --no-legend tehas-*",
     );
 }
 
