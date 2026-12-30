@@ -256,15 +256,19 @@ fn a_key_that_is_not_in_the_list_gets_no_log_and_no_line() {
     );
     assert_eq!(host.kept(0), []);
     // One that was taken out a moment ago is still counted, and reads nothing.
+    // The server hands its counts over in a minute of its own, so what the key
+    // did last can come behind the next look of the keeper.
     host.list(&[1]);
     assert!(!reads(&mut keeper, 2, 1, "err"));
     counts(&mut keeper, Some(2), None, 5);
+    keeper.each_minute();
+    counts(&mut keeper, Some(2), None, 4);
     keeper.each_minute();
     let route = RouteWord::of("read-status").unwrap();
     let line = Line::Route {
         key: key(2),
         route,
-        count: 5,
+        count: 9,
     };
     assert_eq!(host.kept(0), [line]);
     counts(&mut keeper, Some(2), None, 5);
