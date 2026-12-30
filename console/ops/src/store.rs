@@ -3,13 +3,12 @@
 
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{self, Read};
-use std::os::unix::process::ExitStatusExt;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
-use std::thread::{self, sleep};
+use std::process::Command;
+use std::thread::sleep;
 use std::time::Duration;
+use tehas_core::call;
 use tehas_core::home::{Home, State};
 use tehas_core::verb::Verb;
 
@@ -65,16 +64,6 @@ fn refusal(rc: u8, word: &str, line: &str) -> Refusal {
     }
 }
 
-fn code(status: ExitStatus) -> i32 {
-    status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
-}
-
-/// How long the output of a command that exited is read after it: what a
-/// child it left behind still holds open is not waited on beyond this.
-const MERGED_GRACE: Duration = Duration::from_secs(5);
-
 /// Standard output and standard error as one text, and the exit status: 127
 /// for a command that could not be started. The command's own exit ends the
 /// wait: a child of it that outlived it, as one that ignored the TERM of a
@@ -89,48 +78,10 @@ pub fn merged(cmd: &mut Command) -> (i32, String) {
 /// command that goes on writing gets a SIGPIPE rather than a reader; the third
 /// answer says the text was cut.
 pub fn merged_up_to(cmd: &mut Command, cap: usize) -> (i32, String, bool) {
-    let Ok((mut reader, writer)) = io::pipe() else {
-        return (127, String::new(), false);
-    };
-    let Ok(other) = writer.try_clone() else {
-        return (127, String::new(), false);
-    };
-    cmd.stdout(writer).stderr(other);
-    let child = cmd.spawn();
-    // The command holds the writers; the read ends only once they are closed.
-    cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    let Ok(mut child) = child else {
-        return (127, String::new(), false);
-    };
-    let said = Arc::new(Mutex::new((Vec::new(), false)));
-    let (done, ended) = mpsc::channel();
-    let into = Arc::clone(&said);
-    thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let mut kept = into.lock().unwrap_or_else(|e| e.into_inner());
-                    let room = cap - kept.0.len();
-                    if n > room {
-                        kept.0.extend_from_slice(&chunk[..room]);
-                        kept.1 = true;
-                        break;
-                    }
-                    kept.0.extend_from_slice(&chunk[..n]);
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-        drop(reader);
-        let _ = done.send(());
-    });
-    let rc = child.wait().map(code).unwrap_or(127);
-    let _ = ended.recv_timeout(MERGED_GRACE);
-    let said = said.lock().unwrap_or_else(|e| e.into_inner());
-    (rc, String::from_utf8_lossy(&said.0).into_owned(), said.1)
+    match call::both_until_its_end(cmd, cap) {
+        Ok((rc, said, cut)) => (rc, String::from_utf8_lossy(&said).into_owned(), cut),
+        Err(_) => (127, String::new(), false),
+    }
 }
 
 pub fn bounded(kill: &str, limit: &str, program: impl AsRef<std::ffi::OsStr>) -> Command {
