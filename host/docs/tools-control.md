@@ -748,10 +748,8 @@ tehas read-key remove <id> [--json]
 tehas read-key remove --all [--json]
 ```
 
-The keys of [the read interface](/read-interface), which will answer programs that read this
-factory with plain JSON. It is still being built
-([what it leaves visible](/contract#read-interface)): keys can be made and
-taken out, and nothing answers them yet. The two lists of keys of
+The keys of [the read interface](/read-interface), which answers programs that read this
+factory with plain JSON. The two lists of keys of
 [the MCP server](/mcp-server) are other keys and are not touched.
 
 A key names what its reader may read and stops working on its end date, so a
@@ -761,7 +759,8 @@ it does not ask whether the interface is on.
 - **`make`** prints the key once. Only the SHA-256 of its secret is kept.
   `--rights` is one or more of `status`, `events`, `runs` and `logs`, with
   commas between. None includes another. `logs` is the free text of the models
-  and their tools: give it to a reader that needs it. `--days` is 1 to 365, 90
+  and their tools: give it to a reader that needs it. `runs` gives pieces of that too: the
+  reason why a run stopped comes with lines from the result log of the run, masked. `--days` is 1 to 365, 90
   when left out. When the answer cannot be written, the new key is taken out
   again and the command does not end 0.
 - **A name belongs to one reader.** It is 1 to 64 lower-case letters, digits,
@@ -863,8 +862,7 @@ tehas read-cert switch --to <pin> [--json]
 tehas read confirm
 ```
 
-The certificate of [the read interface](/read-interface), which is still being built
-([what it leaves visible](/contract#read-interface)). The commands work also
+The certificate of [the read interface](/read-interface). The commands work also
 while the interface is off.
 
 - **`show`** gives the pin and the dates of the certificate that is served and of

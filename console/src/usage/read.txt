@@ -1,6 +1,6 @@
 tehas read: say that this machine was only switched off.
 
-The read interface, which is still being built, writes the time once a minute.
+The server of the read interface writes the time once a minute.
 Its port stays shut when that time is more than an hour old, still to come or
 gone, as after a restore. A machine that was only off looks the same. confirm
 says that it was: it writes the time anew and nothing else, and prints what it

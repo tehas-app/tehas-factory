@@ -7,7 +7,7 @@ jig = "feature"
 version = "1"
 spec = ".tehas/jigs/specs/feature"
 region = "feature"
-sha256 = "cc2cf613311fc8ad99d1a320c40c9fea82bae2dd746d7addc036e0dc0e923099"
+sha256 = "fa8add53ea7031127934d07b42d4cef5311ea36dd72d89b6723b01f9aca42308"
 
 [[output]]
 path = ".tehas/jigs/jigs.toml"
