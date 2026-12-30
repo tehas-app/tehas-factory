@@ -113,6 +113,10 @@
       ],
       "type": "string"
     },
+    "provider": {
+      "description": "The same as providerOutage, always. Deprecated: it goes in 3.0, so read providerOutage.",
+      "type": "boolean"
+    },
     "providerOutage": {
       "description": "True when a model provider outage stopped it.",
       "type": "boolean"
