@@ -24,7 +24,7 @@ use std::sync::{Arc, Once};
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, EMAIL, GIT_BIN, RESOLVER};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, EMAIL, RESOLVER};
 use tehas_ports::fake::{
     Call as PortCall, FakeSite, Fault, Faulty, Gate, Op as PortOp, TicketsOp, World as FakeWorld,
     Wrote as PortWrote,
@@ -758,7 +758,7 @@ impl World {
         fs::write(w.upstream.join(".pi/verify-cmd"), "scripts/verify.sh\n").unwrap();
         git(&["add", "-f", "--", ".pi/verify-cmd"], &w.upstream);
         w.commit_upstream("first", None);
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .args(["clone", "-q"])
             .arg(&w.upstream)
             .arg(&w.checkout)
@@ -1300,6 +1300,7 @@ impl World {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.home)
@@ -2455,7 +2456,7 @@ impl Drop for World {
 }
 
 fn git(args: &[&str], dir: &Path) {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .args(args)
         .current_dir(dir)
         .env("EMAIL", EMAIL)
@@ -2467,7 +2468,7 @@ fn git(args: &[&str], dir: &Path) {
 #[allow(dead_code)] // each test file uses a part of this module
 /// What git says in `dir`, its last newline gone; a panic when it fails.
 pub fn git_out(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -2483,7 +2484,7 @@ pub fn git_out(dir: &Path, args: &[&str]) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// The exit status of git in `dir`.
 pub fn git_rc(dir: &Path, args: &[&str]) -> i32 {
-    Command::new(GIT_BIN)
+    tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(args)

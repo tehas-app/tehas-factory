@@ -953,7 +953,7 @@ mod tests {
         let d = Dir::new("moved");
         let src = d.0.join("src");
         let git = |dir: &Path, args: &[&str]| {
-            let out = Command::new(tehas_core::testing::GIT_BIN)
+            let out = tehas_core::testing::git()
                 .arg("-C")
                 .arg(dir)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])

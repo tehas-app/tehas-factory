@@ -16,7 +16,6 @@ use std::sync::Once;
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::GIT_BIN;
 use tehas_core::testing::{link_exe, write_exe, EMAIL, RESOLVER};
 
 /// The stub docker. Each knob is a variable of the run: DOCKER_RC fails the
@@ -462,6 +461,7 @@ impl Host {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.th)
@@ -851,13 +851,11 @@ impl Host {
     }
 
     fn git_cmd(&self, dir: &str, args: &[&str]) -> Command {
-        let mut c = Command::new(GIT_BIN);
+        let mut c = tehas_core::testing::git();
         c.arg("-C")
             .arg(dir)
             .args(args)
             .env("HOME", self.t.join("home"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("EMAIL", EMAIL)
             .stdin(Stdio::null());
         c

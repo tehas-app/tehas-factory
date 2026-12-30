@@ -151,18 +151,16 @@ pub fn main(home: &str, checkout: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+
     use tehas_core::testdir::TestDir;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         // The product's git runs in this process: it takes git's mail
         // address from here and never asks the machine for the host's name.
         std::env::set_var("EMAIL", tehas_core::testing::EMAIL);
-        let out = Command::new("git")
+        let out = tehas_core::testing::git()
             .args(args)
             .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_AUTHOR_NAME", "Ada")
             .env("GIT_AUTHOR_EMAIL", "ada@example.org")
             .env("GIT_COMMITTER_NAME", "Ada")

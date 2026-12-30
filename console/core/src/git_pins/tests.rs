@@ -145,11 +145,9 @@ fn the_words_of_every_call_are_enough_for_a_git_that_reads_events() {
 fn a_push_leaves_the_submodules_alone_whatever_the_settings_say() {
     let d = TestDir::new("git-pins-push");
     let git = |dir: &str, pins: &[&str], words: &[&str]| {
-        let mut cmd = Command::new(GIT_BIN);
+        let mut cmd = crate::testing::git();
         cmd.arg("-C").arg(d.path()).args(["-C", dir]);
         cmd.args(["-c", "user.name=t", "-c", "user.email=t@example.org"]);
-        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1");
         cmd.args(pins).args(words).output().unwrap()
     };
     let done = |dir: &str, words: &[&str]| {

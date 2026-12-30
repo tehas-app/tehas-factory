@@ -599,13 +599,11 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let o = Command::new("git")
+        let o = tehas_core::testing::git()
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .expect("git runs");
         assert!(
@@ -708,7 +706,7 @@ mod tests {
         let t = TestDir::new("rukas-fetch");
         let (clone, lost) = upstream_with_lost_commit(&t);
         let has = |c: &str| {
-            Command::new("git")
+            tehas_core::testing::git()
                 .arg("-C")
                 .arg(&clone)
                 .args(["cat-file", "-e", &format!("{c}^{{commit}}")])

@@ -19,7 +19,7 @@ use tehas_core::home::{Home, State};
 use tehas_core::testing::{write_exe, DOCKER_BIN, GIT_BIN};
 
 fn git(args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .args(["-c", "user.email=tehas@invalid", "-c", "user.name=tehas"])
         .args(args)
         .stdin(Stdio::null())

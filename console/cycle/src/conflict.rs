@@ -481,9 +481,9 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+
     use tehas_core::testdir::TestDir;
-    use tehas_core::testing::GIT_BIN;
+
     use tehas_core::text::has_marker;
 
     #[test]
@@ -519,7 +519,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -884,7 +884,7 @@ mod tests {
             fs::create_dir(all.join("pack")).unwrap();
             for pack in fs::read_dir(&packs).unwrap().flatten() {
                 if pack.path().extension().is_some_and(|e| e == "pack") {
-                    let mut unpack = Command::new(GIT_BIN);
+                    let mut unpack = tehas_core::testing::git();
                     unpack.arg("-C").arg(tree).args(["unpack-objects", "-q"]);
                     unpack.stdin(fs::File::open(pack.path()).unwrap());
                     assert!(unpack.status().unwrap().success());

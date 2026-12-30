@@ -53,7 +53,7 @@ fn on_path(name: &str) -> PathBuf {
 
 /// git with the test's identity, in `dir` when it names one.
 fn g(dir: Option<&Path>, args: &[&str]) -> Run {
-    let mut c = Command::new(GIT_BIN);
+    let mut c = tehas_core::testing::git();
     c.args([
         "-c",
         "user.name=t",

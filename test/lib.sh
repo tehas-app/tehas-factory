@@ -148,7 +148,7 @@ if [ -z "${T_CONSOLE_BIN:-}" ] && [ -z "${T_STORE_WHY:-}" ] && command -v cargo 
   cp "$T_TARGET/debug/console" "$T/settings-console"; then
   export T_CONSOLE_BIN=$T/settings-console
 fi
-export TEHAS_SETTINGS_CMD=${T_CONSOLE_BIN:-}
+export TEHAS_SETTINGS_CMD=${T_CONSOLE_BIN:-} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null # a file's git signs nothing and runs no hook of the machine
 # The stubs name bash by its path: through /usr/bin/env a stub costs one more
 # process each call.
 T_BASH=$(command -v bash)
@@ -1054,7 +1054,7 @@ t_run() {
   mkdir -p "$T/tmp"
   t_out=$(env -i "${jail[@]}" PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" TEHAS_HOME="$T/home/tehas" \
     T="$T" T_ROOT="$T_ROOT" CARGO_TARGET_DIR="$T/target" TEHAS_SETTINGS_CMD="$TEHAS_SETTINGS_CMD" \
-    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TEHAS_TEST_GH_STUB=1 TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
+    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TEHAS_TEST_GH_STUB=1 GIT_CONFIG_NOSYSTEM=1 TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
     bash -c "$1" 2>&1)
   t_rc=$?
 }

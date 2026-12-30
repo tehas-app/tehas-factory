@@ -191,6 +191,8 @@ mod tests {
     #[test]
     fn the_child_reads_the_person_s_settings() {
         if std::env::var_os("LAW_GIT_CALL").is_some() {
+            // A test program names no file of the person's, and this one asks for it.
+            std::env::remove_var("GIT_CONFIG_GLOBAL");
             crate::outln!("said {:?}", global("user.email", Stdio::null()));
         }
     }

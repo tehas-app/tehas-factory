@@ -685,7 +685,8 @@ fn no_call_of_a_run_asks_another_repository_for_an_object() {
         let (script, met) = (w.dir.join("lent-git"), w.dir.join("met"));
         let text = format!(
             r#"#!/bin/sh
-export GIT_NO_LAZY_FETCH=0
+unset XDG_CONFIG_HOME
+export GIT_NO_LAZY_FETCH=0 HOME=/nonexistent
 case " $* " in
   *" {verb} "*)
     if [ ! -e '{met}' ] && [ -d '{works}'/widget-7.finish.*/repo/.git/objects/pack ]; then
@@ -1223,7 +1224,7 @@ fn a_call_that_asks_no_remote_is_kept_to_its_repository() {
     w.remote_commit("later.md", "later\n", "later");
     let script = w.dir.join("noting-git");
     let text = format!(
-        "#!/bin/sh\nfor v do case $v in fetch|push|ls-remote|init|reset|status|checkout|rebase) break;; esac; done\necho \"$v ${{GIT_ALLOW_PROTOCOL-any}}\" >>'{}/noted'\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\nunset XDG_CONFIG_HOME\nexport HOME=/nonexistent\nfor v do case $v in fetch|push|ls-remote|init|reset|status|checkout|rebase) break;; esac; done\necho \"$v ${{GIT_ALLOW_PROTOCOL-any}}\" >>'{}/noted'\nexec '{}' \"$@\"\n",
         w.dir.display(),
         git_program()
     );
