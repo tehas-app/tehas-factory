@@ -534,9 +534,9 @@ impl Writer {
                 self.plan_again(n, args, mine, log);
                 return;
             }
-            let name = format!("tehas-plan-{n}");
+            let name = tehas_core::sandbox::turn_container(n);
             let why = format!("the planning turn of #{n} was cut off");
-            self.reap(&name, &name, &why, log);
+            self.reap_ours(n, &name, &why, log);
             drop(mine);
             self.plan_recover(n, log);
         }

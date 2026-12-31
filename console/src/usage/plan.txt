@@ -34,10 +34,13 @@ Exit status: 0 the turn ended with something to say or ask, or it filed,
             64 a usage error, no bot token or no git identity; nothing ran,
             75 another planning turn of the issue is running, or after the
                wait for a token the factory was held or the issue could not
-               be read; nothing ran, and the same command may pass later,
+               be read, or docker did not say whether the container of the
+               turn before is gone; nothing ran, and the same command may pass later,
             78 the settings are invalid, the console is missing, tehas.slice
-               is not usable on this host, or the image runs no planning
-               turns (--capabilities has no features.planTurns); nothing ran.
+               is not usable on this host, the image runs no planning
+               turns (--capabilities has no features.planTurns), or a
+               container left under the turn's name could not be ended or
+               is not this factory's; nothing ran.
 
 Instance settings (lib/config.sh; defaults in brackets):
   TEHAS_PLAN_TIMEOUT  seconds before a turn is given up [7200, the ceiling

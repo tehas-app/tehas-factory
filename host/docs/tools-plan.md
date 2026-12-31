@@ -193,8 +193,8 @@ session and says on the issue to apply `tehas:plan` again.
 | 4    | With `TEHAS_WORK_IMAGES=on`: a first turn where an image the issue links could not be fetched, or the issue could not be read for them, or a later turn where one its reply links could not be fetched; nothing ran |
 | 6    | The issue, or the epic its approval came from, was closed, held or taken back while the turn waited for its token; nothing ran |
 | 64   | A usage error, no bot token or no git identity; nothing ran          |
-| 75   | Another planning turn of the issue is running, or after the wait for a token the factory was paused or limited, or the issue, its epic or the session's record could not be read; nothing ran, and the same command may pass later |
-| 78   | The instance settings are invalid, `tehas.slice` cannot be used, or the image runs no planning turns; nothing ran |
+| 75   | Another planning turn of the issue is running, or after the wait for a token the factory was paused or limited, or the issue, its epic or the session's record could not be read, or docker did not say whether the container of the turn before is gone; nothing ran, and the same command may pass later |
+| 78   | The instance settings are invalid, `tehas.slice` cannot be used, the image runs no planning turns, or a container that is left under the turn's name could not be ended or is not this factory's; nothing ran |
 
 The container is the one `tehas work` starts, under the name
 `tehas-plan-<issue>`: the same image, the same limits in `tehas.slice`, the
@@ -212,4 +212,5 @@ in `~/tehas/logs/plan-<issue>-<time>.jsonl` and its answer beside it as
 `.json`. The limit is `TEHAS_PLAN_TIMEOUT`: past it the container is stopped
 with `docker stop` and the turn exits 2. The session is on the state store
 (`plan-show`). A container left under the turn's name, by
-a turn whose client died, is removed before the turn starts.
+a turn whose client died, is removed before the turn starts. One that stays, or that is
+another factory's, stops the turn with 78, and the workspace is left as it is.

@@ -65,7 +65,8 @@ approval on the state store, state/cycles/<issue>.json, .manifest.json,
 did not end well, and nothing here records its pi-rukas as proven.
 
 A workspace that a retry set aside, work/<repo>-<issue>.before-retry.<time>,
-stays: it goes by its age, after TEHAS_WORKSPACE_KEEP_DAYS. Each one is named.
+stays: it goes by its age, after TEHAS_WORKSPACE_KEEP_DAYS. This names those of
+the repository name in the settings now; `tehas status` names all.
 The workspace itself goes only where it is on record as the one of the last
 start. Else it is the work of a cycle before, of a retry whose container never
 ran or of an older version: it is set aside so too, and named.
