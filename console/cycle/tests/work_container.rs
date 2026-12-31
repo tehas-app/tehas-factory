@@ -12,7 +12,7 @@ mod work;
 
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 use tehas_core::home::{Home, TokenDir};
@@ -1296,6 +1296,37 @@ fn a_scratch_disk_that_is_not_there_starts_no_container() {
         cycle_file(&w, "7.refused"),
         format!("scratch-unmade {dir}/widget-7")
     );
+}
+
+/// The start asks the real `tehasbot clean`, which has the workspaces and the home by its
+/// own environment. The second scratch has the home in it and no workspace.
+#[test]
+fn a_start_empties_no_scratch_that_is_the_workspaces_or_has_the_home_in_it() {
+    for around_home in [false, true] {
+        let w = World::new(&format!("scratch-holds-{around_home}"));
+        let works = w.ws.parent().unwrap().to_path_buf();
+        fs::create_dir_all(&w.ws).unwrap();
+        fs::write(w.ws.join("kept"), "not pushed\n").unwrap();
+        let mut dir = works.clone();
+        if around_home {
+            dir = w.path("srv");
+            fs::create_dir_all(&dir).unwrap();
+            symlink(w.home.parent().unwrap(), dir.join("widget-7")).unwrap();
+            fs::rename(&works, w.path("disk")).unwrap();
+            symlink(w.path("disk"), &works).unwrap();
+        }
+        w.minimal(&[&format!("TEHAS_SCRATCH_DIR={}", dir.display())]);
+        let r = w.work7();
+        assert_eq!(r.rc, 78, "{}", r.out);
+        has(
+            &r.out,
+            "it is a workspace, or has them or the factory's home in it",
+        );
+        assert!(w.cycle_args().is_empty());
+        assert!(w.ws.join("kept").exists(), "{}", r.out);
+        let home = dir.join("widget-7/tehas");
+        assert!(!around_home || home.is_dir(), "{}", r.out);
+    }
 }
 
 // --- The watch and the cycle clock ------------------------------------------

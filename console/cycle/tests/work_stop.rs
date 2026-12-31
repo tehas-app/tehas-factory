@@ -592,6 +592,21 @@ fn a_push_check_the_sandbox_refused_records_the_fault_and_ends_the_start_as_push
     assert!(w.writes().is_empty(), "{:?}", w.writes());
 }
 
+/// The check was refused, and nobody can read what it wrote: the host is not booked as one
+/// that cannot push.
+#[test]
+fn a_push_log_that_cannot_be_read_records_no_fault() {
+    let w = refused("stop-push-log-shut", 0, "", "1");
+    w.touch("push-log-shut");
+    w.issue_is("Body.", "", "");
+    w.writes_to_site();
+    let r = w.work7();
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "could not be read");
+    assert!(w.cycle_args().is_empty());
+    assert!(!Home::new(&w.home).state(State::PushFault).exists());
+}
+
 #[test]
 fn a_push_fault_is_recorded_even_when_the_store_will_not_take_the_end_of_the_start() {
     let w = refused(
