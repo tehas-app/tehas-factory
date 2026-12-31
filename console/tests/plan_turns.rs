@@ -31,6 +31,9 @@ mod docker_args;
 
 use docker_args::*;
 
+#[path = "../cycle/tests/secret_settings/mod.rs"]
+mod secret_settings;
+
 /// The runner the container runs.
 const RUNNER: &str = plan_world::RUNNER;
 
@@ -1008,6 +1011,23 @@ fn a_refused_or_failed_turn_is_exit_2_and_keeps_the_session() {
             has("the log line", &r.out, "the runner exited 30, see");
         }
     }
+}
+
+/// Harm: the poll puts the reason of a failed turn on the issue, and tehas's own part of it
+/// could hold the value of a setting. The runner's part is the runner's.
+#[test]
+fn a_turn_that_fails_gives_no_secret_that_a_rule_takes() {
+    let failed = |label: &str, line: &str| {
+        let p = Plan::new(label);
+        p.w.minimal(&[line]);
+        p.turn_doc(30, "");
+        let r = p.plan(&p.first_words());
+        assert!([2, 78].contains(&r.rc), "{line}: {}", r.out);
+        fs::read_to_string(p.t().join("out.json")).unwrap_or_default()
+    };
+    let name = "a_turn_that_fails_gives_no_secret_that_a_rule_takes";
+    secret_settings::over_all(name, failed);
+    assert!(failed("ssp-one", "").contains("the runner exited 30"));
 }
 
 #[test]

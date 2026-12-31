@@ -341,7 +341,7 @@ fn preflight(
     let fetched = git(h, repo, &["fetch", "--quiet", "origin", &plan.default]);
     if !fetched.ok() {
         return Err(
-            Why::new(format!("origin/{} could not be fetched", plan.default)).said(&fetched),
+            Why::new(format!("{} could not be fetched", plan.unread_base())).said(&fetched),
         );
     }
     git(
@@ -355,8 +355,8 @@ fn preflight(
         ],
     )
     .let_say(&format!(
-        "origin/{} is not a branch of the remote",
-        plan.default
+        "{} is not a branch of the remote",
+        plan.unread_base()
     ))?;
     let ahead = git(
         h,

@@ -3,8 +3,10 @@
 //! command that a person or another program gives a value to or that reads one by itself.
 
 mod common;
+mod product_code;
 
 use common::{root, World};
+use product_code::product_code;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -529,32 +531,6 @@ fn a_plugin_that_is_off_and_not_there_is_named_by_its_place() {
     let want = "word 2 of TEHAS_PLUGINS_OFF names no plugin of TEHAS_PLUGINS";
     assert!(said.err.contains(want), "{}", said.err);
     assert!(!said.err.contains("correcthorse"), "{}", said.err);
-}
-
-/// The code of a Rust file that ships: `text` without its items for tests alone, wherever
-/// they stand, for a file goes on behind a test module.
-fn product_code(text: &str) -> String {
-    let mut kept = String::new();
-    let mut lines = text.lines();
-    while let Some(line) = lines.next() {
-        if !["#[cfg(test)]", "#[cfg(all(test,"]
-            .iter()
-            .any(|mark| line.starts_with(mark))
-        {
-            kept += line;
-            kept.push('\n');
-            continue;
-        }
-        let first = lines
-            .by_ref()
-            .find(|l| !l.starts_with("#[") && !l.starts_with("//"));
-        if first.is_some_and(|l| !l.ends_with([';', '}'])) {
-            // It ends as rustfmt ends it, with brackets alone at a line's start.
-            let last = |l: &str| l.ends_with([';', '}']) && l.chars().all(|c| "})];".contains(c));
-            lines.by_ref().find(|l| last(l));
-        }
-    }
-    kept
 }
 
 /// The files of the programs and scripts that name a setting outside of a test, without

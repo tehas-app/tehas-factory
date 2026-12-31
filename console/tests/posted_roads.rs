@@ -7,6 +7,9 @@
 //! is `rules::told`, held for every write of the list in
 //! `forge-supervise/src/edge/tests/masked.rs`.
 
+mod product_code;
+
+use product_code::product_code;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -134,6 +137,93 @@ const ROADS: [(&str, &str, usize, &str); 27] = [
     ("xtask/src/tag.rs", "NewChange", 1, "a person's release tool, on that person's own account"),
 ];
 
+/// The calls and fields that hand a text to a road, by the folder of the sources where
+/// they do.
+const HANDS: [(&str, &[&str]); 3] = [
+    (
+        "dispatch/src/",
+        &[
+            ".say(",
+            ".say_marked(",
+            ".question_post(",
+            ".comment_tell(",
+            ".refresh_say(",
+            "say:",
+        ],
+    ),
+    (
+        "cycle/src/",
+        &[
+            "comment(",
+            "pr_comment(",
+            "start::tell(",
+            "start::note(",
+            "park(",
+        ],
+    ),
+    ("src/plan/", &["comment_on("]),
+];
+
+const POLL: &str = "a_poll_says_and_writes_no_secret_that_a_rule_takes";
+const ASKED: &str = "a_finish_that_a_person_asks_for_posts_no_secret_that_a_rule_takes";
+const BY_POLL: &str = "a_finish_of_the_poll_itself_posts_no_secret_that_a_rule_takes";
+const START: &str = "a_cycle_posts_no_secret_that_a_rule_takes";
+const PARK: &str = "a_park_posts_no_secret_that_a_rule_takes";
+const REFRESH: &str = "a_refresh_posts_no_secret_that_a_rule_takes";
+const TURN: &str = "a_turn_that_fails_gives_no_secret_that_a_rule_takes";
+const ROAD: &str = "every_road_of_a_text_to_the_code_host_is_on_the_list";
+
+/// The words that go to the roads: the file, the call, how many there are, which value of a
+/// setting can stand in them, and the law that reads what comes out with a made-up secret in
+/// every setting. Everybody who can read the repository reads them.
+#[rustfmt::skip]
+const WORDS: [(&str, &str, usize, &str, &str); 29] = [
+    ("cycle/src/apply.rs", "comment(", 3, "none: the report's words", START),
+    ("cycle/src/apply.rs", "park(", 1, "none: the report's words", PARK),
+    ("cycle/src/apply.rs", "pr_comment(", 1, "none: the report's words", PARK),
+    ("cycle/src/prepare.rs", "start::tell(", 2, "none: fixed words", START),
+    ("cycle/src/relay.rs", "comment(", 1, "none: a cycle's text", ROAD),
+    ("cycle/src/report.rs", "comment(", 11, "TEHAS_HOME, by the kept workspace; numbers of the limits; pi-rukas's own words", START),
+    ("cycle/src/report.rs", "park(", 6, "as above, and the name of the branch, once git has read it", REFRESH),
+    ("cycle/src/start.rs", "comment(", 2, "none: a refusal names the setting", START),
+    ("cycle/src/supervise.rs", "comment(", 2, "no text: whether an approval is a comment", START),
+    ("cycle/src/work.rs", "comment(", 3, "TEHAS_HOME, by the paths of an issue's files", START),
+    ("cycle/src/work.rs", "start::note(", 1, "the same, sent", START),
+    ("dispatch/src/apply.rs", ".question_post(", 1, "none: the question on record", POLL),
+    ("dispatch/src/apply.rs", ".say(", 6, "none: what the decision wrote", POLL),
+    ("dispatch/src/apply.rs", ".say_marked(", 2, "none: the same, and the reply of a finish", ASKED),
+    ("dispatch/src/apply/plan.rs", ".question_post(", 1, "none: the session's words", TURN),
+    ("dispatch/src/apply/plan.rs", ".say(", 6, "none of tehas's own; the runner's words, masked", TURN),
+    ("dispatch/src/apply/start.rs", ".say(", 6, "TEHAS_BRANCH, where the site gives a pull request no base", REFRESH),
+    ("dispatch/src/apply/turn.rs", ".say(", 1, "none: who asked", POLL),
+    ("dispatch/src/auto_finish.rs", ".say(", 2, "the name of the branch, once the remote has given it", BY_POLL),
+    ("dispatch/src/decide.rs", ".comment_tell(", 2, "none", POLL),
+    ("dispatch/src/decide.rs", ".say(", 8, "the number of TEHAS_SIZE_MAX_FILES", POLL),
+    ("dispatch/src/decide.rs", "say:", 3, "none", POLL),
+    ("dispatch/src/decide/clean.rs", ".say(", 3, "none", POLL),
+    ("dispatch/src/decide/plan.rs", "say:", 2, "none: an answer in a session", POLL),
+    ("dispatch/src/decide/retry.rs", ".refresh_say(", 3, "none", POLL),
+    ("dispatch/src/decide/retry.rs", "say:", 4, "none: the site's names, and pi-rukas's for a cap", POLL),
+    ("dispatch/src/finish.rs", ".say(", 4, "the name of the branch, once the remote has given it", ASKED),
+    ("dispatch/src/poll.rs", "say:", 1, "the reply of a finish", ASKED),
+    ("src/plan/start.rs", "comment_on(", 4, "none: why a file of the issue was not taken", TURN),
+];
+
+/// How often `code` hands a text by `call`: its own declaration, a field's type and a longer
+/// name are none.
+fn handed(code: &str, call: &str) -> usize {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let all = code.match_indices(call);
+    all.filter(|(at, _)| {
+        let (before, after) = (&code[..*at], code[at + call.len()..].trim_start());
+        let longer = !call.starts_with('.') && before.ends_with(word);
+        let types = ["String", "Option<", "None", "impl "];
+        let field = call.ends_with(':') && types.iter().any(|t| after.starts_with(t));
+        !(longer || field || before.ends_with("fn "))
+    })
+    .count()
+}
+
 /// Every Rust source under `dir` that is no test's.
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap().flatten() {
@@ -149,17 +239,11 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The code of a file, without its comments and its test module.
+/// The code of a file, without its comments and its items for tests alone.
 fn code(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let end = lines
-        .windows(2)
-        .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].starts_with("mod "))
-        .unwrap_or(lines.len());
-    let code = lines[..end]
-        .iter()
-        .filter(|l| !l.trim_start().starts_with("//"));
-    code.copied().collect::<Vec<_>>().join("\n")
+    let code = product_code(text);
+    let code = code.lines().filter(|l| !l.trim_start().starts_with("//"));
+    code.collect::<Vec<_>>().join("\n")
 }
 
 /// How often `code` makes a value of the record `name`: a pattern that takes
@@ -252,6 +336,50 @@ fn every_road_of_a_text_to_the_code_host_is_on_the_list() {
     );
     let stale = differ(&listed, &found);
     assert!(stale.is_empty(), "a row with no road: {stale:#?}");
+}
+
+/// A text that a new call hands to a road is a red here. Look at which value of a setting it
+/// can hold, name the setting in its place, let a law walk it, and write the row.
+#[test]
+fn every_call_that_hands_a_text_to_a_road_says_what_of_a_setting_it_can_hold() {
+    let mut all = Vec::new();
+    sources(&root(), &mut all);
+    let mut found = Vec::new();
+    for path in all {
+        let rel = path.strip_prefix(root()).unwrap().to_string_lossy();
+        let calls = HANDS.iter().filter(|(dir, _)| rel.starts_with(dir));
+        let code = code(&fs::read_to_string(&path).unwrap());
+        for call in calls.flat_map(|(_, calls)| calls.iter()) {
+            let n = handed(&code, call);
+            if n > 0 {
+                found.push(format!("{rel} {call} x{n}"));
+            }
+        }
+    }
+    let row =
+        |(file, call, n, _, _): &(&str, &str, usize, &str, &str)| format!("{file} {call} x{n}");
+    let mut listed: Vec<String> = WORDS.iter().map(row).collect();
+    found.sort();
+    listed.sort();
+    let new: Vec<_> = found.iter().filter(|f| !listed.contains(f)).collect();
+    let gone: Vec<_> = listed.iter().filter(|l| !found.contains(l)).collect();
+    assert!(
+        found == listed,
+        "on no row: {new:#?}\nno longer so: {gone:#?}"
+    );
+    let laws = [
+        "tests/posted_roads.rs",
+        "tests/plan_turns.rs",
+        "cycle/tests/settings_secret_cycle.rs",
+        "dispatch/tests/settings_secret_poll.rs",
+    ];
+    let laws = laws.map(|f| fs::read_to_string(root().join(f)).unwrap());
+    for (file, call, _, holds, law) in WORDS {
+        assert!(!holds.is_empty(), "{file} {call}: what can it hold?");
+        let is = format!("#[test]\nfn {law}() {{");
+        let there = laws.iter().any(|text| text.contains(&is));
+        assert!(there, "{file} {call}: no law is named {law}");
+    }
 }
 
 /// The names declared in the block of `text` that starts with `head`, at one
