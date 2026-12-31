@@ -204,8 +204,8 @@ there: the push check, the install, the gate. The last workspace stays where it 
 until the container is about to run. Then it is set aside as
 `<name>-<issue>.before-retry.<time>`, the command says so first, and the clone gets
 the name `<name>-<issue>`. So a start that is refused or cut off before that leaves
-the last workspace in its place, and each retry keeps what every cycle before it
-left, under a name of its own. When a move fails the start stops with 78 and says
+the last workspace in its place, and each retry keeps the source tree that every
+cycle before it left, under a name of its own. When a move fails the start stops with 78 and says
 where the trees are.
 
 A tree that was set aside goes by its age and by nothing else: not when a pull
@@ -214,7 +214,7 @@ request is merged, not when the issue is closed, not by `tehas stop`. It goes af
 off, a timer that was stopped and a clock that was set ahead do not count, so it may
 stay longer. `state/tree-ages.json` holds the count. `tehas status` lists the trees
 of every issue, and the comment at the end of a cycle that ran names those that earlier
-cycles left. To have the room
+cycles left under the project's name of today. To have the room
 sooner, remove the folder by hand while no cycle of the issue runs.
 
 Whose a workspace is stands in `state/cycles/<issue>.tree`: a start clears it first and

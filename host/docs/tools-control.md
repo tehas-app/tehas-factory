@@ -327,7 +327,8 @@ Then it removes what says a cycle runs, owes something, or is parked:
 write never finished, `~/tehas/live/console-12.txt`, `~/.pi/agent/ensemble-runs/issue-12`, and the
 workspace `~/tehas/work/<name>-12` with its `.state` and
 `.images` beside it, its scratch, and what a killed finish of it left. The trees that
-retries set aside stay and go by their age; the command names each. The
+retries set aside stay and go by their age; the command names those of the project's
+name of today, and `tehas status` those of a former name too. The
 workspace itself goes only where it is on record as the one of the last start. A retry
 that ended or is stopped before its container ran has not touched it, so it is the work
 of the cycle before: it is set aside as well, however often you run the command, and the
@@ -390,8 +391,8 @@ nothing here. Run `tehas stop 12` when docker answers again.
 Just before the removals, under the issue's lock, it asks docker again. Until
 docker says that the containers of issue 12 are gone, `tehas-work-12`, that of
 a killed finish and those of a start's checks, one may still be at work in the workspace. Then nothing of the
-issue is removed, `tehas:running` stays, and the command names what is still
-there and exits 1. End that container with `docker rm -f <name>`, or see that
+issue is removed, and the command leaves `tehas:running` on, says what is still
+there or that docker did not answer, and exits 1. End that container with `docker rm -f <name>`, or see that
 docker answers, and run the command again. A container that docker does not show to be
 this factory's is not ended, and the command names its folder instead: run it again when
 that container is gone. With a broken docker the leftovers stay.
