@@ -1640,7 +1640,7 @@ pub fn hosts(aliases: &str) -> Result<Vec<String>, String> {
 /// proxy is not up: the container is not started on an open network instead.
 pub fn network(aliases: &str) -> Result<Vec<String>, String> {
     let mut w =
-        hosts(aliases).map_err(|why| format!("PI_ENSEMBLE_HOST_ALIASES is not valid: {why}"))?;
+        hosts(aliases).map_err(|why| crate::settings::invalid("PI_ENSEMBLE_HOST_ALIASES", &why))?;
     if crate::egress::on() {
         crate::egress::ensure(aliases)?;
         w.extend(crate::egress::options());

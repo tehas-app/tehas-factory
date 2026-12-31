@@ -42,21 +42,20 @@ t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
 t_case "the pi-rukas fetch forces the tags it takes"
 t_contains "$(t_calls git)" "fetch --tags --force origin"
 
-# A fetch that cannot be made says so, with git's own words: this is the run
-# that used to leave nothing behind after the line naming the commit it wanted.
-t_case "a pi-rukas fetch that fails names the step and git's reason"
-all_present
-t_stub git "case \"\$*\" in
-  *' fetch '*) echo 'fatal: the remote did not answer' >&2; exit 128 ;;
+# Git's own words name the repository: its address may hold a password.
+t_case "a step on the pi-rukas clone that fails is named with git's reason, and its repository by the setting"
+for step in "clone:git clone failed" "set-url:cannot point the pi-rukas clone" "fetch:git fetch --tags --force failed for the pi-rukas clone"; do
+  all_present
+  [ "${step%%:*}" != clone ] || rm -rf "$rukas"
+  t_stub git "case \"\$*\" in
+  *' ${step%%:*} '*|'${step%%:*} '*) echo \"fatal: no answer from '$PI_RUKAS_REPO' or 'https://a:made0/0up@h'\" >&2; exit 128 ;;
   *ls-remote*) printf '%s\trefs/tags/v3.0.81\n' $rukas_head ;;
-  *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
 esac"
-rm -f "$T"/calls/*
-t_run "$bootstrap user"
-t_eq "$t_rc" 1
-t_contains "$t_out" "git fetch --tags --force failed for the pi-rukas clone"
-t_contains "$t_out" "the remote did not answer"
+  t_run "$bootstrap user"
+  t_eq "$t_rc:$(grep -c "${step#*:}.*fatal: no answer from 'PI_RUKAS_REPO' or 'https://h'" <<<"$t_out")" 1:1
+  t_lacks "$t_out" "$PI_RUKAS_REPO"
+done
 
 # A release pins a commit, and upstream may re-point the tag it came from: then
 # no tag or branch holds it and the fetch of the tags does not bring it. The
@@ -105,7 +104,7 @@ t_stub git 'case "$*" in *ls-remote*) exit 2 ;; *rev-parse*) echo 00000000000000
 rm -f "$T"/calls/*
 t_run "$bootstrap user"
 t_eq "$t_rc" 1
-t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=$PI_RUKAS_FOLLOW in $PI_RUKAS_REPO"
+t_contains "$t_out" "no pi-rukas commit answers to PI_RUKAS_FOLLOW in the repository of PI_RUKAS_REPO"
 t_lacks "$(t_calls git)" " fetch "
 
 t_case "with no console yet the user part leaves pi-rukas for after install.sh"

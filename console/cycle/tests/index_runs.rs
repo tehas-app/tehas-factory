@@ -120,6 +120,12 @@ fn while_a_poll_holds_the_dispatchers_lock_for_all_of_the_wait_nothing_is_indexe
         &r.out,
         "a poll held the dispatcher's lock for 1s, nothing was indexed",
     );
+    // A word that is no time is named by its setting.
+    h.set_env(&["TEHAS_INDEX_LOCK_WAIT=hunter2hunter"]);
+    let r = h.index(&[]);
+    rc(&r, 3);
+    has(&r.out, "for the time of TEHAS_INDEX_LOCK_WAIT, nothing");
+    assert!(!r.out.contains("hunter2"), "{}", r.out);
     assert_eq!(h.docker(), "");
 }
 

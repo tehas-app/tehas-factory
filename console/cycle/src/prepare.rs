@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -355,9 +355,11 @@ pub fn refused_said(text: &str) -> Option<Refused> {
         return Some(Refused::of("The directory that holds the workspaces exists and was not made by tehas, so tehas work did not touch it.".into(), "the directory of the workspaces is not tehas's"));
     }
     if let Some(path) = first.strip_prefix("scratch-unmade ") {
+        // The path stays on the host: the issue can be read by everybody, and a path that
+        // cannot be used can be an address or a secret that stands in the wrong setting.
         return scratch_path(path).then(|| {
             Refused::of(
-                format!("The cycle's scratch `{path}` could not be emptied and made, so no container was started. A `TEHAS_SCRATCH_DIR` that is not there, or something in the folder the factory's account cannot remove, such as a directory of another account, stops every start of this issue until it is put right on the host. The run log on the host has the line `tehas clean: {path} could not be made`."),
+                "The cycle's scratch below `TEHAS_SCRATCH_DIR` could not be emptied and made, so no container was started. A folder that is not there, or something in it that the factory's account cannot remove, such as a directory of another account, stops every start of this issue until it is put right on the host. The run log on the host names the folder, in the line `tehas clean: ... could not be made`.".into(),
                 "the cycle's scratch could not be made",
             )
         });
@@ -980,11 +982,7 @@ fn install(
     // What the install says is read back from where it starts, so a failure is
     // told by its own lines and not the push check's before it.
     let start = fs::metadata(preflight).map_or(0, |m| m.len());
-    let opened = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(preflight)
-        .and_then(|log| Ok((log.try_clone()?, log)));
+    let opened = open_log(preflight).and_then(|log| Ok((log.try_clone()?, log)));
     // A log that cannot be opened is said as that, with the fault of the
     // system on it: it is not the install's own failure, and the lines of the
     // step before it are not quoted as its output (#2227).
@@ -1035,6 +1033,7 @@ fn install(
     say(&format!(
         "tehas work: the product's install failed (exit {rc}), not starting a cycle:"
     ));
+    let text = tehas_core::text::masked(&text);
     let lines: Vec<&str> = text.lines().collect();
     for line in &lines[lines.len().saturating_sub(5)..] {
         say(&format!("    {line}"));
@@ -1116,11 +1115,7 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
     // it is not told as one (#2227). The name is opened for append, and not
     // made new: the lines the product's install wrote stand in the log of the
     // start that wrote them, and a start that ran before wrote none.
-    let opened = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(preflight)
-        .and_then(|log| Ok((log.try_clone()?, log)));
+    let opened = open_log(preflight).and_then(|log| Ok((log.try_clone()?, log)));
     let (err, log) = match opened {
         Ok(logs) => logs,
         Err(e) => {
@@ -1173,14 +1168,14 @@ fn could_not_run(rc: i32, line: &str) -> Option<i32> {
     Some(78)
 }
 
-/// The last `n` lines of the log, or a line that says it could not be read or
+/// The last `n` lines of the log, masked whole before they are taken, or a line that says it could not be read or
 /// that `what` wrote nothing into it.
 fn last_lines(log: &Path, n: usize, what: &str) -> Vec<String> {
     let text = match fs::read(log) {
         Ok(t) => t,
         Err(e) => return vec![format!("its log {} could not be read: {e}", log.display())],
     };
-    let text = String::from_utf8_lossy(&text);
+    let text = tehas_core::text::masked(&String::from_utf8_lossy(&text));
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
     if lines.is_empty() {
         return vec![format!("{what} wrote nothing into {}", log.display())];
@@ -1302,12 +1297,25 @@ fn is_attempt(s: &str) -> bool {
 }
 
 fn append(file: &Path, line: &str) -> bool {
-    let done = OpenOptions::new()
-        .create(true)
+    open_log(file)
+        .and_then(|mut f| writeln!(f, "{line}"))
+        .is_ok()
+}
+
+/// A log of a start, opened to be written on: it holds what other programs print as they
+/// print it, so the factory's account alone reads it. One that an earlier release made for
+/// others to read is closed to them here.
+pub(crate) fn open_log(log: &Path) -> std::io::Result<fs::File> {
+    let log = OpenOptions::new()
         .append(true)
-        .open(file)
-        .and_then(|mut f| writeln!(f, "{line}"));
-    done.is_ok()
+        .create(true)
+        .mode(0o600)
+        .open(log)?;
+    let mode = log.metadata()?.permissions().mode();
+    if mode & 0o077 != 0 {
+        log.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(log)
 }
 
 /// The mounts, with what they name made on the host, and the container's own
@@ -2202,10 +2210,13 @@ pub(crate) mod tests {
         assert_eq!(r.short, "the cycle's scratch could not be made");
         assert!(
             r.said
-                .contains("`/mnt/scratch/widget-7` could not be emptied"),
+                .contains("below `TEHAS_SCRATCH_DIR` could not be emptied"),
             "{}",
             r.said
         );
+        // Harm: the comment of the park held the path, and so what stood in the setting.
+        let r = refused_said("scratch-unmade /services/T0A/hunter2hunter/widget-7\n").unwrap();
+        assert!(!format!("{} {}", r.said, r.short).contains("hunter2"));
         assert_eq!(
             said("caps-lacking\nthe flag --restart\nthe feature leanHandoffHost\n"),
             "The sandbox image does not support what this cycle is given: `the flag --restart`, `the feature leanHandoffHost`."

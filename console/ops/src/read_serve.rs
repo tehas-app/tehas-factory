@@ -256,9 +256,12 @@ fn listen(addr: &str) -> Result<SocketAddr, Refused> {
     let host = addr.trim_start_matches('[').trim_end_matches(']');
     let ip = match host {
         "" => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        host => host
-            .parse()
-            .map_err(|_| unusable(format!("TEHAS_HOST_ADDR {addr} is not an address")))?,
+        host => host.parse().map_err(|_| {
+            unusable(format!(
+                "{} is not an address",
+                tehas_core::settings::named("TEHAS_HOST_ADDR", addr)
+            ))
+        })?,
     };
     Ok(SocketAddr::new(ip, PORT))
 }
