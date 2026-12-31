@@ -379,6 +379,10 @@ fn image_repo(image: &str) -> Option<String> {
 /// cycle builds in a kept workspace again, so its build output goes now and
 /// not a day later. A workspace already gone leaves nothing to do.
 fn ended(given: &[String]) -> u8 {
+    ended_by(&own_home(), given)
+}
+
+fn ended_by(home: &Path, given: &[String]) -> u8 {
     let [workspace, dirs, logfile, tmp] = given else {
         eprintln!("{USAGE}");
         return 64;
@@ -400,7 +404,11 @@ fn ended(given: &[String]) -> u8 {
         rc: 0,
     };
     run.ended(Path::new(workspace));
-    if !tmp.is_empty() && !remove(Path::new(tmp)) {
+    let works = Path::new(workspace).parent().unwrap_or(Path::new(""));
+    if !tmp.is_empty() && holds_work(Path::new(tmp), works, home) {
+        run.warn(&format!("kept {tmp}: {HOLDS_WORK}"));
+        run.rc = 1;
+    } else if !tmp.is_empty() && !remove(Path::new(tmp)) {
         run.warn(&format!("could not remove {tmp}"));
         run.rc = 1;
     }
@@ -410,12 +418,25 @@ fn ended(given: &[String]) -> u8 {
 /// A cycle's own /tmp on the host's scratch disk, made empty and printed. A
 /// directory that cannot be used is exit 78, before Docker is called.
 fn scratch_made(given: &[String]) -> u8 {
+    let work = std::env::var("TEHAS_WORK_DIR").unwrap_or_default();
+    scratch_by(&own_home(), Path::new(&work), given)
+}
+
+/// `work` is TEHAS_WORK_DIR: a workspace without its `-<issue>`.
+fn scratch_by(home: &Path, work: &Path, given: &[String]) -> u8 {
     let [dir, name] = given else {
         eprintln!("{USAGE}");
         return 64;
     };
     let root = Path::new(dir);
     let p = root.join(name);
+    if holds_work(&p, work.parent().unwrap_or(work), home) {
+        eprintln!(
+            "tehas clean: {} could not be made: {HOLDS_WORK}",
+            p.display()
+        );
+        return 78;
+    }
     let made = root.is_absolute()
         && root.is_dir()
         && remove(&p)
@@ -427,6 +448,40 @@ fn scratch_made(given: &[String]) -> u8 {
     }
     out(&format!("{}\n", p.display()));
     0
+}
+
+const HOLDS_WORK: &str = "it is a workspace, or has them or the factory's home in it, and no scratch of a cycle: give TEHAS_SCRATCH_DIR a folder of its own";
+
+/// Whether `scratch`, which is emptied and removed, would take work with it: it is a
+/// folder of an issue in `works`, lies in one, or has `works` or `home` in it. The links
+/// of all three are resolved; `works` can be a link to another disk.
+fn holds_work(scratch: &Path, works: &Path, home: &Path) -> bool {
+    let (scratch, works) = (real(scratch), real(works));
+    let of_an_issue = |name: &str| {
+        name.rmatch_indices('-').any(|(at, _)| {
+            let n = name[at + 1..].split('.').next().unwrap_or("");
+            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+        })
+    };
+    let in_one = scratch.strip_prefix(&works).is_ok_and(|rest| {
+        let folder = rest.components().next();
+        folder.is_none_or(|f| f.as_os_str().to_str().is_none_or(of_an_issue))
+    });
+    in_one || works.starts_with(&scratch) || real(home).starts_with(&scratch)
+}
+
+/// `path` with its links resolved as far as it is there: a folder that is gone keeps its
+/// name in the real folder that had it.
+fn real(path: &Path) -> PathBuf {
+    let there = path.ancestors().find_map(|at| {
+        let rest = path.strip_prefix(at).ok()?;
+        Some(at.canonicalize().ok()?.join(rest))
+    });
+    there.map_or_else(|| path.to_path_buf(), |p| p.components().collect())
+}
+
+fn own_home() -> PathBuf {
+    PathBuf::from(std::env::var("TEHAS_HOME").unwrap_or_default())
 }
 
 /// The lock of a manual session, held. The cleaner's step for a clone's build
@@ -1389,6 +1444,11 @@ impl Run {
             }
             let p = e.path();
             let shown = p.display().to_string();
+            if holds_work(&p, Path::new(&self.works), &self.home) {
+                self.warn(&format!("kept {shown}: {HOLDS_WORK}"));
+                ok = false;
+                continue;
+            }
             let size = bytes_of(&p);
             if self.dry {
                 self.log(&format!(
@@ -2524,6 +2584,92 @@ mod tests {
         );
         assert!(!tree.join("target").exists(), "a real run left it");
         assert!(tree.join("src/main.rs").exists());
+    }
+
+    /// The three that empty a scratch: the hourly cleaner, a start and the end of a cycle.
+    #[test]
+    fn a_scratch_that_has_a_workspace_in_it_is_kept_and_said() {
+        for layout in [
+            "the workspaces",
+            "a link to them",
+            "in a workspace",
+            "above",
+            "above, and the workspaces elsewhere",
+        ] {
+            let tmp = TestDir::new("clean-scratch-works");
+            let root = tmp.join("srv/widget-7");
+            let (mut run, _) = one_issue_tree(&root);
+            if layout.ends_with("elsewhere") {
+                fs::rename(root.join("work"), tmp.join("disk")).unwrap();
+                std::os::unix::fs::symlink(tmp.join("disk"), root.join("work")).unwrap();
+            }
+            let disk = match layout {
+                "the workspaces" => root.join("work"),
+                "a link to them" => {
+                    std::os::unix::fs::symlink(root.join("work"), tmp.join("link")).unwrap();
+                    tmp.join("link")
+                }
+                "in a workspace" => root.join("work/widget-7/src"),
+                _ => tmp.join("srv"),
+            };
+            if layout == "in a workspace" {
+                fs::create_dir(disk.join("widget-7")).unwrap();
+            }
+            run.tmp_disk = disk.display().to_string();
+            let stands = || {
+                assert!(root.join("work/widget-7/src/main.rs").exists(), "{layout}");
+                assert!(Home::new(root.join("home")).cycles_dir().exists());
+                assert!(disk.join("widget-7").exists(), "{layout}");
+            };
+            for dry in [true, false] {
+                run.dry = dry;
+                assert!(!run.cycle_scratch(), "{layout}");
+                stands();
+            }
+            let said = fs::read_to_string(&run.logfile).unwrap();
+            assert_eq!(said.matches(HOLDS_WORK).count(), 2, "{said}");
+            assert!(!said.contains("remove"), "{said}");
+            let asked = [run.tmp_disk.clone(), "widget-7".to_string()];
+            let work = root.join("work/widget");
+            assert_eq!(scratch_by(&run.home, &work, &asked), 78, "{layout}");
+            stands();
+            let asked = [
+                root.join("work/widget-7").display().to_string(),
+                "target".to_string(),
+                run.logfile.display().to_string(),
+                disk.join("widget-7").display().to_string(),
+            ];
+            assert_eq!(ended_by(&run.home, &asked), 1, "{layout}");
+            stands();
+            // Without a scratch disk the end has nothing to keep.
+            let [workspace, dirs, log, _] = asked;
+            let none = [workspace, dirs, log, String::new()];
+            assert_eq!(ended_by(&run.home, &none), 0, "{layout}");
+        }
+    }
+
+    /// The workspaces are on another disk than the home: each of the two counts.
+    #[test]
+    fn a_folder_of_its_own_is_a_scratch_wherever_it_is() {
+        let tmp = TestDir::new("clean-scratch-own");
+        let (home, works) = (tmp.join("srv/widget-7/tehas"), tmp.join("disk/work"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&works).unwrap();
+        for (scratch, holds) in [
+            (tmp.join("srv/widget-7"), true),
+            (home.clone(), true),
+            (tmp.join("disk"), true),
+            (works.clone(), true),
+            (works.join("widget-7"), true),
+            (works.join("widget-7.before-retry/tmp"), true),
+            (tmp.join("srv/widget-8"), false),
+            (tmp.join("scratch/widget-7"), false),
+            (works.join("scratch/widget-7"), false),
+            (home.join("scratch/widget-7"), false),
+        ] {
+            let said = holds_work(&scratch, &works, &home);
+            assert_eq!(said, holds, "{}", scratch.display());
+        }
     }
 
     #[test]
