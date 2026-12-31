@@ -416,15 +416,25 @@ const NOT_EXECUTABLE: i32 = 127;
 /// Whether the first words of a probe's log, or its exit code, are the host's
 /// own rather than git's. `docker run` ends 125 when it could not start the
 /// container, `timeout` 126 or 127 when it could not run the client. A missing
-/// client, image or daemon is no push that git refused. A cycle's own check
-/// and the poll's probe both follow it.
+/// client, image or daemon is no push that git refused. A client that does not reach
+/// its daemon ends 1, as a program in the container may, and says one of [`NO_DAEMON`].
+/// A cycle's own check and the poll's probe both follow it.
 pub fn host_words(line: &str, rc: i32) -> bool {
     matches!(rc, 125 | 126 | NOT_EXECUTABLE)
         || line.starts_with("timeout:")
         || line.starts_with("docker:")
         || line.starts_with("Unable to find image")
         || line.contains("Cannot connect to the Docker daemon")
+        || NO_DAEMON.iter().any(|said| line.starts_with(said))
 }
+
+/// How docker's client of release 29 begins its line where the daemon's socket is not
+/// there, and where this account may not open it. For a socket that nobody serves it still
+/// says "Cannot connect to the Docker daemon".
+const NO_DAEMON: [&str; 2] = [
+    "failed to connect to the docker API at ",
+    "permission denied while trying to connect to the docker API at ",
+];
 
 fn first_line(text: &str) -> &str {
     let mut lines = text.lines();
@@ -1016,11 +1026,12 @@ pub fn capabilities(image: &str) -> Vec<String> {
     ])
 }
 
-/// The words that ask an image whether it carries the program at `path`:
-/// `test -x` there, no mounts and no variables, one file answering for
-/// itself.
+/// The words that ask an image whether it carries the program at `path`: no mounts and
+/// no variables, one file answering for itself. Its no is the status 3, which docker never
+/// gives: 1 is also how docker ends when it does not reach its daemon, and what it says
+/// then changes with its release.
 fn program_present(image: &str, path: &str) -> Vec<String> {
-    asks_image(image, "test", ["-x", path])
+    asks_image(image, "sh", ["-c", &format!("[ -x {path} ] || exit 3")])
 }
 
 /// The words that run `program` alone in the image, with no mount and no
@@ -1045,8 +1056,7 @@ fn asks_image(image: &str, program: &str, args: [&str; 2]) -> Vec<String> {
 /// `could not read Username`, a start takes that for a refused push and
 /// writes `state/push-fault.json`, which then holds every start until a push
 /// probe passes (tehas-app/tehas-factory#5087). Ok is the image's own
-/// answer, the word of `test -x`: true when the file stands, false when
-/// it does not. Err is the host failing to ask at all, its own words and
+/// answer: true when the file stands, false when it does not. Err is the host failing to ask at all, its own words and
 /// not the image's absence: every start that cannot reach its docker has
 /// that question to answer elsewhere, and none of them stops a cycle for
 /// a daemon it cannot reach here.
@@ -1091,7 +1101,7 @@ pub fn image_gh(image: &str) -> Result<ImageGh, String> {
 fn image_holds(image: &str, path: &str, what: &str) -> Result<bool, String> {
     match image_asked(program_present(image, path), what)? {
         0 => Ok(true),
-        1 => Ok(false),
+        3 => Ok(false),
         rc => Err(oddly(what, rc)),
     }
 }
@@ -1958,7 +1968,7 @@ mod tests {
         let fake = d.join("docker");
         crate::testing::write_exe(
             &fake,
-            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
+            "#!/bin/sh\ncase \"$*\" in\n *\"[ -x /usr/local/bin/tehas-git-credential ]\"*)\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 3 ;;\n     new-words) echo 'docker says it in other words' >&2; exit 1 ;;\n     mute) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     gone) printf '%s\\n' 'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory' >&2; exit 1 ;;\n     shut) printf '%s\\n' 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
         )
         .unwrap();
         let old = std::env::var_os("PATH");
@@ -1978,7 +1988,7 @@ mod tests {
                 "the image {answer} answers for itself"
             );
         }
-        for answer in ["daemon", "odd"] {
+        for answer in ["daemon", "gone", "shut", "new-words", "mute", "odd"] {
             std::env::set_var("TEHAS_FAKE_IMAGE", answer);
             assert!(
                 image_holds_helper("tehas/sandbox:t1").is_err(),
@@ -2076,6 +2086,14 @@ mod tests {
             (
                 "no-daemon",
                 "#!/bin/sh\nprintf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2\nexit 1\n",
+            ),
+            (
+                "no-socket",
+                "#!/bin/sh\nprintf '%s\\n' 'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running' >&2\nexit 1\n",
+            ),
+            (
+                "not-permitted",
+                "#!/bin/sh\nprintf '%s\\n' 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock' >&2\nexit 1\n",
             ),
             (
                 "no-client",

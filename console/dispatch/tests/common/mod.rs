@@ -152,7 +152,7 @@ esac"####,
       # of a container's git: it does, as every image built with this host,
       # unless the case takes it away with $T/fx/image.old. Every other
       # run is the capability probe, answered from fx/caps.json.
-      *"-x /usr/local/bin/tehas-git-credential"*) [ ! -e "$T/fx/image.old" ] || exit 1 ;;
+      *"-x /usr/local/bin/tehas-git-credential"*) [ ! -e "$T/fx/image.old" ] || exit 3 ;;
       *) [ -e "$T/fx/caps.json" ] || exit 1; cat "$T/fx/caps.json" ;;
     esac ;;
 esac"####,

@@ -309,7 +309,7 @@ printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env.$$"
 # (tehas-app/tehas-factory#5087).
 case " $* " in
   *"-x /usr/local/bin/tehas-git-credential "*)
-    [ ! -e "$T/helper.absent" ] || exit 1
+    [ ! -e "$T/helper.absent" ] || exit 3
     exit 0 ;;
   # What gh is in the image: the answer in $T/image.gh, no switch without one.
   *" -c [ -x /opt/tehas/forge/cli-switch "*) exit "$(cat "$T/image.gh" 2>/dev/null || echo 3)" ;;
@@ -1679,7 +1679,7 @@ done
     /// The words of the docker call that checks the push before the cycle:
     /// the one that pushes the preflight refspec, found by what it is, not
     /// by its place. The helper question of the start asks the image with
-    /// its own `--entrypoint test` run (tehas-app/tehas-factory#5087), and
+    /// its own `--entrypoint sh` run (tehas-app/tehas-factory#5087), and
     /// stands before the check; the refspec line belongs to the check alone.
     pub fn preflight_args(&self) -> Vec<String> {
         self.docker_call(&["HEAD:refs/heads/tehas-preflight"])

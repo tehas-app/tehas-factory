@@ -240,9 +240,8 @@ pub fn containers(w: &World) -> usize {
         .into_iter()
         .filter(|f| {
             let text = fs::read_to_string(f).unwrap();
-            !text
-                .lines()
-                .any(|l| l == tehas_core::sandbox::CREDENTIAL_HELPER)
+            let ask = format!("[ -x {} ]", tehas_core::sandbox::CREDENTIAL_HELPER);
+            !text.lines().any(|l| l.starts_with(&ask))
         })
         .count()
 }

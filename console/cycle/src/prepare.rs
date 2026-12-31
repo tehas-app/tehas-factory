@@ -2560,6 +2560,14 @@ pub(crate) mod tests {
                 1,
                 "Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
             ),
+            (
+                1,
+                "failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct",
+            ),
+            (
+                1,
+                "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock",
+            ),
             (124, "timeout: failed to run command 'docker'"),
         ] {
             assert_eq!(could_not_run(rc, line.as_bytes()), Some(78), "{rc} {line}");
@@ -2570,6 +2578,8 @@ pub(crate) mod tests {
                 1,
                 "remote: Permission to acme/widget denied to acme-app[bot].",
             ),
+            // git's own words of a refusal that names docker further on.
+            (1, "fatal: failed to connect to the docker API at h"),
             (124, ""),
             (137, ""),
             (3, ""),
