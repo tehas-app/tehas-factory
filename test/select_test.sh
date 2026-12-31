@@ -26,7 +26,7 @@ fresh() {
   printf '#!/usr/bin/env bash\nexec "%s" select-tests --root "$(cd "$(dirname "$0")/.." && pwd)" "$@"\n' "$T_XTASK" >"$repo/scripts/select-tests.sh"
   chmod +x "$repo/scripts/select-tests.sh"
   for s in check-generic check-bash-lines check-test-lines; do printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/$s.sh" && chmod +x "$repo/scripts/$s.sh"; done
-  : >"$repo/scripts/architecture.py"
+  echo 'print("## Architecture test")' >"$repo/scripts/architecture.py"
   : >"$repo/test/lib.sh"
   t_stub shellcheck 'exit 0'
   rm -f "$T/bin/cargo" "$T/cargo-args" "$T/cargo-fails"

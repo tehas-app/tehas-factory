@@ -53,8 +53,13 @@ fn checkout(name: &str, suite: &str) -> (TestDir, PathBuf) {
     .unwrap();
     write_exe(d.join("bin/node"), "#!/bin/sh\n").unwrap();
     fs::write(tree.join("a.txt"), "one\n").unwrap();
-    // The architecture test, which runs in every mode: a script that checks nothing.
-    fs::write(tree.join("scripts/architecture.py"), "").unwrap();
+    // The architecture test, which runs in every mode: a script that checks
+    // nothing and prints the heading the gate wants of it.
+    fs::write(
+        tree.join("scripts/architecture.py"),
+        "print('## Architecture test')\n",
+    )
+    .unwrap();
     git(&tree, &["init", "-q", "-b", "main"]);
     git(&tree, &["add", "-A"]);
     git(&tree, &["commit", "-q", "-m", "base"]);

@@ -10,7 +10,7 @@ logs=$T/logs
 g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
 fresh() {
   rm -rf "$tree" "$logs" "$T/suite_rc"
-  mkdir -p "$tree/scripts" && : >"$tree/scripts/architecture.py"
+  mkdir -p "$tree/scripts" && echo 'print("## Architecture test")' >"$tree/scripts/architecture.py"
   cp "$T_ROOT/scripts/verify.sh" "$T_ROOT/scripts/target-ref.sh" "$tree/scripts/"
   for s in check-generic check-bash-lines check-test-lines; do printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/$s.sh"; done
   printf '%s\n' '#!/usr/bin/env bash' 'echo "test test/a_test.sh"' >"$tree/scripts/select-tests.sh"
