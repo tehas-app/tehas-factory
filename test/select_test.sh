@@ -56,6 +56,7 @@ workspace() { # path
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
 {"name": "tehas-mcp", "manifest_path": "/w/mcp/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
+  {"name": "tehas-plugin-gate", "manifest_path": "/w/plugin-gate/Cargo.toml", "dependencies": []},
   {"name": "report", "manifest_path": "/w/report/Cargo.toml", "dependencies": [
     {"name": "store", "kind": "dev", "path": "/w/store"}]},
   {"name": "summary", "manifest_path": "/w/summary/Cargo.toml", "dependencies": [
@@ -151,9 +152,8 @@ while IFS=$'\t' read -r name dir; do
 done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [.name, "console" + (.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))] | @tsv')
 
-# A crate's tests that run a sibling's program find it from current_exe. A crate
-# that starts to has to be added to `runs` in the selector. These calls start no
-# sibling's program, and stay off the list while that is what they do.
+# A crate whose tests run a sibling's program from beside them is first in a
+# pair of `runs` (the selector's tests hold the pairs); these calls run none.
 # tehas-cycle's one call finds the lib/ beside its libexec/. The xtask's one
 # names itself, to run each check of scripts/test.sh as its own test-task. The
 # adapter host's one finds the component beside its program, the operator's one
@@ -186,7 +186,7 @@ own_rukas=$T_ROOT/console/ops/src/rukas.rs; t_contains "$(grep -A3 current_exe "
 own_holds=$T_ROOT/console/ops/src/holds.rs; t_contains "$(grep -A3 current_exe "$own_holds")" 'holds::tests::the_child_says_the_verb'
 own_view=$T_ROOT/console/ops/src/plugin/narrow_tests.rs; t_contains "$(grep -A8 current_exe "$own_view")" 'plugin::narrow::tests::the_view_has_no_other_bits'
 own_setup=$T_ROOT/console/ops/src/setup.rs; t_contains "$(grep -A3 current_exe "$own_setup")" 'setup::tests::the_files_home_child'
-own_asker=$T_ROOT/console/core/src/token_ask.rs; t_contains "$(grep -A3 current_exe "$own_asker")" 'token_ask::tests::the_child_names_the_program'
+own_asker=$T_ROOT/console/core/src/token_ask.rs; t_contains "$(grep -A3 current_exe "$own_asker")" 'token_ask::tests::the_child_names_the_program'; own_store=$T_ROOT/console/store/src/tests.rs; t_contains "$(grep -A3 current_exe "$own_store")" '.map(|dir| dir.join("store"))'; own_pairs=$T_ROOT/console/xtask/src/select/tests.rs; t_contains "$(grep -A1 current_exe "$own_pairs")" 'line.contains("current_exe")' # the store's own program; and the word, sought in the sources
 own_sums=$T_ROOT/console/core/tests/mask_kept_sums.rs; t_contains "$(grep -A3 current_exe "$own_sums")" '"a_program_given_the_sums_alone_hides_the_client_secret_and_short_ones"'; own_law=$T_ROOT/console/cycle/tests/secret_settings/mod.rs; t_contains "$(grep -A4 current_exe "$own_law")" '.args(["--exact", name, "--nocapture"])'; own_poll=$T_ROOT/console/dispatch/tests/settings_secret_poll.rs; t_contains "$(grep -A1 current_exe "$own_poll")" '.args(["--exact", name, "--nocapture"])' # itself again, with no home; and a part of the settings each
 t_eq "$(grep -c current_exe "$own_poll")" 2; t_contains "$(grep -A1 current_exe "$own_poll")" '.join("tehas-cycle")' # its second finds the program of a finish, which `runs` names
 own_ask=$T_ROOT/console/core/src/question.rs; t_contains "$(grep -A1 current_exe "$own_ask")" 'question::tests::{name}' # itself again, with secrets of its own
@@ -221,12 +221,12 @@ t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").joi
 own_units=$T_ROOT/console/operator/tests/user_units/mod.rs
 t_eq "$(grep -A1 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args(["--exact", "with_no_program_installed_nothing_listens"])'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_rukas" -e "$own_holds" -e "$own_health" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_apart_git" -e "$own_reader" -e "$own_apart" -e "$own_kinds" -e "$own_window" -e "$own_escaped" -e "$own_ways" -e "$own_memory" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_ahead" -e "$own_cause" -e "$own_panic" -e "$own_engine" -e "$own_units" -e "$own_law" -e "$own_poll" -e "$own_park" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_rukas" -e "$own_holds" -e "$own_health" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_apart_git" -e "$own_reader" -e "$own_apart" -e "$own_kinds" -e "$own_window" -e "$own_escaped" -e "$own_ways" -e "$own_memory" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_ahead" -e "$own_cause" -e "$own_panic" -e "$own_engine" -e "$own_units" -e "$own_law" -e "$own_poll" -e "$own_park" -e "$own_store" -e "$own_pairs" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"
 done | LC_ALL=C sort -u)
-listed=$(sed -n '/^pub const RUNS/,/;$/p' "$T_ROOT/console/xtask/src/select.rs" | grep -o '"[a-z-]*"' | tr -d '"' | LC_ALL=C sort -u)
+listed=$(sed -n '/^pub const RUNS/,/;$/p' "$T_ROOT/console/xtask/src/select.rs" | grep -o '("[a-z-]*"' | tr -d '("' | LC_ALL=C sort -u)
 t_eq "$called" "$listed"
 
 t_case "the real workspace: a change to the selector asks for the full gate"
@@ -344,8 +344,8 @@ gitrepo
 workspace console/dispatch/src/poll.rs
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
-t_contains "$t_out" "ok    the tests of console store tehas-cycle tehas-dispatch"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p store -p tehas-cycle -p tehas-dispatch"
+t_contains "$t_out" "ok    the tests of console store tehas-cycle tehas-dispatch tehas-plugin-gate"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p store -p tehas-cycle -p tehas-dispatch -p tehas-plugin-gate"
 
 t_case "verify.sh --changed fails when a crate's tests fail"
 gitrepo
