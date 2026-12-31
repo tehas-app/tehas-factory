@@ -167,6 +167,8 @@ const HANDS: [(&str, &[&str]); 5] = [
 ];
 
 const POLL: &str = "a_poll_says_and_writes_no_secret_that_a_rule_takes";
+const ASKED: &str = "a_finish_that_a_person_asks_for_posts_no_secret_that_a_rule_takes";
+const BY_POLL: &str = "a_finish_of_the_poll_itself_posts_no_secret_that_a_rule_takes";
 const START: &str = "a_cycle_posts_no_secret_that_a_rule_takes";
 const PARK: &str = "a_park_posts_no_secret_that_a_rule_takes";
 const REFRESH: &str = "a_refresh_posts_no_secret_that_a_rule_takes";
@@ -183,7 +185,7 @@ const WORDS: [(&str, &str, usize, &str, &str); 40] = [
     ("cycle/src/apply.rs", "comment(", 3, "none: the report's words", START),
     ("cycle/src/apply.rs", "park(", 1, "none: the report's words", PARK),
     ("cycle/src/apply.rs", "pr_comment(", 1, "none: the report's words", NONE),
-    ("cycle/src/finish/run.rs", ".open_change(", 1, "TEHAS_BRANCH in the description, once the remote has given it", NONE),
+    ("cycle/src/finish/run.rs", ".open_change(", 1, "TEHAS_BRANCH in the description, once the remote has given it", ASKED),
     ("cycle/src/prepare.rs", "start::tell(", 2, "none: fixed words", NONE),
     ("cycle/src/relay.rs", "comment(", 1, "none: a cycle's text", ROAD),
     ("cycle/src/report.rs", "comment(", 11, "TEHAS_HOME, by the kept workspace; numbers of the limits; pi-rukas's own words", START),
@@ -195,7 +197,7 @@ const WORDS: [(&str, &str, usize, &str, &str); 40] = [
     ("dispatch/src/apply.rs", ".question_post(", 1, "none: the question on record", NONE),
     ("dispatch/src/apply.rs", ".say(", 6, "none: what the decision wrote", POLL),
     ("dispatch/src/apply.rs", ".say_approval(", 1, "none: what the decision wrote", NONE),
-    ("dispatch/src/apply.rs", ".say_marked(", 2, "none: the same, and the reply of a finish", NONE),
+    ("dispatch/src/apply.rs", ".say_marked(", 2, "none: the same, and the reply of a finish", ASKED),
     ("dispatch/src/apply.rs", ".say_refine(", 1, "none: what the decision wrote", NONE),
     ("dispatch/src/apply.rs", ".tell_once(", 2, "none: what the decision wrote", NONE),
     ("dispatch/src/apply.rs", "say:", 1, "none: the same, kept to be told once", NONE),
@@ -205,7 +207,7 @@ const WORDS: [(&str, &str, usize, &str, &str); 40] = [
     ("dispatch/src/apply/refine_end.rs", "say:", 1, "none: the words of a session, masked", NONE),
     ("dispatch/src/apply/start.rs", ".say(", 3, "TEHAS_BRANCH, where the site gives a pull request no base", NONE),
     ("dispatch/src/apply/turn.rs", ".say(", 1, "none: who asked", NONE),
-    ("dispatch/src/auto_finish.rs", ".say(", 2, "the name of the branch, once the remote has given it; TEHAS_HOME and the repository's name, by the kept workspace", NONE),
+    ("dispatch/src/auto_finish.rs", ".say(", 2, "the name of the branch, once the remote has given it; TEHAS_HOME and the repository's name, by the kept workspace", BY_POLL),
     ("dispatch/src/decide.rs", ".say(", 8, "the number of TEHAS_SIZE_MAX_FILES", POLL),
     ("dispatch/src/decide.rs", ".tell_ready(", 1, "none: fixed words", NONE),
     ("dispatch/src/decide.rs", "say:", 3, "none", NONE),
@@ -216,8 +218,8 @@ const WORDS: [(&str, &str, usize, &str, &str); 40] = [
     ("dispatch/src/decide/retry.rs", ".refresh_say(", 4, "none", NONE),
     ("dispatch/src/decide/retry.rs", ".tell_ready_on(", 2, "none: fixed words", NONE),
     ("dispatch/src/decide/retry.rs", "say:", 5, "none: the site's names, and pi-rukas's for a cap", NONE),
-    ("dispatch/src/finish.rs", ".say(", 4, "the name of the branch, once the remote has given it; TEHAS_HOME and the repository's name, by the kept workspace", NONE),
-    ("dispatch/src/poll.rs", "say:", 1, "the reply of a finish", NONE),
+    ("dispatch/src/finish.rs", ".say(", 4, "the name of the branch, once the remote has given it; TEHAS_HOME and the repository's name, by the kept workspace", ASKED),
+    ("dispatch/src/poll.rs", "say:", 1, "the reply of a finish", ASKED),
     ("src/notice.rs", ".edit_change(", 1, "TEHAS_DOMAIN, TEHAS_PREVIEW_MAX and TEHAS_PREVIEW_MIN_FREE_MB in the description, as they are used", NONE),
     ("src/plan/start.rs", "comment_on(", 4, "none: why a file of the issue was not taken", NONE),
 ];

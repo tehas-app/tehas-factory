@@ -493,12 +493,12 @@ fn preflight(
     )?;
     if !fetched.ok() {
         return Err(
-            Why::new(format!("origin/{} could not be fetched", plan.default)).said(&fetched),
+            Why::new(format!("{} could not be fetched", plan.unread_base())).said(&fetched),
         );
     }
     read(h, repo, Read::Commit, &[&onto]).let_say(&format!(
-        "origin/{} is not a branch of the remote",
-        plan.default
+        "{} is not a branch of the remote",
+        plan.unread_base()
     ))?;
     let room = look.room(&onto)?;
     limit.grant(room);

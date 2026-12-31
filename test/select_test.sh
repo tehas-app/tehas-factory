@@ -188,6 +188,7 @@ own_view=$T_ROOT/console/ops/src/plugin/narrow_tests.rs; t_contains "$(grep -A8 
 own_setup=$T_ROOT/console/ops/src/setup.rs; t_contains "$(grep -A3 current_exe "$own_setup")" 'setup::tests::the_files_home_child'
 own_asker=$T_ROOT/console/core/src/token_ask.rs; t_contains "$(grep -A3 current_exe "$own_asker")" 'token_ask::tests::the_child_names_the_program'
 own_sums=$T_ROOT/console/core/tests/mask_kept_sums.rs; t_contains "$(grep -A3 current_exe "$own_sums")" '"a_program_given_the_sums_alone_hides_the_client_secret_and_short_ones"'; own_law=$T_ROOT/console/cycle/tests/secret_settings/mod.rs; t_contains "$(grep -A4 current_exe "$own_law")" '.args(["--exact", name, "--nocapture"])'; own_poll=$T_ROOT/console/dispatch/tests/settings_secret_poll.rs; t_contains "$(grep -A1 current_exe "$own_poll")" '.args(["--exact", name, "--nocapture"])' # itself again, with no home; and a part of the settings each
+t_eq "$(grep -c current_exe "$own_poll")" 2; t_contains "$(grep -A1 current_exe "$own_poll")" '.join("tehas-cycle")' # its second finds the program of a finish, which `runs` names
 own_ask=$T_ROOT/console/core/src/question.rs; t_contains "$(grep -A1 current_exe "$own_ask")" 'question::tests::{name}' # itself again, with secrets of its own
 own_cut=$T_ROOT/console/core/src/plan.rs; t_contains "$(grep -A1 current_exe "$own_cut")" '"plan::tests::a_plan_is_masked_before_it_is_cut"'; own_apart_git=$T_ROOT/console/core/src/git_call.rs; t_contains "$(grep -A3 current_exe "$own_apart_git")" 'git_call::tests::the_child_reads' # and these two
 own_reader=$T_ROOT/console/core/src/testing.rs; t_contains "$(cat "$own_reader")" 'is_harness().then(crate::plugin::apart::asked)'; t_eq "$(grep -c current_exe "$own_reader") $(grep -A1 'fn is_harness' "$own_reader" | grep -c current_exe)" "4 1"; t_contains "$(grep -A3 current_exe "$own_reader")" '"testing::tests::a_test_program_has_none_of_the_machines_settings"'; t_contains "$(grep -A3 current_exe "$own_reader")" '"testing::tests::the_runs_that_a_test_starts_share_one_copy_of_a_program"'; t_contains "$(grep -A1 current_exe "$own_reader")" 'me.args(["--exact", law])'; t_contains "$(grep -A1 'let law' "$own_reader")" '"testing::tests::a_test_program_does_not_reach_the_tools_of_the_machine"' # a test program that reads a plugin's code for itself, and itself again, with a machine's settings, with another PATH and for one copy of a program
@@ -349,8 +350,8 @@ gitrepo
 workspace console/dispatch/src/poll.rs
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
-t_contains "$t_out" "ok    the tests of console store tehas-dispatch"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p store -p tehas-dispatch"
+t_contains "$t_out" "ok    the tests of console store tehas-cycle tehas-dispatch"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p store -p tehas-cycle -p tehas-dispatch"
 
 t_case "verify.sh --changed fails when a crate's tests fail"
 gitrepo
