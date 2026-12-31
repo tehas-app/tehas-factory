@@ -1774,7 +1774,7 @@ removed by its own name (see [tehasbot clean](/tools-clean#tehasbot-clean)).
 
 A build first asks the base image's runner what it supports,
 `pi-rukas-headless --capabilities`. A base that does not speak the contract
-versions `tehas work` reads (exit codes 2, result schema 5, stable NDJSON 1),
+versions `tehas work` reads (exit codes 2 or 3, result schema 5, stable NDJSON 1),
 or whose `work-lean` verb does not take `--timeout`, `--json` and `--base`, is
 not built on: the build exits 1 and names each gap. Whether the answer lists
 `PI_ENSEMBLE_ISSUE_IMAGES` for manifest format 1, the manifest tehas writes

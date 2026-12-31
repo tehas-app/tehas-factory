@@ -139,7 +139,7 @@ so do this on the old version, before `tehas update`:
    nothing on 2.4, and the issue says so, until an account named in
    `TEHAS_ALLOWED_LABELERS` takes the label off.
 5. **Take out the pi-rukas settings that 3.0 does not have.** The sandbox
-   image moves to pi-rukas 3.0, and a cycle whose `instance.env` sets one of
+   image moves to pi-rukas 3.0 (to 3.2 from tehas 2.5 on), and a cycle whose `instance.env` sets one of
    these, whatever its value, is refused with 78 and parked with the setting
    named. The update does not look for them:
    `PI_ENSEMBLE_CLAIM_STALE_MS`,

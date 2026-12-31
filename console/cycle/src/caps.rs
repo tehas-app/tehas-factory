@@ -13,8 +13,8 @@ use tehas_core::driver::Driver;
 use tehas_core::rukas::LEAN_FLOOR;
 
 /// Version 2 is pi-rukas 2.0's: 20 and 21 left the set with the classic driver.
-/// Version 3, from pi-rukas 3.1, adds 20 for its verb merge-audit alone: the
-/// codes of the verbs a cycle runs are those of 2.
+/// Version 3, from pi-rukas 3.1, adds 20 for its verbs merge-check and
+/// merge-audit: the codes of the verbs a cycle runs are those of 2.
 const EXIT_CODES: &[u64] = &[2, 3];
 const NDJSON_STABLE: &[u64] = &[1];
 
