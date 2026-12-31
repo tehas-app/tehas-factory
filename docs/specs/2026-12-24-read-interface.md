@@ -400,8 +400,9 @@ a reader may rely on:
 - Each single part is right for the moment it was read.
 - The last line of a log that is still written is left out while it has no end:
   a line is masked whole. `unfinished` says so, and a later read has the line. The
-  logs of a running cycle are such, and every `dispatch`, which each cycle of its
-  issue goes on with. In the log of a cycle that ended, a last line without an end is
+  logs of a running cycle are such, and every `dispatch`: the next cycle of the issue
+  goes on with that of its runs, and the next turn of its planning with that of the
+  planning. In the log of a cycle that ended, a last line without an end is
   given as `***`, so `size` and the offsets hold.
 - Parts of a growing log are for watching, not for keeping. A reader that needs the
   whole text reads it again from `offset=0` when the run has ended.

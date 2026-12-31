@@ -269,7 +269,7 @@ or may have been and is not found, `finish/issue-<issue>` stays on the remote
 and the refusal says so: open its pull request by hand, or delete the branch
 before asking again, since a branch of that name refuses the next run. A refusal
 names the rule and, where a command failed, what the finish knows of the call
-or the faults of a fixed list that the command named, and never its own words. On a
+or the faults of a fixed list that the command named, and nothing else of its words. On a
 host the poll runs it when an issue asks with a marked comment and
 `tehas:finish`; see [finishing a stopped cycle](/operating#finishing-a-stopped-cycle).
 
