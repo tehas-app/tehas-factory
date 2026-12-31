@@ -21,7 +21,9 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## v2.3.6 (2026-12-31)
 
-The sixth patch of tehas 2.3. The health page no longer shows what git says when a push is refused, and a folder for a cycle's scratch that would take workspaces with it is refused. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.7.
+The sixth patch of tehas 2.3. The health page no longer shows what git says when a push is refused, and a folder for a cycle's scratch that would take workspaces with it is refused. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6. This is the last release of tehas 2.3; what is found from now on is mended in tehas 2.4, which follows.
+
+tehas hides secrets in its logs as well as it can, and a place can have been missed: treat the logs of a factory as you treat its keys, and give them to nobody unread.
 
 ### Changes
 
@@ -31,7 +33,7 @@ The sixth patch of tehas 2.3. The health page no longer shows what git says when
 
 ### Adopter action
 
-**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.7`, then `sudo industry factory upgrade <project> --tag v2.3.6`. An industry takes no factory newer than the one that it carries, so stay on the version that you run until industry v2.3.7 is out. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From v2.3.4 or older, do what the page of v2.3.5 says as well: its step for the host's tree of Pi, and its search for lines that were written before. From a 2.2, do the steps on the page of v2.3.0 too, root's step among them.
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.6`, then `sudo industry factory upgrade <project> --tag v2.3.6`. An industry takes no factory newer than the one that it carries, so stay on the version that you run until industry v2.3.6 is out. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From v2.3.4 or older, do what the page of v2.3.5 says as well: its step for the host's tree of Pi, and its search for lines that were written before. From a 2.2, do the steps on the page of v2.3.0 too, root's step among them.
 
 **It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.6`. The update starts the services anew by itself.
 
