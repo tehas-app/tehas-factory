@@ -391,17 +391,16 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
         };
         // Fetched to a staging file first, as 4.1 asks: a run that dies
         // before the rename leaves the old list in force.
-        if let Err(why) = stage(&staged_list, &staged_bundle, &list, &bundle) {
-            said.lines
-                .push(named(format!("the candidate was not staged: {why}")));
-            continue;
-        }
         let discard = |said: &mut Said, why: String| {
             for path in [&staged_list, &staged_bundle] {
                 let _ = fs::remove_file(path);
             }
             said.lines.push(named(why));
         };
+        if let Err(why) = stage(&staged_list, &staged_bundle, &list, &bundle) {
+            discard(said, format!("the candidate was not staged: {why}"));
+            continue;
+        }
         let parsed = match vetted::parse(&list) {
             Ok(l) => l,
             Err(why) => {
@@ -998,6 +997,68 @@ pub(super) mod tests {
         assert!(!Home::new(home.path())
             .state(HomeState::VettedListStaging)
             .exists());
+    }
+
+    /// A staging failure removes what it wrote and leaves the accepted pair.
+    fn assert_staging_failure_is_discarded(blocked: HomeState) {
+        let home = TestDir::new("plugin-update-vetted-stage-failure");
+        let old = list_json(1);
+        offered(&home, &old);
+        let at = Home::new(home.path());
+        let (list_at, bundle_at) = (
+            at.state(HomeState::VettedList),
+            at.state(HomeState::VettedBundle),
+        );
+        let (staged_list, staged_bundle) = (
+            at.state(HomeState::VettedListStaging),
+            at.state(HomeState::VettedBundleStaging),
+        );
+        // A directory at the predictable temporary name makes this one write
+        // fail without removing the file written before it.
+        let blocked = at.state(blocked);
+        let temporary = blocked.with_file_name(format!(
+            "{}.new",
+            blocked.file_name().unwrap().to_string_lossy()
+        ));
+        fs::create_dir(temporary).unwrap();
+        let fresh = list_json(2);
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        let got = super::step(
+            &mut x,
+            &home,
+            &home,
+            &on(&[]),
+            &fetcher(fresh.as_bytes(), b"bundle new"),
+            &verifies,
+        );
+        assert_eq!(got.lines.len(), 1, "{:?}", got.lines);
+        assert!(
+            got.lines[0].starts_with(&format!(
+                "plugins: the vetted list of {SIGNER_REPO} is refused: the candidate was not staged: "
+            )),
+            "{:?}",
+            got.lines
+        );
+        assert!(
+            got.lines[0].ends_with("the temporary name is not ours to remove"),
+            "{:?}",
+            got.lines
+        );
+        assert_eq!(fs::read(&list_at).unwrap(), old.as_bytes().to_vec());
+        assert_eq!(fs::read(&bundle_at).unwrap(), b"bundle");
+        assert!(!staged_list.exists(), "{:?}", got.lines);
+        assert!(!staged_bundle.exists(), "{:?}", got.lines);
+    }
+
+    #[test]
+    fn a_bundle_staging_failure_discards_the_list_already_written() {
+        assert_staging_failure_is_discarded(HomeState::VettedBundleStaging);
+    }
+
+    #[test]
+    fn a_staging_failure_before_any_write_is_not_another_error() {
+        assert_staging_failure_is_discarded(HomeState::VettedListStaging);
     }
 
     /// A bundle rename failure leaves the old pair whole and keeps the
