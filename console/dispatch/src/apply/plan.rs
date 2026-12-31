@@ -137,6 +137,91 @@ enum Planned {
     Maybe,
     /// No sum of that text was kept.
     Unknown,
+    /// It was written, and the issue did not read back as it was written.
+    NoPlan(Back),
+}
+
+/// Why a plan that was written is no plan: how the issue read back.
+#[derive(Clone, Copy)]
+enum Back {
+    /// The issue could not be read after the write.
+    Unread,
+    /// It holds what was written, but its request block or its contract does
+    /// not hold.
+    Broken,
+    /// It holds less than was written.
+    Cut,
+    /// It holds something else: somebody edited it after the write.
+    Changed,
+    /// It still holds the text from before the write: the write is not seen.
+    Unseen,
+}
+
+/// The word of `.readback` that a read-back matched: the plan is written.
+const HOLDS: &str = "holds";
+
+impl Back {
+    /// The word kept in `.readback`, so a later poll knows the plan is none.
+    fn word(self) -> &'static str {
+        match self {
+            Back::Unread => "unread",
+            Back::Broken => "broken",
+            Back::Cut => "cut",
+            Back::Changed => "changed",
+            Back::Unseen => "unseen",
+        }
+    }
+
+    fn of_word(word: &str) -> Back {
+        match word.trim() {
+            "broken" => Back::Broken,
+            "cut" => Back::Cut,
+            "changed" => Back::Changed,
+            "unseen" => Back::Unseen,
+            _ => Back::Unread,
+        }
+    }
+
+    /// The log's reason, then what the person is told.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Back::Unread => (
+                "the issue could not be read back after the write",
+                "Tehas wrote its plan onto this issue, but could not read the issue back to check it. So the plan is not taken: nothing starts from it, and Tehas writes nothing more onto the issue.",
+            ),
+            Back::Broken => (
+                "the issue read back without a request block that matches its hash, or with a contract that does not name it",
+                "Tehas wrote its plan onto this issue, but on reading it back the request block does not match its hash, or the contract does not name it. So the plan is not taken: nothing starts from it, and Tehas writes nothing more onto the issue.",
+            ),
+            Back::Cut => (
+                "the issue read back with less than was written",
+                "Tehas wrote its plan onto this issue, but the issue holds only part of it: the write was cut. So the plan is not taken: nothing starts from it, and Tehas does not write it again.",
+            ),
+            Back::Changed => (
+                "the issue was edited between the write and its read-back",
+                "Tehas wrote its plan onto this issue, and the text was changed before Tehas read it back. That edit is left as it is: Tehas writes nothing over it, and nothing starts from the plan.",
+            ),
+            Back::Unseen => (
+                "the issue read back with the text from before the write",
+                "Tehas wrote its plan onto this issue, but reading the issue back still gives the text from before the write, so the write is not seen. So the plan is not taken: nothing starts from it, and Tehas does not write it again.",
+            ),
+        }
+    }
+}
+
+/// What ends a session whose plan is written: the words, and the text the
+/// plan replaced, quoted, for when the plan is none.
+pub(crate) struct Said<'a> {
+    pub text: &'a str,
+    pub replaced: &'a str,
+}
+
+impl<'a> Said<'a> {
+    /// Words with no quote of a replaced text.
+    #[cfg(test)]
+    pub(crate) fn of(text: &'a str) -> Said<'a> {
+        Said { text, replaced: "" }
+    }
 }
 
 /// What the issue is told whose text was changed after its plan's session read
@@ -197,6 +282,13 @@ fn cut_refused() -> String {
 fn plan_anew(why: &str) -> String {
     let label = crate::read::queue_shapes::PLAN;
     format!("{why} The title and the text are as they were left. To get a plan of them, apply the label `{label}` to this issue: a new planning session then starts from the text as it is.")
+}
+
+/// `why`, then how to plan anew an issue that may hold a written plan, or a
+/// part of it, instead of the person's text: put `what` back first.
+fn plan_back(why: &str, what: &str) -> String {
+    let label = crate::read::queue_shapes::PLAN;
+    format!("{why} The issue may now hold the plan, or a part of it, instead of your text, and a new planning session would plan from that. To get a plan of your text, put back {what} first, then apply the label `{label}` to this issue.")
 }
 
 /// The sum of an issue's title and text, whatever its line ends.
@@ -384,6 +476,7 @@ impl Writer {
         let _ = std::fs::remove_file(self.st(n, ".rc"));
         let _ = std::fs::remove_file(self.st(n, ".image"));
         let _ = std::fs::remove_file(self.st(n, ".over"));
+        let _ = std::fs::remove_file(self.st(n, ".readback"));
         let _ = std::fs::remove_file(self.st(n, ".refused"));
         let _ = std::fs::remove_dir_all(self.keep(n));
         self.plan_brief_rm(n);
@@ -505,20 +598,60 @@ impl Writer {
     /// The plan made the issue's text, over the text it was made from alone:
     /// one a person changed since is never written over
     /// (tehas-app/tehas-factory#5844).
+    ///
+    /// The note that the plan is written, `.readback` = [`HOLDS`] with
+    /// `.over` = the plan's sum, is kept only behind a read-back of the issue
+    /// that matched. A poll that stops anywhere between the write and that
+    /// note leaves `.over` saying that a write was begun; the next poll then
+    /// reads the issue back before anything else, and an issue that holds the
+    /// plan by its sum alone is read back the same way, request block and
+    /// all. With no write begun and no note, no write was sent.
     fn plan_write(&mut self, n: u64, title: String, body: &str) -> Planned {
+        // A plan that read back otherwise once is none, and is never written
+        // again by a later poll of the same session.
+        match std::fs::read_to_string(self.st(n, ".readback")) {
+            Ok(word) if word.trim() == HOLDS => return Planned::There,
+            Ok(word) => return Planned::NoPlan(Back::of_word(&word)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Planned::Not,
+        }
         let Some(now) = self.plan_ticket(n) else {
             return Planned::Not;
         };
-        // A plan that is there is noted as such: what a person makes of it
-        // later is their word on a written plan.
         let plan = text_sum(&title, body);
-        let landed = |w: &Self| {
-            let _ = std::fs::write(w.st(n, ".over"), &plan);
-            Planned::There
-        };
+        let written = (title.clone(), body.to_string());
+        let kept = std::fs::read_to_string(self.st(n, ".over")).unwrap_or_default();
+        let over = kept.lines().next().unwrap_or_default();
+        let begun = kept.lines().count() == 2;
+        let raw = now.raw.as_deref().unwrap_or(&now.text);
+        // A begun write the issue does not hold yet, the text it was made
+        // from being there still, is written again below.
+        let unsent = begun
+            && over == text_sum(&now.digest.title, raw)
+            && text_sum(&now.digest.title, &now.text) != plan;
+        if !unsent && (begun || over == plan || text_sum(&now.digest.title, &now.text) == plan) {
+            let read = (now.digest.title.as_str(), now.text.as_str());
+            match tehas_core::plan::read_back((&written.0, &written.1), read) {
+                tehas_core::plan::ReadBack::Holds => return self.plan_holds(n, &plan),
+                tehas_core::plan::ReadBack::Broken => return self.plan_none(n, Back::Broken),
+                tehas_core::plan::ReadBack::Cut if begun => return self.plan_none(n, Back::Cut),
+                // A begun write and a text that is neither: what the record
+                // of the text says below.
+                tehas_core::plan::ReadBack::Changed if begun => {}
+                // No write was sent in this session, as one that matched
+                // leaves its word first: the plan is the text it was made
+                // from, and a person changed that text since.
+                tehas_core::plan::ReadBack::Cut | tehas_core::plan::ReadBack::Changed => {
+                    return Planned::Changed
+                }
+            }
+        }
         let kept = match self.plan_goes(n, &now, &plan) {
             Ok(kept) => kept,
-            Err(Planned::There) => return landed(self),
+            // Each way the issue holds the plan was read back above; what is
+            // left is a begun write of a plan that is its own text, under an
+            // edit: whether it landed before the edit nobody knows.
+            Err(Planned::There) => return Planned::Maybe,
             Err(unsent) => return unsent,
         };
         let over = kept.lines().next().unwrap_or_default();
@@ -533,7 +666,7 @@ impl Writer {
             since: now.digest.revision.clone(),
         };
         match self.send(n, &edit) {
-            Wrote::Done(_) => landed(self),
+            Wrote::Done(_) => self.plan_read_back(n, &written, over, &plan),
             Wrote::Unknown(..) => Planned::Not,
             unsent => {
                 let _ = std::fs::write(self.st(n, ".over"), &kept);
@@ -543,6 +676,56 @@ impl Writer {
                 }
             }
         }
+    }
+
+    /// The issue read again after its plan's write: the plan is taken only
+    /// when it reads back as written, its request block and contract whole.
+    /// Any other read is no plan, kept so, and never written again. `over`
+    /// is the sum of the text the plan was written over: a read that still
+    /// gives it has not seen the write.
+    fn plan_read_back(
+        &mut self,
+        n: u64,
+        written: &(String, String),
+        over: &str,
+        plan: &str,
+    ) -> Planned {
+        let Some(now) = self.plan_ticket(n) else {
+            return self.plan_none(n, Back::Unread);
+        };
+        let read = (now.digest.title.as_str(), now.text.as_str());
+        let raw = now.raw.as_deref().unwrap_or(&now.text);
+        match tehas_core::plan::read_back((&written.0, &written.1), read) {
+            tehas_core::plan::ReadBack::Holds => self.plan_holds(n, plan),
+            tehas_core::plan::ReadBack::Broken => self.plan_none(n, Back::Broken),
+            tehas_core::plan::ReadBack::Cut => self.plan_none(n, Back::Cut),
+            tehas_core::plan::ReadBack::Changed if over == text_sum(&now.digest.title, raw) => {
+                self.plan_none(n, Back::Unseen)
+            }
+            tehas_core::plan::ReadBack::Changed => self.plan_none(n, Back::Changed),
+        }
+    }
+
+    /// The note that the plan is written, behind a read-back that matched:
+    /// the word, then the plan's sum. The word first, so a sum of the plan
+    /// with no word beside it and no write begun says that no write was
+    /// sent: the plan is the text it was made from. A poll that stops before
+    /// the word reads back again.
+    fn plan_holds(&self, n: u64, plan: &str) -> Planned {
+        if std::fs::write(self.st(n, ".readback"), HOLDS).is_err()
+            || std::fs::write(self.st(n, ".over"), plan).is_err()
+        {
+            return Planned::Not;
+        }
+        Planned::There
+    }
+
+    /// A plan that is none, kept so for the polls after this one. Where the
+    /// word cannot be kept, the next poll reads the issue back again and
+    /// finds the same.
+    fn plan_none(&self, n: u64, back: Back) -> Planned {
+        let _ = std::fs::write(self.st(n, ".readback"), back.word());
+        Planned::NoPlan(back)
     }
 
     /// The plan_collect action: a turn that left its exit status is
@@ -1423,7 +1606,15 @@ impl Writer {
             out.pointer("/update/title").and_then(Value::as_str),
             out.pointer("/update/body").and_then(Value::as_str),
         ) {
-            return self.plan_update(n, title, body, s(&out, "/text"), out.get("start"), log);
+            // An outcome kept by a release before this one has no `replaced`:
+            // its text quotes the replaced text after its words.
+            let text = s(&out, "/text");
+            let replaced = match s(&out, "/update/replaced") {
+                "" => text.find("\n\n<details>").map_or("", |at| &text[at + 2..]),
+                replaced => replaced,
+            };
+            let said = Said { text, replaced };
+            return self.plan_update(n, title, body, &said, out.get("start"), log);
         }
         let mut line = if what.is_empty() {
             String::new()
@@ -1694,14 +1885,19 @@ impl Writer {
         // `made` reads, so a draft that says nothing of the issue is refused
         // here too, before the start is kept or a cycle credited: it asks,
         // with the rule the draft failed in the comment a person reads.
-        let plan = made(
-            &draft,
-            &was,
-            &format!("This issue now holds the plan, which has no open points. A cycle starts on @{by}'s `tehas:plan` when there is room. Take `tehas:ready` off to stop it."),
-        )
-        // The reason a person reads, so the line the poll logs and the line
-        // the poll posts say which rule the draft failed.
-        .map_err(|refused| refused.line())?;
+        // The turn's own text is not posted for a plan with no open points:
+        // its sentence that the mask changed the request is kept, in tehas's
+        // own words.
+        let said = format!("This issue now holds the plan, which has no open points. A cycle starts on @{by}'s `tehas:plan` when there is room. Take `tehas:ready` off to stop it.");
+        let said = if s(out, "/text").contains(tehas_core::plan::MASKED_OPENS) {
+            format!("{said}\n\n{}", tehas_core::plan::MASKED_SAID)
+        } else {
+            said
+        };
+        let plan = made(&draft, &was, &said)
+            // The reason a person reads, so the line the poll logs and the line
+            // the poll posts say which rule the draft failed.
+            .map_err(|refused| refused.line())?;
         // Work starts on a whole plan alone: a person reads one that is cut.
         if !plan.whole || !title_fits(&plan.title) {
             return Err(CUT.into());
@@ -1721,7 +1917,7 @@ impl Writer {
         // binds the start to the text that write puts on the issue.
         let (title, masked) = update_text(&plan.title, &body);
         let sum = plan_sum(&json!({"title": title, "body": masked}));
-        let update = json!({"title": plan.title, "body": body});
+        let update = json!({"title": plan.title, "body": body, "replaced": plan.replaced});
         let next = json!({"session": out.get("session"), "text": plan.text, "question": null,
             "update": update,
             "start": {"by": by, "sum": sum, "event": credited.event_id()}});
@@ -1800,7 +1996,7 @@ impl Writer {
         n: u64,
         title: &str,
         body: &str,
-        said: &str,
+        said: &Said,
         start: Option<&Value>,
         log: &mut Vec<String>,
     ) -> bool {
@@ -1834,7 +2030,9 @@ impl Writer {
             changed @ (Planned::Changed | Planned::Maybe | Planned::Unknown) => {
                 return self.not_over(n, changed, log);
             }
+            Planned::NoPlan(back) => return self.no_plan(n, back, said.replaced, log),
         }
+        let said = said.text;
         let Some(by) = start.map(|x| text(x, "by")) else {
             return self.plan_end(n, said, false, false, log);
         };
@@ -1844,6 +2042,30 @@ impl Writer {
         // The poll plan_close asks for is the one that starts it, now and not
         // at the next timer.
         self.plan_wind_up(n, said, false, false, true, log)
+    }
+
+    /// The end of a session whose plan was written but did not read back as
+    /// written: nothing starts, nothing is written again, and the person is
+    /// given the text the plan replaced.
+    fn no_plan(&mut self, n: u64, back: Back, replaced: &str, log: &mut Vec<String>) -> bool {
+        self.plan_start_drop(n);
+        let (why, said) = back.words();
+        log.push(format!(
+            "planning #{n}: {why}, so it holds no plan: nothing starts and nothing is written again"
+        ));
+        // A new session plans from the issue as it is: one that holds the
+        // plan, or a part of it, is put back first.
+        let said = match (back, replaced.is_empty()) {
+            (Back::Unseen, _) => plan_anew(said),
+            (_, true) => plan_back(said, "the title and the text it replaced"),
+            (_, false) => plan_back(said, "the title and the text it replaced, quoted below"),
+        };
+        let said = if replaced.is_empty() {
+            said
+        } else {
+            format!("{said}\n\n{replaced}")
+        };
+        self.plan_end(n, &said, false, true, log)
     }
 
     /// The end of a session whose plan is not written as its issue's text

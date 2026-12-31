@@ -433,8 +433,15 @@ fn owned(words: &[&str]) -> Vec<String> {
 
 /// The first turn's words: what to plan, the brief as its context, the type
 /// the title's own type names (`descriptor`), so pi-rukas does not guess it
-/// from the words left, and the issue when the runner takes it.
-pub(super) fn first(keep: &str, what: &str, kind: Option<&str>, issue: &str) -> Vec<String> {
+/// from the words left, the issue when the runner takes it, and tehas's
+/// layout with the approved request when it takes both.
+pub(super) fn first(
+    keep: &str,
+    what: &str,
+    kind: Option<&str>,
+    issue: &str,
+    layout: Option<&Layout>,
+) -> Vec<String> {
     let context = captured(fs::read(format!("{keep}/brief.md")).unwrap_or_default());
     let context = String::from_utf8_lossy(&context);
     let mut words = vec!["plan", what, "--start", "--context", &context];
@@ -446,7 +453,148 @@ pub(super) fn first(keep: &str, what: &str, kind: Option<&str>, issue: &str) -> 
         // duplicate check.
         words.extend(["--issue", issue]);
     }
+    if let Some(layout) = layout {
+        words.extend(["--template", &layout.template]);
+        if let Some(original) = &layout.original {
+            words.extend(["--original", original]);
+        }
+    }
     owned(&words)
+}
+
+/// The layout of a planned body that tehas ships: built into the console from
+/// `lib/`, so no file of a host or of the planned repository stands in for it.
+const LAYOUT_TEXT: &str = include_str!("../../../lib/plan-template.md");
+/// The file the layout is handed over in, in the layout folder.
+const LAYOUT: &str = "plan-template.md";
+/// The file the approved request is handed over in, beside it.
+const ORIGINAL: &str = "original.md";
+/// The keep's note that the mask changed the request, for the turn to say.
+pub(super) const MASKED: &str = "original.masked";
+
+/// Where the runner reads tehas's layout and the approved request, as the
+/// container sees the layout folder. No `original` when there is none or it
+/// is too long for the planner to keep.
+pub(super) struct Layout {
+    template: String,
+    original: Option<String>,
+}
+
+/// tehas's layout and the approved request, put into `folder` on the host:
+/// a folder of the turn's own beside the checkout, never in it, which the
+/// container is given read-only at `inside`. `original` is the file the
+/// dispatcher wrote at approval, "" for none. pi-rukas reads both files on
+/// the first turn alone: the session keeps them.
+pub(super) fn put_layout(
+    folder: &str,
+    inside: &str,
+    original: &str,
+    keep: &str,
+) -> Result<Layout, String> {
+    let request = if original.is_empty() {
+        None
+    } else {
+        let raw = fs::read(original).map_err(|e| format!("the request {original}: {e}"))?;
+        Some(String::from_utf8_lossy(&raw).into_owned())
+    };
+    let request = request.map(|raw| as_written(&raw));
+    let keeps = request.as_ref().filter(|(sent, _)| planner_keeps(sent));
+    let made = remove(folder)
+        .and_then(|()| fs::create_dir_all(folder))
+        .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(0o755)))
+        .and_then(|()| {
+            write_below(
+                Path::new(folder),
+                Path::new(LAYOUT),
+                LAYOUT_TEXT.as_bytes(),
+                0o644,
+            )
+        })
+        .and_then(|()| match keeps {
+            Some((sent, _)) => write_below(
+                Path::new(folder),
+                Path::new(ORIGINAL),
+                sent.as_bytes(),
+                0o644,
+            ),
+            None => Ok(()),
+        })
+        // Readable by the container's user whatever the umask.
+        .and_then(|()| {
+            [LAYOUT, ORIGINAL]
+                .iter()
+                .map(|name| Path::new(folder).join(name))
+                .filter(|path| path.is_file())
+                .try_for_each(|path| fs::set_permissions(path, fs::Permissions::from_mode(0o644)))
+        });
+    made.map_err(|e| format!("could not put the plan layout into {folder}: {e}"))?;
+    if request.is_some() && keeps.is_none() {
+        say("tehas plan: the request is too long for the planner to keep whole, it plans in tehas's layout without it");
+    }
+    if keeps.is_some_and(|(_, masked)| *masked) {
+        say("tehas plan: the mask changed the request before the planner was given it");
+        let _ = fs::write(format!("{keep}/{MASKED}"), "");
+    }
+    Ok(Layout {
+        template: format!("{inside}/{LAYOUT}"),
+        original: keeps.map(|_| format!("{inside}/{ORIGINAL}")),
+    })
+}
+
+/// The file of the approved request the dispatcher writes beside a first
+/// turn's brief, the brief's name and `.original`; "" when there is none.
+pub(super) fn original_beside(brief: &str) -> String {
+    let original = format!("{brief}.original");
+    if Path::new(&original).is_file() {
+        original
+    } else {
+        String::new()
+    }
+}
+
+/// The request as the write of a plan will hold it: masked and disarmed, as
+/// that write masks and disarms the whole body, so the block the planner
+/// places keeps its hash on the issue; and whether the mask changed it. The
+/// mask drops the invisible characters of a text always, as a joiner within
+/// an emoji, so they are taken out of the text it is compared with: their
+/// loss is no secret masked. A text with nothing to mask or disarm and no
+/// invisible character stays byte for byte.
+fn as_written(raw: &str) -> (String, bool) {
+    let masked = tehas_core::text::masked(raw);
+    let seen = raw.chars().filter(|c| !tehas_core::mask::is_format(*c));
+    let changed = !seen.eq(masked.chars());
+    (tehas_core::text::disarm(&masked).into_owned(), changed)
+}
+
+/// pi-rukas's bound on the request, folded with its fence: 16,384 UTF-16
+/// units (`PLAN_ORIGINAL_MAX_CHARS`). A longer one refuses the whole plan.
+const ORIGINAL_MAX: usize = 16_384;
+
+/// Whether pi-rukas 3.2 keeps `text` as the original (`planOriginal`): the
+/// text itself and its folded section within [`ORIGINAL_MAX`], counted as
+/// JavaScript counts a string. The id it mints is taken at its longest.
+fn planner_keeps(text: &str) -> bool {
+    let units = |s: &str| s.encode_utf16().count();
+    let lf = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut longest = 0;
+    let mut run = 0;
+    for c in lf.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat((longest + 1).max(4));
+    let id = "x".repeat(64);
+    let sha = "0".repeat(64);
+    let section = [
+        format!("<details data-pi=\"original\" data-id=\"{id}\">"),
+        "<summary>The original request</summary>".into(),
+        String::new(),
+        format!("{fence}pi-original v1 id={id} sha256={sha}\n{lf}\n{fence}"),
+        String::new(),
+        "</details>".into(),
+    ]
+    .join("\n");
+    units(text) <= ORIGINAL_MAX && units(&section) + 2 <= ORIGINAL_MAX
 }
 
 pub(super) fn later(
@@ -557,6 +705,8 @@ pub(super) struct Turn<'a> {
     pub tree: &'a str,
     pub state: &'a str,
     pub images: &'a str,
+    /// The layout folder of a first turn, gone with the turn.
+    pub layout: &'a str,
     pub log: &'a str,
 }
 
@@ -644,6 +794,18 @@ fn runner_why(d: &Value) -> String {
         .join(": ")
 }
 
+/// The words pi-rukas opens its refusal of a layout with
+/// (`parsePlanTemplate`), on the first turn and on a later one alike.
+const LAYOUT_REFUSED: &str = "the template is refused";
+
+/// What a person reads when the planner refused the layout this tehas
+/// ships: a fault of the install, not of the request, and nothing planned.
+fn layout_refused(said: &str) -> Option<String> {
+    said.starts_with(LAYOUT_REFUSED).then(|| {
+        format!("the planner refused the plan layout this tehas ships, lib/{LAYOUT}, so nothing was planned and the issue is as it was; this tehas and its sandbox image do not match, update both ({said})")
+    })
+}
+
 /// The turn failed. The session, when it is known, and what went wrong are
 /// all that is left for the caller; `lost` says the session is gone, so the
 /// caller ends it. The reason goes in the output too, so the dispatcher can
@@ -715,7 +877,7 @@ fn finish(turn: &Turn, rc: i32, doc: &str, started: u64) -> u8 {
             "tehas plan: could not keep the exit status in {keep}"
         ));
     }
-    let removed = [tree, turn.state, turn.images].map(remove);
+    let removed = [tree, turn.state, turn.images, turn.layout].map(remove);
     if removed.iter().any(Result::is_err) {
         warn(&format!(
             "tehas plan: could not remove the workspace {tree}"
@@ -738,6 +900,10 @@ fn finish(turn: &Turn, rc: i32, doc: &str, started: u64) -> u8 {
         }
         124 => return give_up(turn, sid, "the turn ran out of time", false),
         _ => {
+            let said = answer.pointer("/error/message").and_then(Value::as_str);
+            if let Some(what) = said.and_then(layout_refused) {
+                return give_up(turn, sid, &what, false);
+            }
             let why = runner_why(&answer);
             let why = if why.is_empty() {
                 why
@@ -1054,11 +1220,11 @@ mod tests {
         let keep = s.at("keep");
         let context = "# T\n\nBody.";
         assert_eq!(
-            first(&keep, "T (issue #7)", None, ""),
+            first(&keep, "T (issue #7)", None, "", None),
             owned(&["plan", "T (issue #7)", "--start", "--context", context])
         );
         assert_eq!(
-            first(&keep, "T (issue #7)", None, "7"),
+            first(&keep, "T (issue #7)", None, "7", None),
             owned(&[
                 "plan",
                 "T (issue #7)",
@@ -1071,7 +1237,7 @@ mod tests {
         );
         // The type the title named goes to the planner, before the issue.
         assert_eq!(
-            first(&keep, "T (issue #7)", Some("chore"), "7"),
+            first(&keep, "T (issue #7)", Some("chore"), "7", None),
             owned(&[
                 "plan",
                 "T (issue #7)",
@@ -1083,6 +1249,263 @@ mod tests {
                 "--issue",
                 "7"
             ])
+        );
+    }
+
+    /// A runner that takes both gets tehas's layout and the approved request
+    /// as files of the workspace, after the issue.
+    #[test]
+    fn a_first_turn_hands_the_layout_and_the_approved_request_as_files() {
+        let s = Scratch::new("first-layout");
+        fs::create_dir_all(s.0.join("keep")).unwrap();
+        s.write("keep/brief.md", "# T\n\nBody.\n");
+        let keep = s.at("keep");
+        let both = Layout {
+            template: "/w/.tehas/plan-template.md".into(),
+            original: Some("/w/.tehas/original.md".into()),
+        };
+        assert_eq!(
+            first(&keep, "T (issue #7)", None, "7", Some(&both)),
+            owned(&[
+                "plan",
+                "T (issue #7)",
+                "--start",
+                "--context",
+                "# T\n\nBody.",
+                "--issue",
+                "7",
+                "--template",
+                "/w/.tehas/plan-template.md",
+                "--original",
+                "/w/.tehas/original.md"
+            ])
+        );
+        let alone = Layout {
+            original: None,
+            ..both
+        };
+        assert_eq!(
+            first(&keep, "T (issue #7)", None, "", Some(&alone)),
+            owned(&[
+                "plan",
+                "T (issue #7)",
+                "--start",
+                "--context",
+                "# T\n\nBody.",
+                "--template",
+                "/w/.tehas/plan-template.md"
+            ])
+        );
+    }
+
+    /// The approved request whole, from the file the dispatcher wrote: its
+    /// line ends, its trailing spaces and blank lines, its fences and a pasted
+    /// contract. It and the layout stand in a folder of their own, outside
+    /// the checkout, readable by anyone, and only what the write of a plan
+    /// would change in the request is changed.
+    #[test]
+    fn the_original_request_is_the_approved_text_byte_for_byte() {
+        let s = Scratch::new("original");
+        fs::create_dir_all(s.0.join("keep")).unwrap();
+        let bodies = [
+            "Make search fast.",
+            "Line one  \r\nline two\r\n\r\n- a\n- b\n\n\n",
+            "Paste:\n\n```pi-spec v1\n{\"problem\":\"x\"}\n```\n\n````\nfour\n````\nÄäkköset ja emoji 🙂\n",
+            "",
+        ];
+        for body in bodies {
+            s.write("request", body);
+            let put = put_layout(
+                &s.at("layout"),
+                "/w.layout",
+                &s.at("request"),
+                &s.at("keep"),
+            );
+            let put = put.expect("the layout is put");
+            assert_eq!(put.template, "/w.layout/plan-template.md");
+            assert_eq!(put.original.as_deref(), Some("/w.layout/original.md"));
+            assert_eq!(s.read("layout/original.md"), body, "{body:?}");
+            assert_eq!(s.read("layout/plan-template.md"), LAYOUT_TEXT);
+            let mode = |p: &str| fs::metadata(s.0.join(p)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode("layout"), 0o755);
+            assert_eq!(mode("layout/original.md"), 0o644);
+            assert_eq!(mode("layout/plan-template.md"), 0o644);
+            assert!(!s.has("keep/original.masked"));
+        }
+        // A marker of tehas in the request is disarmed, as the write of the
+        // plan disarms the whole body.
+        let marked = format!(
+            "See {} here.\n",
+            tehas_core::question::question_marker("plan", 7, 2)
+        );
+        s.write("request", &marked);
+        put_layout(
+            &s.at("layout"),
+            "/w.layout",
+            &s.at("request"),
+            &s.at("keep"),
+        )
+        .unwrap();
+        let kept = s.read("layout/original.md");
+        assert_eq!(kept, tehas_core::text::disarm(&marked));
+        assert_ne!(kept, marked);
+        // No request: the layout alone.
+        let put = put_layout(&s.at("layout"), "/w.layout", "", &s.at("keep")).unwrap();
+        assert_eq!(put.original, None);
+        assert!(!s.has("layout/original.md"));
+    }
+
+    /// A request the mask changed goes over masked, and the keep notes it
+    /// for the turn to say, without the value.
+    #[test]
+    fn a_request_the_mask_changed_is_noted_without_its_value() {
+        let s = Scratch::new("original-masked");
+        fs::create_dir_all(s.0.join("keep")).unwrap();
+        let token = "github_pat_ABC123DEF456GHI789JOK012";
+        s.write("request", &format!("Use {token} to read it.\n"));
+        put_layout(
+            &s.at("layout"),
+            "/w.layout",
+            &s.at("request"),
+            &s.at("keep"),
+        )
+        .unwrap();
+        let kept = s.read("layout/original.md");
+        assert!(!kept.contains(token), "{kept}");
+        assert!(s.has(&format!("keep/{MASKED}")));
+        assert!(!s.read(&format!("keep/{MASKED}")).contains("ABC123"));
+    }
+
+    /// An emoji joined by a zero-width joiner, and the other invisible
+    /// characters the mask drops, are no secret masked: the turn does not say
+    /// that the mask changed the request. The mask drops them still.
+    #[test]
+    fn an_emoji_joined_by_an_invisible_character_is_not_said_to_hide_a_secret() {
+        for t in [
+            "Family \u{1F468}\u{200D}\u{1F469} here",
+            "soft\u{AD}hyphen",
+            "bom \u{FEFF}x",
+            "a\u{200B}b",
+        ] {
+            assert!(!as_written(t).1, "{t:?}");
+        }
+        let s = Scratch::new("original-emoji");
+        fs::create_dir_all(s.0.join("keep")).unwrap();
+        s.write("request", "Family \u{1F468}\u{200D}\u{1F469} here\n");
+        put_layout(
+            &s.at("layout"),
+            "/w.layout",
+            &s.at("request"),
+            &s.at("keep"),
+        )
+        .unwrap();
+        assert!(!s.has(&format!("keep/{MASKED}")));
+        assert!(as_written("Use github_pat_ABC123DEF456GHI789JOK012 \u{200D}").1);
+    }
+
+    /// A request the planner would refuse for its size is not handed over:
+    /// the layout still is, and the planner plans as it did before.
+    #[test]
+    fn a_request_too_long_for_the_planner_is_left_out() {
+        assert!(planner_keeps("Make search fast."));
+        assert!(planner_keeps(&"x".repeat(16_000)));
+        assert!(!planner_keeps(&"x".repeat(16_300)));
+        assert!(!planner_keeps(&"x".repeat(16_385)));
+        // Its length is counted as the planner counts it, in UTF-16 units.
+        assert!(planner_keeps(&"ä".repeat(16_000)));
+        assert!(!planner_keeps(&"🙂".repeat(8_200)));
+        let s = Scratch::new("original-long");
+        fs::create_dir_all(s.0.join("keep")).unwrap();
+        s.write("request", &"x".repeat(20_000));
+        let put = put_layout(
+            &s.at("layout"),
+            "/w.layout",
+            &s.at("request"),
+            &s.at("keep"),
+        )
+        .unwrap();
+        assert_eq!(put.original, None);
+        assert!(!s.has("layout/original.md"));
+        assert!(s.has("layout/plan-template.md"));
+    }
+
+    /// The shipped layout keeps to what pi-rukas takes (docs/headless.md of
+    /// pi-rukas 3.2.0): both machine parts folded above all prose, each slot
+    /// once, and no line a template may not hold.
+    #[test]
+    fn the_shipped_layout_is_one_the_planner_takes() {
+        let lines: Vec<&str> = LAYOUT_TEXT.split('\n').collect();
+        let slot = |name: &str| {
+            let at: Vec<usize> = (0..lines.len())
+                .filter(|&i| lines[i] == format!("{{{{{name}}}}}"))
+                .collect();
+            assert_eq!(at.len(), 1, "{{{{{name}}}}} once");
+            let i = at[0];
+            assert!(i == 0 || lines[i - 1].is_empty(), "blank above {name}");
+            assert!(
+                lines.get(i + 1).is_none_or(|l| l.is_empty()),
+                "blank below {name}"
+            );
+            i
+        };
+        let (contract, original) = (slot("contract"), slot("original"));
+        for prose in [
+            "summary",
+            "size",
+            "done_when",
+            "where",
+            "out_of_scope",
+            "open_questions",
+            "rest",
+        ] {
+            assert!(
+                slot(prose) > contract.max(original),
+                "{prose} below the machine parts"
+            );
+        }
+        let folded = |at: usize, pi: &str| {
+            let open = (0..at).rev().find(|&i| lines[i].starts_with("<details"));
+            assert_eq!(
+                open.map(|i| lines[i]),
+                Some(format!("<details data-pi=\"{pi}\">").as_str())
+            );
+            assert!(lines[at..].contains(&"</details>"));
+        };
+        folded(contract, "spec");
+        folded(original, "original");
+        for line in &lines {
+            assert!(!line.contains("```") && !line.contains("~~~"), "{line}");
+            assert!(!line.chars().any(|c| c.is_control()), "{line:?}");
+            let fold = line.starts_with("<details")
+                || line.starts_with("<summary>") && line.ends_with("</summary>")
+                || *line == "</details>";
+            assert!(!line.contains('<') || fold, "{line}");
+        }
+    }
+
+    /// The planner refused tehas's own layout: the person reads that it was
+    /// the layout of this tehas, not their request, and no plan is kept.
+    #[test]
+    fn a_layout_the_planner_refuses_says_so_and_keeps_no_plan() {
+        let doc = r#"{"exitCode":40,"error":{"code":"bad-arguments","message":"the template is refused: line 3: the slot {{contract}} needs a blank line above and below"}}"#;
+        let (s, code) = ended("layout-refused", 40, doc, "");
+        assert_eq!(code, 2);
+        let said: Value = serde_json::from_str(&s.read("out.json")).expect("json");
+        let why = said["why"].as_str().expect("a reason");
+        assert!(
+            why.starts_with("the planner refused the plan layout this tehas ships"),
+            "{why}"
+        );
+        assert!(why.contains("needs a blank line above and below"), "{why}");
+        assert!(said.get("update").is_none() && said.get("filed").is_none());
+        assert!(!s.has("keep/draft.json"));
+        // Another refusal of the runner reads as before.
+        let doc = r#"{"exitCode":40,"error":{"code":"bad-arguments","message":"--issue needs a number"}}"#;
+        let (s, _) = ended("other-refused", 40, doc, "");
+        let said: Value = serde_json::from_str(&s.read("out.json")).expect("json");
+        assert_eq!(
+            said["why"],
+            json!("the runner exited 40 (bad-arguments: --issue needs a number)")
         );
     }
 
@@ -1177,6 +1600,7 @@ mod tests {
             tree: &paths[2],
             state: &paths[3],
             images: &paths[4],
+            layout: "",
             log: &paths[5],
         }
     }

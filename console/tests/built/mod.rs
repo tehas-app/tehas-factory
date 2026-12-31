@@ -4,18 +4,27 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
+use std::time::Duration;
 
 /// The program of a package of the workspace, named as the package: above the
-/// harness when the workspace built it, built once here otherwise.
+/// harness when the workspace built it, built once here otherwise. One above that is
+/// older than the harness is taken, and a test that fails says so ([`older_by`]).
 pub fn built(package: &str, once: &Once) -> PathBuf {
     let above = || {
         let exe = std::env::current_exe().unwrap();
-        exe.ancestors()
-            .skip(1)
+        let found = (exe.ancestors().skip(1))
             .map(|dir| dir.join(package))
-            .find(|p| p.is_file())
+            .find(|p| p.is_file())?;
+        Some((exe, found))
     };
-    if let Some(found) = above() {
+    if let Some((test, found)) = above() {
+        if let Some(by) = older_by(&found, &test) {
+            eprintln!(
+                "{} is {} minutes older than this test: where {package} was changed since, name it in the run too, with -p, or take --workspace",
+                found.display(),
+                by.as_secs() / 60
+            );
+        }
         return found;
     }
     once.call_once(|| {
@@ -44,5 +53,16 @@ pub fn built(package: &str, once: &Once) -> PathBuf {
             String::from_utf8_lossy(&out.stderr)
         );
     });
-    above().unwrap_or_else(|| panic!("{package} of this build is above the test binary"))
+    let built =
+        above().unwrap_or_else(|| panic!("{package} of this build is above the test binary"));
+    built.1
+}
+
+/// How much older than `test`, which runs, `program` is. That alone is no fault: a run that has only
+/// a test to build leaves the program as it is. But cargo builds the program of a package
+/// only in a run that names it, so a kept build folder can hold one of another day, and
+/// nothing beside it says from which sources it is.
+fn older_by(program: &Path, test: &Path) -> Option<Duration> {
+    let built = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    built(test)?.duration_since(built(program)?).ok()
 }

@@ -1249,6 +1249,96 @@ fn a_first_turn_names_its_issue_with_issue_when_the_runner_takes_it() {
     );
 }
 
+/// A runner that takes tehas's layout and the approved request: pi-rukas
+/// 3.2.0 and later.
+const CAPS_LAYOUT: &str =
+    "{\"contract\":\"0.14.0\",\"features\":{\"planTurns\":true},\"verbs\":{\"plan\":{\"flags\":[\"--start\",\"--context\",\"--resume\",\"--answer\",\"--confirm\",\"--issue\",\"--template\",\"--original\"]}}}\n";
+
+#[test]
+fn a_first_turn_hands_tehas_layout_and_the_approved_request_when_the_runner_takes_both() {
+    let p = Plan::new("layout-flags");
+    p.w.fx("caps.json", CAPS_LAYOUT);
+    p.runner_keeps("{\"turn\":1}");
+    // The product tracks files of the names the layout is handed over in:
+    // they stay as the product has them.
+    let upstream = p.t().join("git/acme/widget");
+    fs::create_dir_all(upstream.join(".tehas")).unwrap();
+    fs::write(
+        upstream.join(".tehas/plan-template.md"),
+        "the product's own\n",
+    )
+    .unwrap();
+    fs::write(upstream.join(".tehas/original.md"), "the product's other\n").unwrap();
+    git(&upstream, &["add", "-f", "--", ".tehas"]);
+    git(
+        &upstream,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "own",
+        ],
+    );
+    git(&p.checkout, &["fetch", "-q", "origin"]);
+    git(&p.checkout, &["reset", "-q", "--hard", "origin/main"]);
+    let body = "Make it fast.  \r\n\r\n```pi-spec v1\n{\"problem\":\"pasted\"}\n```\n\n";
+    p.brief(&format!("# Faster search\n\n{body}\n"));
+    // The request as the dispatcher writes it beside the brief.
+    p.w.fx("brief.md.original", body);
+    let words = p.turn();
+    let r = p.plan(&words);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let ws = p.work.join("widget");
+    let tail = p.tail();
+    let flags = format!(
+        "--issue 7 --template {ws}.layout/plan-template.md --original {ws}.layout/original.md ",
+        ws = ws.display()
+    );
+    assert!(tail.ends_with(&flags), "{tail}");
+    // Given read-only, from a folder beside the workspace and not in it.
+    let given = format!("{}.layout:{}.layout:ro", p.tree.display(), ws.display());
+    assert_eq!(
+        p.after("-v").iter().filter(|v| **v == given).count(),
+        1,
+        "{:?}",
+        p.after("-v")
+    );
+    // The planner read the layout this tehas ships and the request byte for
+    // byte as it was approved.
+    assert_eq!(
+        read(p.t().join("calls/template.seen")),
+        fs::read_to_string(root().join("lib/plan-template.md")).unwrap()
+    );
+    assert_eq!(read(p.t().join("calls/original.seen")), body);
+    // The product's own files are as it has them, and git sees no change.
+    assert_eq!(
+        read(p.t().join("calls/tracked-template.seen")),
+        "the product's own\n"
+    );
+    assert_eq!(
+        read(p.t().join("calls/tracked-original.seen")),
+        "the product's other\n"
+    );
+    assert_eq!(read(p.t().join("calls/tree.status")), "");
+    // The folder goes with the turn.
+    assert!(!p.work.join("widget-plan-7.layout").exists());
+
+    // A runner that takes only one of the two gets neither, and no folder.
+    p.plan_reset();
+    p.w.fx("caps.json", &CAPS_LAYOUT.replace(",\"--original\"", ""));
+    p.runner_keeps("{\"turn\":1}");
+    let r = p.plan(&words);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&p.tail(), "--template");
+    lacks(&p.tail(), "--original");
+    assert!(!p.after("-v").iter().any(|v| v.contains(".layout:")));
+    assert_eq!(read(p.t().join("calls/template.seen")), "");
+}
+
 #[test]
 fn a_first_turn_gives_the_titles_own_type_with_type_when_the_runner_takes_it() {
     let p = Plan::new("type-flag");

@@ -28,7 +28,7 @@ use std::io::Read;
 use std::path::Path;
 use tehas_core::plan::{
     checked, clip_plan, holds_whole, made, refusal_document, text_of, text_over, APPLY_READY,
-    DRAFTED, SPEC_INFO, TAKE_ALL_THE_SAME,
+    DRAFTED, MASKED_SAID, SPEC_INFO, TAKE_ALL_THE_SAME,
 };
 use tehas_core::question;
 
@@ -246,6 +246,15 @@ pub fn outcome(rc: i64, session: &str, keep: &Path, doc: &str) -> Result<String,
     if text.is_empty() && question.is_null() && filed.is_empty() {
         return Err("the turn said and asked nothing".into());
     }
+    // The turn that handed the request over says once that the mask changed
+    // it, never what it changed.
+    let note = keep.join(turn::MASKED);
+    let text = if note.exists() {
+        let _ = std::fs::remove_file(&note);
+        format!("{text}\n\n{MASKED_SAID}")
+    } else {
+        text
+    };
     Ok(document(session, &text, &question, &filed, more))
 }
 
@@ -388,7 +397,7 @@ pub fn update(session: &str, keep: &Path, was: &str) -> Result<String, String> {
     };
     let more = format!(
         ",\"update\":{}",
-        json!({"title": plan.title, "body": plan.body})
+        json!({"title": plan.title, "body": plan.body, "replaced": plan.replaced})
     );
     Ok(document(session, &plan.text, &Value::Null, &[], &more))
 }
@@ -469,6 +478,20 @@ mod tests {
     }
 
     const DRAFT: &str = r#"{"text":"Drafted.","title":"Fast","spec":"Do it.","questions":[{"question":"Both?","resolution":"Yes"}]}"#;
+
+    /// The turn that handed over a request the mask changed says so once,
+    /// and names no value.
+    #[test]
+    fn a_turn_says_once_that_the_mask_changed_the_request() {
+        let k = keep();
+        std::fs::write(k.join(turn::MASKED), "").unwrap();
+        let asked = r#"{"text":"Q.","questions":[{"question":"Which?"}]}"#;
+        let v = parsed(&outcome(11, "abc", &k, asked).unwrap());
+        assert_eq!(v["text"], format!("Q.\n\n{MASKED_SAID}"));
+        assert!(!k.join(turn::MASKED).exists());
+        let v = parsed(&outcome(11, "abc", &k, asked).unwrap());
+        assert_eq!(v["text"], "Q.");
+    }
 
     #[test]
     fn a_draft_offers_to_update_the_issue_and_is_kept() {
@@ -904,7 +927,8 @@ mod tests {
         let v = parsed(&out);
         assert_eq!(
             v["update"],
-            json!({"title": "feat: fast", "body": "## Outcome\n\nThe p95 is under 100 ms."})
+            json!({"title": "feat: fast", "body": "## Outcome\n\nThe p95 is under 100 ms.",
+                   "replaced": "<details><summary>The text it replaced</summary>\n\n> # search\n> \n> make it fast\n> \n> really\n\n</details>"})
         );
         assert_eq!(v["question"], Value::Null);
         assert_eq!(v["text"], "This issue now holds the plan. Apply `tehas:ready` to build it.\n\n<details><summary>The text it replaced</summary>\n\n> # search\n> \n> make it fast\n> \n> really\n\n</details>");
@@ -1066,10 +1090,8 @@ mod tests {
         }
         // A draft that passes is written as before, with its `update`.
         let v = refused(&json!({"title": "feat: faster search", "spec": good}).to_string());
-        assert_eq!(
-            v["update"],
-            json!({"title": "feat: faster search", "body": good})
-        );
+        assert_eq!(v["update"]["title"], "feat: faster search");
+        assert_eq!(v["update"]["body"], json!(good));
         assert!(v["question"].is_null());
     }
 
