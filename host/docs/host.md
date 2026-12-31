@@ -161,7 +161,7 @@ commands a person does.
 | Needs                                          | Why                                                                                                                    |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | systemd, and lingering on for the tehas user    | The dispatcher is a systemd user timer. `loginctl enable-linger` is what lets it poll when nobody is logged in. `sudo ./bootstrap.sh root` enables it |
-| A Docker daemon of its own                     | Every cycle, planning turn and index run is a container here. Sharing a daemon with another factory would put its containers in this factory's slice, and an issue of one would wait while the other works on the same number |
+| A Docker daemon of its own                     | Every cycle, planning turn and index run is a container here. Sharing a daemon with another factory would put its containers in this factory's slice, and an issue of one would wait while the other works on the same number, and one could end a planning turn, an index run or a preview of the other |
 | The published ports to itself                  | The docs server answers on port 8080 of `TEHAS_HOST_ADDR` and the edge router on 8081. Two factories on one host would want the same ports |
 | One Unix user who is in the `docker` group     | Everything tehas runs belongs to that user. The group makes it root-equivalent on this host, which is why the host is not shared |
 | `~/.config/tehas/env`, mode 600                | The model endpoints' tokens and the MCP server's settings. Never in git. See [Secrets and trust](#secrets-and-trust) |
