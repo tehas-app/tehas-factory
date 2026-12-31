@@ -58,9 +58,10 @@ a path inside a checkout, whose files change with each merge.
 **The cleaner.** `tehasbot clean`, from `tehas-clean.timer` once an hour, removes
 what the host can make again once nothing has touched it for
 `TEHAS_CLEAN_AFTER` hours (24 unless the instance says otherwise): the build
-output of a kept workspace - every directory anywhere under it whose name is one
+output of a kept workspace - the directories under it whose name is one
 of `TEHAS_CLEAN_DIRS`, the toolchain names listed in [Commands](/tools), when git
-ignores all that is in it - and the
+ignores all that is in them, but none inside a directory with a dot that is not in the
+list - and the
 cycle's `cache`, its copy of the code index. The same step walks the trees beside
 the workspace that hold build output of their own: `tehas-<issue>.before-retry.<time>`,
 the workspaces that retries set aside, and the worktrees of a cycle under either - a
@@ -80,8 +81,9 @@ for the age rule, in a tree a cycle wrote. Git and the bound around it are named
 by absolute path and run under a cleared environment that reads no config file at
 all, and the answer is used only when it names an existing directory under
 `~/tehas/work`; an issue is left whole when git cannot answer. It follows no
-symlink, and enters no dot-name, which is what
-keeps those trees out of the removal. It holds the issue's lock while it removes,
+symlink, and enters no directory with a dot but one that `TEHAS_CLEAN_DIRS` names,
+which by the default list keeps those trees out of the walk; one that holds a repository
+stays under any name. It holds the issue's lock while it removes,
 so no cycle starts under it, and it removes nothing for an issue whose lock file
 is not there to hold, or whose lock the probe cannot tell: a link, a directory or
 a lock no one can open is read as a lock a cycle holds, because a lock is held by

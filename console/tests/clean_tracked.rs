@@ -763,3 +763,39 @@ fn a_namesake_of_a_deleted_file_keeps_its_folder_and_no_other() {
     gone(format!("{dir}/node_modules"));
     gone(format!("{dir}/target"));
 }
+
+/// The names that begin with a dot are in the list too, and go on the same terms. The
+/// harm: they stay until the workspace goes, and fill the disk.
+#[test]
+fn a_listed_name_with_a_dot_goes_as_every_other_does() {
+    for road in ["ended", "hourly"] {
+        let h = Host::new("tracked-dots");
+        let dir = h.ws("-7");
+        write(format!("{dir}/.gitignore"), ".venv/\n.cache/\n");
+        write(format!("{dir}/site/.next/page.js"), "committed\n");
+        h.git(&dir, &["init", "-q", "-b", "main"]);
+        h.git(&dir, &["add", "."]);
+        h.git(&dir, &["-c", "user.name=t", "commit", "-qm", "one"]);
+        mkdir(h.th("/repos"));
+        h.git(&dir, &["clone", "-q", ".", &h.checkout()]);
+        h.started_from(7, &dir, &h.worktree_head(&dir).unwrap());
+        write(format!("{dir}/.venv/bin/python"), "x\n");
+        symlink("bin", format!("{dir}/.venv/link")).unwrap();
+        // One that ignores itself, as its program leaves it.
+        write(format!("{dir}/app/.pytest_cache/.gitignore"), "*\n");
+        write(format!("{dir}/app/.pytest_cache/v/last"), "x\n");
+        write(format!("{dir}/.cache/target/other"), "x\n");
+        write(format!("{dir}/site/.next/page.js"), "work of this cycle\n");
+        write(h.cycle_lock(7), "");
+        let log = match road {
+            "ended" => ended_of(&h, &h.t(""), tehas_core::settings::rules::CLEAN_DIRS),
+            _ => hourly(&h, &dir),
+        };
+        gone(format!("{dir}/.venv"));
+        gone(format!("{dir}/app/.pytest_cache"));
+        there(format!("{dir}/.cache/target/other"));
+        there(format!("{dir}/.git/HEAD"));
+        there(format!("{dir}/site/.next/page.js"));
+        has(&log, &format!("kept {dir}/site/.next: git tracks"));
+    }
+}

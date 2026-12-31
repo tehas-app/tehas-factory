@@ -516,6 +516,18 @@ mod tests {
         }
     }
 
+    /// The harm: a place that cannot be looked at is taken for one where nothing is.
+    #[test]
+    fn what_cannot_be_looked_at_is_not_nothing() {
+        let dir = TestDir::new("own-files-kind");
+        fs::write(dir.join("file"), "x").unwrap();
+        for nothing in ["none", "none/below", "file/below"] {
+            assert_eq!(kind(&dir.join(nothing)), Ok(None), "{nothing}");
+        }
+        let no = kind(&dir.join("n".repeat(300))).unwrap_err();
+        assert!(no.contains("cannot be looked at"), "{no}");
+    }
+
     /// The harm: git reads an index that was cut off, ends with 0 and lacks files.
     #[test]
     fn an_index_is_believed_only_whole() {
