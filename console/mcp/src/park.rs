@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::sync::LazyLock;
-use tehas_core::mask::{mask, mask_lines};
+use tehas_core::mask::{mask, mask_lines_to_join, mask_to_join};
 use tehas_core::question::park_sig;
 
 use tehas_core::outcome::{OUTCOMES, STOPS};
@@ -102,7 +102,7 @@ fn issue_arg(args: &Args) -> Result<u64, ReadError> {
 /// Masked first, then one line, then cut: a cut never leaves part of a
 /// secret the mask would have known whole.
 fn line(s: &str) -> String {
-    one_line(&mask(s))
+    one_line(&mask_to_join(s))
 }
 
 fn one_line(masked: &str) -> String {
@@ -219,12 +219,10 @@ fn word_of(w: Option<&str>) -> Option<String> {
 }
 
 /// The lines of each of `texts`, all of them masked as one window, as those of a log
-/// are.
-fn masked_lines(texts: &[&str]) -> Vec<Vec<String>> {
+/// are, each with whether it was left out.
+fn masked_lines(texts: &[&str]) -> Vec<Vec<(String, bool)>> {
     let raw = texts.iter().flat_map(|text| text.lines());
-    let mut masked = mask_lines(&raw.map(str::to_string).collect::<Vec<_>>())
-        .0
-        .into_iter();
+    let mut masked = mask_lines_to_join(&raw.map(str::to_string).collect::<Vec<_>>()).into_iter();
     let of = |text: &&str| masked.by_ref().take(text.lines().count()).collect();
     texts.iter().map(of).collect()
 }
@@ -247,11 +245,17 @@ fn checks(e: &ResultEntry) -> (Vec<String>, bool) {
     texts.push(evidence);
     let mut masked = masked_lines(&texts);
     let evidence = masked.pop().unwrap_or_default();
-    let failing = evidence.iter().filter(|l| CHECK.is_match(l));
-    let mut found: Vec<String> = masked
-        .iter()
-        .map(|text| one_line(&text.join(" ")))
-        .collect();
+    let evidence = evidence.iter().map(|(line, _)| line);
+    let failing = evidence.filter(|l| CHECK.is_match(l));
+    // With a line left out nothing of the text is joined.
+    let joined = |text: &Vec<(String, bool)>| {
+        let lines: Vec<&str> = text.iter().map(|(line, _)| line.as_str()).collect();
+        match lines.len() > 1 && text.iter().any(|(_, left_out)| *left_out) {
+            true => "***".to_string(),
+            false => one_line(&lines.join(" ")),
+        }
+    };
+    let mut found: Vec<String> = masked.iter().map(joined).collect();
     found.extend(failing.map(|l| one_line(l)));
     for l in found {
         if l.is_empty() || out.iter().any(|o| o.contains(l.as_str())) {
@@ -354,20 +358,19 @@ fn held_word(s: &Session, key: &str) -> Option<Scalar> {
     }
 }
 
-/// The signature of a park, by the words as the answer shows them: each goes through the
-/// mask before the signature is made.
+/// The signature of a park, of the words on record.
 fn sig_of(s: &Session) -> String {
-    let word = |k: &str| s.text(k).map(mask).unwrap_or_default();
+    let word = |k: &str| s.text(k).unwrap_or("");
     let step = match word("lastStep") {
-        w if w.is_empty() => "-".to_string(),
+        "" => "-",
         w => w,
     };
     park_sig(
-        &step,
-        &word("cap"),
-        &word("parkReason"),
-        &word("failureKind"),
-        &word("failureCause"),
+        step,
+        word("cap"),
+        word("parkReason"),
+        word("failureKind"),
+        word("failureCause"),
     )
 }
 
@@ -571,6 +574,44 @@ mod tests {
         }
     }
 
+    /// A line that is left out takes a name with it, whose secret stands on the next. It can
+    /// be left out for one line of a value of two.
+    #[test]
+    fn nothing_is_joined_to_a_line_that_is_left_out() {
+        const VAR: &str = "MADEUP_JOINED_SECRET";
+        if let Ok(left_out) = std::env::var("MADEUP_LEFT_OUT") {
+            let of = |said: &str| {
+                let of = json!({"issue": 7, "causeEvidence": [said, "FAIL: b"]});
+                checks(&serde_json::from_value(of).unwrap()).0
+            };
+            let next = "madeUp0123456789value";
+            assert_eq!(
+                of(&format!("FAIL: {left_out} Bearer \n{next}")),
+                ["***", "FAIL: b"]
+            );
+            assert_eq!(of("FAIL: a\nand c"), ["FAIL: a and c", "FAIL: b"]);
+            return;
+        }
+        let name = "park::tests::nothing_is_joined_to_a_line_that_is_left_out";
+        for (value, left_out) in [
+            ("wide\u{1f600}part-2210", r"\u0077ide\ud83d\ude00part-2210"),
+            (
+                "one \"half\" 4417\ntwo \"halves\" 9026",
+                r#"two \"halves\" 9026"#,
+            ),
+        ] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(VAR, value)
+                .env("MADEUP_LEFT_OUT", left_out)
+                .env("HOME", "/nonexistent")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{out:?}");
+        }
+    }
+
     #[test]
     fn a_check_line_names_a_failure() {
         for l in [
@@ -604,5 +645,8 @@ mod tests {
         let token = |n: &str| format!("verify-failed:ghp_{}", n.repeat(36));
         assert_eq!(of(&token("a")), of(&token("b")));
         assert_ne!(of(&token("a")), of(plain));
+        // A stop before the first step has the step that the marker gives it.
+        let none = Session::from_line(b"{}").unwrap();
+        assert_eq!(sig_of(&none), park_sig("-", "", "", "", ""));
     }
 }

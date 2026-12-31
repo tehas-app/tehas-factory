@@ -1,0 +1,106 @@
+# Who calls a mask, outside of tests: file | function | call | how often | the ways of what it gets.
+# ways_tests.rs reads it, and has a chain for each way.
+analytics/src/run.rs | cause | mask::one_line_by | 1 | a cause
+analytics/src/run.rs | masked | mask::whole_word | 1 | a word of a record
+core/src/broken_off.rs | told_as_ours | text::masked | 1 | its last lines
+core/src/plan.rs | clip_plan | mask::text_whole | 1 | a plan, cut twice
+core/src/plan.rs | holds_whole | mask::leaves_out | 1 | a plan, cut twice
+core/src/plan.rs | masked | mask::text | 1 | a comment under a title; a comment
+core/src/plan.rs | masked_to | mask::text_made | 1 | a plan, cut
+core/src/plugin/exec.rs | by_hand | text::masked | 1 | shown
+core/src/plugin/gate.rs | shown | text::masked_seen | 2 | kept whole
+core/src/plugin/state.rs | of | text::masked_seen | 1 | kept whole
+core/src/question.rs | masked | mask::text_whole | 1 | joined for a comment
+core/src/question.rs | q_clean | mask::text_to_cut | 1 | a comment; a comment, cut
+core/src/question.rs | q_render | question::masked | 1 | joined for a comment
+core/src/question.rs | q_render | question::q_clean | 4 | a comment; a comment, cut
+core/src/question.rs | question_fits | question::q_clean | 1 | a comment, cut
+core/src/question.rs | turn_text | question::q_clean | 1 | a comment; a comment, cut
+core/src/question.rs | word | mask::mask | 1 | shown
+core/src/sandbox.rs | host_refused | text::masked | 1 | the first line
+core/src/sandbox.rs | mask_line | mask::mask | 1 | shown
+core/src/settings.rs | invalid | text::masked_seen | 1 | kept whole
+core/src/text.rs | address | text::masked_seen | 2 | kept whole
+core/src/text.rs | masked | mask::text | 1 | a text, cut; the first line; shown
+core/src/text.rs | masked_seen | text::masked | 1 | kept whole
+core/src/text.rs | posted | mask::text_whole | 1 | a comment; refused for a marker
+cycle/src/apply.rs | opens_unknown | question::q_clean | 1 | a comment
+cycle/src/attended.rs | run | mask::mask_stream | 1 | a stream
+cycle/src/conflict.rs | first | text::masked | 1 | the first line
+cycle/src/conflict.rs | quoted | mask::agreed | 1 | a line of a record
+cycle/src/conflict.rs | quoted | text::masked | 1 | a line of a record
+cycle/src/conflict.rs | read | text::masked | 1 | shown
+cycle/src/container_gh.rs | options | mask::mask | 1 | shown
+cycle/src/finish/cmd.rs | first_line | text::masked | 2 | the first line
+cycle/src/finish/cmd.rs | said | text::masked | 1 | shown
+cycle/src/finish/plan.rs | body | text::masked | 1 | a comment
+cycle/src/finish/run.rs | preflight | text::masked | 1 | shown
+cycle/src/gives.rs | take_within | mask::mask | 1 | shown
+cycle/src/last_attempt.rs | shown_path | mask::one_line | 1 | a line of a record
+cycle/src/merge.rs | first | text::masked | 1 | the first line
+cycle/src/prepare.rs | install | mask::mask | 1 | shown
+cycle/src/prepare.rs | install | text::masked | 1 | its last lines
+cycle/src/prepare.rs | last_lines | text::masked | 1 | its last lines
+cycle/src/prepare.rs | push_check | mask::mask | 1 | shown
+cycle/src/push_probe.rs | not_asked | mask::mask | 1 | shown
+cycle/src/relay.rs | plan | text::posted | 2 | a comment
+cycle/src/report.rs | comment | question::q_clean | 1 | a comment; a comment, cut
+cycle/src/report.rs | report | question::q_clean | 3 | a comment; a comment, cut
+cycle/src/runner.rs | line | mask::agreed | 1 | a line of a record
+cycle/src/runner.rs | line | mask::one_line | 1 | a line of a record
+cycle/src/runner.rs | outcome_of | mask::text_whole | 1 | a comment; a text, cut; a command taken out
+cycle/src/runner.rs | progress_fields | mask::word | 1 | a reason read back
+cycle/src/runner.rs | word | mask::whole_word | 1 | a word of a record
+cycle/src/watch.rs | diag | mask::one_line | 1 | a line of a record
+dispatch/src/apply/plan.rs | plan_finish | question::masked | 1 | joined for a comment
+dispatch/src/apply/plan.rs | plan_finish | question::q_clean | 1 | joined for a comment
+dispatch/src/apply/plan.rs | plan_post | question::q_clean | 2 | a comment; a comment, cut
+dispatch/src/apply/plan.rs | post_question | question::turn_text | 1 | a comment; a comment, cut
+dispatch/src/apply/plan.rs | title_made | mask::text_made | 1 | a title, cut
+dispatch/src/apply/plan.rs | written | mask::text | 1 | a comment
+dispatch/src/apply/refine_end.rs | quoted | question::q_clean | 2 | a comment; a comment, cut
+dispatch/src/apply/refine_end.rs | refine_words | question::q_clean | 2 | a comment; a comment, cut
+dispatch/src/apply/refine_end.rs | wants | question::q_clean | 1 | a comment, cut
+dispatch/src/apply/start.rs | start | text::posted | 1 | a comment
+dispatch/src/finish.rs | one_line | question::masked | 1 | joined for a comment
+dispatch/src/finish.rs | reason_of | mask::text_whole | 1 | a reason, joined later
+dispatch/src/gatestep.rs | held_all | text::masked_seen | 1 | kept whole
+dispatch/src/gatestep.rs | held_plugin | text::masked_seen | 1 | kept whole
+forge-supervise/src/edge.rs | answer | text::masked | 1 | a comment
+forge-supervise/src/edge.rs | ruled | text::posted | 1 | a comment
+forge-supervise/src/rules.rs | name | text::masked | 3 | a comment
+forge-supervise/src/rules.rs | open | text::posted | 6 | a comment
+forge-supervise/src/rules.rs | plan_comment | text::posted | 1 | a comment
+forge-supervise/src/rules.rs | plan_edit | text::posted | 2 | a comment
+forge-supervise/src/rules.rs | plan_open | text::posted | 2 | a comment
+mcp/src/decisions.rs | call | mask::mask_cut | 1 | cut
+mcp/src/disk.rs | call_at | mask::mask | 1 | shown
+mcp/src/events.rs | call | mask::mask_lines | 1 | a log
+mcp/src/events.rs | head_hash | mask::mask | 1 | shown
+mcp/src/git.rs | clean | mask::mask_cut | 1 | cut
+mcp/src/git.rs | show | mask::mask | 1 | shown
+mcp/src/git.rs | text | mask::mask_cut | 1 | cut
+mcp/src/logs.rs | of | mask::mask_lines | 1 | a log; searched; the console file
+mcp/src/park.rs | held_word | mask::mask | 1 | shown
+mcp/src/park.rs | line | mask::mask_to_join | 1 | joined by a tool
+mcp/src/park.rs | masked_lines | mask::mask_lines_to_join | 1 | joined by a tool, of a window
+mcp/src/park.rs | word_of | mask::mask | 1 | shown
+mcp/src/tickets.rs | search | mask::mask | 1 | shown
+mcp/src/tickets.rs | text | mask::mask_cut | 1 | cut
+mcp/src/tools.rs | held | mask::mask_cut | 1 | cut
+mcp/src/tools.rs | held_issues | mask::mask_cut | 1 | cut
+mcp/src/tools.rs | masked_tail | mask::mask_tail | 1 | a tail by bytes
+ops/src/checkout.rs | steps | mask::mask_cut | 1 | cut
+ops/src/plugin.rs | quoted_to | text::masked_seen | 1 | kept whole
+ops/src/plugin.rs | under | text::masked_seen | 1 | kept whole
+ops/src/rukas.rs | reason | text::masked | 1 | shown
+ops/src/settings.rs | why | text::masked_seen | 1 | kept whole
+src/export.rs | masked | mask::mask | 2 | shown; the console file; a log
+src/main.rs | mask_stdin | mask::mask_stream | 1 | a stream
+src/main.rs | run | mask::mask | 1 | shown
+src/now.rs | said | mask::text_whole | 1 | a notice in one line
+src/plan/turn.rs | give_up | question::masked | 1 | joined for a comment
+src/render.rs | shown | mask::mask | 1 | the console file; the console file, cut
+src/render.rs | start | KeyState::mask_entry_made | 1 | the console file, cut
+src/snapshot.rs | read_on | mask::mask_lines | 1 | a log; the console file
+src/snapshot.rs | tail_read | mask::mask_lines | 1 | a log; the last lines of a log; the console file

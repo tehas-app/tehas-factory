@@ -23,7 +23,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use tehas_core::mask::{is_format, text};
+use tehas_core::mask::{is_format, text_whole};
 
 /// The prefix of the driver's own lines, which are not what the page shows.
 const DRIVER_EVENT: &str = "pi-rukas:driver-event";
@@ -56,7 +56,7 @@ pub struct Progress {
 /// The text as the file holds it: without its returns, masked, and of the
 /// control characters only the tab. The mask is given the text whole.
 fn said(s: &str) -> String {
-    text(&s.replace('\r', ""), usize::MAX)
+    text_whole(&s.replace('\r', ""), usize::MAX, &|_| true)
         .chars()
         .map(|c| match c {
             '\t' => c,

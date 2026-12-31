@@ -41,7 +41,7 @@ use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_core::approval::used_mark_of;
-use tehas_core::text::{has_marker, masked, posted};
+use tehas_core::text::{has_marker, is_refused_unseen, masked, posted};
 use tehas_ports as p;
 use tehas_ports::{
     AccountKind, Blueprint, BlueprintHit, BlueprintNo, CommentId, Depth, Got, MarkerEdit,
@@ -225,7 +225,13 @@ impl Why {
 /// The checks of a blueprint's posted texts: no marker, then no used
 /// approval mark. A release before 2.4 posts a used mark: until 3.0 one from a
 /// cycle, posted as the bot, would spend a person's approval there.
-fn checked(texts: &[Option<&str>]) -> Result<(), Why> {
+fn checked(given: &[Option<&str>], texts: &[Option<&str>]) -> Result<(), Why> {
+    let unseen = |(given, text): (&Option<&str>, &Option<&str>)| {
+        (given.zip(*text)).is_some_and(|(given, text)| is_refused_unseen(given, text))
+    };
+    if given.iter().zip(texts).any(unseen) {
+        return Err(Why::Marker);
+    }
     let texts = || texts.iter().flatten();
     if texts().any(|t| has_marker(t)) {
         return Err(Why::Marker);
@@ -238,15 +244,17 @@ fn checked(texts: &[Option<&str>]) -> Result<(), Why> {
 
 /// An open, planned.
 pub fn plan_open(title: &str, body: &str) -> Result<Write, Why> {
+    let given = [Some(title), Some(body)];
     let (title, body) = (posted(title), posted(body));
-    checked(&[Some(&title), Some(&body)])?;
+    checked(&given, &[Some(&title), Some(&body)])?;
     Ok(Write::Open { title, body })
 }
 
 /// An edit, planned: a title, a body, or both.
 pub fn plan_edit(no: BlueprintNo, title: Option<&str>, body: Option<&str>) -> Result<Write, Why> {
+    let given = [title, body];
     let (title, body) = (title.map(posted), body.map(posted));
-    checked(&[title.as_deref(), body.as_deref()])?;
+    checked(&given, &[title.as_deref(), body.as_deref()])?;
     if title.is_none() && body.is_none() {
         return Err(Why::NoText);
     }
@@ -255,8 +263,9 @@ pub fn plan_edit(no: BlueprintNo, title: Option<&str>, body: Option<&str>) -> Re
 
 /// A comment, planned.
 pub fn plan_comment(no: BlueprintNo, body: &str) -> Result<Write, Why> {
+    let given = [Some(body)];
     let body = posted(body);
-    checked(&[Some(&body)])?;
+    checked(&given, &[Some(&body)])?;
     Ok(Write::Comment { no, body })
 }
 

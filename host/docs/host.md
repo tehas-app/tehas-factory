@@ -2353,10 +2353,11 @@ do](#what-a-container-may-not-do) among them.
 ### What the mask reads
 
 The mask hides these values of `~/.config/tehas` in a text that holds them
-character for character, or as JSON writes them in a string, with a name or
-without one. The console goes through it on the host. A cycle's other logs, its
-transcript, result and preflight among them, are kept as they were printed, and
-are masked when the console, `tehas export` or the MCP server shows them:
+character for character, or as a JSON text writes them in a string, whatever
+escapes it uses and also inside another JSON text, with a name or without one.
+The console goes through it on the host. A cycle's other logs, its transcript,
+result and preflight among them, are kept as they were printed, and are masked
+when the console, `tehas export` or the MCP server shows them:
 
 | File | What is hidden |
 | --- | --- |
@@ -2365,12 +2366,24 @@ are masked when the console, `tehas export` or the MCP server shows them:
 | `models.json` | The keys written out in it |
 | `adapter-app.pem`, `github-app.pem`, `deploy_key` | A private key by its shape, from its header to its footer |
 
+Where a value stands with escapes (`\"`, `\n`, `\/`, `\u00e9`) the mask hides the
+value alone when it knows its place, and else shows the line as `***` whole; an
+entry of a transcript is one line. Where the
+text also held a secret or a key of several lines, the mask cannot tell which
+line it is: then all of the text is left out, and one line in its place says so.
+A secret of letters and digits alone is seldom written with escapes, so choose
+such a one where you can.
+
 What it does not catch:
 
-- A value in another form: in base64, with a URL's percent signs, in JSON that
-  escapes more than it must (`\/`, `\u00e9`), or split over two entries of a
-  log or two fields, such as a title and a text. An emoji is written by such
-  numbers too. Where you choose a secret yourself, use letters and digits alone.
+- A value in another form: in base64, with a URL's percent signs, with the
+  quoting of a shell or of CSV, in JSON three deep, with an escape directly behind
+  a lone backslash, or split over two entries of
+  a log or two fields, such as a title and a text.
+- A secret that is known by the name before it alone and stands on the line after
+  the name, when the line with the name was left out before the two were joined.
+- The other lines of a value of several lines, when one of them was left out by a
+  program that did not know that value.
 - A value of several lines whose lines are quoted with `> `, indented, or joined
   by spaces.
 - What follows a blank, a quote or one of `,` `;` `&` `}` `\` in a secret that

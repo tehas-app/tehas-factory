@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tehas_core::hold;
-use tehas_core::mask::{mask, mask_lines};
+use tehas_core::mask::{mask_cut, mask_tail};
 use tehas_core::outcome;
 use tehas_core::queue_lists;
 use tehas_core::text::bidi;
@@ -1551,7 +1551,7 @@ fn report(live: &Path, health_time: Option<&str>) -> Result<Option<Value>, Fault
 /// them, None when it held none. An entry of another shape is left out, and
 /// the two lines of text are masked, then cut.
 fn held_issues(report: &Value) -> Option<Value> {
-    let cut = |t: &str| mask(t).chars().take(HOLD_MAX).collect::<String>();
+    let cut = |t: &str| mask_cut(t, HOLD_MAX);
     let list: Vec<Value> = report
         .get(hold::KEY_HELD)?
         .as_array()?
@@ -1595,10 +1595,7 @@ fn held(report: &Value) -> Option<Held> {
     // hold, never an answer of one key of the two.
     let why = report.get(hold::KEY_WHY)?.as_str()?.to_string();
     let why = hold::Why::parse(&why)?;
-    let text = mask(report.get(hold::KEY_HOLD)?.as_str()?)
-        .chars()
-        .take(HOLD_MAX)
-        .collect::<String>();
+    let text = mask_cut(report.get(hold::KEY_HOLD)?.as_str()?, HOLD_MAX);
     if text.is_empty() {
         return None;
     }
@@ -1828,12 +1825,8 @@ fn masked_tail(path: &Path, n: u64) -> Option<String> {
         _ => &text,
     };
     let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-    let masked: String = mask_lines(&lines).0.join("\n");
-    let start = masked
-        .len()
-        .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));
-    let start = (start..=masked.len()).find(|i| masked.is_char_boundary(*i))?;
-    Some(masked[start..].to_string())
+    let most = usize::try_from(n).unwrap_or(usize::MAX);
+    Some(mask_tail(&lines, most))
 }
 
 pub(crate) use tehas_core::time::now;

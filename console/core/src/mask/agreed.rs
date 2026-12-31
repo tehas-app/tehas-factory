@@ -3,8 +3,8 @@
 //! held value, both read alike, also with other characters between those of the value
 //! that the reading drops, as long as it leaves enough of them: see [`holds`].
 
-use super::whole::{one_line, published, with_escapes_read, word, WITHHELD};
-use super::{ENV_SECRETS, SHORTEST_SECRET};
+use super::whole::{one_line_as_it_stands, published, with_escapes_read, word, WITHHELD};
+use super::{escapes, ENV_SECRETS, SHORTEST_SECRET};
 
 /// A text as one word: masked as it came, then filtered to the characters of `keep`,
 /// then cut, and given whole or not at all. "" when it has no such character, and
@@ -37,7 +37,9 @@ const LATER: [fn(char) -> bool; 3] = [
 /// A word, whose `keep` has no blank, is given whole or not at all, and is read
 /// as each of [`LATER`] too. A text longer than `most` shows nothing that stood
 /// behind its first `most` characters of `keep`. None shows a value that is held, as
-/// [`holds`] reads both.
+/// [`holds`] reads both. The readings are compared as the masks leave them by what
+/// stands there, and one with a value that only its escapes tell is withheld: a line
+/// left out in two of them would make them agree.
 pub fn agreed(
     s: &str,
     keep: fn(char) -> bool,
@@ -62,7 +64,7 @@ pub fn agreed(
     // A word is given whole or not at all, so it is read as it came.
     let given = if word { text } else { &masked };
     let own = word && published(s);
-    if !own && holds_a_value(given, keep) {
+    if !own && (one_line_as_it_stands(text).is_none() || holds_a_value(given, keep)) {
         return WITHHELD.to_string();
     }
     if filtered && !word {
@@ -73,11 +75,12 @@ pub fn agreed(
     if !filtered {
         let lines: Vec<String> = text.split('\n').map(|l| kept(l).trim().into()).collect();
         for reading in [lines.concat(), lines.join(" ")] {
-            let masked = left(&one_line(&reading, usize::MAX));
-            agreed &= masked == left(&reading) || (!word && masked == shown);
+            let masked = one_line_as_it_stands(&reading).map(|masked| left(&masked));
+            agreed &=
+                masked.is_some_and(|masked| masked == left(&reading) || (!word && masked == shown));
         }
     }
-    let clean = |s: &str| one_line(s, usize::MAX) == s;
+    let clean = |s: &str| one_line_as_it_stands(s).is_some_and(|masked| masked == s);
     // A word of the factory's own that is also a value is not clean, and stays.
     if word && agreed && clean(&kept(text)) {
         agreed = LATER.iter().all(|later| {
@@ -108,7 +111,8 @@ fn holds(values: &[String], text: &str, keep: fn(char) -> bool) -> bool {
     let of_reader = |c: char| keep(c) && c != ' ';
     let later = LATER.iter().filter(|_| !keep(' '));
     let later = later.map(|later| move |c: char| keep(c) && later(c));
-    let texts = with_escapes_read(text);
+    let mut texts = with_escapes_read(text);
+    texts.extend(escapes::read(text));
     let read_as = |reads: &dyn Fn(char) -> bool| {
         let as_read = |s: &str| s.chars().filter(|c| reads(*c)).collect::<String>();
         let texts: Vec<String> = texts.iter().map(|text| as_read(text)).collect();
@@ -142,4 +146,44 @@ fn in_both(whole: String, head: &str) -> String {
         return WITHHELD.to_string();
     }
     whole[..end].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{holds, whole_word, WITHHELD};
+
+    /// A word that has only characters of its first reader is still read as the later
+    /// ones have it: a token's shape that a `:` or a `/` parts is whole for a reader
+    /// that drops it, and no value that is held tells of it.
+    #[test]
+    fn a_token_that_a_later_reader_joins_is_withheld() {
+        let token = ["ghp", "_abcdefghijklmnopqrstuvwxyz0123456789"].concat();
+        let in_word = |c: char| c.is_ascii_alphanumeric() || "_.:/-".contains(c);
+        for between in [":", "/", ":/:"] {
+            for at in 5..15 {
+                let word = format!("{}{between}{}", &token[..at], &token[at..]);
+                assert!(word.chars().all(in_word));
+                assert_eq!(whole_word(&word, in_word, 200), WITHHELD, "{word}");
+            }
+        }
+        // The signs alone are no reason: a word without a token in it is given.
+        let word = "verify-failed:develop/step-4";
+        assert_eq!(whole_word(word, in_word, 200), word);
+    }
+
+    /// A value of signs alone has too few letters for the other readings, so only the one
+    /// without white space and control characters finds it when these part it.
+    #[test]
+    fn a_value_of_signs_is_found_when_blanks_and_controls_part_it() {
+        let value = "+=!$%#&*~";
+        let in_word = |c: char| c.is_ascii_alphanumeric() || "_.:-".contains(c);
+        let held = [value.to_string()];
+        for between in ["", " ", "\n", "\u{1b}", " \u{7} "] {
+            for at in 1..value.len() {
+                let text = format!("run {}{between}{} it", &value[..at], &value[at..]);
+                assert!(holds(&held, &text, in_word), "{text:?}");
+            }
+        }
+        assert!(!holds(&held, "run +=!$ and %#&*~ it", in_word));
+    }
 }
