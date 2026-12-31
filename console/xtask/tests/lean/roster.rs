@@ -623,10 +623,13 @@ fn a_program_that_ends_before_its_tests_are_done_is_red() {
     }
 }
 
-/// As the tests of this crate, whose children are test programs too.
+/// As the tests of this crate, whose children are test programs too. The child
+/// writes a second later, when the verdict of `z` stands: libtest writes a
+/// verdict in three pieces, and a child's words between them would tear it.
 #[test]
 fn a_verdict_that_a_child_writes_is_none_of_the_program_s() {
     let text = "#[test]\nfn own() {\n    \
+                std::thread::sleep(std::time::Duration::from_secs(1));\n    \
                 std::process::Command::new(\"printf\").arg(\"\\ntest inner ... ok\\n\")\n        \
                 .status().unwrap();\n}\n#[test]\nfn z() {}\n";
     let t = Tree::new("foreign", &[("a/tests/own.rs", text)]);
