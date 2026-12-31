@@ -1798,6 +1798,14 @@ When the planner refuses the layout, the session ends its turn with a comment
 that says so, and no plan is written; the layout and the image then do not
 match, so update both. With an older planner a session plans as before.
 
+The check that refuses a plan which echoes the planner's brief or holds its
+placeholders reads the whole plan except your request in the one block tehas
+had the planner place: the block whose id and hash are those of the request
+the session handed over, and whose text matches that hash. Your request may
+quote an earlier plan and still be kept. A second request block, a block with
+another id or hash, and one written inside another block or a quote are read
+as any other text of the plan.
+
 After a plan is written onto the issue, tehas reads the issue back. The plan
 counts only when the issue holds it as it was written, with its request block
 matching its hash and named by the contract; tehas notes the plan as written

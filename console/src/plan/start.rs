@@ -899,12 +899,15 @@ fn turn_of(
             // The request as it was approved, which the dispatcher wrote
             // beside the brief; none from a dispatcher that wrote none.
             let original = turn::original_beside(&w.brief);
-            let put = turn::put_layout(&layout_given, &layout_inside, &original, &w.keep);
+            let put = turn::put_layout(&layout_given, &layout_inside, &original, &w.keep, named);
             let put =
                 put.map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
             image_opts.extend(["-v".into(), format!("{layout_given}:{layout_inside}:ro")]);
             Some(put)
         } else {
+            // No request is handed over, so no block is the person's.
+            turn::note_handed(&w.keep, None)
+                .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
             None
         };
         turn::first(&w.keep, &what, kind, named, layout.as_ref())

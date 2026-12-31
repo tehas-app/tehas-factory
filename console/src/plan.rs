@@ -198,6 +198,11 @@ pub fn outcome(rc: i64, session: &str, keep: &Path, doc: &str) -> Result<String,
             if let Some(block) = block {
                 draft["block"] = json!(block);
             }
+            // The request tehas handed the planner, by tehas's own note: the
+            // one block of it the check of this draft leaves to the person.
+            if let Some(handed) = turn::handed(keep) {
+                draft["handed"] = json!(handed);
+            }
             std::fs::write(keep.join("draft.json"), format!("{draft}\n"))
                 .map_err(|_| "the drafted plan could not be kept".to_string())?;
             let open = if qs.is_empty() {
@@ -491,6 +496,39 @@ mod tests {
         assert!(!k.join(turn::MASKED).exists());
         let v = parsed(&outcome(11, "abc", &k, asked).unwrap());
         assert_eq!(v["text"], "Q.");
+    }
+
+    /// A draft is kept with the note of the request its first turn handed
+    /// over, so the offer, the tick and the dispatcher all leave that one
+    /// block to the person; with no note, the same draft is withheld.
+    #[test]
+    fn a_kept_draft_carries_the_request_handed_over() {
+        let earlier = "Descriptor: what the issue is\n\n## Prior context inventory\n\n- the file";
+        let h = tehas_core::plan::Handed::of(7, earlier);
+        let spec = format!(
+            "## Deliverables\n\n1. Search is faster.\n\n````pi-original v1 id={} sha256={}\n{earlier}\n````",
+            h.id, h.sha256
+        );
+        let doc =
+            json!({"text": "Drafted.", "title": "feat: faster search", "spec": spec}).to_string();
+        let k = keep();
+        let v = parsed(&outcome(12, "abc", &k, &doc).unwrap());
+        assert_eq!(v["question"]["options"], json!([]), "{v}");
+        assert!(read_draft(&k).unwrap().get("handed").is_none());
+        turn::note_handed(k.to_str().unwrap(), Some(&h)).unwrap();
+        let v = parsed(&outcome(12, "abc", &k, &doc).unwrap());
+        assert_eq!(
+            v["question"]["options"][0]["label"],
+            tehas_core::plan::UPDATE,
+            "{v}"
+        );
+        assert_eq!(read_draft(&k).unwrap()["handed"], json!(h));
+        let was = json!({"title": "search", "body": "fast"}).to_string();
+        let v = parsed(&update("abc", &k, &was).unwrap());
+        assert!(
+            v["update"]["body"].as_str().unwrap().contains(earlier),
+            "{v}"
+        );
     }
 
     #[test]
