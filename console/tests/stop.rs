@@ -39,7 +39,7 @@ const KEEP: &[&str] = &["json", "manifest.json", "runner_exit", "status"];
 /// What a cycle leaves that a stop takes: the notes of GO, the park on
 /// record, and six paths beside them. Stated, not counted from GO, so a note
 /// added to GO has to be named here too.
-const LEFTOVERS_N: usize = 20;
+const LEFTOVERS_N: usize = 19;
 const BUSY: &str = "store: busy #5: the database is locked";
 
 /// systemctl: the unit's state is $SHOW (active when unset), and a stop ends
@@ -49,6 +49,7 @@ const SYSTEMCTL_IDLE: &str = r#"case "$2" in show) printf "inactive\n" ;; esac"#
 /// docker: the containers of $CONTAINERS, less those removed.
 const DOCKER: &str = r#"case "$1 $2" in
   "ps -a") for c in ${CONTAINERS:-}; do [ -e "$T/gone/$c" ] || printf "%s\n" "$c"; done ;;
+  "inspect --type") n=${!#}; i=${n#tehas-*-}; echo "$n"; echo "${OTHER:-$T/home/tehas/work}/widget-${i%%-*}" ;;
   "rm -f") mkdir -p "$T/gone"; : >"$T/gone/$3"; printf "%s\n" "$3" ;;
 esac"#;
 
@@ -167,6 +168,8 @@ fn cycle_files(w: &World, n: u32) {
         fs::create_dir_all(ws.join(format!("widget-{n}{d}"))).unwrap();
     }
     fs::write(ws.join(format!("widget-{n}/README.md")), "the work\n").unwrap();
+    let own = ws.join(format!("widget-{n}"));
+    tehas_core::issue_folders::last_start_has(&note(w, n, "lock"), &own);
     fs::write(ws.join(format!("widget-{n}.before-retry")), "").unwrap();
     fs::write(ws.join(".tehas-workspaces"), "").unwrap();
 }
@@ -189,7 +192,6 @@ fn leftovers(w: &World, n: u32) -> Vec<String> {
         runs(w).join(format!("issue-{n}")),
         ws.join(format!("widget-{n}")),
         ws.join(format!("widget-{n}.state")),
-        ws.join(format!("widget-{n}.before-retry")),
         ws.join(format!("widget-{n}.images")),
     ];
     out.extend(
@@ -472,7 +474,8 @@ fn what_a_stopped_cycle_leaves_with_its_lock_is_named() {
 /// of this issue as what a person ends.
 #[test]
 fn what_outlived_its_cycle_is_named_and_nothing_goes() {
-    let end = "its container tehas-work-5 is still at work. End that container";
+    let docker = tehas_core::sandbox::DOCKER;
+    let end = format!("its container tehas-work-5 is still at work. End it with `{docker} rm -f tehas-work-5`, which frees the lock, and run this again. That run removes the workspace too, unless it is given --keep-workspace.");
     for (program, name, says) in [
         (tehas_core::sandbox::DOCKER, "tehas-work-5", true),
         (tehas_core::sandbox::DOCKER, "tehas-work-51", false),
@@ -514,10 +517,17 @@ fn what_outlived_its_cycle_is_named_and_nothing_goes() {
         assert!(left.lives());
         has(&r.out, &format!("process {} ({program})", left.0.id()));
         has(&r.out, "nothing was removed");
-        assert_eq!(r.out.contains(end), says, "{program} {name}: {}", r.out);
+        assert_eq!(r.out.contains(&end), says, "{program} {name}: {}", r.out);
         lacks(&r.out, "stopped ");
         assert_eq!((removed_containers(&w).as_str(), unit_stops(&w)), ("", 0));
         assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
+        // The advice followed: the client ends with its container, and the same
+        // command goes through.
+        drop(left);
+        w.set_env(&["CONTAINERS="]);
+        let r = stop(&w, &["5"]);
+        lacks(&r.out, "nothing was removed");
+        assert_eq!(leftovers(&w, 5), [""; 0], "{}", r.out);
     }
 }
 
@@ -641,27 +651,91 @@ fn what_a_killed_finish_of_the_issue_left_goes_with_its_container() {
     }
 }
 
+/// A container of the issue's name that another factory on this docker has is not ended,
+/// and nobody is told to.
 #[test]
-fn a_container_that_will_not_be_removed_is_said_and_the_rest_still_goes_but_the_label_stays() {
-    let w = host("container");
-    let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+fn a_container_of_another_factory_is_left_alone() {
+    let killed = 4_194_999;
+    let finish = tehas_core::finish_folder::container(5, killed);
+    for name in ["tehas-work-5", &finish] {
+        let w = host("another");
+        let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+        cycle_files(&w, 5);
+        let folder = works(&w).join(tehas_core::finish_folder::name("widget-5", killed));
+        write(folder.join(tehas_core::finish_folder::LOCK), "");
+        w.set_env(&[&format!("CONTAINERS={name}"), "OTHER=/other/work"]);
+        let r = stop(&w, &["5"]);
+        rc(&r, 1);
+        has(
+            &r.out,
+            &format!("{name} is not this factory's, since its folder is /other/work/widget-5"),
+        );
+        has(&r.out, "So nothing of #5 was removed");
+        lacks(&r.out, "rm -f");
+        assert_eq!(removed_containers(&w), "");
+        there(works(&w).join("widget-5"));
+        there(&folder);
+    }
+}
+
+/// A container may be at work in the workspace until docker says that it is gone.
+/// It is asked again under the lock, just before the removals: until then nothing
+/// of the issue goes, and the running mark stays, which the poll needs.
+#[test]
+fn nothing_goes_while_docker_does_not_say_that_the_container_is_gone() {
+    const LATER: &str =
+        r#"[ "$1" = ps ] && { [ -e "$T/looked" ] || { : >"$T/looked"; exit 0; }; }"#;
+    let silent = "did not say whether the container of #5 is gone";
+    let finish = "tehas-finish-5-4194999";
+    let is_there = |name: &str| format!("still on this host: the container {name}. ");
+    let own = tehas_core::testing::docker_shows("$T/home/tehas/work/widget-5");
+    for (body, says) in [
+        (
+            format!(r#"{own}case "$1" in ps) echo tehas-work-5 ;; rm) exit 1 ;; esac"#),
+            is_there("tehas-work-5"),
+        ),
+        (format!("{LATER}\nexit 1"), silent.to_string()),
+        (format!("{LATER}\nexec sleep 60"), silent.to_string()),
+        // It came after the first look.
+        (
+            format!("{own}{LATER}\necho tehas-work-5"),
+            is_there("tehas-work-5"),
+        ),
+        // The container of a killed finish has the workspace too.
+        (format!("{own}echo {finish}"), is_there(finish)),
+    ] {
+        for words in [&["5"][..], &["5", "--keep-workspace"]] {
+            let w = host("container");
+            let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+            cycle_files(&w, 5);
+            w.stub(DOCKER_BIN, &body);
+            let r = stop(&w, words);
+            rc(&r, 1);
+            has(&r.out, &says);
+            has(&r.out, "nothing of #5 was removed");
+            assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N, "{body}: {}", r.out);
+            there(works(&w).join("widget-5"));
+            // The stop ends on a failure, so it asks the site nothing and the
+            // fake takes no mark off.
+            assert!(st.asked().is_empty(), "{:?}", st.asked());
+            assert!(st.writes().is_empty(), "{:?}", st.writes());
+            // It is run again when docker answers, and takes the rest.
+            w.stub(DOCKER_BIN, DOCKER);
+            stop(&w, &["5"]);
+            assert_eq!(leftovers(&w, 5), [""; 0], "{body}");
+        }
+    }
+}
+
+#[test]
+fn the_container_of_another_issue_keeps_nothing() {
+    let (w, st) = served_host("container-other");
+    seeded(&st, 5, &[]);
     cycle_files(&w, 5);
-    w.stub(
-        "docker",
-        r#"case "$1 $2" in
-"ps -a") printf "tehas-work-5\n" ;;
-"rm -f") echo "cannot remove container: read-only filesystem" >&2; exit 1 ;;
-esac"#,
-    );
-    let r = stop(&w, &["5"]);
-    rc(&r, 1);
-    has(&r.out, "could not remove the container tehas-work-5");
-    assert_eq!(leftovers(&w, 5), Vec::<String>::new());
-    // With a container still at work on the bot's token, the running mark
-    // stays: the stop ends on a failure, so it asks the site nothing and
-    // the fake takes no mark off.
-    assert!(st.asked().is_empty(), "{:?}", st.asked());
-    assert!(st.writes().is_empty(), "{:?}", st.writes());
+    w.set_env(&["CONTAINERS=tehas-work-51 tehas-finish-51-7 tehas-finish-5-7x"]);
+    rc(&stop(&w, &["5"]), 0);
+    assert_eq!(leftovers(&w, 5), [""; 0]);
+    assert_eq!(removed_containers(&w), "");
 }
 
 #[test]
@@ -924,7 +998,7 @@ fn a_running_cycle_is_stopped_its_leftovers_go_its_label_comes_off_and_the_recor
         "removed work/widget-5",
         "removed work/widget-5.state",
         "removed work/widget-5.images",
-        "removed work/widget-5.before-retry",
+        "what earlier cycles of #5 left stays at work/widget-5.before-retry",
     ] {
         has(&r.out, line);
     }
@@ -932,9 +1006,11 @@ fn a_running_cycle_is_stopped_its_leftovers_go_its_label_comes_off_and_the_recor
         w.store_ok(&["question-known", "5", "--id", "425"])["recorded"],
         false
     );
-    // The issue's half comes after the host's: the last line said.
+    // A tree that a start set aside goes by its age and by no stop.
+    there(works(&w).join("widget-5.before-retry"));
+    // The issue's half comes after the host's, and then what is still here.
     let off = format!("removed {label} from #5");
-    assert_eq!(r.out.lines().last(), Some(off.as_str()));
+    assert_eq!(r.out.lines().rev().nth(1), Some(off.as_str()));
     assert_eq!(unit_stops(&w), 1);
     // The mark is read once and taken off once: the two calls the stop
     // makes on the site, of #5 alone. No other mark comes off, no note is
@@ -983,6 +1059,98 @@ fn the_marker_of_a_stop_goes_with_the_leftovers_of_the_cycle_it_ended() {
     has(&r.out, "removed state/cycles/5.stopped");
     assert!(!marker(&w, 5));
     assert_eq!(leftovers(&w, 5), Vec::<String>::new());
+}
+
+/// The trees of `n` that were set aside with a time, and hold the file of its work.
+fn set_aside(w: &World, n: u32) -> Vec<PathBuf> {
+    let of = format!("widget-{n}.before-retry.");
+    let all = fs::read_dir(works(w)).unwrap().map(|e| e.unwrap().path());
+    all.filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with(&of))
+        .filter(|p| p.join("README.md").exists())
+        .collect()
+}
+
+/// What a start does first: the workspace is not on record as its own any more.
+fn began(w: &World, n: u32) {
+    fs::remove_file(note(w, n, "tree")).unwrap();
+}
+
+/// A retry has the workspace of the cycle before in its place until its container is
+/// about to run: a person who stops the retry has not asked for that work to go, nor
+/// has one who types it twice, or three times. A version before this one put nothing on
+/// record, and its workspace is kept the same.
+#[test]
+fn a_stop_keeps_the_work_of_the_cycle_before_and_says_where_it_is() {
+    let (w, st) = served_host("of-a-start");
+    cycle_files(&w, 5);
+    seeded(&st, 5, &[running()]);
+    began(&w, 5);
+    let r = stop(&w, &["5"]);
+    rc(&r, 0);
+    assert_eq!(leftovers(&w, 5), Vec::<String>::new());
+    let aside = set_aside(&w, 5);
+    assert_eq!(aside.len(), 1, "{}", r.out);
+    let name = aside[0].file_name().unwrap().to_str().unwrap();
+    let day = tehas_core::time::iso(tehas_core::time::now() + 7 * 86_400);
+    let day = day.split('T').next().unwrap();
+    let kept = format!("it is kept at work/{name}, and goes by its age, not before {day}");
+    has(&r.out, &kept);
+    lacks(&r.out, "removed work/widget-5\n");
+    for _ in 0..2 {
+        rc(&stop(&w, &["5"]), 0);
+        assert_eq!(set_aside(&w, 5), aside);
+    }
+}
+
+/// A retry by hand has begun while the container of the cycle that was killed before it
+/// is still there: the workspace is that one's work.
+#[test]
+fn a_stop_beside_the_container_of_a_dead_cycle_keeps_its_work() {
+    let (w, st) = served_host("dead-cycle");
+    cycle_files(&w, 5);
+    seeded(&st, 5, &[running()]);
+    began(&w, 5);
+    w.set_env(&["CONTAINERS=tehas-work-5"]);
+    let r = stop(&w, &["5"]);
+    rc(&r, 0);
+    assert_eq!(removed_containers(&w), "tehas-work-5 ");
+    assert_eq!(set_aside(&w, 5).len(), 1, "{}", r.out);
+}
+
+/// The first stop meets a start that does not end in time and gives up. The start ends
+/// by itself then, and nothing of it is left to show whose the workspace is.
+#[test]
+fn a_stop_of_the_unit_that_gave_up_and_a_second_one_keep_the_work_of_the_cycle_before() {
+    let (w, st) = served_host("gave-up");
+    cycle_files(&w, 5);
+    seeded(&st, 5, &[running()]);
+    began(&w, 5);
+    let held = hold_whole(&w, 5);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_LIVE);
+    rc(&stop(&w, &["5"]), 1);
+    there(works(&w).join("widget-5/README.md"));
+    drop(held);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_IDLE);
+    let r = stop(&w, &["5"]);
+    rc(&r, 0);
+    assert_eq!(set_aside(&w, 5).len(), 1, "{}", r.out);
+}
+
+/// Docker answers at first, and not when it is asked again under the lock.
+#[test]
+fn a_docker_silent_at_the_second_look_and_a_second_stop_keep_the_work_of_the_cycle_before() {
+    let (w, st) = served_host("silent-between");
+    cycle_files(&w, 5);
+    seeded(&st, 5, &[running()]);
+    began(&w, 5);
+    let once = r#"if [ "$1" = ps ]; then [ ! -e "$T/asked" ] || exit 1; : >"$T/asked"; fi"#;
+    w.stub(DOCKER_BIN, &format!("{once}\n{DOCKER}"));
+    rc(&stop(&w, &["5"]), 1);
+    there(works(&w).join("widget-5/README.md"));
+    w.stub(DOCKER_BIN, DOCKER);
+    let r = stop(&w, &["5"]);
+    rc(&r, 0);
+    assert_eq!(set_aside(&w, 5).len(), 1, "{}", r.out);
 }
 
 #[test]
@@ -1091,15 +1259,10 @@ fn keep_workspace_keeps_the_workspace_and_what_is_beside_it_and_takes_the_rest()
     rc(&r, 0);
     let ws = works(&w);
     there(ws.join("widget-5/README.md"));
-    let kept: Vec<String> = [
-        "widget-5",
-        "widget-5.state",
-        "widget-5.before-retry",
-        "widget-5.images",
-    ]
-    .iter()
-    .map(|p| ws.join(p).display().to_string())
-    .collect();
+    let kept: Vec<String> = ["widget-5", "widget-5.state", "widget-5.images"]
+        .iter()
+        .map(|p| ws.join(p).display().to_string())
+        .collect();
     assert_eq!(leftovers(&w, 5), kept);
     has(&r.out, "spent the retry of the park of #5");
     has(&r.out, "removed state/cycles/5.result.json");
@@ -1127,7 +1290,8 @@ fn a_second_run_finds_nothing_to_do_and_asks_the_port_for_nothing() {
     let seen = st.mark_time();
     let r = stop(&w, &["5"]);
     rc(&r, 0);
-    assert_eq!(r.out, "nothing to stop for #5");
+    let first = r.out.lines().next();
+    assert_eq!(first, Some("nothing to stop for #5"));
     assert_eq!(unit_stops(&w), 0);
     assert_eq!(removed_containers(&w), "tehas-work-5 ");
     // A host with nothing to clear asks the site nothing more: the second

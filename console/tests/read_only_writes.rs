@@ -107,10 +107,11 @@ fn stop(on: bool) -> Drive {
     );
     w.stub(
         DOCKER_BIN,
-        r#"case "$1 $2" in
+        &(tehas_core::testing::docker_shows("$T/home/tehas/work/widget-5")
+            + r#"case "$1 $2" in
   "ps -a") [ -e "$T/gone" ] || echo tehas-work-5 ;;
   "rm -f") : >"$T/gone"; echo "$3" ;;
-esac"#,
+esac"#),
     );
     instance(&w, on, &[]);
     let st = w.serve(served_world());

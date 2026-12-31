@@ -409,6 +409,30 @@ fn outage_parked_on(
     (w, served, world)
 }
 
+/// A retry that waits for its container is not spent, and holds no other issue back.
+#[test]
+fn a_retry_after_an_outage_that_waits_for_a_container_gives_its_place_to_the_next() {
+    for folder in ["widget-7", "/other/work/widget-7"] {
+        let (w, _served, world) = outage_parked("alice", "provider-outage");
+        let (ready, asked) = common::ready_credit(&world);
+        world.ticket(8, |t| {
+            t.title("Eight")
+                .text(common::WORDS)
+                .mark(ready)
+                .seeded(asked)
+        });
+        common::docker_with(&w, &[("tehas-work-7", folder)]);
+        fs::write(w.t().join("stays"), "").unwrap();
+        let r = w.poll();
+        assert_eq!(w.started(), "8 ", "{}", r.out);
+        assert_eq!(park_is(&w, ".retries"), "0");
+        fs::write(w.t().join("left"), "").unwrap();
+        w.clear_calls();
+        let r = w.poll();
+        assert_eq!(w.started(), "7 ", "{}", r.out);
+    }
+}
+
 /// An approval given before 2.4 names no driver, and the retry after an
 /// outage needs the block a new start does.
 #[test]

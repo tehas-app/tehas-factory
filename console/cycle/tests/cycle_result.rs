@@ -58,6 +58,12 @@ fn kept(w: &World) -> String {
     format!("The workspace is kept at `{}`", w.kept_here())
 }
 
+/// What an end that removes the workspace says of the copy beside it.
+fn left_beside(w: &World) -> String {
+    let at = w.kept_here();
+    format!("What earlier cycles left is at `{at}.before-retry`.")
+}
+
 /// #7 as the site holds it: running, its branch carrying no change of the bot.
 fn plain_world() -> FakeWorld {
     FakeWorld::new()
@@ -361,9 +367,8 @@ fn a_cycle_that_cloned_no_workspace_names_the_copy_an_earlier_attempt_left() {
     has(&said, "Tehas cycle stopped without a pull request");
     has(
         &said,
-        &format!("The workspace is kept at `{}.before-retry`", w.kept_here()),
+        &format!("This cycle left no workspace on this host, and what earlier cycles left at `{}.before-retry`", w.kept_here()),
     );
-    lacks(&said, "This cycle left no workspace on this host");
 }
 
 #[test]
@@ -405,14 +410,18 @@ fn the_workspace_of_a_cycle_that_left_a_pull_request_is_removed() {
 }
 
 #[test]
-fn and_with_it_the_one_kept_from_an_earlier_stopped_cycle_of_the_issue() {
+fn and_the_one_kept_from_an_earlier_stopped_cycle_of_the_issue_stays() {
     let mut w = World::new("res-rm-before");
     w.ended("handoff", "commit-pr", "feature/x", "");
     mark(&w);
     workspaces(&w);
-    let _served = w.serves(&open_world("feature/x", "Fixes #7"));
+    let world = open_world("feature/x", "Fixes #7");
+    let _served = w.serves(&world);
     w.run7();
-    assert!(!there(&w.workdir()) && !there(&before_retry(&w)));
+    // A tree that a start set aside goes by its age, whatever became of the work.
+    assert!(!there(&w.workdir()) && there(&before_retry(&w)));
+    has(&notes(&world), &left_beside(&w));
+    lacks(&notes(&world), &kept(&w));
 }
 
 #[test]
@@ -426,7 +435,10 @@ fn so_is_the_workspace_of_a_merged_cycle() {
     let r = w.run7();
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&notes(&world), "The change was merged");
-    assert!(!there(&w.workdir()) && !there(&before_retry(&w)));
+    has(&notes(&world), &left_beside(&w));
+    lacks(&notes(&world), &kept(&w));
+    // A tree that a start set aside goes by its age, whatever became of the work.
+    assert!(!there(&w.workdir()) && there(&before_retry(&w)));
 }
 
 #[test]
@@ -498,6 +510,7 @@ fn a_merged_state_with_no_merged_pull_request_is_a_claim_parked_and_nothing_is_r
     let said = notes(&world);
     has(&said, "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x`");
     lacks(&said, "The change was merged");
+    has(&said, &kept(&w));
     for dir in [w.workdir(), before_retry(&w)] {
         assert!(there(&dir.join("src/lib.rs")), "{dir:?}");
     }
@@ -542,6 +555,43 @@ fn a_pull_request_closed_without_a_merge_parks_the_issue_without_the_retry_boxes
     assert!(w.park()["question"].is_null());
     for dir in [w.workdir(), before_retry(&w)] {
         assert!(there(&dir.join("src/lib.rs")), "{dir:?}");
+    }
+}
+
+/// The client of a container may be gone and the container not. It may be at work
+/// in the workspace, whatever its result said before.
+#[test]
+fn a_workspace_stays_at_the_end_while_its_container_is_not_known_to_be_gone() {
+    for (file, text, why) in [
+        (
+            "docker-silent",
+            "",
+            "docker did not say whether its container is gone",
+        ),
+        (
+            "containers",
+            "tehas-work-7\n",
+            "its container tehas-work-7 is still there",
+        ),
+        ("containers", "tehas-work-71\n", ""),
+    ] {
+        let mut w = World::new("res-container");
+        w.ended("merged", "done", "feature/x", "");
+        mark(&w);
+        workspaces(&w);
+        // It is there once the cycle has run, and was not at its start.
+        w.work_more(&format!("printf '%s' '{text}' >\"$T/{file}\""));
+        let world = merged_world("feature/x");
+        let _served = w.serves(&world);
+        let r = w.run7();
+        has(&notes(&world), "The change was merged");
+        assert_eq!(there(&w.workdir()), !why.is_empty(), "{}", r.out);
+        assert!(there(&before_retry(&w)), "{}", r.out);
+        if !why.is_empty() {
+            let at = w.workdir().display().to_string();
+            let said = format!("WARN: {why}, so all that #7 left on this host stays for the poll's sweep: {at} and what is beside it");
+            has(&r.out, &said);
+        }
     }
 }
 

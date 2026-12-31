@@ -141,6 +141,10 @@ pub enum Action {
         issue: u64,
         log: String,
         why: super::known::Reason,
+        /// The workspace and what is no tree too, and not only old trees set aside.
+        whole: bool,
+        /// How long a tree is kept.
+        days: u64,
     },
     PlanCollect(u64),
     PlanPost(u64),
@@ -370,7 +374,9 @@ impl Action {
                 let marks = format!(
                     "would put {RUNNING} on #{n}{off}{assign} and say there that the cycle started"
                 );
-                on_change.into_iter().chain([marks]).collect()
+                let spends = (st.how == "answer")
+                    .then(|| format!("would take away the answer given to the question of #{n}"));
+                on_change.into_iter().chain([marks]).chain(spends).collect()
             }
             Action::Adopt { .. }
             | Action::Unmark { .. }
@@ -849,7 +855,15 @@ impl From<&Action> for Value {
                     json!({"kind": why.word(), "issue": why.issue(), "url": why.url()}),
                 );
             }
-            Action::Sweep { issue, log, why } => {
+            Action::Sweep {
+                issue,
+                log,
+                why,
+                whole,
+                days,
+            } => {
+                put("whole", json!(whole));
+                put("keep_days", json!(days));
                 put("sweep", json!(issue));
                 put("log", json!(log));
                 put(
@@ -1087,6 +1101,8 @@ mod tests {
             issue: 4,
             log: "removed".into(),
             why: crate::decide::known::Reason::Aged { read, days: 7 },
+            whole: true,
+            days: 7,
         };
         assert_eq!(sweep.issue_log(), None);
     }

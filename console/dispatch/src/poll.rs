@@ -37,6 +37,7 @@ use tehas_core::credit::Credits;
 use tehas_core::hold::{Held, Report, HELD_TEXT_MAX};
 use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::left_containers;
 use tehas_core::poll_cost::{read_tally, Writes};
 use tehas_core::verb::Verb;
 
@@ -773,10 +774,27 @@ pub fn run_poll(
         ));
         return 78;
     }
+    let work_dir = PathBuf::from(std::env::var("TEHAS_WORK_DIR").unwrap_or_default());
+    let works = work_dir.parent().unwrap_or(Path::new("/"));
+    if !dry {
+        let secs = std::env::var("TEHAS_POLL_SECS").ok();
+        let secs: u64 = secs.and_then(|s| s.parse().ok()).unwrap_or(120);
+        if let Err(e) = tehas_core::tree_ages::count(home, works, 2 * secs) {
+            say(&format!("WARN: the age of the workspaces could not be counted ({e}), so none gets older by this poll"));
+        }
+    }
     let started = tehas_core::time::now_f64();
     let adopted = adopt_login(home, settings);
     let settings = adopted.as_ref().unwrap_or(settings);
     let mut w = writer(home, settings, 0, tehas_core::time::now(), events);
+    // Before the decision, so that an issue whose container stays takes no place.
+    let docker = tehas_core::sandbox::DOCKER;
+    beside(
+        dry,
+        &mut w,
+        |_| left_containers::would_end(home, docker, works),
+        |_, lines| lines.extend(left_containers::end(home, docker, works)),
+    );
     w.assignee = match wiring.assignee {
         Some(Ok(id)) => Some(id),
         Some(Err(why)) => {

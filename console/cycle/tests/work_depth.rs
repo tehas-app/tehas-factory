@@ -131,7 +131,6 @@ fn refreshed(name: &str) -> World {
 fn a_conflict_refresh_on_a_branch_that_started_beyond_the_depth_is_judged_and_names_the_file() {
     let w = refreshed("depth-conflict");
     let (_, head) = old_pr(&w, "feature/far", "far.txt", 2, true);
-    let base = git_out(&w.upstream, &["merge-base", "main", &head]);
     w.refresh_start(&head);
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
@@ -144,12 +143,8 @@ fn a_conflict_refresh_on_a_branch_that_started_beyond_the_depth_is_judged_and_na
         w.refresh_conflict(),
         r#"{"branch":"main","more":0,"paths":["far.txt"],"pr":50}"#
     );
-    // The workspace holds the start of the branch, and is still shallow below it.
-    assert_eq!(git_out(&w.ws, &["merge-base", "origin/main", &head]), base);
-    assert_eq!(
-        git_out(&w.ws, &["rev-parse", "--is-shallow-repository"]),
-        "true"
-    );
+    // The clone that it was judged in goes with the start.
+    assert!(!w.ws.exists());
 }
 
 #[test]
@@ -168,6 +163,11 @@ fn a_pull_request_picked_up_again_its_head_reviewed_earlier_beyond_the_depth_is_
     assert_eq!(
         git_out(&w.ws, &["merge-base", "origin/main", &head]),
         git_out(&w.upstream, &["merge-base", "main", &head])
+    );
+    // And it is still shallow below the start of the branch.
+    assert_eq!(
+        git_out(&w.ws, &["rev-parse", "--is-shallow-repository"]),
+        "true"
     );
 }
 

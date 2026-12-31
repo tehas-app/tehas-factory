@@ -263,7 +263,9 @@ impl World {
         w.stub("fake-work", WORK);
         w.stub(
             DOCKER_BIN,
-            "[ -e \"$T/fx/image.label\" ] || exit 1; cat \"$T/fx/image.label\"",
+            // Its containers are in $T/containers, and docker-silent keeps it from
+            // saying them.
+            "if [ \"$1\" = ps ]; then [ ! -e \"$T/docker-silent\" ] || exit 1; cat \"$T/containers\" 2>/dev/null; exit 0; fi\n[ -e \"$T/fx/image.label\" ] || exit 1; cat \"$T/fx/image.label\"",
         );
         for s in ["fake-status", "fake-console", "systemctl"] {
             w.stub(s, "");
@@ -845,6 +847,7 @@ impl World {
                 clock: &clock,
             },
             workdir: tehas_cycle::host::workdir_with(&start, &env),
+            right: None,
         };
         let (written, logged) = tehas_cycle::after::holding(|| {
             tehas_cycle::apply::write(&self.home, &how, &mut r, &facts, handles)

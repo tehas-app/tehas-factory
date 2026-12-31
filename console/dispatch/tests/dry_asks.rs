@@ -90,8 +90,8 @@ const ASKS: &[(&str, &str, usize, &str)] = &[
     (
         "poll.rs",
         "run_poll",
-        5,
-        "the lock and its words; what the host keeps of a poll",
+        6,
+        "the lock and its words; what the host keeps of a poll, the count of the trees' ages with it",
     ),
     (
         "poll.rs",

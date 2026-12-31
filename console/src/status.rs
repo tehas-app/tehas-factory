@@ -139,6 +139,20 @@ pub fn print(given: &[String]) -> u8 {
         Some((&poll, product.to_str(), &Failing::of(&home, now, every))),
         &ends,
     );
+    let left = tehas_core::left_containers::read(&home);
+    if left.silent {
+        tehas_core::outln!("container {}", tehas_core::left_containers::SILENT);
+    }
+    for (issue, names) in left.left {
+        for (name, whose) in names {
+            let said = tehas_core::left_containers::said(issue, &name, &whose);
+            tehas_core::outln!("container {said}");
+        }
+    }
+    // Whatever the health file says, or where there is none.
+    for line in tree_lines(&home) {
+        tehas_core::outln!("{line}");
+    }
     match damaged {
         Some(_) => exit::NO,
         None => rc,
@@ -239,6 +253,20 @@ fn owed_lines(home: &Path) -> Vec<String> {
             format!("owed      #{n}: a note of its cycle got no answer; {then}")
         })
         .collect()
+}
+
+/// Where the trees of each issue are in which a cycle may have worked.
+fn tree_lines(home: &Path) -> Vec<String> {
+    let works = home.join("work");
+    let all = match tehas_core::issue_folders::trees_in(&works) {
+        Ok(all) => all,
+        Err(e) => return vec![format!("trees     {} cannot be read: {e}", works.display())],
+    };
+    let line = |(n, trees): &(u64, Vec<PathBuf>)| {
+        let at: Vec<String> = trees.iter().map(|t| t.display().to_string()).collect();
+        format!("trees     #{n}: {}", at.join(", "))
+    };
+    all.iter().map(line).collect()
 }
 
 /// Why a container's `gh` is not tehas-forge, as the last start of a cycle or

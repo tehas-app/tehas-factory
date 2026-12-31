@@ -368,7 +368,8 @@ fn a_cycle_the_push_check_stopped_leaves_no_copy_of_the_index_beside_its_workspa
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
     has(&r.out, "cannot push to origin");
-    assert!(there(&w.ws));
+    // Nor its clone: nothing of a start that is refused stays.
+    assert!(!there(&w.ws));
     assert!(!there(&w.state));
 }
 

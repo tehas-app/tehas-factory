@@ -12,6 +12,8 @@ use tehas_core::cycle_notes::Note;
 use tehas_core::file::{read_regular, ReadError, READ_BOUND};
 use tehas_core::hold::{Held, KEY_HELD};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::issue_folders::{self, Aside, Folders};
+use tehas_core::tree_ages::Ages;
 
 /// Whether a lock file is held by someone, or cannot be told apart from one
 /// that is: anything but no lock and a lock the probe took counts as held, as
@@ -438,18 +440,8 @@ pub fn leftovers(home: &Path, work_dir: &str, user_home: &Path, now: i64, days: 
     };
     let mut list: Vec<u64> = Vec::new();
     if marked {
-        let prefix = format!("{base}-");
         for name in names(works) {
-            let Some(rest) = name.strip_prefix(&prefix) else {
-                continue;
-            };
-            let n = [".before-retry", ".images", ".state"]
-                .iter()
-                .find_map(|x| rest.strip_suffix(x))
-                .unwrap_or(rest);
-            if let Some(n) = number(n) {
-                list.push(n);
-            }
+            list.extend(issue_folders::issue_of(&name, base));
         }
     }
     let runs = user_home.join(".pi/agent/ensemble-runs");
@@ -469,6 +461,7 @@ pub fn leftovers(home: &Path, work_dir: &str, user_home: &Path, now: i64, days: 
             list.push(n);
         }
     }
+    let ages = Ages::read(home);
     let mut seen = Vec::new();
     let mut out = Vec::new();
     for n in list {
@@ -482,10 +475,10 @@ pub fn leftovers(home: &Path, work_dir: &str, user_home: &Path, now: i64, days: 
         let lock_ok =
             !lock.exists() || fs::symlink_metadata(&lock).is_ok_and(|m| m.file_type().is_file());
         let mut files = vec![lock];
+        let folders = Folders::of(work_dir, "", n);
         if marked {
-            for x in ["", ".before-retry", ".images", ".state"] {
-                files.push(works.join(format!("{base}-{n}{x}")));
-            }
+            files.push(folders.workspace().to_path_buf());
+            files.extend([folders.state(), folders.images()]);
         }
         files.push(runs.join(format!("issue-{n}")));
         files.push(runs.join(format!("plan-{n}")));
@@ -501,7 +494,15 @@ pub fn leftovers(home: &Path, work_dir: &str, user_home: &Path, now: i64, days: 
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .is_none_or(|t| (t.as_secs() as i64) > now - days as i64 * 86_400),
         });
-        out.push(json!({"issue": n, "young": young, "lock_ok": lock_ok}));
+        // The workspace has a count of its own too, and so has each tree set aside.
+        let ws = folders.workspace();
+        let young = young || (marked && ws.is_dir() && !ages.is_old(ws, None, days, now));
+        let rest = files[1..].iter().any(|f| fs::symlink_metadata(f).is_ok());
+        let aside = folders.aside().unwrap_or_default();
+        let old = |a: &Aside| ages.is_old(&a.path, a.at, days, now);
+        let due = marked
+            && (aside.iter().any(old) || folders.starting().is_ok_and(|all| !all.is_empty()));
+        out.push(json!({"issue": n, "young": young, "rest": rest, "due": due, "lock_ok": lock_ok}));
     }
     Value::Array(out)
 }
@@ -897,8 +898,8 @@ mod tests {
         assert_eq!(
             got,
             json!([
-                {"issue": 5, "young": true, "lock_ok": false},
-                {"issue": 6, "young": true, "lock_ok": true},
+                {"issue": 5, "young": true, "rest": true, "due": false, "lock_ok": false},
+                {"issue": 6, "young": true, "rest": true, "due": false, "lock_ok": true},
             ]),
             "#6 is young by its console alone"
         );

@@ -33,12 +33,13 @@ disk or not. It sits above
 starting cycles:
 
 1. **Build output in kept workspaces.** For each issue with a kept workspace
-   (`<name>-<n>` and `<name>-<n>.before-retry`) that no cycle is running, and
+   (`<name>-<n>` and `<name>-<n>.before-retry.<time>`) that no cycle is running, and
    whose lock and directories have all gone untouched for that long: every
    directory anywhere in the tree whose name is one of `TEHAS_CLEAN_DIRS`, and
    `<name>-<n>.state/cache`, the cycle's copy of the code index. The issue's
    lock is held while they go, as the 7-day sweep holds it, so no cycle starts
-   meanwhile. What stays is what a person reads: `.git`, the sources, what the
+   meanwhile, and nothing goes until docker says that no container of the issue is
+   left. What stays is what a person reads: `.git`, the sources, what the
    agents wrote there, uncommitted changes, `.state/memory` and
    `.state/sessions`. It runs no git command in a workspace except one:
    `git -C <worktree> rev-parse --absolute-git-dir`, to name the gitdir of a
@@ -147,7 +148,8 @@ starting cycles:
    in, whatever its age. A finish holds a lock in it, and so does every git it
    started, so a folder in use is left alone also when its number is another
    process's by now. The container of that run, `tehas-finish-<n>-<pid>`, is
-   removed first if one is left. A taken one says `removed <path>: the folder of a finish
+   removed first if one is left. Until docker says that it is gone the folder
+   stays, with a warning, and the run ends with 1. A taken one says `removed <path>: the folder of a finish
    that was killed, <n> bytes`.
 9. **A caller's token no session holds.** `~/tehas/state/adapter-logins/<login>`,
    the token a caller gave a session that acts as its login

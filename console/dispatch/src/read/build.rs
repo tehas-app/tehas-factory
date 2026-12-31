@@ -892,6 +892,42 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, ReadFail> {
     src.endpoint = (url, key);
     let work_dir = std::env::var("TEHAS_WORK_DIR").unwrap_or_default();
     let user_home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    // Where the trees of each issue are, as a comment names them.
+    let works = std::path::Path::new(&work_dir).parent();
+    let trees = works.and_then(|w| tehas_core::issue_folders::trees_in(w).ok());
+    let short = |p: &std::path::PathBuf| match p.strip_prefix(&user_home) {
+        Ok(rest) => format!("`~/{}`", rest.display()),
+        Err(_) => format!("`{}`", p.display()),
+    };
+    let trees = trees.unwrap_or_default();
+    let every = trees.iter().flat_map(|(_, all)| all);
+    let aside = every.filter(|t| tehas_core::issue_folders::is_aside(t));
+    s["trees_aside"] = json!(aside.count());
+    // One issue may have trees of a former name of the project too: today's come first.
+    let base = std::path::Path::new(&work_dir)
+        .file_name()
+        .and_then(|n| n.to_str());
+    let is_todays = |all: &[std::path::PathBuf]| {
+        let mut names = all.iter().filter_map(|t| t.file_name()?.to_str());
+        names.any(|n| tehas_core::issue_folders::issue_of(n, base.unwrap_or("")).is_some())
+    };
+    let (todays, former): (Vec<_>, Vec<_>) = trees.into_iter().partition(|(_, all)| is_todays(all));
+    let mut named: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (n, all) in todays.into_iter().chain(former) {
+        let named = named.entry(n.to_string()).or_default();
+        named.extend(all.iter().map(short));
+    }
+    let named = named.into_iter().map(|(n, all)| (n, json!(all.join(", "))));
+    s["trees"] = Value::Object(named.collect());
+    let stuck = tehas_core::left_containers::read(home);
+    s["docker_silent"] = json!(stuck.silent);
+    let stuck = stuck.left.into_iter().map(|(n, names)| {
+        let why = names
+            .iter()
+            .map(|(name, whose)| tehas_core::left_containers::why(name, whose));
+        (n.to_string(), json!(why.collect::<Vec<_>>().join("; ")))
+    });
+    s["container_left"] = Value::Object(stuck.collect());
     s["leftovers"] = host::leftovers(home, &work_dir, &user_home, src.now, c.keep_days);
     let left: Vec<u64> = s["leftovers"]
         .as_array()

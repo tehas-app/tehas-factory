@@ -14,7 +14,7 @@ description: "What each stop in a tehas cycle means, and what to do about it."
 | What did the dispatcher decide?  | `tehas dispatch --dry-run`, `~/tehas/logs/dispatch.log`                 |
 | What did a cycle's runner print? | `~/tehas/logs/dispatch-work-<issue>.log`                                |
 | What did the driver say?         | The runner's NDJSON progress, `~/tehas/logs/work-<issue>-<time>.jsonl`, and its result beside it, `.jsonl.result.json` |
-| Where is the cycle now?          | While it runs, its step on the [dashboard](/dashboard), from `~/tehas/live/cycles/<issue>.json`, which the state store publishes from the cycle's heartbeats; once it ended, `jq . ~/tehas/state/cycles/<issue>.result.json`. The workspace of a cycle that left a pull request is removed; one that stopped is kept, and a retry moves it to `tehas-<issue>.before-retry`. A start that parked before the container ran puts the stopped workspace back at `tehas-<issue>` in place of its own clone, so a retry refused early loses nothing; when there was none to put back, it keeps the clone it made. |
+| Where is the cycle now?          | While it runs, its step on the [dashboard](/dashboard), from `~/tehas/live/cycles/<issue>.json`, which the state store publishes from the cycle's heartbeats; once it ended, `jq . ~/tehas/state/cycles/<issue>.result.json`. The workspace of a cycle that left a pull request is removed; one that stopped is kept, and a retry sets it aside as `tehas-<issue>.before-retry.<time>` right before its container runs. A retry that ends earlier leaves it at `tehas-<issue>` and removes its own clone. `tehas status` lists every such folder. |
 | What did one agent do?           | Transcripts under `~/.pi/agent/ensemble-runs/issue-<issue>/<date>/`     |
 | Is a cycle running?              | `systemctl --user status 'tehas-cycle@*'`, or `docker ps --filter name=tehas-work` |
 | What did the previews do?        | `~/tehas/logs/preview.log`, and `~/tehas/logs/preview-<pr>.log` for one build |
@@ -161,7 +161,9 @@ Run `tehas dispatch --dry-run` and read what it prints.
 - `holding: <n> GiB free on the disk, under TEHAS_CYCLE_MIN_FREE=<value>: no
   cycle starts`: less than `TEHAS_CYCLE_MIN_FREE` is free on the file system of
   `~/tehas` or on the one Docker keeps its images on. Make room, or set the
-  bound lower. Running cycles and planning turns go on.
+  bound lower. Running cycles and planning turns go on. Where folders are set aside
+  with the work of earlier cycles the line says how many: `tehas status` lists them, and
+  you can remove one by hand while no cycle of its issue runs.
 - `holding: the free disk space could not be read: no cycle starts`: `df`, or
   the `df` of the directory Docker names for its images, gave no figure. The
   hold is the same as a full disk's, so a host whose `df` or Docker is broken
@@ -738,7 +740,7 @@ Read the rest of the comment with three things in mind:
   the host a retry does what they do: reply to the bot's comment with
   the retry it offers, or apply `tehas:ready`. Both start a fresh cycle from the
   first step, in a new workspace. Commits that were never pushed are kept in
-  `tehas-<issue>.before-retry` until the next retry. See step 5 of
+  `tehas-<issue>.before-retry.<time>` for `TEHAS_WORKSPACE_KEEP_DAYS` days. See step 5 of
   [Operating](/operating).
 - The workspace was written by the cycle's container, its git settings and
   hooks included. tehas runs no git in it on the host to read it: git there
@@ -1098,7 +1100,7 @@ The work of a parked cycle is not lost. Its commits are in the cycle's own
 workspace, `~/tehas/work/<product>-<N>/.worktrees/issue-<N>-*`, and the
 driver's combined commit is on the local branch `lean/issue-<N>` there
 (`feature/issue-<N>-...` for a cycle of before 2.4).
-A retry moves that workspace to `<product>-<N>.before-retry`.
+A retry sets that workspace aside as `<product>-<N>.before-retry.<time>`.
 Once the push works, retry.
 To take the work out by hand, see
 [Taking work out of a kept workspace](#taking-work-out-of-a-kept-workspace).
@@ -1264,7 +1266,8 @@ name does not resolve inside the sandbox: add it to `PI_ENSEMBLE_HOST_ALIASES`.
 ## Taking work out of a kept workspace
 
 A stopped cycle's workspace stays on the host as `~/tehas/work/<name>-<issue>`,
-and the one before a retry as `~/tehas/work/<name>-<issue>.before-retry`. The
+and those before each retry as `~/tehas/work/<name>-<issue>.before-retry.<time>`.
+`tehas status` lists them all. The
 cycle's container wrote it, and it can have left settings there that git would
 obey. So do not work inside it: run no git command there, and do not enter it
 with a shell or an editor that shows git's state.
@@ -1339,8 +1342,8 @@ tehas work <issue> --restart
 ```
 
 The new run starts in a fresh workspace. The old one, its state file
-included, is moved to `~/tehas/work/<product>-<issue>.before-retry`, and the
-next run replaces that. Branches pushed to the code host are kept.
+included, is set aside as `~/tehas/work/<product>-<issue>.before-retry.<time>`.
+Branches pushed to the code host are kept.
 
 ## The verify gate fails on code the cycle did not touch
 

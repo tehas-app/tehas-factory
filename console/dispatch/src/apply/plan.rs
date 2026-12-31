@@ -530,11 +530,9 @@ impl Writer {
                 self.plan_again(n, args, mine, log);
                 return;
             }
-            self.reap(
-                &format!("tehas-plan-{n}"),
-                &format!("the planning turn of #{n} was cut off"),
-                log,
-            );
+            let name = format!("tehas-plan-{n}");
+            let why = format!("the planning turn of #{n} was cut off");
+            self.reap(&name, &name, &why, log);
             drop(mine);
             self.plan_recover(n, log);
         }
