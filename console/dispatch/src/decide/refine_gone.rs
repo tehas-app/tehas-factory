@@ -20,7 +20,7 @@ impl Poll<'_> {
             return;
         };
         for n in list.iter().filter_map(|i| i.number) {
-            if self.s.refine_told.contains(&n) {
+            if self.unread(n) || self.s.refine_told.contains(&n) {
                 continue;
             }
             let say = format!("`{REFINE}` starts nothing. {INSTEAD} While `{REFINE}` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.");
@@ -44,5 +44,28 @@ impl Poll<'_> {
             Action::PlanPost(n),
             format!("would end the planning session that refines #{n}"),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_unread_issue_is_not_told_of_the_label_beside_a_readable_one() {
+        let labelled = |n: u64| json!({"number": n, "labels": [{"name": REFINE}]});
+        let v = json!({
+            "refines": [labelled(1), labelled(2)],
+            "unread": {"1": "no read"},
+            "known": {"2": "open"}
+        });
+        let (snap, c, credits) = super::super::read_for_test(&v.to_string());
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        p.refine_told();
+        p.net();
+        assert_eq!(p.d.exit, 0);
+        let told: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
+        assert_eq!(told, [2]);
     }
 }

@@ -1602,6 +1602,9 @@ impl<'a> Poll<'a> {
         let lists = [&self.s.ready.0, &self.s.blocked.0];
         for i in lists.into_iter().flatten().flatten() {
             let Some(n) = i.number else { continue };
+            if self.unread(n) {
+                continue;
+            }
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
                 || has(&i.labels, REFINE)
@@ -4942,6 +4945,56 @@ mod millwright_tests {
     #[test]
     fn an_approval_whose_account_has_a_newline_on_the_end_is_no_base() {
         assert_eq!(record_base(&person("alice\n")), None);
+    }
+}
+
+/// What a poll of the `snapshot`, written as JSON, decides on, for a test of one
+/// rule: the snapshot read, the settings with `alice` allowed, and the credits.
+#[cfg(test)]
+fn read_for_test(snapshot: &str) -> (Snapshot, Settings, Credits) {
+    let c = Settings::parse(&serde_json::json!({
+        "TEHAS_REPO": "acme/widget",
+        "TEHAS_BOT_LOGIN": "tehas-bot",
+        "TEHAS_ALLOWED_LABELERS": "alice",
+    }));
+    let credits = crate::case_credits::of_snapshot(
+        snapshot,
+        &crate::case_credits::Who {
+            allowed: &c.allowed,
+            bot: &c.bot_login,
+            millwright: &c.millwright,
+        },
+        &Default::default(),
+    );
+    let read = serde_json::from_str(snapshot).expect("the snapshot of a test is JSON");
+    (Snapshot::parse(&read), c, credits)
+}
+
+#[cfg(test)]
+mod unread_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_unread_cleared_hold_takes_no_action_beside_a_readable_one() {
+        let (snap, c, credits) = read_for_test(include_str!("decide/unread_hold.json"));
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        p.hold_cleared();
+        p.net();
+        assert_eq!(p.d.exit, 0);
+        let acted: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
+        assert_eq!(acted, [2]);
+    }
+
+    #[test]
+    fn the_net_still_drops_an_action_that_names_an_unread_issue() {
+        let v = json!({"unread": {"1": "no read"}});
+        let (snap, c, credits) = read_for_test(&v.to_string());
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        p.d.actions.push(Action::PlanPost(1));
+        p.net();
+        assert_eq!(p.d.exit, 1);
+        assert!(p.d.actions.is_empty());
     }
 }
 
