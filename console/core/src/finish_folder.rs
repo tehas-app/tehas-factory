@@ -7,6 +7,7 @@
 //! The run makes its folder in `tehas-cycle`; the cleaner, the poll's sweep and
 //! `tehas stop` take away what is left, the container of that run with it.
 
+use crate::left_containers;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -49,13 +50,29 @@ pub struct Left {
 }
 
 impl Left {
-    /// End the container of the run, asked before its folder goes, since the
-    /// folder names it. There is none as a rule: it ends with its run. The
-    /// folder goes whatever `docker` says.
-    pub fn end_container(&self, docker: &str) {
-        let name = container(self.issue, self.pid);
-        crate::call::run(docker, &["rm".into(), "-f".into(), name], ENDED);
+    /// The name of the container of the run.
+    pub fn container(&self) -> String {
+        container(self.issue, self.pid)
     }
+
+    /// End the container of the run, asked before its folder goes, since the
+    /// folder names it. There is none as a rule: it ends with its run. The folder
+    /// goes where docker says after this that the container is gone
+    /// ([`crate::sandbox::containers`]). One that is not shown to be of this factory is
+    /// left alone ([`crate::left_containers::ours`]).
+    pub fn end_container(&self, docker: &str) {
+        let works = self.path.parent().unwrap_or(Path::new(""));
+        if let Ok(id) = left_containers::ours(docker, &self.container(), self.issue, works) {
+            crate::call::run(docker, &["rm".into(), "-f".into(), id], ENDED);
+        }
+    }
+}
+
+/// The folder `dir` of a run gone, for the run itself and for who found it left, once
+/// docker says that its container is gone.
+pub fn remove(dir: &Path) -> bool {
+    flatten(dir);
+    std::fs::remove_dir_all(dir).is_ok()
 }
 
 /// How many folders deep a run's folder is read before the next is brought up. A
@@ -121,14 +138,29 @@ pub fn at_work(works: &Path, base: &str, issue: u64) -> Option<u32> {
     })
 }
 
+/// The folder of a run for the workspace `workspace` that `path` is or lies in.
+pub fn root_of(path: &Path, workspace: &Path) -> Option<PathBuf> {
+    let base = workspace.file_name()?.to_str()?;
+    let below = path.strip_prefix(workspace.parent()?).ok()?;
+    let name = below.components().next()?.as_os_str().to_str()?;
+    let pid = name.strip_prefix(base)?.strip_prefix(OF)?;
+    let plain = !pid.starts_with(['0', '+']) && pid.parse::<u32>().is_ok();
+    plain.then(|| workspace.with_file_name(name))
+}
+
 /// The issue and the process number of a run's folder.
 fn run_of(name: &str, base: &str) -> Option<(u64, u32)> {
-    let (issue, pid) = name.strip_prefix(base)?.strip_prefix('-')?.split_once(OF)?;
-    let plain = |n: &str| !n.starts_with(['0', '+']);
-    if !plain(issue) || !plain(pid) {
-        return None;
-    }
-    Some((issue.parse().ok()?, pid.parse().ok()?))
+    let (workspace, pid) = workspace_of(name)?;
+    let issue = workspace.strip_prefix(base)?.strip_prefix('-')?;
+    let issue = (!issue.starts_with(['0', '+'])).then(|| issue.parse().ok());
+    Some((issue.flatten()?, pid))
+}
+
+/// The name of the workspace that the run of the folder `name` is for, and its process.
+pub fn workspace_of(name: &str) -> Option<(&str, u32)> {
+    let (workspace, pid) = name.rsplit_once(OF)?;
+    let pid = (!pid.starts_with(['0', '+'])).then(|| pid.parse().ok());
+    Some((workspace, pid.flatten()?))
 }
 
 /// Whether the run of a folder is gone, with the lock it held.

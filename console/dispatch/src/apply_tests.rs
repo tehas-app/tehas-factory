@@ -91,6 +91,8 @@ case "$name $1" in
   "store plan-note") echo "{\"api\":1,\"verb\":\"plan-note\",\"ok\":true,\"said\":$(cat "$d/said" 2>/dev/null || echo true)}" ;;
   "store "*) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
   "docker rm") echo "$3" ;;
+  "docker inspect") n=${!#}; i=${n#tehas-*-}; echo "$n"; cat "$d/folder" 2>/dev/null || echo "$d/works/tehas-work-${i%%-*}" ;;
+  "docker ps") cat "$d/containers" 2>/dev/null; true ;;
   "git -C") case " $* " in
       *" --version "*) echo "git version 2.53.0" ;;
       *" status "*) cat "$d/dirty" 2>/dev/null ;;
@@ -627,11 +629,14 @@ impl World {
         self.lines_of("calls.log")
     }
 
-    /// The docker calls and the ports' writes, without the journal's.
+    /// The docker calls and the ports' writes, without the journal's and the
+    /// question which containers there are.
     fn writes(&self) -> Vec<String> {
+        let list = format!("{} ps", tehas_core::testing::DOCKER_BIN);
         self.calls()
             .into_iter()
             .filter(|c| !c.starts_with("store journal-") && !c.starts_with("git "))
+            .filter(|c| !c.starts_with(&list))
             .collect()
     }
 
@@ -1527,6 +1532,18 @@ fn a_container_removed_is_said_and_one_not_there_is_not() {
         .apply(json!([{"reap": "tehas-work-5", "why": "x", "lock": 5}]))
         .log
         .is_empty());
+}
+
+/// Both factories of one docker can have #5 marked as running, and one container has its
+/// name: that of the other works on.
+#[test]
+fn a_container_of_another_factory_is_not_reaped() {
+    let mut t = world();
+    fs::write(t.dir.join("folder"), "/other/work/tehas-work-5\n").unwrap();
+    let a = t.apply(json!([{"reap": "tehas-work-5", "why": "x", "lock": 5}]));
+    assert!(a.log.is_empty(), "{:?}", a.log);
+    let removes = t.calls().into_iter().filter(|c| c.contains(" rm "));
+    assert_eq!(removes.count(), 0);
 }
 
 /// The container of #5 is removed only while no cycle holds the lock of
@@ -2627,7 +2644,7 @@ fn a_retry_records_the_question_it_answered() {
 }
 
 #[test]
-fn a_start_takes_its_park_question_off_and_spends_the_retry_after_the_mark() {
+fn a_start_takes_its_park_question_off_and_spends_the_retry_behind_the_mark() {
     let mut t = world();
     fs::write(t.dir.join("park"), r#"{"question": 41}"#).unwrap();
     t.apply(json!([start_of(7, "approved")]));
@@ -2642,16 +2659,15 @@ fn a_start_takes_its_park_question_off_and_spends_the_retry_after_the_mark() {
         .position(|c| *c == marked(7, "tehas:running", true))
         .unwrap();
     let spend = s.iter().position(|c| c == "store park-retry").unwrap();
-    assert!(withdraw < mark && mark < spend);
-    // A mark that fails puts the question back.
+    assert!(mark < withdraw);
+    let withdraw = s.iter().position(|c| c == "store question-answered");
+    assert!(withdraw.unwrap() < spend, "{s:?}");
+    // A mark that fails leaves the question, and with it its answer.
     let mut t = world();
     fs::write(t.dir.join("park"), r#"{"question": 41}"#).unwrap();
     t.fail("send", MARK7);
     t.apply(json!([start_of(7, "approved")]));
-    assert!(t
-        .writes()
-        .iter()
-        .any(|c| c == "store question-asked 7 --id 41 --kind park"));
+    assert!(!t.writes().iter().any(|c| c.contains(" question-")));
 }
 
 #[test]
@@ -3830,6 +3846,38 @@ fn a_stop_with_no_reason_is_refused_and_ends_the_poll() {
     }
 }
 
+/// Every tree has stood for eight days, by the count and by its time.
+fn stood(t: &World) {
+    let works = t.dir.join("works");
+    let then = std::time::SystemTime::now() - Duration::from_secs(8 * 86_400);
+    for e in fs::read_dir(&works).unwrap().flatten() {
+        let folder = fs::File::open(e.path()).unwrap();
+        folder.set_modified(then).unwrap();
+    }
+    tehas_core::tree_ages::stood_for(&t.w.home, &works, 8 * 86_400);
+}
+
+/// The workspace that the poll read as old is not that one any more: a cycle by hand
+/// ran on the issue since. It stays, and what is older goes.
+#[test]
+fn a_sweep_leaves_a_workspace_that_was_made_since_the_poll_looked() {
+    let mut t = world();
+    let works = t.dir.join("works");
+    let aside = works.join("tehas-work-5.before-retry.5");
+    for dir in ["tehas-work-5", "tehas-work-5.before-retry.5"] {
+        fs::create_dir_all(works.join(dir)).unwrap();
+    }
+    fs::write(works.join(".tehas-workspaces"), "").unwrap();
+    fs::create_dir_all(Home::new(&t.w.home).cycles_dir()).unwrap();
+    stood(&t);
+    fs::write(works.join("tehas-work-5/new"), "work").unwrap();
+    t.apply(
+        json!([{"sweep": 5, "log": "removed", "reason": {"kind": "aged", "issue": 5, "days": 7}}]),
+    );
+    assert!(works.join("tehas-work-5/new").exists());
+    assert!(!aside.exists());
+}
+
 #[test]
 fn a_sweep_removes_an_issues_names_under_its_lock_and_no_other_issues() {
     let mut t = world();
@@ -3843,6 +3891,7 @@ fn a_sweep_removes_an_issues_names_under_its_lock_and_no_other_issues() {
     fs::create_dir_all(Home::new(&t.w.home).live_dir()).unwrap();
     fs::write(Home::new(&t.w.home).live_console(5), "x").unwrap();
     fs::create_dir_all(Home::new(&t.w.home).cycles_dir()).unwrap();
+    stood(&t);
     let a = t.apply(json!([{"sweep": 5, "log": "removed what #5 left on this host: no cycle has run on it for 7 days", "reason": {"kind": "aged", "issue": 5, "days": 7}}]));
     assert_eq!(
         a.log,
@@ -3880,6 +3929,7 @@ fn a_sweep_takes_the_folder_of_a_killed_finish_of_its_issue() {
     let (killed, used, other) = (folder(5, first), folder(5, 4_194_999), folder(51, first));
     let lock = fs::File::open(used.join(LOCK)).unwrap();
     lock.lock().unwrap();
+    stood(&t);
     let a = t.apply(json!([{"sweep": 5, "log": "removed what #5 left", "reason": {"kind": "aged", "issue": 5, "days": 7}}]));
     assert_eq!(a.log, vec!["removed what #5 left"]);
     assert!(!works.join("tehas-work-5").exists() && !killed.exists());
@@ -3891,6 +3941,54 @@ fn a_sweep_takes_the_folder_of_a_killed_finish_of_its_issue() {
     assert!(used.exists() && other.exists());
     // What stays is as deep, and goes with the case's own folder.
     tehas_core::finish_folder::flatten(&works);
+}
+
+/// A free lock says that the cycle is gone, not that its container is: it may be at
+/// work in the workspace, so all of it waits for a poll to which docker says so.
+#[test]
+fn a_sweep_removes_nothing_until_docker_says_that_the_containers_are_gone() {
+    use tehas_core::finish_folder::{container, name, LOCK};
+    let pid = 4_194_999;
+    let sweep = json!([{"sweep": 5, "log": "removed what #5 left", "reason": {"kind": "aged", "issue": 5, "days": 7}}]);
+    let finish = container(5, pid);
+    for (listed, why) in [
+        (None, "docker did not say whether its container is gone"),
+        (
+            Some("tehas-work-5"),
+            "its container tehas-work-5 is still there",
+        ),
+        (
+            Some(&finish),
+            &format!("its container {finish} is still there"),
+        ),
+    ] {
+        let mut t = world();
+        let works = t.dir.join("works");
+        fs::create_dir_all(works.join("tehas-work-5/src")).unwrap();
+        fs::write(works.join(".tehas-workspaces"), "").unwrap();
+        fs::create_dir_all(Home::new(&t.w.home).cycles_dir()).unwrap();
+        // The folder of a killed finish names its container.
+        let killed = works.join(name("tehas-work-5", pid));
+        fs::create_dir_all(killed.join("repo")).unwrap();
+        fs::write(killed.join(LOCK), "").unwrap();
+        stood(&t);
+        match listed {
+            Some(name) => fs::write(t.dir.join("containers"), format!("{name}\n")).unwrap(),
+            None => t.fail(tehas_core::testing::DOCKER_BIN, "ps"),
+        }
+        let said = format!("WARN: {why}, so nothing of #5 was removed; the next poll tries again");
+        assert_eq!(t.apply(sweep.clone()).log, [said]);
+        assert!(works.join("tehas-work-5/src").exists() && killed.join("repo").exists());
+        // Those of other issues keep nothing.
+        let _ = fs::remove_file(t.dir.join("fail-docker"));
+        fs::write(
+            t.dir.join("containers"),
+            "tehas-work-51\ntehas-finish-51-7\n",
+        )
+        .unwrap();
+        assert_eq!(t.apply(sweep.clone()).log, ["removed what #5 left"]);
+        assert!(!works.join("tehas-work-5").exists() && !killed.exists());
+    }
 }
 
 #[test]
@@ -3910,6 +4008,7 @@ fn a_sweep_that_cannot_remove_a_name_says_so_and_not_that_the_issue_is_gone() {
         fs::set_permissions(&live, fs::Permissions::from_mode(0o755)).unwrap(); // a directory
         return;
     }
+    stood(&t);
     let a = t.apply(json!([{"sweep": 5, "log": "removed what #5 left on this host", "reason": {"kind": "aged", "issue": 5, "days": 7}}]));
     fs::set_permissions(&live, fs::Permissions::from_mode(0o755)).unwrap(); // a directory
     assert_eq!(
@@ -3936,6 +4035,7 @@ fn a_sweep_that_cannot_look_at_a_name_says_so_and_not_that_the_issue_is_gone() {
         fs::set_permissions(&live, fs::Permissions::from_mode(0o755)).unwrap(); // a directory
         return;
     }
+    stood(&t);
     let a = t.apply(json!([{"sweep": 5, "log": "removed what #5 left on this host", "reason": {"kind": "aged", "issue": 5, "days": 7}}]));
     fs::set_permissions(&live, fs::Permissions::from_mode(0o755)).unwrap(); // a directory
     assert_eq!(a.log.len(), 1, "{:?}", a.log);
@@ -8812,11 +8912,54 @@ fn a_start_beside_a_held_lock_marks_nothing_and_waits() {
     }
 }
 
-/// A start held by an open row, or stopped by a cycle's lock, puts its park's
-/// question back on record and tells nobody that it is asked again; one whose
-/// mark failed does.
+/// Docker may answer at the next poll. Until it says that no container of the issue
+/// is left a start and a refresh write nothing, and a poll to which it says so starts.
 #[test]
-fn a_held_start_does_not_ask_its_question_again() {
+fn a_start_waits_for_a_poll_to_which_docker_says_that_no_container_is_left() {
+    let mut refresh = start_of(7, "refresh");
+    refresh["refresh_pr"] = json!(12);
+    for start in [start_of(7, "approved"), refresh] {
+        for (listed, why) in [
+            (None, "docker did not say whether a container of it is left"),
+            (
+                Some("tehas-work-7"),
+                "its container tehas-work-7 is still there",
+            ),
+            (
+                Some("tehas-finish-7-41"),
+                "its container tehas-finish-7-41 is still there",
+            ),
+        ] {
+            let mut t = world();
+            match listed {
+                Some(name) => fs::write(t.dir.join("containers"), format!("{name}\n")).unwrap(),
+                None => t.fail(tehas_core::testing::DOCKER_BIN, "ps"),
+            }
+            let a = t.apply(json!([start.clone()]));
+            assert_eq!(a.exit, None, "{:?}", a.log);
+            let said = format!("skip #7: {why}, so nothing starts; the next poll looks again");
+            assert!(a.log.contains(&said), "{:?}", a.log);
+            for sent in ["approval-record", "send ", "start 7"] {
+                assert!(
+                    !steps(&t)
+                        .iter()
+                        .any(|s| s.starts_with(sent) || s.contains(sent)),
+                    "{sent}: {:?}",
+                    steps(&t)
+                );
+            }
+            let _ = fs::remove_file(t.dir.join("fail-docker"));
+            fs::write(t.dir.join("containers"), "tehas-work-71\n").unwrap();
+            t.apply(json!([start.clone()]));
+            assert!(steps(&t).iter().any(|s| s == "start 7"), "{:?}", steps(&t));
+        }
+    }
+}
+
+/// A start held by an open row, stopped by a cycle's lock, or whose mark failed, leaves
+/// the question of its park on record as it is, and nobody is told that it is asked again.
+#[test]
+fn a_start_that_does_not_go_leaves_its_question_alone() {
     let off = Write::Unmark {
         ticket: ticket_7(),
         mark: mark(RUNNING),
@@ -8825,16 +8968,6 @@ fn a_held_start_does_not_ask_its_question_again() {
         let mut t = world();
         let _lock = (held == "lock").then(|| cycle_lock(&t, 7));
         fs::write(t.dir.join("park"), r#"{"question": 41}"#).unwrap();
-        fs::write(
-            t.dir.join("asked"),
-            r#"{"api":1,"verb":"question-asked","ok":true,"question":{"id":41},"already":false}"#,
-        )
-        .unwrap();
-        fs::write(
-            t.dir.join("questions"),
-            r#"{"api":1,"verb":"question-list","ok":true,"questions":[{"id":41,"issue":7,"kind":"park","attempt":1,"posted_at":1000,"offers":null,"options":[]}]}"#,
-        )
-        .unwrap();
         if held == "row" {
             let mut row = open_write!(3, "label-remove", tehas_core::journal::kept(&off).unwrap());
             row["args"]["repo"] = json!(t.w.repo.clone());
@@ -8846,14 +8979,17 @@ fn a_held_start_does_not_ask_its_question_again() {
         for _ in 0..2 {
             t.apply(json!([start_of(7, "approved")]));
         }
-        let back = "store question-asked 7 --id 41 --kind park";
-        let backs = t.writes().iter().filter(|c| *c == back).count();
+        let writes = t.writes();
+        assert!(
+            !writes.iter().any(|c| c.contains(" question-")),
+            "{held}: {writes:?}"
+        );
+        assert!(!writes.iter().any(|c| c == "start 7"), "{held}: {writes:?}");
         let heard = t.heard.lock().unwrap().clone();
-        let told = heard
-            .iter()
-            .filter(|h| h.contains(r#""kind":"Park""#))
-            .count();
-        assert_eq!((backs, told > 0), (2, held.is_empty()), "{held}: {heard:?}");
+        assert!(
+            !heard.iter().any(|h| h.contains(r#""kind":"Park""#)),
+            "{heard:?}"
+        );
     }
 }
 

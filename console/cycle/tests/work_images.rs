@@ -197,7 +197,7 @@ fn the_push_checks_container_is_given_no_image_and_not_the_variable() {
     let w = many("images-push-check");
     let pre = w.preflight_args();
     assert_eq!(
-        security_of(&pre, "-v"),
+        w.of_the_clone(security_of(&pre, "-v")),
         vec![
             format!("{}:{}", w.ws.display(), w.inside.display()),
             format!(

@@ -269,13 +269,29 @@ exit 0"#;
 /// written to a cid file, refused when one is there already. What the
 /// container of a cycle does is `$T/container.sh`. The variables CAPS_RC,
 /// PUSH_RC, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
-/// caps-held, image-held, rm-slow, stop-hangs and kill-hangs, change how a verb
-/// answers.
-const DOCKER: &str = r#"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
+/// install-slow, caps-held, caps-slow, image-held, rm-slow, rm-fails, not-started, docker-silent, stop-hangs and
+/// kill-hangs, change how a verb answers; not-started holds the seconds until it fails.
+/// `$T/containers` holds the names of the containers that are there.
+const DOCKER: &str = r#"# Holds its verb until the case lets it go, a minute at most.
+slow() {
+  : >"$T/slow-began"
+  for _ in $(seq 600); do [ -e "$T/slow-goes-on" ] && return 0; command -p sleep 0.1; done
+}
+if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
+if [ "$1" = ps ]; then
+  [ ! -e "$T/docker-silent" ] || exit 1
+  cat "$T/containers" 2>/dev/null; exit 0
+fi
+# Its name is its id. The folder it has is this factory's, but where `other` names one.
+if [ "$1" = inspect ]; then
+  n=${!#}; i=${n#tehas-*-}
+  echo "$n"; if [ -e "$T/other" ]; then cat "$T/other"; else echo "$T/home/tehas/work/widget-${i%%-*}"; fi; exit 0
+fi
 case " $* " in *" --capabilities "*)
   printf "%s\n" "$*" >>"$T/calls/docker.caps"
   [ ! -e "$T/caps.json" ] || cat "$T/caps.json"
   [ ! -e "$T/caps-held" ] || command -p sleep 60 &
+  [ ! -e "$T/caps-slow" ] || slow
   exit "${CAPS_RC:-0}" ;;
 esac
 if [ "$1" = image ]; then
@@ -303,14 +319,10 @@ for a in "$@"; do
   if [ "$prev" = --cidfile ]; then
     [ ! -e "$a" ] || { echo "docker: container ID file found" >&2; exit 125; }
     cat "$T/cid" >"$a"
+    [ ! -e "$T/not-started" ] || { command -p sleep "$(cat "$T/not-started")"; echo "docker: Error response from daemon: failed to create task" >&2; exit 125; }
   fi
   prev=$a
 done
-# Holds its verb until the case lets it go, a minute at most.
-slow() {
-  : >"$T/slow-began"
-  for _ in $(seq 600); do [ -e "$T/slow-goes-on" ] && return 0; command -p sleep 0.1; done
-}
 case " $* " in
   *"pi-rukas-headless work-lean "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
@@ -321,10 +333,13 @@ case " $* " in
     [ "${PUSH_RC:-0}" != 125 ] || { echo "docker: Error response from daemon: failed to create task" >&2; exit 125; }
     [ "${PUSH_RC:-0}" = 0 ] || { echo "fatal: could not read from remote repository" >&2; exit "$PUSH_RC"; } ;;
   *" --entrypoint bash "*)
+    [ ! -e "$T/install-slow" ] || slow
     [ -z "${INSTALL_SAYS:-}" ] || echo "$INSTALL_SAYS" >&2
     exit "${INSTALL_RC:-0}" ;;
   " rm -f "*)
-    [ ! -e "$T/rm-slow" ] || slow ;;
+    [ ! -e "$T/rm-slow" ] || slow
+    [ ! -e "$T/rm-fails" ] || { echo "cannot remove container" >&2; exit 1; }
+    [ ! -e "$T/containers" ] || { sed -i "/^$3\$/d" "$T/containers"; echo "$3"; } ;;
   " stop "*)
     [ ! -e "$T/stop-hangs" ] || exec "$(command -pv sleep)" 300
     kill "$(cat "$T/sleeper.pid" 2>/dev/null)" 2>/dev/null ;;
@@ -1077,6 +1092,17 @@ done
         self.set_caps(&v);
     }
 
+    /// The product with a lockfile, for which a start runs an install in the sandbox.
+    pub fn lockfile(&self) {
+        fs::create_dir_all(self.upstream.join("extension")).unwrap();
+        fs::write(self.upstream.join("extension/bun.lock"), "{}\n").unwrap();
+        git_out(&self.upstream, &["add", "-f", "--", "extension/bun.lock"]);
+        commit(&self.upstream, "lock", None);
+        let from = self.upstream.to_string_lossy();
+        let main = "+refs/heads/main:refs/remotes/origin/main";
+        git_out(&self.checkout, &["fetch", "-q", &from, main]);
+    }
+
     /// The flag a runner that can continue a pull request adds to the verb.
     pub fn caps_continue(&self) {
         self.caps_edit(|v| {
@@ -1411,6 +1437,22 @@ done
         run(c)
     }
 
+    /// Mounts with the workspace's name in place of the name that the clone of a start has
+    /// until its container is about to run.
+    pub fn of_the_clone(&self, mounts: Vec<String>) -> Vec<String> {
+        let clone = format!("{}.starting.", self.ws.display());
+        let one = |m: String| match m.strip_prefix(&clone).and_then(|r| r.split_once(':')) {
+            Some((_, inside)) => format!("{}:{inside}", self.ws.display()),
+            None => m,
+        };
+        mounts.into_iter().map(one).collect()
+    }
+
+    /// The real console.
+    pub fn console_path(&self) -> &Path {
+        &self.console
+    }
+
     /// `tehas work 7`.
     pub fn work7(&self) -> Run {
         self.work(&["7"])
@@ -1419,10 +1461,19 @@ done
     /// `tehasbot cycle 7` from the unit: the supervisor, the tehas work of
     /// `work7` under it, and its report.
     pub fn cycle7(&self) -> Run {
+        self.cycle7_cleaned_by("true")
+    }
+
+    /// The same, with the real console that cleans after it.
+    pub fn cycle7_cleaned(&self) -> Run {
+        self.cycle7_cleaned_by(&self.console.to_string_lossy())
+    }
+
+    fn cycle7_cleaned_by(&self, console: &str) -> Run {
         let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle")));
         c.args(["cycle", "7", "--work"])
             .arg(self.work_cmd())
-            .args(["--status-cmd", "true", "--console", "true"])
+            .args(["--status-cmd", "true", "--console", console])
             .env("TEHAS_REPO", "acme/widget")
             .env("TEHAS_ALLOWED_LABELERS", "alice")
             .env("TEHAS_WORK_DIR", &self.inside)
@@ -1489,6 +1540,18 @@ done
     /// fake took, the notes it recorded for the run and nothing else.
     pub fn writes_to_site(&self) {
         self.env("TEHAS_TEST_GH_STUB", "");
+    }
+
+    /// A person answered: the mark of #7 that waits for one is off.
+    pub fn answered(&self) {
+        use tehas_ports::{Actor, Caller, Mark, Scope, Site, State};
+        let site = tehas_ports::fake::FakeSite::new(&self.site.world);
+        let by = Actor::Ours(Scope::Full);
+        let mut writes = site.ticket_writes(&by, Caller::new("person")).unwrap();
+        let key = self.site.world.key(7);
+        writes
+            .unmark(&key, &Mark::State(State::NeedsPerson))
+            .unwrap();
     }
 
     /// The served site answers calls of `op` with `fault`, as the laws of

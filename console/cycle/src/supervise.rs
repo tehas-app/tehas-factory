@@ -478,6 +478,14 @@ fn supervise(
 /// on `events`. Its exit status.
 pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     let n = g.issue.to_string();
+    if let Err(e) = tehas_core::issue_folders::begin(
+        &Home::new(home).cycle_note(g.issue, cycle_notes::Note::Lock),
+    ) {
+        log(&format!(
+            "ERROR: #{n}: the record of the last workspace could not be cleared: {e}, not starting a cycle"
+        ));
+        return 78;
+    }
     let answer = match start_on_record(home, g.issue, events) {
         Ok(a) => a,
         Err(rc) => return rc,

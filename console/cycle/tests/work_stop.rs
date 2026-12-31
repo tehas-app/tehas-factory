@@ -338,7 +338,10 @@ fn a_term_inside_a_gate_leaves_the_signal_and_the_step_closes_the_gate_in_the_st
 
 /// A TERM sent by the container to tehas work as soon as it starts.
 fn term_at_start(name: &str) -> (World, work::Run) {
-    let w = world(name);
+    term_at_start_in(world(name))
+}
+
+fn term_at_start_in(w: World) -> (World, work::Run) {
     w.fresh();
     w.container(&format!(
         r#""$nap" 60 >/dev/null 2>&1 & echo $! >"$T/sleeper.pid"; kill -TERM $PPID; {GONE}"#
@@ -358,7 +361,13 @@ fn a_term_as_soon_as_the_container_starts_is_caught_interrupted_and_the_containe
 
 #[test]
 fn a_container_left_under_the_issues_name_is_removed_before_the_cycles_starts() {
-    let (w, _) = term_at_start("stop-rm-first");
+    let w = world("stop-rm-first");
+    fs::write(w.path("containers"), "tehas-work-7\ntehas-work-71\n").unwrap();
+    let (w, _) = term_at_start_in(w);
+    assert_eq!(
+        fs::read_to_string(w.path("containers")).unwrap(),
+        "tehas-work-71\n"
+    );
     let rm = docker_at(&w, |l| l == "rm -f tehas-work-7");
     let run = docker_at(&w, |l| l.contains("pi-rukas-headless work-lean "));
     assert!(
@@ -675,11 +684,12 @@ fn a_stop_during_the_workspace_step_ends_it_after_the_command_it_is_in() {
 }
 
 #[test]
-fn a_stop_during_the_record_step_ends_it_after_the_command_it_is_in() {
+fn a_stop_while_a_left_container_is_ended_ends_the_start_after_that_command() {
     let w = world("stop-in-record");
     w.fresh();
     w.under_cycle();
     w.touch("rm-slow");
+    fs::write(w.path("containers"), "tehas-work-7\n").unwrap();
     stop_in_prepare(&w);
     w.rm("rm-slow");
     lacks(&w.calls(DOCKER_BIN), "image inspect");

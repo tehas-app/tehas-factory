@@ -325,8 +325,13 @@ Then it removes what says a cycle runs, owes something, or is parked:
 `.refused`, `.plugin-files-changed`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
 `.frozen` and `.heads`, a `.nostart.new`, `.runner_exit.new` or `.status.new` whose
 write never finished, `~/tehas/live/console-12.txt`, `~/.pi/agent/ensemble-runs/issue-12`, and the
-workspace `~/tehas/work/<name>-12` with its `.state`, `.before-retry` and
-`.images` beside it, and what a killed finish of it left. `--keep-workspace` keeps the workspace for you to read.
+workspace `~/tehas/work/<name>-12` with its `.state` and
+`.images` beside it, its scratch, and what a killed finish of it left. The trees that
+retries set aside stay and go by their age; the command names each. The
+workspace itself goes only where it is on record as the one of the last start. A retry
+that ended or is stopped before its container ran has not touched it, so it is the work
+of the cycle before: it is set aside as well, however often you run the command, and the
+command says where it is and the first day on which it can go. `--keep-workspace` keeps the workspace for you to read.
 
 A [finish](/tools-tehasbot#tehasbot-cycle) of the issue that is at work holds the
 same lock and has no unit. Then the command stops and removes nothing, names the
@@ -342,7 +347,8 @@ of its container can take some minutes, so wait until it has ended and run the
 command again. Any other process that holds the lock gets no signal: it is
 named, nothing is removed, and the command exits 1. Where a cycle was killed, its
 container `tehas-work-12` works on and holds the lock. The command names it: end
-that container with `docker rm -f tehas-work-12` and run the command again.
+that container with `docker rm -f tehas-work-12` and run the command again. That
+run removes the workspace too, unless you give it `--keep-workspace`.
 
 Before it asks the unit or the process to stop, it writes `state/cycles/12.stopped`: the time
 and the account that ran it. The cycle's record then says "A person stopped it
@@ -381,6 +387,15 @@ tehas-cycle@12`, or send a TERM to a `tehas work 12` that you began. That ends
 the cycle, which stops its container as far as docker lets it, and removes
 nothing here. Run `tehas stop 12` when docker answers again.
 
+Just before the removals, under the issue's lock, it asks docker again. Until
+docker says that the containers of issue 12 are gone, `tehas-work-12`, that of
+a killed finish and those of a start's checks, one may still be at work in the workspace. Then nothing of the
+issue is removed, `tehas:running` stays, and the command names what is still
+there and exits 1. End that container with `docker rm -f <name>`, or see that
+docker answers, and run the command again. A container that docker does not show to be
+this factory's is not ended, and the command names its folder instead: run it again when
+that container is gone. With a broken docker the leftovers stay.
+
 It prints one line for each thing it stopped or removed, and
 `nothing to stop for #12` when there is nothing to do, so running it twice is
 safe. It names only paths for the number it was given: stopping 12 touches
@@ -418,7 +433,7 @@ as `#12 is not an issue; tehas stops only issues`, exit 1, and nothing is
 taken off: no read failed, so no warning about the labels is said.
 
 Exit 0 when the leftovers are gone or there was nothing to do, 1 when the cycle
-still holds its lock after the stop, a process that is no cycle of the issue holds it, a finish of the issue is at work, something could not be removed,
+still holds its lock after the stop, a process that is no cycle of the issue holds it, a finish of the issue is at work, systemd or docker did not answer, docker did not say that the issue's containers are gone, something could not be removed,
 `tehas:running` could not be read or taken off the issue,
 `needs-human-attention` could not be put on it, or a cycle of that
 issue took its lock again before the label was read, the number is not an

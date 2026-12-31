@@ -585,6 +585,13 @@ pub fn cut_shows_no_more(line: &str, out: &str, than: &str, names: &[&str]) -> b
             .any(|out| shows_no_more(line, &out, than, names))
 }
 
+/// What a stand-in for docker says to [`crate::left_containers::ours`]: the container it is
+/// asked for has the folder `folder` of the host, in the shell's words, and its name stands
+/// for its id. It goes in front of the stand-in's own lines.
+pub fn docker_shows(folder: &str) -> String {
+    format!("[ \"$1\" != inspect ] || {{ for n; do :; done; printf '%s\\n%s\\n' \"$n\" \"{folder}\"; exit 0; }}\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

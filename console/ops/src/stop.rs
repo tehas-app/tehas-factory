@@ -41,9 +41,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::home::Home;
+use tehas_core::issue_folders::{self, Folders, Ground, Kept, Wait, Went};
+use tehas_core::left_containers::{self, Whose};
 use tehas_core::lock::{self, probe, Held, Holder, Probe};
 use tehas_core::raise::{self, Writer};
-use tehas_core::sandbox::DOCKER;
+use tehas_core::sandbox::{self, DOCKER};
 use tehas_core::settings::rules::is_repo;
 use tehas_core::units;
 use tehas_core::verb::{End, Verb};
@@ -247,7 +249,15 @@ impl Names {
     }
 
     fn container(&self) -> String {
-        format!("tehas-work-{}", self.n)
+        sandbox::cycle_container(self.issue())
+    }
+
+    /// The id of a container of the issue that is this factory's, by which it may be
+    /// ended, or whose it is.
+    fn ours(&self, name: &str) -> Result<String, Whose> {
+        let folders = Folders::of(&self.work_dir, "", self.issue());
+        let works = folders.workspace().parent().unwrap_or(Path::new(""));
+        left_containers::ours(DOCKER, name, self.issue(), works)
     }
 
     /// What is on the host now and may go: the notes, the console file, the
@@ -268,13 +278,58 @@ impl Names {
             self.user_home, self.n
         ));
         if !keep {
-            for end in ["", ".state", ".before-retry", ".images"] {
+            for end in ["", ".state", ".images"] {
                 out.push(format!("{}-{}{end}", self.work_dir, self.n));
             }
+            // A cycle's /tmp, where it is a folder of the host.
+            let scratch = env::var("TEHAS_SCRATCH_DIR").unwrap_or_default();
+            let folders = Folders::of(&self.work_dir, &scratch, self.issue());
+            out.extend(folders.scratch().map(|p| p.display().to_string()));
             let killed = self.killed_finishes();
             out.extend(killed.iter().map(|k| k.path.display().to_string()));
         }
         out
+    }
+
+    /// Which trees of the issue are on this host after a stop, however it went.
+    fn stands(&self) -> Option<String> {
+        let folders = Folders::of(&self.work_dir, "", self.issue());
+        let n = &self.n;
+        let short = |p: &Path| self.short(&p.display().to_string());
+        let mut said = String::new();
+        if folders.workspace().is_dir() {
+            let at = short(folders.workspace());
+            said.push_str(&format!("the workspace of #{n} is at {at}\n"));
+        }
+        match folders.aside() {
+            Ok(all) if all.is_empty() => {}
+            Ok(all) => {
+                let all: Vec<String> = all.iter().map(|a| short(&a.path)).collect();
+                said.push_str(&format!(
+                    "what earlier cycles of #{n} left stays at {}: each goes by its age, after TEHAS_WORKSPACE_KEEP_DAYS\n",
+                    all.join(", ")
+                ));
+            }
+            Err(e) => said.push_str(&format!(
+                "the folders that earlier cycles of #{n} left could not be listed: {e}\n"
+            )),
+        }
+        (!said.is_empty()).then_some(said)
+    }
+
+    /// Where a workspace that is not the last start's is now, and the first day on which
+    /// it can go.
+    fn kept_at(&self, at: &Path) -> String {
+        let days = setting("TEHAS_WORKSPACE_KEEP_DAYS")
+            .parse()
+            .unwrap_or(7_i64);
+        let day = tehas_core::time::iso(tehas_core::time::now() + days * 86_400);
+        format!(
+            "the workspace of #{} is not on record as the one of its last cycle, so it may be earlier work: it is kept at {}, and goes by its age, not before {}\n",
+            self.n,
+            self.short(&at.display().to_string()),
+            day.split('T').next().unwrap_or(&day)
+        )
     }
 
     /// What a killed finish of the issue left, and none that is in use.
@@ -365,7 +420,7 @@ impl Names {
         let client = |h: &Holder| h.program == DOCKER && h.words.windows(2).any(its);
         let what = if held_by.iter().any(client) {
             format!(
-                "Its cycle is gone, and its container {container} is still at work. End that container, which frees the lock, and run this again."
+                "Its cycle is gone, and its container {container} is still at work. End it with `{DOCKER} rm -f {container}`, which frees the lock, and run this again. That run removes the workspace too, unless it is given --keep-workspace."
             )
         } else {
             "Look at what holds it, and run this again when it has ended.".to_string()
@@ -539,9 +594,7 @@ impl Names {
             return Ok(self.no_answer("systemd"));
         };
         let unit_live = matches!(unit_state, "active" | "activating");
-        // A whole line: tehas-work-5 is not tehas-work-51.
-        let names = read(10, "docker", &["ps", "-a", "--format", "{{.Names}}"]);
-        let Some(names) = names else {
+        let Some(there) = sandbox::containers(DOCKER) else {
             let no = self.no_answer(DOCKER);
             if unit_live {
                 eprintln!(
@@ -550,7 +603,7 @@ impl Names {
             }
             return Ok(no);
         };
-        let container_live = names.split('\n').any(|c| c == container);
+        let container_live = there.contains(&container);
         let lock_held = self.running();
 
         if !unit_live
@@ -667,11 +720,13 @@ impl Names {
         // The container of a cycle whose client died works on with the bot's
         // token, and the next start under its name would fail.
         if container_live {
-            if quiet("30", "docker", &["rm", "-f", &container]) {
-                say(&format!("removed the container {container}\n"));
-            } else {
-                eprintln!("tehas stop: could not remove the container {container}");
-                rc = 1;
+            match self.ours(&container) {
+                Ok(id) if quiet("30", DOCKER, &["rm", "-f", &id]) => {
+                    say(&format!("removed the container {container}\n"));
+                }
+                Ok(_) => eprintln!("tehas stop: could not remove the container {container}"),
+                // Said below, where nothing goes for it.
+                Err(_) => {}
             }
         }
 
@@ -729,6 +784,44 @@ impl Names {
             return Ok(1);
         };
 
+        // Asked again under the lock: docker may have failed to end the container,
+        // and one may have come after the first look. While it is not known to be
+        // gone it may be at work in the workspace, so nothing goes, and the label
+        // stays for the poll.
+        let killed = if keep {
+            Vec::new()
+        } else {
+            self.killed_finishes()
+        };
+        for run in &killed {
+            run.end_container(DOCKER);
+        }
+        let scratch = env::var("TEHAS_SCRATCH_DIR").unwrap_or_default();
+        let folders = Folders::of(&self.work_dir, &scratch, self.issue());
+        let right = match issue_folders::ask(DOCKER, &folders, Path::new(&lock), Wait::USUAL) {
+            Ok(right) => right,
+            Err(why) => {
+                let hint = match &why {
+                    Kept::There(there) if there.iter().any(|name| self.ours(name).is_err()) => {
+                        let why = there.iter().map(|name| {
+                            let whose = self.ours(name).err().unwrap_or(Whose::Ours);
+                            left_containers::why(name, &whose)
+                        });
+                        let why = why.collect::<Vec<_>>().join("; ");
+                        format!("{why}. So nothing of #{n} was removed: its workspace, its other leftovers and its label stay. Run this again when no container of that name is there.")
+                    }
+                    Kept::There(there) => {
+                        let there = there.join(" ");
+                        format!("still on this host: the container {there}. So nothing of #{n} was removed: its workspace, its other leftovers and its label stay. End it with `{DOCKER} rm -f {there}`, and run this again.")
+                    }
+                    Kept::Silent => format!("{DOCKER} did not say whether the container of #{n} is gone, so nothing of #{n} was removed: its workspace, its other leftovers and its label stay. See that {DOCKER} answers, and run this again."),
+                    Kept::Unlocked => format!("the lock of #{n} was replaced meanwhile, so nothing of it was removed. Run this again."),
+                };
+                eprintln!("tehas stop: {hint}");
+                return Ok(1);
+            }
+        };
+
         // Read again: a cycle that stopped just now may have parked as it
         // reported.
         let Parked {
@@ -771,17 +864,36 @@ impl Names {
             }
         }
 
-        if !keep {
-            for run in self.killed_finishes() {
-                run.end_container(DOCKER);
-                tehas_core::finish_folder::flatten(&run.path);
+        let gone = |p: &String| {
+            let at = Path::new(p);
+            let own = [Some(folders.state()), Some(folders.images())];
+            let own = own
+                .into_iter()
+                .flatten()
+                .chain(folders.scratch().map(Path::to_path_buf));
+            if own
+                .chain(killed.iter().map(|k| k.path.clone()))
+                .any(|o| o == at)
+            {
+                return right.remove(at).is_ok();
             }
-        }
+            remove(p)
+        };
         let mut had_lock = false;
         for p in &present {
             if *p == lock {
                 had_lock = true;
-            } else if remove(p) {
+            } else if Path::new(p) == folders.workspace() {
+                match right.remove_tree(folders.workspace(), Ground::Stopped) {
+                    Ok(Went::Gone) => self.removed(p),
+                    Ok(Went::Aside(at)) => say(&self.kept_at(&at)),
+                    Ok(Went::Nothing) => {}
+                    Err(e) => {
+                        eprintln!("tehas stop: could not remove {}: {e}", self.short(p));
+                        rc = 1;
+                    }
+                }
+            } else if gone(p) {
                 self.removed(p);
             } else {
                 eprintln!("tehas stop: could not remove {p}");
@@ -902,9 +1014,13 @@ pub fn main(
             return 78;
         }
     };
-    names
+    let rc = names
         .run(asked.keep, &events, &mut *tickets)
-        .unwrap_or_else(|rc| rc)
+        .unwrap_or_else(|rc| rc);
+    if let Some(line) = names.stands() {
+        say(&line);
+    }
+    rc
 }
 
 /// The dispatcher of `tehas stop`: the factory's log listener, one line per
@@ -1188,7 +1304,7 @@ mod tests {
         let five = names("5");
         let fifty_one = names("51");
         let all = five.candidates(false);
-        assert_eq!(all.len(), cycle_notes::stopped().count() + 6);
+        assert_eq!(all.len(), cycle_notes::stopped().count() + 5);
         for path in &all {
             assert!(!path.contains('*'), "{path}");
             assert!(!fifty_one.candidates(false).contains(path), "{path}");
@@ -1198,7 +1314,7 @@ mod tests {
         assert!(all.contains(&text(home.live_console(5))));
         assert!(all.contains(&"/h/.pi/agent/ensemble-runs/issue-5".to_string()));
         assert!(all.contains(&"/h/tehas/work/widget-5".to_string()));
-        assert!(all.contains(&"/h/tehas/work/widget-5.before-retry".to_string()));
+        assert!(!all.iter().any(|p| p.contains("before-retry")));
         assert_eq!(fifty_one.unit(), "tehas-cycle@51.service");
         assert_eq!(fifty_one.container(), "tehas-work-51");
     }

@@ -1125,14 +1125,15 @@ the outage retry pass the check because each read the label on purpose when
 it decided to start. Any other start that did not see it there, other than
 one made by hand, refuses with a log line and the label stays. Branches and
 commits the earlier attempt pushed are kept on the code host. What it left only on the
-host, such as commits on worktrees that were never pushed, is moved to
-`~/tehas/work/tehas-<issue>.before-retry` and stays there until the retry it
-was kept for ends, whatever its end: merged, handed off or parked. Only the latest stopped
-attempt is kept: a second retry replaces it, unless the attempt before cloned
-no workspace, which leaves the older copy beside the new one. Recover what you
-need from a stopped cycle before you retry twice, and
-[fetch it, do not work inside it](/troubleshooting#taking-work-out-of-a-kept-workspace). Nothing is kept for ever: the
-dispatcher's poll removes an issue's kept workspaces at once when the issue's
+host, such as commits on worktrees that were never pushed, is set aside as
+`~/tehas/work/tehas-<issue>.before-retry.<time>` right before the retry's container
+runs. Each retry has a tree of its own there and none replaces another. A tree goes
+after `TEHAS_WORKSPACE_KEEP_DAYS` days that the polls have seen go by, whatever became
+of the retry or the issue; `tehas status` lists them. Recover what you need before
+that, and
+[fetch it, do not work inside it](/troubleshooting#taking-work-out-of-a-kept-workspace). The rest of what a cycle left goes too: the
+dispatcher's poll removes an issue's last workspace at once, where it is on record as the
+one of the last start and else sets it aside, when the issue's
 own read that poll says it is closed, since a closed issue never resumes, but
 never in the poll that stops its cycle. Otherwise they go once the issue was
 read open and no cycle has run on it for `TEHAS_WORKSPACE_KEEP_DAYS` days (7 by
@@ -1141,7 +1142,9 @@ poll could not read, or did not read, is never taken as closed: what it left
 stays, however old. An issue the poll could not read is held, and that poll's
 log says why it holds it: `skip #N: it could not be read this poll (...)`. An
 issue that was deleted, or moved to another repository, cannot be read again,
-so what it left stays until a person removes it with `tehas stop <issue>`.
+so what it left stays until a person removes it with `tehas stop <issue>`. The
+folders `~/tehas/work/tehas-<issue>.before-retry.<time>` of such an issue stay after
+that too, since the poll passes such an issue by: remove them by hand.
 With them go
 what the cycle left outside its workspace: the agents' transcripts in
 `~/.pi/agent/ensemble-runs/issue-<issue>`, the console
@@ -2351,8 +2354,8 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
   `~/tehas/work/<name>-<issue>` whose name is one of `TEHAS_CLEAN_DIRS`, the
   toolchain names listed in [Commands](/tools), and `<name>-<issue>.state/cache`,
   the cycle's copy of the code index. The trees beside the workspace are walked
-  as roots of their own: `<name>-<issue>.before-retry`, the workspace a retry
-  moved aside, and the worktrees of a cycle under either. The runner of this host
+  as roots of their own: `<name>-<issue>.before-retry.<time>`, the workspaces that
+  retries set aside, and the worktrees of a cycle under either. The runner of this host
   makes them in a directory of its own inside the workspace, two levels under its
   root, and that depth is the reach of the listing: a runner that nested them a
   level deeper would leave their build output where it stands, with the log still
@@ -2416,7 +2419,8 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
   about the host's containers, removes no image: an unknown is never a reason
   to take one away.
 - the folder of a finish that was killed, `<name>-<issue>.finish.<pid>` beside
-  the kept workspaces, whatever its age, and its container if one is left. One in
+  the kept workspaces, whatever its age, and its container if one is left. It stays
+  until docker says that the container is gone. One in
   which the finish or a git of it still works is left alone. The poll's sweep of an issue and `tehas stop` take
   it as well.
 - the logs of cycles, planning turns, index runs and reviews in

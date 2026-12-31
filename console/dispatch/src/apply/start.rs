@@ -612,6 +612,15 @@ impl Writer {
             Some(line) => line.to_string(),
             None => format!("start #{n} ({} by {by})", text(a, "verb")),
         });
+        // Before anything is written: the start keeps its approval and its label for
+        // a poll to which docker answers. The cycle would refuse, and be a person's.
+        if let Some(why) = self.container_left(n) {
+            log.push(log_line::skip(
+                n,
+                format!("{why}, so nothing starts; the next poll looks again"),
+            ));
+            return Then::Skipped;
+        }
         let refresh_pr = a.get("refresh_pr").and_then(Value::as_u64);
         if let Some(pr) = refresh_pr {
             if self.still_held(n, log) {
@@ -699,11 +708,11 @@ impl Writer {
                 return Then::Failed;
             }
         };
-        let (park_now, unasked) = match self.park_unask(n, log) {
+        let (park_now, question) = match self.park_of(n) {
             Ok(p) => p,
             Err(w) => {
                 log.push(format!(
-                    "ERROR: #{n}: the question of its park could not be taken off the record ({w}), not starting a cycle"
+                    "ERROR: #{n}: the question of its park could not be read ({w}), not starting a cycle"
                 ));
                 self.withdraw(n, a, recorded, log);
                 return Then::Failed;
@@ -730,7 +739,6 @@ impl Writer {
         let assign = !owner.is_empty() && refresh_pr.is_none();
         let Some(wrote) = self.claim_mark(n, log) else {
             self.withdraw(n, a, recorded, log);
-            self.park_reask(n, unasked.as_deref(), false, log);
             return Then::Skipped;
         };
         match wrote {
@@ -747,10 +755,6 @@ impl Writer {
                     log.push(Writer::unrecorded(n));
                 }
                 self.withdraw(n, a, recorded, log);
-                // A held start neither went nor was given up: its question is
-                // asked of nobody again.
-                let held = matches!(other, Wrote::Held(_));
-                self.park_reask(n, unasked.as_deref(), !held, log);
                 // It waits by design, and nothing is wrong: no failed poll.
                 if let Wrote::Held(hold) = other {
                     self.held(n, "its start", &hold, log);
@@ -768,6 +772,9 @@ impl Writer {
         }
         *marked = true;
         self.starts += 1;
+        if let Some(question) = question {
+            self.park_unask(n, question, log);
+        }
         if let Some(key) = super::ticket(n) {
             self.claim_rest(n, &key, &removed, assign, log);
         }
@@ -1399,69 +1406,35 @@ impl Writer {
         Some(json!({"context": given, "left_out": left_out}))
     }
 
-    /// park_unask: the question of the issue's park off the record. Whether
-    /// it has a park, and the question taken; Err with the store's word.
-    fn park_unask(
-        &mut self,
-        n: u64,
-        log: &mut Vec<String>,
-    ) -> Result<(bool, Option<String>), String> {
-        let park = self
-            .calls
-            .store(&Verb::ParkShow { issue: n })
-            .map_err(|f| word(&f))?;
-        let Some(p) = park.get("park").filter(|p| !p.is_null()) else {
+    /// Whether the issue has a park, and the question of it that is on record. Asked
+    /// before the claim, so a store that cannot say it starts nothing.
+    fn park_of(&mut self, n: u64) -> Result<(bool, Option<String>), String> {
+        let shown = self.calls.store(&Verb::ParkShow { issue: n });
+        let shown = shown.map_err(|f| word(&f))?;
+        let Some(park) = shown.get("park").filter(|p| !p.is_null()) else {
             return Ok((false, None));
         };
-        let q = id(p.get("question"));
-        if q.is_empty() {
-            return Ok((true, None));
-        }
-        match self.calls.store(&Verb::QuestionWithdrawn {
-            issue: n,
-            id: q.clone(),
-        }) {
-            Ok(_) => Ok((true, Some(q))),
-            Err(f) if word(&f) == "unknown" => Ok((true, None)),
-            Err(f) => {
-                // A withdraw that timed out may have been done all the same:
-                // the question goes back.
-                if word(&f) == "timeout" {
-                    self.park_reask(n, Some(&q), true, log);
-                }
-                Err(word(&f))
-            }
-        }
+        let question = id(park.get("question"));
+        Ok((true, (!question.is_empty()).then_some(question)))
     }
 
-    /// park_reask: the question a start took off the record, put back, and
-    /// told as asked again where `tell` says so.
-    fn park_reask(&mut self, n: u64, q: Option<&str>, tell: bool, log: &mut Vec<String>) -> bool {
-        let Some(q) = q else {
-            return true;
+    /// park_unask: the question of the issue's park off the record, right behind the
+    /// claim. The store hangs the answer of `tehas answer` on the question, so this is
+    /// what spends it: a start that stops before it leaves both, and the next poll starts
+    /// by that answer. One that does not go is said and stops nothing any more: the
+    /// question is of the attempt before, so the cycle's own record retires it.
+    fn park_unask(&mut self, n: u64, question: String, log: &mut Vec<String>) {
+        let off = Verb::QuestionWithdrawn {
+            issue: n,
+            id: question,
         };
-        match self.store_try(
-            3,
-            &Verb::QuestionReasked {
-                issue: n,
-                id: q.to_string(),
-                kind: "park".into(),
-                offers: None,
-            },
-        ) {
-            Ok(v) => {
-                if tell {
-                    self.raise_asked(n, &v.to_string(), log);
-                }
-                true
-            }
-            Err(f) => {
-                log.push(format!(
-                    "WARN: could not put the park question of #{n} back on the record ({}): its boxes start nothing now",
-                    word(&f)
-                ));
-                false
-            }
+        // One that timed out may have been done: then it is not known any more.
+        match self.store_try(3, &off) {
+            Err(f) if word(&f) != "unknown" => log.push(format!(
+                "WARN: #{n}: the question of its park could not be taken off the record ({}); the cycle that starts retires it",
+                word(&f)
+            )),
+            _ => {}
         }
     }
 
@@ -1478,6 +1451,19 @@ impl Writer {
             return;
         }
         self.restore(n, recorded, false, log);
+    }
+
+    /// Why it is not known that no container of the issue is left, if it is not.
+    /// One that outlived its cycle may be at work in the workspace that a cycle
+    /// moves aside. The poll ended what it could before it decided
+    /// (`tehas_core::left_containers`), so this is one that came since, or a docker
+    /// that does not answer.
+    fn container_left(&self, n: u64) -> Option<String> {
+        match tehas_core::sandbox::containers_of(&self.docker, n) {
+            None => Some("docker did not say whether a container of it is left".to_string()),
+            Some(left) => (!left.is_empty())
+                .then(|| format!("its container {} is still there", left.join(", "))),
+        }
     }
 
     /// Whether a cycle of the issue holds its lock, said: it outlived its

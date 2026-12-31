@@ -1851,6 +1851,16 @@ impl<'a> Poll<'a> {
                 gib(kb * 1024),
                 c.min_free
             );
+            // They go by their age alone, so a person who needs the room has to know.
+            if s.trees_aside > 0 {
+                hold += &format!(
+                    ". {} set aside with the work of earlier cycles: tehas status lists them, and a person can remove one by hand",
+                    match s.trees_aside {
+                        1 => "1 folder is".to_string(),
+                        n => format!("{n} folders are"),
+                    }
+                );
+            }
         } else if matches!(s.disk_kb, Some(None)) {
             why = Some(Why::Disk);
             hold = "holding: the free disk space could not be read: no cycle starts".into();
@@ -4309,6 +4319,9 @@ impl<'a> Poll<'a> {
             self.log(log_line::wait(n, "its cycle is still running"));
             return Ok(None);
         }
+        if self.waits_for_container(n) {
+            return Ok(None);
+        }
         if self.read_only_ran(n) || self.refine_holds(n, labels) {
             return Ok(None);
         }
@@ -4558,6 +4571,20 @@ impl<'a> Poll<'a> {
         false
     }
 
+    /// Whether a start of `n` would wait for a container, said. Each of the four that make
+    /// a [`Start`] asks this before anything of it is picked, so that an issue that waits
+    /// takes no place from another and nothing of it is spent.
+    fn waits_for_container(&mut self, n: u64) -> bool {
+        let why = match self.s.container_left.get(&n) {
+            _ if self.s.docker_silent => "docker did not say whether a container of it is left",
+            Some(why) => why,
+            None => return false,
+        };
+        let line = format!("{why}, so nothing starts; the next poll looks again");
+        self.log(log_line::wait(n, line));
+        true
+    }
+
     /// The start of a cycle as an action: what start_cycles records and
     /// changes. `why` is what a dry poll says of it in place of who asked.
     fn act_start(&mut self, n: u64, st: Start, why: Option<String>) {
@@ -4756,6 +4783,8 @@ mod apply_tests {
                     issue: 9,
                     log: "x".into(),
                     why: aged,
+                    whole: true,
+                    days: 8,
                 },
                 Action::Reap {
                     name: "tehas-work-9".into(),

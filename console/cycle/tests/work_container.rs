@@ -987,12 +987,9 @@ fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
         &r1.out,
         "console: --private: Compiled regex exceeds size limit",
     );
-    assert!(
-        w.ws.exists(),
-        "the refused start made no workspace: {}",
-        r1.out
-    );
-    // What the cycle before left in the workspace, to see it come back.
+    assert!(!w.ws.exists(), "the clone goes with its start: {}", r1.out);
+    // What the cycle before left in the workspace, to see that it is not touched.
+    fs::create_dir_all(&w.ws).unwrap();
     fs::write(w.ws.join("kept"), "x\n").unwrap();
     w.fresh();
     w.clear_calls();
@@ -1005,18 +1002,14 @@ fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
     // The preflight and the capability probe may have asked docker; the
     // cycle's own container must not have started.
     assert_eq!(cidfile_calls(&w), 0, "the cycle's container was run");
-    // A refused mask leaves no work tree: the clone is gone and the
-    // workspace of the last cycle stands again where it was.
-    assert!(
-        w.ws.join("kept").exists(),
-        "the workspace was not put back: {}",
-        w.ws.display()
-    );
-    assert!(
-        !Path::new(&format!("{}.before-retry", w.ws.display())).exists(),
-        "the workspace of the cycle before was left beside: {}",
-        w.ws.display()
-    );
+    // A refused mask leaves no work tree: the clone is gone, and the workspace of the
+    // last cycle was never moved.
+    assert!(w.ws.join("kept").exists(), "{}", r.out);
+    let trees = tehas_core::issue_folders::trees_in(w.ws.parent().unwrap()).unwrap();
+    assert_eq!(trees, [(7, vec![w.ws.clone()])]);
+    let names = fs::read_dir(w.ws.parent().unwrap()).unwrap().flatten();
+    let mut names = names.map(|e| e.file_name().into_string().unwrap());
+    assert!(!names.any(|n| n.contains(".starting.")));
 }
 
 #[test]
