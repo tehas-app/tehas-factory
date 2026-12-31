@@ -69,7 +69,7 @@ pub struct Pin {
 
 /// An https address of a repository: a host, then a path of the ordinary
 /// characters of a URL. No user, password, query or fragment.
-pub(crate) fn is_url(s: &str) -> bool {
+pub fn is_url(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("https://") else {
         return false;
     };

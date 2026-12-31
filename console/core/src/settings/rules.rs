@@ -842,7 +842,7 @@ pub fn is_login(s: &str) -> bool {
 }
 /// A domain name in lower case: labels of letters, digits and `-`, at least
 /// two of them.
-pub(crate) fn is_domain(s: &str) -> bool {
+pub fn is_domain(s: &str) -> bool {
     let label = |l: &str| {
         all(l, |c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
