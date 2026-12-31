@@ -472,3 +472,7 @@ field read-log.unfinished
 
 # The older name of providerOutage, which v2.4.0-alpha.3 had. Deprecated: it goes in 3.0.
 field read-stop.provider
+
+# With the masked sizes of the logs of a run.
+field read-run.run.logsLeftOut
+tool factory_session answer session.logsLeftOut

@@ -1093,6 +1093,16 @@ pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogG
 /// The one answer to a call, for both doors: the tools give its refusal as a
 /// sentence ([`ToolError`]), the read interface by its kind.
 pub fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ReadError> {
+    answer_in_turn(dirs, call, || Ok::<_, ReadError>(()))
+}
+
+/// As `answer`. `turn` is asked before each log that a run of the read interface has
+/// masked for its size.
+pub(crate) fn answer_in_turn<T, E: From<ReadError>>(
+    dirs: &Dirs,
+    call: &Call,
+    turn: impl FnMut() -> Result<T, E>,
+) -> Result<(Output, Option<LogGuard>), E> {
     let name = call.name();
     let live = dirs.live.as_path();
     let mut out: Map<String, Value> = match call {
@@ -1113,7 +1123,7 @@ pub fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), Re
         Call::Sessions(asked) => sessions::list(dirs, asked)?.into(),
         Call::Session(asked) => sessions::one(dirs, asked)?.into(),
         Call::ReadSessions(asked, own) => sessions::read_list(dirs, asked, own)?.into(),
-        Call::ReadSession(asked) => sessions::read_one(dirs, asked)?.into(),
+        Call::ReadSession(asked) => sessions::read_one(dirs, asked, turn)?.into(),
         Call::Failures(asked) => sessions::failures(dirs, asked)?.into(),
         Call::Events(asked) => events::call(&dirs.logs, asked)?.into(),
         Call::Outcomes(asked) => outcomes::call(dirs, asked)?.into(),

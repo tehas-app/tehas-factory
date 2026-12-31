@@ -5,7 +5,7 @@
 
 use crate::args::{Arg, Args};
 use crate::error::{self, Absent, BadSource, Fault, ReadError, SourceFile};
-use crate::logs::open_plain;
+use crate::logs::{self, open_plain, Sizes};
 use crate::read::schema::Schema;
 use crate::snapshot::{Fact, Loose, Many, Row, Scalar, Session, Snapshot};
 use crate::spec::Spec;
@@ -178,10 +178,11 @@ fn session_schema() -> Value {
     p["logs"] = array_of(
         json!({"type": "object", "properties": {
             "file": text("Which log: a word to give factory_log."),
-            "bytes": count("The log's size in bytes."),
+            "bytes": count("The size of the masked log in bytes, the size factory_log gives."),
         }}),
-        "The logs it left.",
+        "The logs it left that factory_log serves.",
     );
+    p["logsLeftOut"] = count("The logs it left that are not in logs, because factory_log does not serve them: one is too large, or its file is gone. Left out when none.");
     p["filed"] = array_of(
         json!({"type": "object", "properties": {
             "issue": count("The issue number a planning session filed."),
@@ -851,15 +852,25 @@ impl From<SessionAnswer> for Map<String, Value> {
 }
 
 pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ReadError> {
-    one_by(dirs, asked, linker)
+    one_by(dirs, asked, linker, || Ok::<_, ReadError>(()))
 }
 
-/// The run of the read interface, with the links that the host made.
-pub(crate) fn read_one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ReadError> {
-    one_by(dirs, asked, kept)
+/// The run of the read interface, with the links that the host made. `turn` is
+/// asked before each log that has to be masked for its size.
+pub(crate) fn read_one<T, E: From<ReadError>>(
+    dirs: &Dirs,
+    asked: &OneArgs,
+    turn: impl FnMut() -> Result<T, E>,
+) -> Result<SessionAnswer, E> {
+    one_by(dirs, asked, kept, turn)
 }
 
-fn one_by(dirs: &Dirs, asked: &OneArgs, linking: Linking) -> Result<SessionAnswer, ReadError> {
+fn one_by<T, E: From<ReadError>>(
+    dirs: &Dirs,
+    asked: &OneArgs,
+    linking: Linking,
+    turn: impl FnMut() -> Result<T, E>,
+) -> Result<SessionAnswer, E> {
     let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
     let id = asked.id.as_str();
     let snap = open(dirs)?;
@@ -896,12 +907,15 @@ fn one_by(dirs: &Dirs, asked: &OneArgs, linking: Linking) -> Result<SessionAnswe
             s.insert(key.to_string(), Value::Array(a));
         }
     }
-    let logs: Vec<Value> = raw
-        .logs()
-        .iter()
-        .filter_map(|l| Some(json!({"file": l.word()?, "bytes": l.bytes()?})))
+    let Sizes { served, left_out } = logs::sizes(dirs, &raw, turn)?;
+    let logs: Vec<Value> = served
+        .into_iter()
+        .map(|(word, size)| json!({"file": word, "bytes": size}))
         .collect();
     s.insert("logs".into(), Value::Array(logs));
+    if left_out > 0 {
+        s.insert("logsLeftOut".into(), json!(left_out));
+    }
     let (i, p) = session_links(&linking(dirs)?, &raw);
     if let Some(v) = i {
         s.insert("issueUrl".into(), json!(v));

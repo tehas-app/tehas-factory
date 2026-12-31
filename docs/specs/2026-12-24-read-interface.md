@@ -373,6 +373,12 @@ masked log at that moment. With `bytes=0` the answer has `size` and an empty
 `bytes`, `next` is always larger than `offset`, so a reader never goes round in a
 circle. No route of its own is needed for the size. `HEAD` is not served.
 
+`/v1/runs/{id}` gives the same number as `bytes` of each log. A log that is not served
+is not in the list, and `logsLeftOut` counts those: a run with none left has no such
+field. The server masks a log for it once and keeps the number in memory while the file does not change
+(`sizes` in `console/mcp/src/logs.rs`). Each such masking takes its turn as the read of
+a log does, so a run can be refused with `busy` or `too-many` too.
+
 The server still reads and masks the whole file to learn the size, because the
 mask changes the length (`Masked` in `console/mcp/src/logs.rs`). So the size costs the
 factory as much as a part does. It costs the network nothing. For the same reason

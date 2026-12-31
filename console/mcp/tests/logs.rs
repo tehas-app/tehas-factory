@@ -2381,3 +2381,163 @@ fn the_cap_of_a_search_counts_masked_bytes() {
     assert!(short["next"]["offset"].is_u64(), "{short}");
     assert_eq!(short, answer("k".repeat(900)));
 }
+
+// Harm: a run gives another size of a log than the log itself has.
+#[test]
+fn a_run_gives_the_masked_size_of_each_log() {
+    let _t = turn();
+    let long = format!("password={}\nlast\n", "k".repeat(900));
+    let short = format!("password={}\nlast\n", "k".repeat(8));
+    let (own, err) = (transcript(7), format!("work-7-{STAMP}.jsonl.err"));
+    let run = record(
+        "work",
+        7,
+        &[
+            ("transcript", &own),
+            ("err", &err),
+            ("dispatch", "dispatch-work-7.log"),
+            ("console", "somebody-elses.log"),
+            ("result", &format!("work-7-{STAMP}.jsonl.result.json")),
+        ],
+    );
+    let id = id_of(&run).to_string();
+    let env = Search::new(
+        "run-sizes",
+        &[run],
+        &[
+            (&own, long.as_bytes()),
+            (&err, b""),
+            ("dispatch-work-7.log", b"whole\nnot who"),
+            ("somebody-elses.log", b"of another run\n"),
+        ],
+    );
+    let run = || match call(&env.dirs, "factory_session", &json!({"id": id}).into()) {
+        Ok(Output::Json(v)) => common::conforms("factory_session", v)["session"].clone(),
+        other => panic!("no run: {other:?}"),
+    };
+    let listed = || run()["logs"].clone();
+    let left_out = || run().get("logsLeftOut").cloned();
+    let size = |word: &str| env.plain(&id, json!({"file": word}))["size"].clone();
+    let first = listed();
+    // The log of the console is another run's, and that of the result is gone.
+    let want = json!([
+        {"file": "transcript", "bytes": size("transcript")},
+        {"file": "err", "bytes": 0},
+        {"file": "dispatch", "bytes": 6},
+    ]);
+    assert_eq!(first, want);
+    assert_eq!(left_out(), Some(json!(2)));
+    assert!(first[0]["bytes"].as_u64().unwrap() < 100, "{first}");
+
+    let at = env.dirs.logs.join(&own);
+    std::fs::write(&at, short).unwrap();
+    assert_eq!(listed(), first, "not the size of the masked log");
+    std::fs::write(&at, "another log\n").unwrap();
+    assert_eq!(listed()[0]["bytes"], 12);
+    std::fs::File::create(&at)
+        .and_then(|f| f.set_len(mcp::logs::LOG_MAX + 1))
+        .unwrap();
+    assert_eq!(listed()[0]["file"], "err");
+    assert_eq!(left_out(), Some(json!(3)));
+
+    let mut odd = record("work", 8, &[]);
+    odd["logs"] = json!([{"word": "SECRET", "name": "a", "bytes": 1}]);
+    env.wrote(std::slice::from_ref(&odd));
+    match call(
+        &env.dirs,
+        "factory_session",
+        &json!({"id": id_of(&odd)}).into(),
+    ) {
+        Err(ToolError::File { why, .. }) => {
+            assert!(
+                why.contains("no known word") && !why.contains("SECRET"),
+                "{why}"
+            );
+        }
+        other => panic!("an odd word is passed over: {other:?}"),
+    }
+}
+
+// Harm: a search of many logs that the mask leaves little of goes on past every
+// bound, or it stops and does not say where.
+#[test]
+fn a_search_reads_a_fixed_number_of_logs() {
+    let _t = turn();
+    let most = mcp::logs::SEARCH_LOGS_MAX as i64;
+    let runs: Vec<Value> = (1..=most + 1)
+        .map(|n| record("work", n, &[("transcript", &transcript(n))]))
+        .collect();
+    let answer = |value: usize| {
+        let text = format!("a hit\npassword={}\n", "k".repeat(value));
+        let names: Vec<String> = (1..=most + 1).map(transcript).collect();
+        let logs: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), text.as_bytes()))
+            .collect();
+        let env = Search::new("many-logs", &runs, &logs);
+        let ids = |n: usize| runs[..n].iter().map(id_of).collect::<Vec<_>>();
+        let all = env.searched(json!({"ids": ids(runs.len()), "text": "a hit"}));
+        let fits = env.searched(json!({"ids": ids(runs.len() - 1), "text": "a hit"}));
+        assert_eq!(fits["whole"], true, "{fits}");
+        assert!(fits.get("next").is_none(), "{fits}");
+        assert_eq!(fits["matches"], all["matches"]);
+        all
+    };
+    let all = answer(8);
+    assert_eq!(all["matches"].as_array().unwrap().len() as i64, most);
+    assert_eq!(all["whole"], false);
+    let next = json!({"id": id_of(&runs[most as usize]), "file": "transcript", "offset": 0});
+    assert_eq!(all["next"], next);
+    assert_eq!(all, answer(900));
+}
+
+// Harm: a search whose bytes went on a log that it passed over names a later log as the
+// way on, and the caller never learns that the first one was not read.
+#[test]
+fn a_search_without_bytes_left_names_no_log_to_go_on_with() {
+    let _t = turn();
+    let last = mcp::logs::SEARCH_LOGS_MAX as i64 + 1;
+    let mut runs: Vec<Value> = (1..=last)
+        .map(|n| record("work", n, &[("transcript", &transcript(n))]))
+        .collect();
+    // It goes on behind the cap of the call.
+    runs[0]["searchResume"] = json!({"word": "transcript", "offset": 27});
+    let names: Vec<String> = (1..=last).map(transcript).collect();
+    let text: &[u8] = b"aaaa hit\nbbbb hit\ncccc hit\ndddd hit\n";
+    let logs: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), text)).collect();
+    let env = Search::new("no-bytes-left", &runs, &logs);
+    let out = env.found(&env.records(), "hit", None, MATCHES_MAX, 18);
+    assert_eq!(out["matches"], json!([]), "{out}");
+    assert_eq!(out["whole"], false, "{out}");
+    assert!(out.get("next").is_none_or(Value::is_null), "{out}");
+}
+
+// Harm: the run in trouble, whose one log is too large, looks like a run that left none.
+#[test]
+fn a_run_with_a_log_that_is_not_served_is_no_run_without_logs() {
+    let _t = turn();
+    let runs = [
+        record("work", 7, &[("transcript", &transcript(7))]),
+        record("work", 8, &[]),
+        record("work", 9, &[("transcript", &transcript(9))]),
+    ];
+    let env = Search::new("left-out", &runs, &[(&transcript(9), b"one\n")]);
+    std::fs::File::create(env.dirs.logs.join(transcript(7)))
+        .and_then(|f| f.set_len(mcp::logs::LOG_MAX + 1))
+        .unwrap();
+    let said = |run: &Value| match call(
+        &env.dirs,
+        "factory_session",
+        &json!({"id": id_of(run)}).into(),
+    ) {
+        Ok(Output::Json(v)) => {
+            let run = &common::conforms("factory_session", v)["session"];
+            (run["logs"].clone(), run.get("logsLeftOut").cloned())
+        }
+        other => panic!("no run: {other:?}"),
+    };
+    assert_eq!(said(&runs[0]), (json!([]), Some(json!(1))));
+    assert_eq!(said(&runs[1]), (json!([]), None));
+    let small = json!([{"file": "transcript", "bytes": 4}]);
+    assert_eq!(said(&runs[2]), (small, None));
+}
