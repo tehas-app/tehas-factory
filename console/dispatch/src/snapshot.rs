@@ -9,7 +9,7 @@ use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope, Show};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tehas_core::driver::{Driver, BY_DEFAULT};
 use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
@@ -1832,6 +1832,9 @@ pub struct Snapshot {
     pub container_left: BTreeMap<u64, String>,
     /// Docker did not say which containers it has.
     pub docker_silent: bool,
+    /// The issues whose retry the gate stopped in this poll: they wait, and the poll
+    /// decides the others. The poll sets it, no read does.
+    pub gate_stopped: BTreeSet<u64>,
     /// The names of each issue's trees on this host.
     pub trees: BTreeMap<u64, String>,
     /// How many of them were set aside.
@@ -2710,6 +2713,7 @@ impl Snapshot {
                 .filter_map(|(n, why)| Some((n.parse().ok()?, why.as_str()?.to_string())))
                 .collect(),
             docker_silent: v.get("docker_silent").and_then(Value::as_bool) == Some(true),
+            gate_stopped: BTreeSet::new(),
             leftovers: v.get("leftovers").and_then(Value::as_array).map(|a| {
                 a.iter()
                     .filter_map(|l| {

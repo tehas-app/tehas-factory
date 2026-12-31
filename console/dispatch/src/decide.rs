@@ -518,6 +518,8 @@ pub struct Decision {
     pub demand_planning: Vec<(u64, String)>,
     /// The issues whose cycle starts, in order.
     pub picked: Vec<u64>,
+    /// The issue whose retry this decision ended on, before it came to the others.
+    pub ends_on: Option<u64>,
     /// Facts the snapshot lacked that this decision needed. When any is
     /// named, the caller reads them and decides again.
     pub needs: Vec<&'static str>,
@@ -4326,7 +4328,7 @@ impl<'a> Poll<'a> {
             self.log(log_line::wait(n, "its cycle is still running"));
             return Ok(None);
         }
-        if self.waits_for_container(n) {
+        if self.waits_outside(n) {
             return Ok(None);
         }
         if self.read_only_ran(n) || self.refine_holds(n, labels) {
@@ -4578,13 +4580,14 @@ impl<'a> Poll<'a> {
         false
     }
 
-    /// Whether a start of `n` would wait for a container, said. Each of the four that make
-    /// a [`Start`] asks this before anything of it is picked, so that an issue that waits
-    /// takes no place from another and nothing of it is spent.
-    fn waits_for_container(&mut self, n: u64) -> bool {
+    /// Whether a start of `n` would wait for a container or was stopped by the gate, said.
+    /// Each of the four that make a [`Start`] asks this before anything of it is picked, so
+    /// that an issue that waits takes no place from another and nothing of it is spent.
+    fn waits_outside(&mut self, n: u64) -> bool {
         let why = match self.s.container_left.get(&n) {
             _ if self.s.docker_silent => "docker did not say whether a container of it is left",
             Some(why) => why,
+            None if self.s.gate_stopped.contains(&n) => "the gate did not let its retry through",
             None => return false,
         };
         let line = format!("{why}, so nothing starts; the next poll looks again");

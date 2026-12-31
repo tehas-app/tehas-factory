@@ -644,6 +644,74 @@ fn a_gate_refusal_refuses_the_start_per_policy() {
     );
 }
 
+/// A decision that ended on a retry the gate refused or held is taken again without it,
+/// and only then. What the gate said of the first stands beside the second, and stops no
+/// start of that one.
+#[test]
+fn a_stopped_retry_is_told_and_stops_no_start_of_the_next_decision() {
+    let refused = |i: usize| GateStep {
+        refused: vec![(i, "no".to_string())],
+        skipped: vec!["other: kept off".to_string()],
+        ..GateStep::default()
+    };
+    let held = GateStep {
+        held: vec![GateHold {
+            action: 0,
+            issue: 40,
+            plugin: PLUGIN.to_string(),
+            text: "no answer".to_string(),
+        }],
+        ..GateStep::default()
+    };
+    let ended_on = |n: Option<u64>| Decision {
+        actions: vec![start(40)],
+        ends_on: n,
+        ..Default::default()
+    };
+    for stops in [&refused(0), &held] {
+        assert_eq!(stops.stopped_retry(&ended_on(Some(40))), Some(40));
+        assert_eq!(stops.stopped_retry(&ended_on(None)), None);
+    }
+    let through = GateStep::default();
+    assert_eq!(through.stopped_retry(&ended_on(Some(40))), None);
+    let nothing = Decision {
+        ends_on: Some(40),
+        ..Default::default()
+    };
+    assert_eq!(refused(0).stopped_retry(&nothing), None);
+
+    let both = refused(1).behind(refused(0)).behind(held);
+    assert!(both.keeps(0) && !both.keeps(1));
+    let told = [
+        "held: no answer",
+        "refused: no",
+        "refused: no",
+        "skipped: other: kept off",
+    ];
+    assert_eq!(said(&both), told);
+}
+
+/// The harm: a person's lift is spent for a start that the gate let go without it. What a
+/// stopped decision had of lifts is none of the next one's, which has its own.
+#[test]
+fn a_stopped_retry_leaves_its_lift_to_no_start_of_the_next_decision() {
+    let stopped = || GateStep {
+        refused: vec![(0, "no".to_string())],
+        lifted: vec![40],
+        ..GateStep::default()
+    };
+    let next = |lifted: &[u64]| GateStep {
+        proceed: vec![0],
+        lifted: lifted.to_vec(),
+        ..GateStep::default()
+    };
+    for own in [&[][..], &[41]] {
+        let step = next(own).behind(stopped());
+        assert!(step.keeps(0), "{own:?}");
+        assert_eq!(step.lifted, own);
+    }
+}
+
 /// The switch off is the gate away entirely: no manifest is read of any
 /// pin, the door is connected no once, and every start stands where it
 /// stood before the gate.

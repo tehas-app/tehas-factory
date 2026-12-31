@@ -327,10 +327,10 @@ fn a_container_of_an_issue_is_ended_by_the_id_that_shows_whose_it_is() {
     stand_in(&asks, &every, &[" ours(docker", "left_containers::ours("]);
 }
 
-/// Four rules make a start, and each asks first whether it would wait for a container:
-/// one that did not would hold the place of another issue poll after poll.
+/// Four rules make a start, and each asks first whether it would wait for a container or
+/// for the gate: one that did not would hold the place of another issue poll after poll.
 #[test]
-fn every_rule_that_makes_a_start_asks_for_its_container() {
+fn every_rule_that_makes_a_start_asks_what_it_waits_for() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("dispatch/src/decide");
     let mut all = vec![root.with_extension("rs")];
     sources(&root, &mut all);
@@ -344,7 +344,7 @@ fn every_rule_that_makes_a_start_asks_for_its_container() {
     {
         let name = f.split('(').next().unwrap().trim().to_string();
         if f.contains("Some(Start {") || f.contains(" = Start {") {
-            assert!(f.contains("waits_for_container("), "{name}");
+            assert!(f.contains("waits_outside("), "{name}");
             makers.push(name);
         }
     }

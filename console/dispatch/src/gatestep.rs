@@ -183,7 +183,39 @@ impl GateStep {
         !self.held.iter().any(|h| h.action == action)
             && !self.refused.iter().any(|(i, _)| *i == action)
     }
+
+    /// The issue whose retry `d` ended on, where the gate let no start of it through.
+    pub fn stopped_retry(&self, d: &Decision) -> Option<u64> {
+        let n = d.ends_on?;
+        let mut starts = (d.actions.iter().enumerate())
+            .filter(|(i, a)| d.may_apply(*i) && a.is_start() && a.issue() == Some(n))
+            .peekable();
+        starts.peek()?;
+        (!starts.any(|(i, _)| self.keeps(i))).then_some(n)
+    }
+
+    /// This step with what the gate stopped in the `earlier` decisions of the same poll,
+    /// first. Their actions are none of this decision's, so they stand at [`EARLIER`], and
+    /// no start of this one goes by a lift that only an earlier one needed.
+    pub fn behind(mut self, earlier: GateStep) -> GateStep {
+        let held = (earlier.held.into_iter()).map(|h| GateHold {
+            action: EARLIER,
+            ..h
+        });
+        self.held = held.chain(self.held).collect();
+        let refused = earlier.refused.into_iter().map(|(_, text)| (EARLIER, text));
+        self.refused = refused.chain(self.refused).collect();
+        for line in earlier.skipped {
+            if !self.skipped.contains(&line) {
+                self.skipped.push(line);
+            }
+        }
+        self
+    }
 }
+
+/// The index of an action of an earlier decision, which no action of this one has.
+const EARLIER: usize = usize::MAX;
 
 /// Every start the poll would apply, held for want of a setting the poll
 /// cannot read: an unreadable pins value or off list is no answer that
@@ -348,9 +380,15 @@ fn window_or_hold(
 
 /// The gate of the decision's starts, read as the host's environment gives
 /// it: the switch, the pins and the door's socket. The poll calls this one
-/// before it applies any start.
-pub fn poll_the_gate(home: &Path, settings: &Settings, d: &Decision, now: i64) -> GateStep {
-    let begun = Instant::now();
+/// before it applies any start, and again for each decision that it takes without a retry
+/// that the gate stopped. `begun` is when this poll asked first: its bound is one for all.
+pub fn poll_the_gate(
+    home: &Path,
+    settings: &Settings,
+    d: &Decision,
+    now: i64,
+    begun: Instant,
+) -> GateStep {
     let get = |k: &str| std::env::var(k).unwrap_or_default();
     let mut host = exec::Host;
     let door = supervise::door_socket(
