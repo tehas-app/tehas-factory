@@ -135,6 +135,10 @@ tag.
 
 ### Branches
 
+**A minor of 2.x has one .0 and at most one .1**, never a .2: v2.4.0, v2.4.1, then
+v2.5.0. A fix, a security fix too, goes to the branch of the next release, which is
+that .1 or the next minor. The tagging command does not hold you to this.
+
 `main` is the line that is released. A vX.Y.0 and its candidates stand on
 `main` always. A patch, vX.Y.Z with Z above 0, may stand on its minor's branch
 from the day the first final of that minor is published, whatever `main` holds:
@@ -194,14 +198,15 @@ its first alpha a minor may have pre-alphas, `v2.3.0-alpha.0.1`: a git tag alone
 which starts no release.
 Between minor releases two branches are open:
 
-- `main` takes the fixes of the current minor line, released as patches
-  (`scripts/tag-release.sh --patch`: v1.0.1, v1.0.2, ...).
+- `main` takes the fixes for the one patch of the current minor
+  (`scripts/tag-release.sh --patch`: v2.4.1). Once that is out, a fix goes to the
+  branch of the next minor.
 - `release/vX.Y.Z` (`release/v1.1.0`) takes the work of the next minor
   release. Pull requests for it go into that branch, and the `verify` gate
   runs on them and on every push to it, as on `main`.
 
-A fix that the next minor needs too lands on `main` first. After each patch
-release, and whenever the next minor needs what `main` has, `main` is merged
+A fix for the patch that the next minor needs too lands on `main` first. After the
+patch release, and whenever the next minor needs what `main` has, `main` is merged
 into the release branch: merged, not rebased, and never the other way before
 the release. Fixes then move one way and nothing is cherry-picked. Changelog
 fragments follow: a patch release collects its own on `main`, and the merge
@@ -790,8 +795,25 @@ release that it does not fit.
 ### Withdrawing a plugin version
 
 A bad version of the adapter's plugin, the adapter plugin the release pins in
-`api/adapter/component.pin`, is withdrawn by a patch release of tehas. The
-steps:
+`api/adapter/component.pin`, is withdrawn by the next release of tehas: an alpha
+or a beta where one is under way, else the one patch of the minor where it is still
+to come, else the next minor.
+
+**Until then** a person does this on each factory:
+
+- The adapter's plugin cannot be taken out, for a factory reaches its code host
+  through it. `tehas plugin disable` knows the plugins of `TEHAS_PLUGINS` alone,
+  and no setting turns this one off. `tehas pause` keeps new cycles from starting;
+  a cycle that runs goes on, and the poll still reads through the plugin.
+- Where an earlier release has a good version of the plugin, go back to it:
+  `tehas update --to <version>`, or behind an industry
+  `sudo industry factory upgrade <project> --tag <version>`. An older release can
+  need an older copy of the store
+  ([Backups and restore](/operating#backups-and-restore)).
+- A plugin that you added yourself is another matter: `tehas plugin disable <name>`
+  turns it off at once ([Turn one off](/plugins#turn-one-off)).
+
+The steps of the release:
 
 1. **The plugin.** A fixed release is tagged, or an earlier good release
    that fits the same core is chosen. The bad release stays published:
@@ -810,7 +832,7 @@ steps:
    against the two sums, refuses one that is not the package's, and writes
    the entry. It cannot tell a wrong `tag` or `commit`: hold those two to
    the release's provenance. The constants in `lane.rs` are changed by hand.
-   A patch never waits for the tool.
+   A release never waits for the tool.
    - **By hand:** download the release. Check its provenance (the plugin's
      release workflow, the tag, the commit), that the commit is on the
      plugin's main, and every file against the package's index. Stop if the
@@ -821,13 +843,15 @@ steps:
      again. A change that the tool does not call `same`, a return to an
      earlier plugin and every change made by hand also get a security read.
 3. **The checks.** The full release gate, then a green chain run on the
-   patch's signed beta ([Prereleases](#prereleases)): a new plugin is a large
-   patch.
-4. **The tag.** A maintainer cuts that beta. The owner tags the final patch.
+   release's signed prerelease ([Prereleases](#prereleases)): a new plugin is a
+   large change.
+4. **The tag.** A maintainer cuts that prerelease. The owner tags the final.
 5. **Industry.** Its hosts run the plugin that it pins, so it takes the fixed
-   one in a patch of its own: its adapter pin and its vendored tehas move
-   together, then it is tagged. From 2.4 on its factories wait for that patch
-   only where one of these holds:
+   one in its own next release: its adapter pin and its vendored tehas move
+   together, then it is tagged. It goes first where the release of tehas is a
+   prerelease or a later minor than it carries, for it takes no factory there.
+   To a patch of the minor that it carries its factories go without waiting, from
+   2.4 on, unless one of these holds:
    - The plugin's lists changed: its questions, routes, origins, token shapes or
      the address of git, which are `operations`, `reach`, `origins`,
      `token_shapes` and `git_root` of its entry.
@@ -847,8 +871,9 @@ steps:
    An industry of 2.3 always goes first.
 6. **The hosts.** Where industry goes first, it is upgraded before its
    factories, and its own upgrade needs no plugin. Otherwise its factories are
-   upgraded at once. A factory alone runs `tehas update`. On each factory
-   `tehas version` then names the patch.
+   upgraded at once. A factory alone runs `tehas update`, and
+   `tehas update --to <version>` for an alpha or a beta, which a plain update
+   passes over. On each factory `tehas version` then names the release.
 7. **A factory alone whose plugin cannot read releases.** As root, run the
    first install's script for that version, without its bootstrap:
    `curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- --version <fixed> --no-bootstrap <user>`.
