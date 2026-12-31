@@ -586,8 +586,7 @@ fn last_line_without_newline() {
         .unwrap()
         .to_string();
     assert!(!text.contains(&token()), "{text}");
-    assert!(text.starts_with("first\nlast ghp_"), "{text}");
-    assert!(!text.ends_with('\n'));
+    assert_eq!(text, "first\n***");
     let path = env.dirs.logs.join(transcript(7));
     assert_eq!(masked(&path).unwrap(), text);
 }
@@ -779,7 +778,7 @@ fn the_size_of_a_log_that_is_not_utf8_counts_what_is_sent() {
 #[test]
 fn the_size_counts_no_newline_the_log_does_not_end_with() {
     let _t = turn();
-    assert_eq!(size_of(&sized("sizelast", b"first\nlast")), 10);
+    assert_eq!(size_of(&sized("sizelast", b"first\nlast")), 9);
 }
 
 #[test]
@@ -1562,7 +1561,7 @@ fn a_search_is_whole_only_when_it_read_all_the_logs() {
         record("work", 7, &[("transcript", &transcript(7))]),
         record("work", 8, &[("transcript", &transcript(8))]),
     );
-    let long = format!("{}\nneedle\n", "x".repeat(300));
+    let long = format!("{}\nneedle\n", "x ".repeat(150));
     let env = Search::new(
         "whole",
         &[a, b],
@@ -1591,7 +1590,7 @@ fn a_search_is_whole_only_when_it_read_all_the_logs() {
     let spent = env.found(&of(8), "needle", None, MATCHES_MAX, 7);
     assert_eq!(says(&spent), (1, json!(false), true), "{spent}");
     // The cap pays for the line before the place that it reads on from.
-    let next = env.found(&of(7), "xxx", None, 1, most)["next"].clone();
+    let next = env.found(&of(7), "x x", None, 1, most)["next"].clone();
     let nothing = env.rest_of(&of(7), "needle", &next, 100);
     assert_eq!(says(&nothing), (0, json!(false), false), "{nothing}");
 }
@@ -1606,7 +1605,7 @@ fn the_answer_of_the_tool_is_whole_only_when_nothing_was_left() {
         record("work", 8, &[("transcript", &transcript(8))]),
     ];
     // Over the 8 MiB of one call, and no line of it matches.
-    let long = format!("{}\n", "x".repeat(1023)).repeat(9 << 10);
+    let long = format!("{}x\n", "x ".repeat(511)).repeat(9 << 10);
     let env = Search::new(
         "whole-served",
         &runs,
@@ -1622,7 +1621,7 @@ fn the_answer_of_the_tool_is_whole_only_when_nothing_was_left() {
             false,
             true,
         ),
-        (json!({"issue": 8, "text": "needle"}), false, false),
+        (json!({"issue": 8, "text": "needle"}), false, true),
     ] {
         let out = env.asked(ask.clone()).unwrap();
         assert_eq!(out["whole"], whole, "{ask}: {out}");
@@ -1638,6 +1637,12 @@ fn the_answer_of_the_tool_is_whole_only_when_nothing_was_left() {
     let listed = json!({"word": "transcript", "name": transcript(7), "bytes": 1});
     for (name, logs, whole) in [
         ("good", Some(json!([listed])), true),
+        // Its last line has no end yet, as while a cycle writes it.
+        (
+            "unfinished",
+            Some(json!([listed, {"word": "dispatch", "name": "dispatch-work-7.log"}])),
+            false,
+        ),
         ("none", Some(json!([])), true),
         ("missing", None, false),
         ("no-list", Some(json!({"transcript": listed})), false),
@@ -1668,7 +1673,10 @@ fn the_answer_of_the_tool_is_whole_only_when_nothing_was_left() {
         let env = Search::new(
             &format!("whole-{name}"),
             &[run],
-            &[(&transcript(7), b"needle\n")],
+            &[
+                (&transcript(7), b"needle\n"),
+                ("dispatch-work-7.log", b"a cycle\nstar"),
+            ],
         );
         for ask in [
             json!({"issue": 7, "text": "needle"}),
@@ -2289,6 +2297,20 @@ fn a_running_cycles_log_is_read_by_its_issue_or_its_id() {
         "console\n"
     );
     assert_eq!(read(json!({"issue": 9, "file": "dispatch"}))["text"], "d\n");
+    // A line without its end waits for it, and the answer says so.
+    let console = logs.join(format!("work-9-{stamp}.jsonl.console"));
+    let half = &token()[..10];
+    std::fs::write(&console, format!("console\n{half}")).unwrap();
+    let out = read(json!({"id": id, "file": "console"}));
+    assert_eq!(
+        (&out["text"], &out["size"], &out["unfinished"]),
+        (&json!("console\n"), &json!(8), &json!(true))
+    );
+    std::fs::write(&console, format!("console\n{}\n", token())).unwrap();
+    let out = read(json!({"id": id, "file": "console"}));
+    assert!(out.get("unfinished").is_none(), "{out}");
+    assert!(!out.to_string().contains(half), "{out}");
+    std::fs::write(&console, "console\n").unwrap();
     let e = fail(json!({"issue": 9, "file": "err"}));
     assert!(
         e.contains("no err log") && e.contains("transcript, console, dispatch"),
@@ -2335,4 +2357,27 @@ fn a_running_cycles_log_is_read_by_its_issue_or_its_id() {
             "{args}: {e}"
         );
     }
+}
+
+// The logs of one call share its cap by the bytes that are given of them.
+#[test]
+fn the_cap_of_a_search_counts_masked_bytes() {
+    let _t = turn();
+    let plain = |n: usize| format!("{}\n", "plain words of a log, ".repeat(4)).repeat(n);
+    let answer = |value: String| {
+        let first = format!("password={value}\n{}", plain(10));
+        let runs = [7, 8].map(|n| record("work", n, &[("transcript", &transcript(n))]));
+        let env = Search::new(
+            "cap-masked",
+            &runs,
+            &[
+                (&transcript(7), first.as_bytes()),
+                (&transcript(8), plain(100).as_bytes()),
+            ],
+        );
+        env.found(&env.records(), "none", None, MATCHES_MAX, 3000)
+    };
+    let short = answer("k".repeat(8));
+    assert!(short["next"]["offset"].is_u64(), "{short}");
+    assert_eq!(short, answer("k".repeat(900)));
 }

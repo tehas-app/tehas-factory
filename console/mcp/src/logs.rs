@@ -17,13 +17,12 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
 use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, Take, Write};
+use std::io::{BufReader, ErrorKind, Read, Seek, Take, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use tehas_core::file::base64;
-use tehas_core::mask::mask;
 use tehas_core::snapshot::{log_names, running_log_files};
 
 /// A larger file is not served.
@@ -41,7 +40,8 @@ const TEXT_MIN: usize = 3;
 const TEXT_MAX: usize = 200;
 /// The most lines one search answer holds, and the default.
 pub const MATCHES_MAX: u64 = 200;
-/// The most bytes one search reads through, and the default.
+/// The most bytes of masked logs one search reads through, and the default. The log
+/// that passes them is still read whole.
 pub const SEARCH_BYTES_MAX: u64 = 8 * 1024 * 1024;
 /// The most a match's line is cut to, in characters. A transcript line is
 /// long, and an answer of whole lines would be the log again.
@@ -52,7 +52,7 @@ const DEFAULT_LIMIT: u64 = 50;
 /// The largest issue number: the most digits a session id holds.
 /// The most session ids one `factory_search` is given.
 const IDS_MAX: usize = 50;
-/// The bytes one `factory_search` call reads through. The tool always asks
+/// The bytes after which one `factory_search` call opens no other log. The tool asks
 /// with it: `bytes` is not an argument of the tool, so a caller cannot trade
 /// memory for reach.
 const CALL_BYTES: u64 = SEARCH_BYTES_MAX;
@@ -84,6 +84,7 @@ struct LogFile<'a> {
     word: &'static str,
     name: &'a str,
     offset: u64,
+    grows: bool,
 }
 
 /// Where the reading of one log got to, as a search gives it back in `next`:
@@ -150,6 +151,7 @@ fn logs_of(s: &Session) -> Result<Vec<LogFile<'_>>, ReadError> {
             word,
             name,
             offset: 0,
+            grows: grows(s, word),
         });
     }
     Ok(out)
@@ -322,63 +324,89 @@ fn counted(log: &mut impl Read) -> Result<u64, Fault> {
     }
 }
 
-/// The file masked, its lines masked as one whole by the core's line rule.
-/// Only a plain file of at most `LOG_MAX` bytes is read, never one through
-/// a link.
+/// A log read and masked whole, as one window: what is given of it, looked for,
+/// counted or cut comes after that and sees the masked lines alone.
+struct Masked {
+    /// Each with the newline it has in the file.
+    lines: Vec<String>,
+    /// The last line had no end yet and is not in `lines`.
+    unfinished: bool,
+}
+
+impl Masked {
+    /// The log at `path`, a plain file within the bounds and no link. Of one that
+    /// `grows` the last line is left out until it has its end: a line is masked whole.
+    /// In one that ended, a last line without an end is `***`.
+    fn of(path: &Path, grows: bool) -> Result<Masked, Fault> {
+        let _turn = turn();
+        #[cfg(test)]
+        MASKED.with(|n| n.set(n.get() + 1));
+        let (mut file, size) = open_log(path)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|_| Fault::Unreadable)?;
+        let has_end = bytes.ends_with(b"\n");
+        let text = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        let lines: Vec<String> = match size {
+            0 => Vec::new(),
+            _ => text
+                .split(|c| *c == b'\n')
+                .map(|line| String::from_utf8_lossy(line).into_owned())
+                .collect(),
+        };
+        drop(bytes);
+        #[cfg(test)]
+        has_turn();
+        let mut lines = tehas_core::mask::mask_lines(&lines).0;
+        let last = if has_end { None } else { lines.pop() };
+        lines.iter_mut().for_each(|line| line.push('\n'));
+        let unfinished = grows && last.is_some();
+        if !grows && last.is_some() {
+            lines.push("***".to_string());
+        }
+        Ok(Masked { lines, unfinished })
+    }
+
+    fn size(&self) -> u64 {
+        self.lines.iter().map(|line| line.len() as u64).sum()
+    }
+
+    /// The whole lines from the start until they pass `upto` bytes.
+    fn head(&self, upto: u64) -> String {
+        let mut out = String::new();
+        for line in &self.lines {
+            out.push_str(line);
+            if out.len() as u64 > upto {
+                break;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The logs that this thread masked.
+    static MASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The masked text of a log that is whole.
 pub fn masked(path: &Path) -> Result<String, Fault> {
     masked_upto(path, u64::MAX).map(|(text, _)| text)
 }
 
-/// The masked text of the file from its start. The bounded file is read
-/// whole and its lines are masked together, so a private key that takes
-/// several lines is muted even when the answer stops in the middle of it:
-/// a head of the file is the same bytes as the head of the whole masked
-/// text, and a footer below the cut retro-mutes its own segment into the
-/// head. The head keeps whole masked lines until it passes `upto` bytes,
-/// the line that passes it kept in full. The second value is the size of the
-/// whole masked text, whatever the head holds of it.
+/// Its head, the line that passes `upto` bytes in full, and the size of the whole
+/// masked text.
 pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, u64), Fault> {
-    let _turn = turn();
-    let (mut whole, len) = open_log(path)?;
-    let mut bytes = Vec::new();
-    whole
-        .read_to_end(&mut bytes)
-        .map_err(|_| Fault::Unreadable)?;
-    // The lines as the file holds them, the newline kept apart: the one
-    // line rule of the core masks them together, and the head is put
-    // back line by line.
-    let (mut lines, mut ends) = (Vec::new(), Vec::new());
-    let mut rest = bytes.as_slice();
-    while !rest.is_empty() {
-        match rest.iter().position(|&c| c == b'\n') {
-            Some(i) => {
-                lines.push(String::from_utf8_lossy(&rest[..i]).into_owned());
-                ends.push(true);
-                rest = &rest[i + 1..];
-            }
-            None => {
-                lines.push(String::from_utf8_lossy(rest).into_owned());
-                ends.push(false);
-                break;
-            }
-        }
-    }
-    #[cfg(test)]
-    has_turn();
-    let masked = tehas_core::mask::mask_lines(&lines).0;
-    let newlines = ends.iter().filter(|e| **e).count();
-    let size = (masked.iter().map(String::len).sum::<usize>() + newlines) as u64;
-    let mut out = String::with_capacity(len.min(upto.saturating_add(1)) as usize);
-    for (i, line) in masked.iter().enumerate() {
-        out.push_str(line);
-        if ends[i] {
-            out.push('\n');
-        }
-        if out.len() as u64 > upto {
-            break;
-        }
-    }
-    Ok((out, size))
+    let log = Masked::of(path, false)?;
+    Ok((log.head(upto), log.size()))
+}
+
+/// Whether a log is still written: one of a running cycle, or the log of the
+/// dispatcher, which each cycle of an issue goes on with. The logs of a cycle that
+/// ended are given to their end.
+fn grows(s: &Session, word: &str) -> bool {
+    s.is_running() || word == "dispatch"
 }
 
 /// The shape of a tool of `tools::list`: name, description, the two schemas.
@@ -409,6 +437,7 @@ pub fn tool() -> Value {
             "next": int("Plain: the offset of the rest. Left out at the end."),
             "text": text("Plain: the masked text."),
             "gzipBytes": int("gzip: the size of the compressed file."),
+            "unfinished": {"type": "boolean", "description": "True when the last line of a log that is still written had no end yet. It is not in the text nor in size; a later read has it. Left out otherwise."},
         }, "required": ["api"]},
     })
 }
@@ -451,7 +480,7 @@ pub fn search_tool() -> Value {
                 }}),
                 "The matches, in the order the sessions were read.",
             ),
-            "whole": {"type": "boolean", "description": "True when the search read to the end of all the logs asked for, so no line was left unread. Then there is no next. False when it stopped at its limit of matches or of bytes, or when the snapshot has a record that cannot be read and may be a session of the issue, or that lists a log in a way that cannot be read. It speaks of the logs that are there: it is also true when there was none to read, as for an issue with no session, or for a run whose logs were deleted after 7 days. A cycle that still runs is not searched. False without next: search fewer sessions or files, or read the logs with factory_log."},
+            "whole": {"type": "boolean", "description": "True when the search read to the end of all the logs asked for, so no line was left unread. Then there is no next. False when it stopped at its limit of matches or of bytes, or when the snapshot has a record that cannot be read and may be a session of the issue, or that lists a log in a way that cannot be read, or when the last line of a dispatch log had no end yet. It speaks of the logs that are there: it is also true when there was none to read, as for an issue with no session, or for a run whose logs were deleted after 7 days. A cycle that still runs is not searched. False without next: search fewer sessions or files, or read the logs with factory_log."},
             "next": json!({"type": "object", "description": "Where the reading stopped: the rest of that session's log follows from there.", "properties": {
                 "id": text("The session it stopped in."),
                 "file": text("The word of its log."),
@@ -651,6 +680,7 @@ pub(crate) struct Log {
     id: String,
     word: &'static str,
     path: PathBuf,
+    grows: bool,
     gzip: bool,
     offset: u64,
     bytes: u64,
@@ -696,6 +726,7 @@ pub(crate) fn find(dirs: &Dirs, args: &LogArgs) -> Result<Log, ReadError> {
         id: id.to_string(),
         word,
         path: dirs.logs.join(name),
+        grows: grows(&s, word),
         gzip,
         offset,
         bytes,
@@ -718,6 +749,7 @@ impl Log {
             ref id,
             word,
             ref path,
+            grows,
             gzip,
             offset,
             bytes,
@@ -725,22 +757,25 @@ impl Log {
         // A plain read answers only its piece, and a few bytes more: `piece`
         // moves the start and the end on by at most a character, and a text
         // that holds a byte past the piece is one with a `next`. The reading
-        // itself is the whole bounded file: it reads and masks all of it, so
-        // on a 16 MiB log the mask covers all 16 MiB and LOG_MAX is what
-        // bounds the work; the answer stays the piece.
+        // itself is the whole bounded file, so LOG_MAX is what bounds the work.
         let upto = if gzip {
             u64::MAX
         } else {
             offset.saturating_add(bytes).saturating_add(8)
         };
         let unread = |fault| SourceFile::RunLog(word).bad(fault);
-        let (text, size) = masked_upto(path, upto).map_err(unread)?;
+        let log = Masked::of(path, grows).map_err(unread)?;
+        let (text, size) = (log.head(upto), log.size());
 
         let mut out = Map::new();
         out.insert("api".into(), json!(1));
         out.insert("id".into(), json!(id));
         out.insert("file".into(), json!(word));
         out.insert("size".into(), json!(size));
+        if log.unfinished {
+            out.insert("unfinished".into(), json!(true));
+        }
+        drop(log);
         if gzip {
             let mut z = GzEncoder::new(Vec::new(), Compression::default());
             z.write_all(text.as_bytes())
@@ -1025,246 +1060,62 @@ struct MaskedLine {
     text: String,
 }
 
-/// What one reading of a log found: the lines that hold the text, the end of
-/// the last line it kept in view (one that begins at `from` or later, match or
-/// not), the raw bytes it read, and whether it stopped at the cap.
+/// What one reading of a log found: the lines that hold the text, the end of the
+/// last line that was looked at, the bytes of the masked log, whether the cap left
+/// lines out, and whether the last line had no end yet.
 struct Scanned {
     found: Vec<MaskedLine>,
     last_end: Option<u64>,
     read: u64,
     stopped: bool,
+    unfinished: bool,
 }
 
-// The mask work of one `scan`, for the test that bounds it: every mask of
-// the line and of the window pays here, on the scanning thread alone, so
-// tests of other threads do not touch it.
-#[cfg(test)]
-thread_local! {
-    static MASK_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn count_a_mask() {
-    MASK_CALLS.with(|c| c.set(c.get() + 1));
-}
-
-/// The file read line by line, buffered, and masked as one whole by the rule
-/// the whole-file reader masks with - the one line rule of the core, each
-/// newline kept as it was - so a line holds what of the secrets the patterns
-/// know and nothing more, and a match's offset is one to give `factory_log`.
-/// Only a line that holds `needle` is kept, cut, and the reading stops once
-/// `want` are found: the answer holds at most a few hundred cut lines, and the
-/// rest of what was read is not held while the rest is read. The reading may
-/// go on past its stop, to the cap or the end, on two accounts: the window
-/// ends inside a run no footer has met, and a footer below it retro-mutes
-/// the segment above; or the stop was counted on the lines' own masks and
-/// the whole mask mutes a line that was counted, and the real matches lie
-/// below. At the cap only the tail the window ends inside is muted, never
-/// answered, for the cap is no place for a key to answer in the clear. A log
-/// whose tail closes before the stop is not touched by any of this.
-/// `from` is one of those offsets: a line that begins before it is read and
-/// masked, but not looked at, because the search reads on from where a `Resume`
-/// left off and a line is one unit of it - the line that holds a `from` in the
-/// middle of it is read and masked for nothing. A reading that got past the
-/// offset to no line at all read the file for nothing: the cap was spent before
-/// its reading got past the offset, and it has no line to answer from, which
-/// `last_end` of `None` says. The reading stops at the last line that ends
-/// within `stop` raw bytes, which it says with `stopped`, and gives the bytes it
-/// read so the cap of a whole search can be shared out. Nothing past the cap is
-/// read, so a cap never cuts a line in two, which would hide a secret that spans
-/// the cut. The file must be a plain file of at most `LOG_MAX` bytes, never one
-/// through a link.
-fn scan(path: &Path, from: u64, stop: u64, needle: &str, want: usize) -> Result<Scanned, Fault> {
-    let _turn = turn();
+/// The first `want` lines from the offset `from` on that hold `needle`, of those
+/// that begin within `stop` bytes of the masked log. The log is read and masked
+/// whole each time, whatever is asked and found. `from` is an offset a match gives;
+/// a line that begins before it is not looked at. A cap that ends before `from`
+/// leaves `last_end` empty: there is no line to read on from.
+fn scan(
+    path: &Path,
+    grows: bool,
+    from: u64,
+    stop: u64,
+    needle: &str,
+    want: usize,
+) -> Result<Scanned, Fault> {
+    let mut out = Scanned {
+        found: Vec::new(),
+        last_end: None,
+        read: 0,
+        stopped: true,
+        unfinished: false,
+    };
     if stop == 0 {
         // The search has spent its cap: nothing of this log is read or answered.
         open_plain(path, LOG_MAX)?;
-        return Ok(Scanned {
-            found: Vec::new(),
-            last_end: None,
-            read: 0,
-            stopped: true,
-        });
+        return Ok(out);
     }
-    let (mut r, _) = open_log(path)?;
-    // The lines as the file holds them, the newline kept apart: the one
-    // line rule of the core masks the window as one whole, and the reading
-    // itself stops where it always did.
-    let (mut lines, mut ends) = (Vec::new(), Vec::new());
-    let (mut raw_read, mut masked_read) = (0u64, 0u64);
-    let mut seen = 0usize;
-    while seen < want {
-        // One line of more than what is left of the cap is cut where the
-        // reading stops: the bytes past it are never looked at.
-        if raw_read >= stop {
+    let log = Masked::of(path, grows)?;
+    (out.read, out.unfinished) = (log.size(), log.unfinished);
+    let mut end = 0;
+    for line in &log.lines {
+        if end >= stop || out.found.len() == want {
             break;
         }
-        let mut raw = Vec::new();
-        let n = r
-            .read_until(b'\n', &mut raw)
-            .map_err(|_| Fault::Unreadable)?;
-        if n == 0 {
-            break;
+        let start = end;
+        end += line.len() as u64;
+        if start < from {
+            continue;
         }
-        raw_read += n as u64;
-        let end = raw.strip_suffix(b"\n");
-        let (had_newline, body) = match end {
-            Some(body) => (true, body),
-            None => (false, &raw[..]),
-        };
-        lines.push(String::from_utf8_lossy(body).into_owned());
-        ends.push(had_newline);
-        #[cfg(test)]
-        count_a_mask();
-        let mut text = mask(&String::from_utf8_lossy(body));
-        if had_newline {
-            text.push('\n');
-        }
-        // The stop decision, as the reading always made it: the mask of the
-        // line, and the match counted at its uncut line. What is answered is
-        // what the whole mask answers, decided below over the whole window.
-        if masked_read >= from && text.contains(needle) {
-            seen += 1;
-        }
-        masked_read += text.len() as u64;
-    }
-    // The window masked as one whole and the mask's state at its end.
-    #[cfg(test)]
-    count_a_mask();
-    #[cfg(test)]
-    has_turn();
-    let (mut masked, mut tail) = tehas_core::mask::mask_lines(&lines);
-    // The reading may go on past its stop, to the cap or the end, on two
-    // accounts: an open tail, whose footer may lie just below and
-    // retro-mutes the segment above it; and a short answer, whose stop
-    // counted a line the whole mask mutes, whose real matches lie below.
-    // Both read on in one loop, in spans that grow, and each round masks
-    // the whole window once: no line is paid for by the mask of all the
-    // lines above it. The answer is held to `want` below, so a round that
-    // read past the match that completes the answer is not a reading that
-    // answered more than was asked.
-    let stopped_want = seen >= want;
-    let mut at_end = false;
-    // A span starts at the window's own size: a round then doubles what
-    // was already read, so a big window is reached in a few whole masks
-    // rather than in dozens of ones that each re-mask it, which made the
-    // reading on quadratic in the window (#4093).
-    let mut span = lines.len().max(64);
-    while !at_end
-        && raw_read < stop
-        && (tail.is_some()
-            || (stopped_want && answers(&masked, &ends, from, needle).0.len() < want))
-    {
-        let mut left = span;
-        while left > 0 && raw_read < stop {
-            if !pull(&mut r, &mut lines, &mut ends, &mut raw_read)? {
-                at_end = true;
-                break;
-            }
-            left -= 1;
-        }
-        #[cfg(test)]
-        count_a_mask();
-        #[cfg(test)]
-        has_turn();
-        (masked, tail) = tehas_core::mask::mask_lines(&lines);
-        span = span.saturating_mul(2);
-    }
-    // At the cap only the tail the window ends inside is muted, never
-    // answered, as the footer it never met would have muted it: the cap is
-    // no place for a key to answer in the clear. What the window closed
-    // answers as the plain reading always answered it, at the offsets of
-    // the whole masked file.
-    if raw_read >= stop {
-        if let Some(open) = tail {
-            // Nothing of the muted tail answers, and the reading on must
-            // start at its first line: the answers are taken over the
-            // closed window alone, so `last_end` stays off the mute and
-            // the next call reads the tail again. A muted run answered by
-            // stars kept its cut length in the offsets and landed the
-            // resume inside it, past a hit that was never answered (#4093).
-            masked.truncate(open);
-            ends.truncate(open);
+        out.last_end = Some(end);
+        if line.contains(needle) {
+            let text = cut(line);
+            out.found.push(MaskedLine { start, end, text });
         }
     }
-    // The answers over the final whole-masked window. The test is on the
-    // uncut line, as the answer has always made it. A round that read past
-    // the match that completes the answer keeps its lines out of the
-    // answer: the rest of the log is the next reading's, from the line
-    // after the last one answered, so no line is ever answered twice.
-    let (mut found, last_end) = answers(&masked, &ends, from, needle);
-    found.truncate(want);
-    let last_end = match found.last() {
-        Some(last) if found.len() == want => Some(last.end),
-        _ => last_end,
-    };
-    Ok(Scanned {
-        found,
-        last_end,
-        read: raw_read,
-        stopped: raw_read >= stop,
-    })
-}
-
-/// One raw line onto the buffered window, its newline kept apart: false at
-/// the end of the file.
-fn pull(
-    r: &mut impl BufRead,
-    lines: &mut Vec<String>,
-    ends: &mut Vec<bool>,
-    raw_read: &mut u64,
-) -> Result<bool, Fault> {
-    let mut raw = Vec::new();
-    let n = r
-        .read_until(b'\n', &mut raw)
-        .map_err(|_| Fault::Unreadable)?;
-    if n == 0 {
-        return Ok(false);
-    }
-    *raw_read += n as u64;
-    let (had_newline, body) = match raw.strip_suffix(b"\n") {
-        Some(body) => (true, body),
-        None => (false, &raw[..]),
-    };
-    lines.push(String::from_utf8_lossy(body).into_owned());
-    ends.push(had_newline);
-    Ok(true)
-}
-
-/// The answers over a whole-masked window: its offsets are masked bytes of
-/// that text, so they agree with `masked_upto` over the same lines. The
-/// newline belongs to the masked text as the whole-file reader keeps it, so
-/// the offset of the next line counts it too. The line is looked at when it
-/// begins at `from` or later; the one that holds a `from` in the middle of
-/// it is read and masked for nothing.
-fn answers(
-    masked: &[String],
-    ends: &[bool],
-    from: u64,
-    needle: &str,
-) -> (Vec<MaskedLine>, Option<u64>) {
-    let mut found = Vec::new();
-    let mut last_end = None;
-    let mut masked_read = 0u64;
-    for (line, had_newline) in masked.iter().zip(ends) {
-        let mut text = line.clone();
-        if *had_newline {
-            text.push('\n');
-        }
-        let masked_end = masked_read + text.len() as u64;
-        if masked_read >= from {
-            last_end = Some(masked_end);
-            if text.contains(needle) {
-                found.push(MaskedLine {
-                    start: masked_read,
-                    end: masked_end,
-                    text: cut(&text),
-                });
-            }
-        }
-        masked_read = masked_end;
-    }
-    (found, last_end)
+    out.stopped = end >= stop;
+    Ok(out)
 }
 
 /// `line` cut to `MATCH_LINE` characters, never inside one. The newline of the
@@ -1316,9 +1167,9 @@ pub struct Searched<'a> {
 /// pattern, and where the reading got to. Each session is one snapshot row;
 /// nothing here opens a file a row's `logs` list does not name.
 ///
-/// A log is masked as one whole as `factory_log` masks a file, so a search
-/// cannot find what the mask takes out. It stops when `limit` matches are found
-/// or `byte_cap` raw bytes have been read, whichever comes first, and says so
+/// A log is read and masked as one whole as `factory_log` masks a file, so a search
+/// cannot find what the mask takes out. It stops when `limit` matches are found or the logs read have `byte_cap` bytes, the last
+/// of them masked whole too, whichever comes first, and says so
 /// with the `Resume` of where it got to - the record, the word of its log and
 /// the offset of the rest in masked bytes - and gives no `next` when every log was
 /// read to its end. `files`, when given, narrows the search to the words named.
@@ -1409,8 +1260,10 @@ pub fn search<'a>(
                 last_end,
                 read,
                 stopped,
-            } = scan(&dirs.logs.join(l.name), l.offset, left, text, want)
+                unfinished,
+            } = scan(&dirs.logs.join(l.name), l.grows, l.offset, left, text, want)
                 .map_err(|fault| SourceFile::RunLog(l.word).bad(fault))?;
+            whole &= !unfinished;
             left = left.saturating_sub(read);
             for line in lines {
                 found.push(Found {
@@ -1494,6 +1347,7 @@ fn piece(text: &str, offset: usize, n: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tehas_core::mask::mask;
 
     #[test]
     fn each_word_allows_one_name() {
@@ -1635,11 +1489,14 @@ mod tests {
     fn a_log_of_too_many_lines_is_refused_and_one_less_is_read() {
         let dir = tehas_core::testdir::TestDir::new("log-lines");
         let path = dir.join("a.err");
-        let search = |needle: &str| scan(&path, 0, u64::MAX, needle, 1).map(|got| got.found.len());
+        let search =
+            |needle: &str| scan(&path, false, 0, u64::MAX, needle, 1).map(|got| got.found.len());
         for last in ["", "x"] {
             let full = "\n".repeat(LINES_MAX - last.len()) + last;
             std::fs::write(&path, &full).unwrap();
-            assert_eq!(masked_upto(&path, 0).unwrap().1, full.len() as u64);
+            // A last line without an end is `***`.
+            let size = full.len() + 2 * last.len();
+            assert_eq!(masked_upto(&path, 0).unwrap().1, size as u64);
             assert_eq!(search("none"), Ok(0));
             std::fs::write(&path, "\n".to_string() + &full).unwrap();
             assert_eq!(masked_upto(&path, 0), Err(Fault::TooManyLines));
@@ -1652,7 +1509,7 @@ mod tests {
             (key + &"\n".repeat(LINES_MAX), "MHcCAQEE"),
         ] {
             std::fs::write(&path, text).unwrap();
-            let got = scan(&path, 0, SEARCH_BYTES_MAX, needle, 1).map(|got| got.read);
+            let got = scan(&path, false, 0, SEARCH_BYTES_MAX, needle, 1).map(|got| got.read);
             assert_eq!(got, Err(Fault::TooManyLines), "{needle}");
             assert_eq!(open_log(&path).err(), Some(Fault::TooManyLines));
         }
@@ -1714,14 +1571,14 @@ mod tests {
     #[test]
     fn a_search_without_a_cap_left_reads_nothing() {
         let (_dir, path) = a_log(3);
-        let got = scan(&path, 0, 0, "line", 1).unwrap();
+        let got = scan(&path, false, 0, 0, "line", 1).unwrap();
         assert_eq!((got.read, got.found.len(), got.last_end), (0, 0, None));
         assert!(got.stopped);
         // Not even to count its lines.
         std::fs::write(&path, "\n".repeat(LINES_MAX + 1)).unwrap();
-        assert!(scan(&path, 0, 0, "line", 1).is_ok());
+        assert!(scan(&path, false, 0, 0, "line", 1).is_ok());
         assert_eq!(
-            scan(&path.with_extension("gone"), 0, 0, "line", 1).map(|got| got.read),
+            scan(&path.with_extension("gone"), false, 0, 0, "line", 1).map(|got| got.read),
             Err(Fault::Missing)
         );
     }
@@ -1748,7 +1605,7 @@ mod tests {
         let (_dir, path) = a_log(3);
         let reads: [fn(&Path) -> bool; 2] = [
             |path| masked(path).is_ok(),
-            |path| scan(path, 0, u64::MAX, "line", 1).is_ok(),
+            |path| scan(path, false, 0, u64::MAX, "line", 1).is_ok(),
         ];
         for read in reads {
             let held = turn();
@@ -1843,7 +1700,7 @@ mod tests {
     fn scan_found_text(lines: &[&str], needle: &str, want: usize, stop: u64) -> (String, Scanned) {
         let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
         let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", &text);
-        let s = scan(&path, 0, stop, needle, want).unwrap();
+        let s = scan(&path, false, 0, stop, needle, want).unwrap();
         let joined = s
             .found
             .iter()
@@ -1883,51 +1740,21 @@ mod tests {
     }
 
     #[test]
-    fn a_search_mutes_an_open_block_at_the_cap() {
-        // The footer sits past the byte cap, so reading on cannot reach it.
-        // What stands open at the cap is muted, never answered: the cap is
-        // no place for a key to answer in the clear. A block open over the
-        // window's end is open: its body lines stand mute.
-        let (joined, s) = scan_found_text(
-            &[
-                "saw MHcCAQEE in prose",
-                KEY_HEAD,
-                KEY_BODY1,
-                "padding aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "padding bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                KEY_FOOT,
-            ],
-            "MHcCAQEE",
-            50,
-            96,
-        );
-        assert!(!joined.contains(KEY_BODY1), "{joined}");
-        assert_eq!(joined, "saw MHcCAQEE in prose\n");
-        assert!(s.stopped, "the cap was reached");
-    }
-
-    #[test]
-    fn a_search_answers_a_headerless_body_at_the_cap_as_the_base_did() {
-        // The disclosed residual: a body line with no header above it and a
-        // plain line beside it is answered by the whole mask as the plain
-        // reading answered it, above the cap too. It is what the base
-        // answers, and the rule's reading of the open tail: only a tail the
-        // window ends inside is open. #4093.
-        let (joined, s) = scan_found_text(
-            &[
-                "saw MHcCAQEE in prose",
-                KEY_BODY1,
-                "padding aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "padding bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                "padding cccccccccccccccccccccccccccccccccccccccc",
-                KEY_FOOT,
-            ],
-            "MHcCAQEE",
-            50,
-            96,
-        );
-        assert_eq!(joined, format!("saw MHcCAQEE in prose\n|{KEY_BODY1}\n"));
-        assert!(s.stopped, "the cap was reached");
+    fn a_search_at_its_cap_answers_as_the_whole_mask_does() {
+        // The footer is past the cap. It is read all the same.
+        let above = "saw MHcCAQEE in prose";
+        let plain = "padding aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        for (lines, want) in [
+            (
+                [above, KEY_HEAD, KEY_BODY1, plain, KEY_FOOT],
+                "saw MHcCAQEE in prose\n",
+            ),
+            ([above, KEY_BODY1, plain, plain, KEY_FOOT], ""),
+        ] {
+            let (joined, s) = scan_found_text(&lines, "MHcCAQEE", 50, 10);
+            assert_eq!(joined, want);
+            assert!(s.stopped, "the cap was reached");
+        }
     }
 
     #[test]
@@ -1967,7 +1794,6 @@ mod tests {
         assert_eq!(s.found[1].start, offs[1]);
         assert_eq!(s.found[2].start, offs[2]);
         assert_eq!(s.last_end, Some(offs[2] + lines[5].len() as u64 + 1));
-        assert!(s.stopped, "the cap was reached");
     }
 
     #[test]
@@ -1988,7 +1814,6 @@ mod tests {
         );
         assert_eq!(joined, "needle one\n|needle two\n");
         assert!(!s.stopped);
-        assert!(s.read < 200, "read {} of a small file", s.read);
     }
 
     // The plain log carrying the shapes that close nothing: a blank line and
@@ -2015,7 +1840,6 @@ mod tests {
         );
         assert_eq!(joined, "needle one\n|needle two\n|needle three\n");
         assert!(!s.stopped);
-        assert!(s.read < 100, "read {} past the third match", s.read);
         assert_eq!(s.last_end, Some(s.found[2].end));
     }
 
@@ -2079,113 +1903,90 @@ mod tests {
     fn a_search_keeps_only_the_lines_that_match_and_stops_at_enough() {
         let (_dir, path) = a_log(10_000);
         let len = std::fs::metadata(&path).unwrap().len();
-        let s = scan(&path, 0, SEARCH_BYTES_MAX, "line 1", 3).unwrap();
+        let s = scan(&path, false, 0, SEARCH_BYTES_MAX, "line 1", 3).unwrap();
         let texts: Vec<&str> = s.found.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["line 1\n", "line 10\n", "line 11\n"]);
-        assert!(s.read < len, "read {} of {len}", s.read);
+        assert_eq!(s.read, len, "the log is paid for whole");
         assert!(!s.stopped);
         assert_eq!(s.last_end, Some(s.found[2].end));
 
-        let s = scan(&path, 0, SEARCH_BYTES_MAX, "line 9999", 50).unwrap();
+        let s = scan(&path, false, 0, SEARCH_BYTES_MAX, "line 9999", 50).unwrap();
         assert_eq!(s.found.len(), 1);
         assert_eq!(s.read, len);
         assert_eq!(s.last_end, Some(masked(&path).unwrap().len() as u64));
     }
 
     #[test]
-    fn a_search_resumes_from_the_first_muted_line_at_the_cap() {
-        // The cap lands inside a run of SHA-shaped lines: the run is the
-        // open tail, it is muted, and no hit of it answers in this call.
-        // The reading on must start at the run's first line, not past it:
-        // the end of the last line before the mute, so no hit is lost for
-        // good. A git rev-list-shaped log would lose one that way (#4093).
-        let sha = |t: char| format!("deadbeef{t}{}", "0".repeat(31));
-        let lines = [
-            "plain one".to_string(),
-            "saw deadbeef here".to_string(),
-            sha('a'),
-            sha('b'),
-            sha('c'),
-            sha('d'),
-        ];
-        let (mut offs, mut pos) = (Vec::new(), 0u64);
-        for l in lines.iter() {
-            offs.push(pos);
-            pos += l.len() as u64 + 1;
+    fn a_search_resumes_after_the_last_line_within_its_cap() {
+        let sha = |t: char| format!("deadbeef{t}{}\n", "0".repeat(31));
+        let runs: Vec<String> = ['a', 'b', 'c', 'd'].map(sha).into();
+        let (_dir, path) = a_file_with(
+            "work-7-261021-100000.jsonl",
+            &format!("plain one\n{}", runs.concat()),
+        );
+        let texts = |s: &Scanned| s.found.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+        // The cap ends with the second line of the run.
+        let cap = 10 + 2 * runs[0].len() as u64;
+        let first = scan(&path, false, 0, cap, "deadbeef", 10).unwrap();
+        assert_eq!(
+            (texts(&first), first.last_end),
+            (runs[..2].to_vec(), Some(cap))
+        );
+        assert!(first.stopped, "the cap was reached");
+        let rest = scan(&path, false, cap, SEARCH_BYTES_MAX, "deadbeef", 10).unwrap();
+        assert_eq!(texts(&rest), runs[2..]);
+    }
+
+    /// Whatever is asked for and found, and wherever the search stops.
+    #[test]
+    fn a_search_masks_each_log_once_and_whole() {
+        let plain: String = (0..500).map(|i| format!("plain {i}\n")).collect();
+        let (_dir, path) = a_file_with(
+            "work-7-261021-100000.jsonl",
+            &format!("first\n{KEY_HEAD}\n{KEY_BODY1}\n{KEY_FOOT}\n{plain}"),
+        );
+        let size = masked(&path).unwrap().len() as u64;
+        let asked = |needle: &str, want: usize, stop: u64| {
+            let before = MASKED.with(|n| n.get());
+            let s = scan(&path, false, 0, stop, needle, want).unwrap();
+            let work = (MASKED.with(|n| n.get()) - before, s.read);
+            (work, s.found.len(), s.last_end, s.stopped)
+        };
+        for (want, stop) in [(1, SEARCH_BYTES_MAX), (50, SEARCH_BYTES_MAX), (1, 60)] {
+            let hidden = asked("MHcCAQEE", want, stop);
+            assert_eq!(hidden, asked("MHcCAQEZ", want, stop), "{want}, {stop}");
+            assert_eq!((hidden.0, hidden.1), ((1, size), 0));
+            assert_eq!(asked("first", want, stop).0, hidden.0);
         }
-        // The cap lands with the second SHA line of the run.
-        let cap = offs[3] + lines[3].len() as u64 + 1;
-        let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
-        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", &text);
-        let s1 = scan(&path, 0, cap, "deadbeef", 3).unwrap();
-        assert!(s1.stopped, "the cap was reached");
-        // Only the plain hit before the run answers; the muted run does not.
-        let joined: Vec<&str> = s1.found.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(joined, ["saw deadbeef here\n"]);
-        // The reading on starts at the run's first line, not from inside
-        // the mute: nothing that was muted is skipped for good.
-        assert_eq!(
-            s1.last_end,
-            Some(offs[2]),
-            "the resume starts at the first muted line"
-        );
-        // And the hits come back: the next reading answers every SHA line.
-        let s2 = scan(
-            &path,
-            s1.last_end.unwrap(),
-            SEARCH_BYTES_MAX,
-            "deadbeef",
-            10,
-        )
-        .unwrap();
-        let texts: Vec<&str> = s2.found.iter().map(|l| l.text.as_str()).collect();
-        let expected: Vec<String> = ['a', 'b', 'c', 'd']
-            .iter()
-            .map(|t| format!("{}\n", sha(*t)))
-            .collect();
-        let expected: Vec<&str> = expected.iter().map(|s| s.as_str()).collect();
-        assert_eq!(
-            texts, expected,
-            "every muted hit comes back over the resume"
-        );
     }
 
     #[test]
-    fn a_search_bounds_the_work_of_reading_on() {
-        // The reading on masks the whole window once per round and the
-        // rounds double: the mask work is bounded by the rounds, not by
-        // the file times the rounds. A reading on that masked line by line,
-        // or grew its spans by one, pays for it here: the mask count is
-        // held to a bound that only doubling spans meet (#4093).
-        let mut lines: Vec<String> = vec![
-            KEY_HEAD.to_string(),
-            KEY_BODY1.to_string(),
-            KEY_FOOT.to_string(),
-        ];
-        for i in 0..8192 {
-            lines.push(format!("plain {i} filler filler filler filler"));
+    fn the_last_line_of_a_log_that_grows_waits_for_its_end() {
+        for (text, shown, unfinished) in [
+            ("one\ntw", "one\n", true),
+            ("tw", "", true),
+            ("one\ntwo\n", "one\ntwo\n", false),
+            ("one\n\n", "one\n\n", false),
+            ("\n", "\n", false),
+            ("", "", false),
+        ] {
+            let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", text);
+            let log = Masked::of(&path, true).unwrap();
+            assert_eq!(
+                (log.lines.concat().as_str(), log.unfinished),
+                (shown, unfinished)
+            );
+            assert_eq!(log.size(), shown.len() as u64);
+            let s = scan(&path, true, 0, SEARCH_BYTES_MAX, "tw", 5).unwrap();
+            assert_eq!(s.unfinished, unfinished);
+            assert_eq!(s.found.len(), usize::from(text.contains("two")));
+            // Of a cycle that ended there is no more to come.
+            let ended = if unfinished {
+                format!("{shown}***")
+            } else {
+                text.into()
+            };
+            assert_eq!(masked(&path).unwrap(), ended);
         }
-        let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
-        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", &text);
-        MASK_CALLS.with(|c| c.set(0));
-        let s = scan(&path, 0, SEARCH_BYTES_MAX, "MHcCAQEE", 1).unwrap();
-        let calls = MASK_CALLS.with(|c| c.get());
-        // The stop counted the body line on its own mask (two lines read
-        // per line), the window opened with one whole mask, and the rounds
-        // to the end of the file double from the span. A reading on that
-        // masked line by line, or grew its spans by one, pays here.
-        assert!(
-            calls <= 12,
-            "{calls} masks for 8192 lines: the reading on must double, not grind"
-        );
-        assert_eq!(
-            s.found.len(),
-            0,
-            "the body answers as stars, the rest holds no needle"
-        );
-        assert!(
-            !s.stopped,
-            "the reading met the end of the file, not the cap"
-        );
     }
 }
