@@ -262,6 +262,11 @@ fn a_container_of_an_issue_is_ended_by_the_id_that_shows_whose_it_is() {
         ("cycle/src/index.rs", 1, "the run of the code index"),
         ("cycle/src/prepare.rs", 1, "by its id: a start"),
         (
+            "cycle/src/sandbox.rs",
+            1,
+            "its own smoke run, by its name, that docker did not start",
+        ),
+        (
             "dispatch/src/apply.rs",
             1,
             "by its id: of an issue marked as running; and a planning turn's",

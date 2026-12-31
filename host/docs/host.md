@@ -1793,7 +1793,12 @@ few seconds, bare or, from pi-rukas 1.0, inside a `log` line, the run ends there
 such line, or a result that says its runner crashed, is refused and the build
 exits 1. A refused platform image leaves the uid tag where it was. A refused
 instance layer, like a layer that does not build, leaves it on this build's
-platform image, without the layer, and the build's last line says so. After a started turn the smoke run adds a memory with vipune and
+platform image, without the layer, and the build's last line says so. On a disk that
+stands still docker can make the container and not start it within those 40 seconds. Such
+a run says nothing of the image: the container is removed and the run made once more, and
+where docker does not start that one either the build refuses the image with
+`docker did not start its container`. A container that docker does not remove while the
+disk stands still is named, to be removed by hand if it stays. Build again when the disk answers. After a started turn the smoke run adds a memory with vipune and
 searches it back, in a second container with no network, as the build's uid,
 on one CPU of a cpuset (`--cpuset-cpus`, the highest CPU the build may run
 on). dockerd checks that CPU against the list it read when it started, so in
