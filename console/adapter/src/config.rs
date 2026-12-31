@@ -42,6 +42,8 @@ use std::path::{Path, PathBuf};
 
 use crate::peer::Peer;
 
+mod sock_dir_laws;
+
 /// The directory whose sockets the host binds: the same operator name the
 /// callers take their sockets from (`operator::SOCK_DIR`). The unit sets
 /// none: the host answers for its own instance, and a test gives a
@@ -403,6 +405,7 @@ pub fn child(args: &ChildArgs, own_uid: u32) -> Result<Config, String> {
 
 /// [`load`] over the process's environment and the system's own texts.
 pub fn from_env(own_uid: u32) -> Result<Config, String> {
+    let sock_dir = sock_dir_laws::read(std::env::var_os(SOCK_DIR))?;
     // A setting of the upstream path that is no UTF-8 stops the host: read
     // as unset, it would be the direct path. The agent's uid reads the
     // same way: as unset it would bind no socket, and a host that should
@@ -418,7 +421,13 @@ pub fn from_env(own_uid: u32) -> Result<Config, String> {
         std::fs::read_to_string(path).map_err(|why| format!("{path} does not read: {why}"))
     };
     load(
-        &|name| setting(&|n| std::env::var(n).ok(), name),
+        &|name| {
+            if name == SOCK_DIR {
+                sock_dir.clone()
+            } else {
+                setting(&|n| std::env::var(n).ok(), name)
+            }
+        },
         own_uid,
         &read("/etc/passwd")?,
         &read("/etc/group")?,
@@ -428,7 +437,8 @@ pub fn from_env(own_uid: u32) -> Result<Config, String> {
 /// The setting `name` as the host reads it from its environment, `var`.
 /// The upstream and its pinned keys are read as they are, so their own
 /// reader refuses a value of spaces alone: read as unset, it would be the
-/// direct path. Every other setting of spaces alone is read as unset.
+/// direct path. Every other setting of spaces alone is read as unset, but
+/// for the socket directory, which [`sock_dir_laws::read`] refuses before.
 fn setting(var: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
     let value = var(name);
     if name == UPSTREAM || name == UPSTREAM_SPKI {
