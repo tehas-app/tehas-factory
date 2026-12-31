@@ -35,13 +35,35 @@ starting cycles:
 1. **Build output in kept workspaces.** For each issue with a kept workspace
    (`<name>-<n>` and `<name>-<n>.before-retry.<time>`) that no cycle is running, and
    whose lock and directories have all gone untouched for that long: every
-   directory anywhere in the tree whose name is one of `TEHAS_CLEAN_DIRS`, and
-   `<name>-<n>.state/cache`, the cycle's copy of the code index. The issue's
+   directory anywhere in the tree whose name is one of `TEHAS_CLEAN_DIRS`, when git
+   ignores all that is in it, and
+   `<name>-<n>.state/cache`, the cycle's copy of the code index. A directory by that
+   name that holds a file which git tracks or does not ignore is the project's own,
+   such as `src/target/`. It stays, and so does one with a repository of its own in it
+   or around it. The rule: a directory goes only when all of this is known, and every
+   doubt keeps it, low on disk too, as a file that cannot be read, a git that warns, or
+   an index that is not whole. The line is `kept <directory>: <why>`, said once and again
+   when the reason changes; the dry run says them all. A file that git ignores, in an
+   ignored directory of such a name, goes, whoever wrote it. A file of the
+   project's own that is not at its place is looked for in the directory by its name and
+   the directories above it. So files and directories that were moved there without a
+   `git add` keep it, and so does a namesake of a deleted file. Moved there under another
+   name they are not found, and go with the build output. Build output that no
+   `.gitignore` names stays until the
+   workspace itself goes. The issue's
    lock is held while they go, as the 7-day sweep holds it, so no cycle starts
    meanwhile, and nothing goes until docker says that no container of the issue is
    left. What stays is what a person reads: `.git`, the sources, what the
    agents wrote there, uncommitted changes, `.state/memory` and
-   `.state/sessions`. It runs no git command in a workspace except one:
+   `.state/sessions`. What git ignores is asked in an empty repository made for the
+   question, with the index of the workspace and its `.gitignore` files read as data, so
+   nothing that the workspace's settings name is run. An agent can have written both, so
+   the host's own checkout is asked as well which files the commits had that the workspace
+   started from: what either of them tracks stays. `state/cycles/<n>.started-from` has
+   them for each workspace of the issue, the ones set aside too. A workspace that is older
+   than this release has no such record, and nothing of its build output goes until the
+   workspace does, also when the issue is started again. The cleaner runs no git command in the
+   workspace's own repository except one:
    `git -C <worktree> rev-parse --absolute-git-dir`, to name the gitdir of a
    worktree for the age rule, in a tree a cycle wrote. That call is confined: the
    bound and git itself are named by absolute path before the environment is

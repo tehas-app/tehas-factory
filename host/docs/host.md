@@ -59,7 +59,8 @@ a path inside a checkout, whose files change with each merge.
 what the host can make again once nothing has touched it for
 `TEHAS_CLEAN_AFTER` hours (24 unless the instance says otherwise): the build
 output of a kept workspace - every directory anywhere under it whose name is one
-of `TEHAS_CLEAN_DIRS`, the toolchain names listed in [Commands](/tools) - and the
+of `TEHAS_CLEAN_DIRS`, the toolchain names listed in [Commands](/tools), when git
+ignores all that is in it - and the
 cycle's `cache`, its copy of the code index. The same step walks the trees beside
 the workspace that hold build output of their own: `tehas-<issue>.before-retry.<time>`,
 the workspaces that retries set aside, and the worktrees of a cycle under either - a

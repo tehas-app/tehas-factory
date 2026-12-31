@@ -2356,8 +2356,10 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
 
 - the build output of a kept workspace: every directory anywhere under
   `~/tehas/work/<name>-<issue>` whose name is one of `TEHAS_CLEAN_DIRS`, the
-  toolchain names listed in [Commands](/tools), and `<name>-<issue>.state/cache`,
-  the cycle's copy of the code index. The trees beside the workspace are walked
+  toolchain names listed in [Commands](/tools), when git ignores all that is in it, and
+  `<name>-<issue>.state/cache`, the cycle's copy of the code index. A directory of the
+  project's own by such a name stays ([tehasbot clean](/tools-clean#tehasbot-clean)).
+  The trees beside the workspace are walked
   as roots of their own: `<name>-<issue>.before-retry.<time>`, the workspaces that
   retries set aside, and the worktrees of a cycle under either. The runner of this host
   makes them in a directory of its own inside the workspace, two levels under its
@@ -2372,8 +2374,8 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
   a link there stands outside the workspace and is left while the roots beside it
   are taken. A kept workspace is never built in again -
   every cycle clones fresh - and the dispatcher's sweep takes the whole of
-  it later. A directory that holds cargo's `CACHEDIR.TAG` is build output
-  whatever name an agent gave it, here and at a cycle's end. The issue's lock is held while they go, so no cycle starts in it,
+  it later. A directory that holds cargo's `CACHEDIR.TAG` is taken for build output
+  whatever name an agent gave it, on the same terms, here and at a cycle's end. The issue's lock is held while they go, so no cycle starts in it,
   and a workspace touched within the age is left alone, the tree of a retry and
   the worktrees beside it being part of that age rule. Nothing is removed
   under a lock that is not there: an issue whose lock file is gone is left

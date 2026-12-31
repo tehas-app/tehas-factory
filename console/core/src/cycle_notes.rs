@@ -6,6 +6,7 @@
 //! it and the poll finishes it after the cycle has ended (`end_fault`).
 //! `<issue>.owed.json` is none for the same reason (`owed`), and
 //! `<issue>.opened-changes.json` is for the next attempt (`opened_changes`).
+//! `<issue>.started-from` is for the cleaner (`started_from`).
 //! `<issue>.tree` names the workspace of the last start, and `issue_folders` alone
 //! writes, reads and removes it. The
 //! cycle's record, `<issue>.json` and `.manifest.json`, is not one either.
@@ -46,6 +47,7 @@ pub enum Note {
     EndFailed,
     Owed,
     OpenedChanges,
+    StartedFrom,
     LeanState,
     Manifest,
     Prepared,
@@ -89,6 +91,7 @@ impl Note {
             Note::EndFailed => "end-failed.json",
             Note::Owed => "owed.json",
             Note::OpenedChanges => "opened-changes.json",
+            Note::StartedFrom => "started-from",
             Note::LeanState => "lean-state.json",
             Note::Manifest => "manifest.json",
             Note::Prepared => "prepared",
@@ -241,5 +244,6 @@ mod tests {
         assert!(!is_note("end-failed.json"));
         assert!(!is_note("owed.json"));
         assert!(!is_note("opened-changes.json"));
+        assert!(!is_note("started-from"));
     }
 }

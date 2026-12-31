@@ -39,6 +39,8 @@ pub enum State {
     BranchRed,
     /// The last result of `tehas check-product`.
     CheckProduct,
+    /// What the cleaner said last of the folders that it kept, `clean-kept.json`.
+    CleanKept,
     /// Held while `tehas clean` runs.
     CleanLock,
     /// The factory's code index, `index/`.
@@ -198,6 +200,7 @@ impl State {
             State::BranchCheck => "state/branch-check",
             State::BranchRed => "state/branch-red.json",
             State::CheckProduct => "state/check-product.json",
+            State::CleanKept => "state/clean-kept.json",
             State::CleanLock => "state/clean.lock",
             State::CodeIndex => "state/index",
             State::CodeIndexFailed => "state/index.failed",
@@ -634,6 +637,7 @@ mod tests {
             (State::BranchCheck, "/h/state/branch-check"),
             (State::BranchRed, "/h/state/branch-red.json"),
             (State::CheckProduct, "/h/state/check-product.json"),
+            (State::CleanKept, "/h/state/clean-kept.json"),
             (State::CleanLock, "/h/state/clean.lock"),
             (State::CodeIndex, "/h/state/index"),
             (State::CodeIndexFailed, "/h/state/index.failed"),
