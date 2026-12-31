@@ -200,6 +200,7 @@ of a manifest changes the table in the same commit.
 | tehas-adapter-api | tehas-ports | attach, tehas-core |
 | tehas-plugin-manifest | tehas-ports | |
 | tehas-core | tehas-plugin-manifest, tehas-ports | tehas-plugin-manifest |
+| tehas-plugin-host | tehas-core | |
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |
 | tehas-forge-supervise | tehas-adapter-api, tehas-core, tehas-ports | |
 | tehas-plugin-api | tehas-core, tehas-ports | tehas-core |

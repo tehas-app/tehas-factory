@@ -1,0 +1,18 @@
+# tehas-plugin-host, the host of plugins: the code that reads, vets, starts
+# and serves a plugin, moving here out of tehas-core in steps (the core
+# split, tehas-app/tehas-factory#3776 and #6267). It sits above tehas-core
+# and below every crate that starts or serves a plugin. A library member of
+# the workspace in ../Cargo.toml.
+[package]
+name = "tehas-plugin-host"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "tehas_plugin_host"
+path = "src/lib.rs"
+
+[dependencies]
+tehas-core = { path = "../core" }

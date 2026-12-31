@@ -4451,6 +4451,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "tehas-core",
+]
+
+[[package]]
 name = "tehas-plugin-manifest"
 version = "0.1.0"
 dependencies = [
