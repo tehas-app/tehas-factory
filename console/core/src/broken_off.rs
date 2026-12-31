@@ -1,9 +1,8 @@
-//! What a person is told of a text that is not known to be whole, or that nobody can know
-//! to be: a program was stopped or was still speaking, or git spoke with a helper of its
-//! own over the network, which can break off in the middle of a word and leave no trace.
-//! Such a text can end anywhere in a value, and the mask knows a value only whole. So
-//! nothing of it is shown, and only what stands in [`FAULTS`] is said of it: this
-//! program's own words, no part of which comes from the text.
+//! What a person is told of the words of another program: nothing of them but what stands
+//! in [`FAULTS`]. A program can cut its own words, or it or a helper of it can break off in
+//! the middle of one, and leave no trace of it. The mask knows a value only whole, so it
+//! hides no part of one, and nobody can say of such a text that it is whole. What is said
+//! of it is this program's own, and no part of it comes from the text.
 
 /// What is said of such a text where it names none of [`FAULTS`].
 pub const NOT_SHOWN: &str = "its own words are not shown";
@@ -11,9 +10,9 @@ pub const NOT_SHOWN: &str = "its own words are not shown";
 /// What stands behind those that it names.
 const REST: &str = " (rest hidden)";
 
-/// What git, ssh, the code host and the system say of a fault that a person can do something about, with
-/// `LC_ALL=C`. None has a part that varies, as a name or an address would.
-pub const FAULTS: [&str; 43] = [
+/// What git, ssh, curl, tar, the code host and the system say of a fault that a person can do something
+/// about, with `LC_ALL=C`. None has a part that varies, as a name or an address would.
+pub const FAULTS: [&str; 57] = [
     "Could not resolve host",
     "Could not resolve proxy",
     "Failed to connect",
@@ -57,11 +56,24 @@ pub const FAULTS: [&str; 43] = [
     "Disk quota exceeded",
     "Read-only file system",
     "Input/output error",
+    "Operation not permitted",
+    "Out of memory",
+    "Unsupported proxy syntax",
+    "not a git repository",
+    "cannot lock ref",
+    "bad object",
+    "early EOF",
+    "unresolved delta",
+    "did not receive expected object",
+    "fsck error",
+    "disallowed submodule url",
+    "not in gzip format",
+    "Not found in archive",
+    "Unexpected EOF in archive",
 ];
 
 /// What a person is told of `text`: each of [`FAULTS`] that stands in it, or [`NOT_SHOWN`].
-/// Never nothing, also where the text is empty: that a program had nothing to say is an
-/// answer too, and nobody knows it here. One fault with what stands behind it has at most
+/// Never nothing, also where the text is empty. One fault with what stands behind it has at most
 /// 48 characters, so a caller that keeps so many of a reason keeps all of it.
 pub fn told(text: &[u8]) -> String {
     let stands = |fault: &&&str| {

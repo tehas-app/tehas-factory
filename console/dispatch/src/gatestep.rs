@@ -67,7 +67,7 @@ use tehas_core::plugin::channel::{serve, ErrorName, Reply};
 use tehas_core::plugin::door::{
     self, Ask, Code, Grant, ModuleBytes, GRANTS_MAX, MODULES_MAX, MODULE_BYTES_MAX, NAME_MAX,
 };
-use tehas_core::plugin::exec::{self, Cmd, Done, Exec, Git};
+use tehas_core::plugin::exec::{self, Cmd, Exec, Git};
 use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::manifest::{self, Manifest};
@@ -788,14 +788,15 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
         &repo.display().to_string(),
         &["cat-file", "-e", &pin.commit],
     );
-    let Done { exit, err, .. } = x.run(&cmd);
-    if exit == Some(0) {
+    let done = x.run(&cmd);
+    if done.exit == Some(0) {
         return Ok(true);
     }
-    if exit != Some(1) || !err.trim().is_empty() {
+    if done.exit != Some(1) || !done.silent() {
         return Err(format!(
-            "the check of the pinned commit could not be made: {} (exit {exit:?})",
-            err.trim()
+            "the check of the pinned commit could not be made: {} (exit {:?})",
+            done.told(),
+            done.exit
         ));
     }
     // The kept ref of a fetch that succeeded: only such a fetch writes
@@ -812,14 +813,15 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
             &fetch::keep_ref(&pin.commit),
         ],
     );
-    let Done { exit, err, .. } = x.run(&cmd);
-    if exit == Some(0) {
+    let done = x.run(&cmd);
+    if done.exit == Some(0) {
         return Ok(true);
     }
-    if exit != Some(1) || !err.trim().is_empty() {
+    if done.exit != Some(1) || !done.silent() {
         return Err(format!(
-            "the check of the kept ref could not be made: {} (exit {exit:?})",
-            err.trim()
+            "the check of the kept ref could not be made: {} (exit {:?})",
+            done.told(),
+            done.exit
         ));
     }
     Ok(false)
@@ -878,11 +880,15 @@ fn blob(home: &Path, x: &mut dyn Exec, pin: &Pin, path: &str, max: usize) -> Opt
     let repo = home.join("plugins").join(&pin.name).join("repo.git");
     let repo = repo.display().to_string();
     let spec = format!("{}:{}", pin.commit, path);
-    let Done { ok, out, .. } = x.run(&git_read(&repo, &["cat-file", "-s", &spec]));
-    if !ok {
+    let done = x.run(&git_read(&repo, &["cat-file", "-s", &spec]));
+    if !done.ok {
         return None;
     }
-    let size = String::from_utf8(out).ok()?.trim().parse::<usize>().ok()?;
+    let size = String::from_utf8(done.out)
+        .ok()?
+        .trim()
+        .parse::<usize>()
+        .ok()?;
     if size > max {
         return None;
     }
@@ -893,11 +899,11 @@ fn blob(home: &Path, x: &mut dyn Exec, pin: &Pin, path: &str, max: usize) -> Opt
         // read is asked; the refusal of an oversized one still is.
         return Some(Vec::new());
     }
-    let Done { ok, out, .. } = x.run(&git_read(&repo, &["cat-file", "blob", &spec]));
-    if !ok || out.is_empty() || out.len() > max {
+    let done = x.run(&git_read(&repo, &["cat-file", "blob", &spec]));
+    if !done.ok || done.out.is_empty() || done.out.len() > max {
         return None;
     }
-    Some(out)
+    Some(done.out)
 }
 
 /// Everything the bounded ask of one issue on one gated plugin needs of
@@ -1282,6 +1288,7 @@ pub fn said(step: &GateStep) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tehas_core::plugin::exec::Done;
 
     /// No setting grants `keep` yet, so this law stands below the settings.
     #[test]
@@ -1299,6 +1306,101 @@ mod tests {
         assert_eq!(of(&["product", "keep"]), Some(pin.url.clone()));
         assert_eq!(of(&["product"]), None);
         assert_eq!(of(&[]), None);
+    }
+
+    /// The size is asked first, and the bytes are held to it again: an answer that failed, that
+    /// is empty or that is bigger than its place is no file.
+    #[test]
+    fn bytes_that_are_not_what_their_size_said_are_no_file() {
+        /// The size that git names, then the answer to the read itself.
+        struct Says(Vec<Done>);
+        impl Exec for Says {
+            fn run(&mut self, _: &Cmd) -> Done {
+                self.0.remove(0)
+            }
+            fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
+                cmds.iter().map(|c| self.run(c)).collect()
+            }
+        }
+        let pin = Pin {
+            name: "guard".to_string(),
+            url: "https://law.example/guard".to_string(),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        };
+        let says = |ok, out: &str| Done {
+            ok,
+            out: out.into(),
+            ..Done::default()
+        };
+        let read = |ok, out| {
+            let mut git = Says(vec![says(true, "3"), says(ok, out)]);
+            blob(Path::new("/h"), &mut git, &pin, "a.js", 4)
+        };
+        assert_eq!(read(true, "four"), Some(b"four".to_vec()));
+        assert_eq!(read(false, "abc"), None);
+        assert_eq!(read(true, ""), None);
+        assert_eq!(read(true, "above"), None);
+    }
+
+    /// The poll's own road to a plugin's repository, with a real git. A pin that was never
+    /// fetched opens its window; an answer that another program holds opens none.
+    #[test]
+    fn a_real_git_tells_a_fetched_pin_and_a_held_answer_tells_nothing() {
+        use std::process::Stdio;
+        /// Each command as it is, and a program that one of them leaves behind on its answer.
+        struct Leaves(&'static str);
+        impl Exec for Leaves {
+            fn run(&mut self, cmd: &Cmd) -> Done {
+                let line = r#""$0" "$@"; rc=$?; sleep 60 2>/dev/null & exit $rc"#;
+                if !cmd.args.iter().any(|word| word == self.0) {
+                    return exec::Host.run(cmd);
+                }
+                let mut left = cmd.clone();
+                left.args = ["-c", line, &cmd.program].map(String::from).to_vec();
+                left.args.extend(cmd.args.iter().cloned());
+                left.program = "sh".into();
+                exec::Host.run(&left)
+            }
+            fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
+                cmds.iter().map(|c| self.run(c)).collect()
+            }
+        }
+        let home = tehas_core::testdir::TestDir::new("gate-real-git");
+        let repo = home.path().join("plugins/guard/repo.git");
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let mut git = tehas_core::testing::git();
+            git.arg("-C").arg(&repo);
+            git.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
+            let out = git.args(args).stdin(Stdio::null()).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet", "--bare", "."]);
+        let tree = git(&["hash-object", "-t", "tree", "-w", "--stdin"]);
+        let there = git(&["commit-tree", "-m", "one", &tree]);
+        let pin = |commit: &str| Pin {
+            name: "guard".to_string(),
+            url: "https://law.example/guard".to_string(),
+            commit: commit.to_string(),
+        };
+        let absent = pin("0123456789abcdef0123456789abcdef01234567");
+        let mut host = exec::Host;
+        assert_eq!(
+            commit_fetched(home.path(), &mut host, &pin(&there)),
+            Ok(true)
+        );
+        assert_eq!(commit_fetched(home.path(), &mut host, &absent), Ok(false));
+        let held = commit_fetched(home.path(), &mut Leaves("cat-file"), &pin(&there));
+        let why = held.expect_err("a held answer is none");
+        assert!(why.contains("may not be whole"), "{why}");
+        // Nor does its silence say that the commit is absent, as it may have more to say.
+        for (asks, check) in [("cat-file", "pinned commit"), ("rev-parse", "kept ref")] {
+            let held = commit_fetched(home.path(), &mut Leaves(asks), &absent);
+            let why = held.expect_err("a silence that may not be whole is none");
+            let want = format!("the check of the {check} could not be made");
+            assert!(why.contains(&want), "{why}");
+        }
     }
 
     /// The mask comes before the codes: a character that is not seen, written as

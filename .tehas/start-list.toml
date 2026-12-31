@@ -107,7 +107,7 @@
 "console/core/src/file.rs" = { count = 1, why = "id prints one number and starts no other program" }
 "console/core/src/models.rs" = { count = 2, why = "curl starts no other program" }
 "console/core/src/plugin/apart.rs" = { count = 1, why = "tehas itself, read by the frame with a time limit, and its whole group is ended" }
-"console/core/src/plugin/exec.rs" = { count = 2, why = "NOT CURED: the git and the gate step of a plugin run under timeout, and what they say on standard error is read until the last holder is gone: tehas-app/tehas-factory#6244; the other is git cat-file, read by the length it names" }
+"console/core/src/plugin/exec.rs" = { count = 2, why = "both streams of a program in one loop, which ends with the program and five seconds more; the other is git cat-file, read by the length it names" }
 "console/core/src/plugin/gitcall.rs" = { count = 1, why = "git reads the local clone with fixed settings and starts no other program" }
 "console/core/src/sandbox.rs" = { count = 2, why = "id, and git that asks the local checkout: neither leaves a program running" }
 "console/core/src/slice.rs" = { count = 1, why = "nproc starts no other program" }

@@ -455,7 +455,7 @@ fn drain(from: &mut impl Read, most: Option<u64>, to: &Mutex<Stream>) {
 
 /// How long the output of a command that has ended is still read: what a program that
 /// it left behind holds open is not waited for beyond this.
-const AFTER: Duration = Duration::from_secs(5);
+pub(crate) const AFTER: Duration = Duration::from_secs(5);
 
 /// The status of a command as a shell gives it.
 fn shells(status: std::process::ExitStatus) -> i32 {

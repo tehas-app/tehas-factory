@@ -223,8 +223,12 @@ setting.
    A reason can hold a secret, a private address or a private name, and tehas
    masks such a reason. Where the mask hides something in it, `***` stands in
    its place, with words such as `Could not resolve host` where the reason had
-   them. To read what git says, fetch the plugin's repository by hand on the
-   host.
+   them. The words of another program, such as git, are not shown at all: the
+   reason says `its own words are not shown`, or it names the faults of a
+   fixed list that stood in them, such as `Could not resolve host (rest
+   hidden)`. Behind it stands the command that gives those words, to run by
+   hand on the host, and as whom, but for one whose files are gone by then, as
+   those of a pack that is refused, or that does not print.
 
 A new commit grants nothing until both lines name it again. Run `tehas
 plugin review <name> <commit>` on it first: it says what changed since the

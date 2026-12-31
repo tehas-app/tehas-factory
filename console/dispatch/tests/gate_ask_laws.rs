@@ -1154,7 +1154,9 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
     assert_eq!(step.held[0].plugin, PLUGIN);
     assert!(
         step.held[0].text.contains("could not be made")
-            && step.held[0].text.contains("cannot chdir"),
+            && step.held[0]
+                .text
+                .contains("No such file or directory (rest hidden)"),
         "the hold says the check's own reason: {}",
         step.held[0].text
     );
@@ -2438,10 +2440,7 @@ fn a_gate_component_past_a_module_s_cap_is_asked_without_the_entry_in_its_module
             exit: Some(0),
             signal: None,
             out: big.clone(),
-            err: String::new(),
-            as_it_came: None,
-            why: None,
-            over: None,
+            ..Done::default()
         },
     );
     x.on(
@@ -2996,7 +2995,7 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
     let words = at.into_iter().chain(args.iter().map(|a| a.to_string()));
     let cmd = Cmd::git(Git::Local, words.collect());
     let done = Host.run(&cmd);
-    assert!(done.ok, "{args:?}: {}", done.err);
+    assert!(done.ok, "{args:?}: {}", done.words_as_said());
     String::from_utf8_lossy(&done.out).trim().to_string()
 }
 
