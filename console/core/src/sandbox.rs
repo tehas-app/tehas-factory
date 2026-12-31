@@ -23,6 +23,7 @@ use crate::slice::{self, Load, Probe, Usable};
 use std::env;
 use std::fs;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// Where a container has its own copy of the code index. A path inside the
 /// container, not a setting. The host directory behind it belongs to one
@@ -79,6 +80,70 @@ pub const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
 
 /// The docker client, by the name every host has it under.
 pub const DOCKER: &str = "docker";
+
+/// The name of the container of the cycle of `issue`.
+pub fn cycle_container(issue: u64) -> String {
+    format!("tehas-work-{issue}")
+}
+
+/// The words that ask docker for the name of each container it has.
+pub const LIST: [&str; 4] = ["ps", "-a", "--format", "{{.Names}}"];
+
+/// How long docker may take to say which containers it has.
+const LISTED: Duration = Duration::from_secs(10);
+
+/// The names of the containers that docker has, at work or not. None where it does
+/// not answer, which is not "none": a container may be at work in a workspace, so
+/// a workspace goes only where docker says that its containers are gone.
+pub fn containers(docker: &str) -> Option<Vec<String>> {
+    containers_within(docker, LISTED, crate::call::GRACE)
+}
+
+/// [`containers`] for a caller with less time: `bound` for the answer, and `grace`
+/// for a docker that has to be ended.
+pub fn containers_within(docker: &str, bound: Duration, grace: Duration) -> Option<Vec<String>> {
+    let said = crate::call::run_full(docker, &LIST.map(String::from), None, bound, grace, &[]);
+    (said.ok() && !said.unread).then(|| said.out.lines().map(String::from).collect())
+}
+
+/// The name of a container that works in the clone of a start of `issue`: the push check
+/// and the install of the start that is the process `pid`.
+pub fn helper_container(issue: u64, pid: u32) -> String {
+    format!("tehas-prepare-{issue}-{pid}")
+}
+
+/// Whether `name` is a container of `issue`: of a cycle or a finish, each of which has
+/// the workspace, or a helper of a start, which has its clone and its scratch. The whole
+/// name counts: tehas-work-5 is not tehas-work-51.
+pub fn is_container_of(name: &str, issue: u64) -> bool {
+    let numbered = |of: &str| {
+        let run = name
+            .strip_prefix(of)
+            .and_then(|n| n.strip_prefix(&format!("{issue}-")));
+        run.is_some_and(|run| run.parse::<u32>().is_ok())
+    };
+    name == cycle_container(issue) || numbered("tehas-finish-") || numbered("tehas-prepare-")
+}
+
+/// The containers of `issue` that docker has, None as [`containers`] says it.
+pub fn containers_of(docker: &str, issue: u64) -> Option<Vec<String>> {
+    of(issue, containers(docker))
+}
+
+/// The most that [`containers_of_at_a_stop`] takes: `bound` and `grace`.
+pub const LISTED_AT_A_STOP: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(1)];
+
+/// [`containers_of`] for the end of a cycle that was stopped, which has seconds.
+pub fn containers_of_at_a_stop(docker: &str, issue: u64) -> Option<Vec<String>> {
+    let [bound, grace] = LISTED_AT_A_STOP;
+    of(issue, containers_within(docker, bound, grace))
+}
+
+fn of(issue: u64, all: Option<Vec<String>>) -> Option<Vec<String>> {
+    let mut all = all?;
+    all.retain(|name| is_container_of(name, issue));
+    Some(all)
+}
 
 /// The pull policy of every container of the sandbox image, right after `run`.
 /// The image is built on the host, and its name is a Docker Hub name: an image
@@ -1745,6 +1810,33 @@ fn taken(slice: Usable, load: &Load, who: &str, what: &str) -> Result<Taken, Str
 mod tests {
     use super::*;
 
+    /// No answer is None, and is never read as "none".
+    #[test]
+    fn a_docker_that_does_not_answer_is_told_from_one_with_no_container() {
+        let dir = crate::testdir::TestDir::new("sandbox-containers");
+        let docker = dir.join("stand-in");
+        let at = docker.display().to_string();
+        let names = |all: &[&str]| Some(all.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(containers(&at), None);
+        for (says, of_seven) in [
+            ("exit 1", None),
+            ("echo tehas-work-7; exit 1", None),
+            ("exec sleep 60", None),
+            ("exit 0", names(&[])),
+            (
+                "printf '%s\\n' tehas-work-71 xtehas-work-7 tehas-finish-71-7 tehas-finish-7-x tehas-dev-7",
+                names(&[]),
+            ),
+            (
+                "printf '%s\\n' tehas-work-7 tehas-finish-7-41 other",
+                names(&["tehas-work-7", "tehas-finish-7-41"]),
+            ),
+        ] {
+            crate::testing::write_exe(&docker, format!("#!/bin/sh\n{says}\n")).unwrap();
+            assert_eq!(containers_of(&at, 7), of_seven, "{says}");
+        }
+    }
+
     #[test]
     fn the_run_that_resolves_a_conflict_writes_its_files_alone() {
         let one = |w: &str| vec![w.to_string()];
@@ -1805,12 +1897,6 @@ mod tests {
         );
     }
 
-    /// The law of the image that lacks the file: the image answers for
-    /// itself, a start of every kind asks before it begins, and a host
-    /// that cannot ask the image has that question nowhere: the words of
-    /// docker or its daemon are not the absence of the file, and no start
-    /// stops a cycle for a daemon it cannot reach here
-    /// (tehas-app/tehas-factory#5087).
     /// The first program of a container does not heed a TERM that it does not
     /// handle, so a silent image is ended by force: that is no answer of its own.
     #[test]
@@ -1830,6 +1916,12 @@ mod tests {
         assert_eq!(asked("exit 1", long), Ok(1));
     }
 
+    /// The law of the image that lacks the file: the image answers for
+    /// itself, a start of every kind asks before it begins, and a host
+    /// that cannot ask the image has that question nowhere: the words of
+    /// docker or its daemon are not the absence of the file, and no start
+    /// stops a cycle for a daemon it cannot reach here
+    /// (tehas-app/tehas-factory#5087).
     #[test]
     fn an_image_without_the_helper_answers_no_and_the_host_that_cannot_ask_answers_err() {
         let d = crate::testdir::TestDir::new("helper-ask");

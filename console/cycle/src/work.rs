@@ -293,9 +293,10 @@
 //! watch stops it and the cycle ends interrupted.
 //!
 //! The workspace is $TEHAS_HOME/work/<name>-<issue>, a fresh clone made here for
-//! every cycle. What a stopped cycle of the same issue left there is kept
-//! beside it as <name>-<issue>.before-retry, and put back in place of the clone
-//! when the start ends before its container runs. Every cycle has its workspace at the
+//! every cycle under <name>-<issue>.starting.<time> and brought to that name right
+//! before its container runs. What the last cycle of the issue left there is set aside
+//! then as <name>-<issue>.before-retry.<time>; the poll's sweep removes it by its age,
+//! and nothing else does. Every cycle has its workspace at the
 //! same path inside its container, $TEHAS_HOME/work/<name>: the code index is kept
 //! under that path, so one index serves all cycles. The container never sees the
 //! product checkout: an agent can write anything into the tree it works in, hooks
@@ -903,6 +904,12 @@ fn git_email() -> String {
 
 /// One cycle of tehas work. Its exit status.
 pub fn run(home: &Path, g: &Given) -> i32 {
+    if let Err(e) =
+        tehas_core::issue_folders::begin(&Home::new(home).cycle_note(g.issue, Note::Lock))
+    {
+        eprintln!("tehas work: the record of the last workspace of #{} could not be cleared: {e}, not starting a cycle", g.issue);
+        return 78;
+    }
     // The start's caps probe waits by the setting, so one it cannot read
     // starts nothing, before the store, the settings and any call.
     let caps_wait = match caps_wait_or_refuse() {
@@ -1056,6 +1063,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         caps_wait,
         console: console.clone(),
         words,
+        stop_wait,
         stop: stop.clone(),
     });
     if rc != 0 {
@@ -1145,10 +1153,10 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     }
 
     // A fresh workspace for this cycle, the gate it runs, the check that it can
-    // push, its copy of the code index and its mounts. A return before the
-    // container runs puts back the workspace it moved aside.
+    // push, its copy of the code index and its mounts, all in a clone beside the last
+    // workspace, which stays where it is until the container is about to run.
     let notes = g.notes();
-    let mut set = prepare::Aside::default();
+    let set = prepare::Starting::new(home, n);
     let rc = prepare::tree(
         home,
         &prepare::Tree {
@@ -1161,7 +1169,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             stop: stop.clone(),
             notes,
         },
-        &mut set,
+        &set,
     );
     if rc != 0 {
         return rc;
@@ -1204,11 +1212,17 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // The relay masks what it posts with the names the console masks. A
     // mask that cannot be built would post what it was told to hide: the
     // cycle does not start, before the renewer is born and before its start
-    // is marked, so the workspace the start moved aside comes back and
+    // is marked, with the last workspace still in its place, and
     // nothing runs on without the mask.
     if let Err(line) = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email))
     {
         eprintln!("{line}");
+        return 78;
+    }
+    // The last thing of this start that may fail for the folders, right before the
+    // container: until here the last workspace is where it was.
+    if let Err(why) = set.take_place() {
+        eprintln!("tehas work: {why}, not starting a cycle");
         return 78;
     }
     // The container is given the cycle token; the app's token, which the host
@@ -1221,7 +1235,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             return 1;
         }
     };
-    set.started();
     // Nothing of this cycle can ask yet, so a pull request that is kept for the
     // status is an earlier start's.
     if tehas_core::read_only::on() {
@@ -1508,6 +1521,9 @@ pub(crate) mod tests {
         // in one wait, and the renewer.
         let work =
             (s(STOP_WAIT) + STOP_KILL) * 2 + SETTLE + s(CONSOLE_WAIT) + RELAY_END_WAIT + s(5);
+        // The end asks docker once more whether the container is gone.
+        let [bound, grace] = tehas_core::sandbox::LISTED_AT_A_STOP;
+        let work = work + bound + grace;
         let worst = (work + crate::host::BUILT_WORST + crate::apply::stopped_worst()).as_secs();
         let read = |p: &str| {
             fs::read_to_string(format!("{}/../../{p}", env!("CARGO_MANIFEST_DIR"))).unwrap()

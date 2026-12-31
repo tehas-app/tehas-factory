@@ -25,10 +25,8 @@ fresh() {
   cp "$T_ROOT/scripts/test.sh" "$T_ROOT/scripts/verify.sh" "$repo/scripts/"
   printf '#!/usr/bin/env bash\nexec "%s" select-tests --root "$(cd "$(dirname "$0")/.." && pwd)" "$@"\n' "$T_XTASK" >"$repo/scripts/select-tests.sh"
   chmod +x "$repo/scripts/select-tests.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/check-generic.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/check-bash-lines.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/check-test-lines.sh"
-  chmod +x "$repo/scripts/check-generic.sh" "$repo/scripts/check-bash-lines.sh" "$repo/scripts/check-test-lines.sh"
+  for s in check-generic check-bash-lines check-test-lines; do printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/$s.sh" && chmod +x "$repo/scripts/$s.sh"; done
+  : >"$repo/scripts/architecture.py"
   : >"$repo/test/lib.sh"
   t_stub shellcheck 'exit 0'
   rm -f "$T/bin/cargo" "$T/cargo-args" "$T/cargo-fails"
@@ -192,7 +190,7 @@ own_asker=$T_ROOT/console/core/src/token_ask.rs; t_contains "$(grep -A3 current_
 own_sums=$T_ROOT/console/core/tests/mask_kept_sums.rs; t_contains "$(grep -A3 current_exe "$own_sums")" '"a_program_given_the_sums_alone_hides_the_client_secret_and_short_ones"' # itself again, with no home
 own_ask=$T_ROOT/console/core/src/question.rs; t_contains "$(grep -A1 current_exe "$own_ask")" 'question::tests::{name}' # itself again, with secrets of its own
 own_cut=$T_ROOT/console/core/src/plan.rs; t_contains "$(grep -A1 current_exe "$own_cut")" '"plan::tests::a_plan_is_masked_before_it_is_cut"'; own_apart_git=$T_ROOT/console/core/src/git_call.rs; t_contains "$(grep -A3 current_exe "$own_apart_git")" 'git_call::tests::the_child_reads' # and these two
-own_reader=$T_ROOT/console/core/src/testing.rs; t_contains "$(cat "$own_reader")" 'is_harness().then(crate::plugin::apart::asked)'; t_eq "$(grep -c current_exe "$own_reader") $(grep -A1 'fn is_harness' "$own_reader" | grep -c current_exe)" "2 1"; t_contains "$(grep -A3 current_exe "$own_reader")" '"testing::tests::a_test_program_has_none_of_the_machines_settings"' # a test program that reads a plugin's code for itself, and itself again, with a machine's settings
+own_reader=$T_ROOT/console/core/src/testing.rs; t_contains "$(cat "$own_reader")" 'is_harness().then(crate::plugin::apart::asked)'; t_eq "$(grep -c current_exe "$own_reader") $(grep -A1 'fn is_harness' "$own_reader" | grep -c current_exe)" "3 1"; t_contains "$(grep -A3 current_exe "$own_reader")" '"testing::tests::a_test_program_has_none_of_the_machines_settings"'; t_contains "$(grep -A1 current_exe "$own_reader")" 'me.args(["--exact", law])'; t_contains "$(grep -A1 'let law' "$own_reader")" '"testing::tests::a_test_program_does_not_reach_the_tools_of_the_machine"' # a test program that reads a plugin's code for itself, and itself again, with a machine's settings and with another PATH
 own_apart=$T_ROOT/console/core/src/plugin/apart/tests.rs; t_eq "$(grep -A4 current_exe "$own_apart" | grep -cE '[.]arg[(]WORD[)]|COPY|a_replaced_program_reads_on') $(grep -c current_exe "$own_apart")" "4 4" # itself as that reader, or a copy of itself
 own_kinds=$T_ROOT/console/core/src/mask/cut_tests.rs; t_contains "$(grep -A1 current_exe "$own_kinds")" 'mask::cut_tests::{test}' # itself again, with secrets of its own
 own_dev=$T_ROOT/console/src/dev.rs
@@ -319,10 +317,10 @@ t_contains "$t_out" "note  the full gate: test/lib.sh is part of the gate itself
 t_contains "$t_out" "ok    shellcheck and the shell tests"
 [ -e "$T/ran-a_test.sh" ] && [ -e "$T/ran-b_test.sh" ] || t_bad "not every test file ran"
 
-t_case "verify.sh --changed without origin/main runs the whole suite"
+t_case "verify.sh --changed without origin/main runs the whole suite, and its architecture test fails"
 gitrepo
-t_run "cd '$repo' && git update-ref -d refs/remotes/origin/main && bash scripts/verify.sh --changed"
-t_contains "$t_out" "note  the full gate: there is no merge base with origin/main"
+t_run "cd '$repo' && git update-ref -d refs/remotes/origin/main && TEHAS_VERIFY_STOP=0 bash scripts/verify.sh --changed"
+t_contains "$t_out" "note  the full gate: there is no merge base with origin/main"; t_contains "$t_out" "FAIL  the architecture test"
 [ -e "$T/ran-b_test.sh" ] || t_bad "b_test.sh did not run"
 
 t_case "verify.sh --changed names the heavy files it leaves to the full gate"

@@ -564,11 +564,9 @@ impl Writer {
                 self.plan_again(n, args, mine, log);
                 return;
             }
-            self.reap(
-                &format!("tehas-plan-{n}"),
-                &format!("the planning turn of #{n} was cut off"),
-                log,
-            );
+            let name = format!("tehas-plan-{n}");
+            let why = format!("the planning turn of #{n} was cut off");
+            self.reap(&name, &name, &why, log);
             drop(mine);
             self.plan_recover(n, log);
         }
@@ -847,7 +845,7 @@ impl Writer {
             ],
             std::time::Duration::from_secs(30),
         );
-        match r.ok() {
+        match r.whole() {
             true => r.out.lines().next().unwrap_or("").to_string(),
             false => String::new(),
         }

@@ -276,6 +276,22 @@ impl Writer {
         None
     }
 
+    /// What a dry poll says of the writes an earlier poll left open. The real one
+    /// looks for each at the code host and may find nothing left to do.
+    pub(crate) fn would_settle(&mut self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for a in self.journal_open(&mut lines).unwrap_or_default() {
+            let kind = word_of(text(&a, "kind"));
+            lines.push(match positive(&a, "issue") {
+                Some(n) => {
+                    format!("would settle a write on #{n} that an earlier poll left open: {kind}")
+                }
+                None => format!("would settle a write that an earlier poll left open: {kind}"),
+            });
+        }
+        lines
+    }
+
     /// The read list of actions, each settled or said.
     pub(crate) fn settle_actions(&mut self, now: i64, open: Vec<Value>, log: &mut Vec<String>) {
         // Each row that waits is said once: the last poll left the ids it said.

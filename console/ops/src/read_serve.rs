@@ -91,6 +91,8 @@ pub struct Run {
     pub sums: String,
     /// The files that both were made from, as they were then.
     pub settings: masked::Changes,
+    /// Writes them down: [`masked::note`], but for a test that has no full disk.
+    pub note: masked::Note,
 }
 
 /// The four folders that the container reads, by their names in the home.
@@ -190,7 +192,7 @@ fn cpus(of_host: u32) -> String {
 
 /// Docker's own count: this process may itself be bound to fewer.
 fn processors(docker: &str) -> Result<u32, Refused> {
-    mcp::stdout_of(Command::new(docker).args(["info", "--format", "{{.NCPU}}"]))
+    mcp::stdout_of(docker, &["info", "--format", "{{.NCPU}}"])
         .and_then(|count| count.trim().parse().ok())
         .filter(|count| *count > 0)
         .ok_or(failed(
@@ -335,6 +337,7 @@ fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
         private,
         sums,
         settings,
+        note: masked::note,
     })
 }
 
@@ -357,14 +360,10 @@ fn quiet(docker: &str, words: &[&str]) -> bool {
 fn no_container(docker: &str) -> Result<(), Refused> {
     quiet(docker, &["rm", "-f", NAME]);
     let filter = format!("name=^/?{NAME}$");
-    let left = mcp::stdout_of(Command::new(docker).args([
-        "ps",
-        "-a",
-        "--filter",
-        &filter,
-        "--format",
-        "{{.Names}}",
-    ]));
+    let left = mcp::stdout_of(
+        docker,
+        &["ps", "-a", "--filter", &filter, "--format", "{{.Names}}"],
+    );
     match left.as_deref() {
         Some("") => Ok(()),
         Some(_) => Err(failed(format!("could not remove the container {NAME}"))),
@@ -491,7 +490,7 @@ pub(crate) fn served(home: &Path, addr: &str) -> Served {
         };
     }
     let silent = match mcp::probe_addr(addr, PORT) {
-        None => Some(format!("TEHAS_HOST_ADDR {addr} names no address")),
+        None => Some("TEHAS_HOST_ADDR names no address".to_string()),
         Some(at) => asked(&program, home, at).map(|why| {
             format!("the read server does not answer on {at}: {why}: see the journal of tehas-read.service")
         }),
@@ -567,8 +566,11 @@ fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8,
     // Before anybody can find the server: what one before it said is no longer so.
     keeper::note(&Home::new(&run.home), time::now(), None);
     // Nor earlier: a start that ends before this leaves the server before it running.
-    masked::note(&Home::new(&run.home), &run.settings)
-        .map_err(|e| failed(format!("could not write what the mask is made from: {e}")))?;
+    let home = Home::new(&run.home);
+    masked::or_none(&home, (run.note)(&home, &run.settings))
+        .map_err(|e| failed(format!("could not write what the mask is made from: {e}")))?
+        .iter()
+        .for_each(|why| say(why));
     let mut front = start_front(run, listen)?;
     let client = Command::new(docker)
         .args(run_args(run))

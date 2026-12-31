@@ -936,15 +936,7 @@ mod tests {
             marked.push((r.command.as_str(), name));
         }
         marked.dedup();
-        assert_eq!(
-            marked,
-            [
-                ("read", "read-interface"),
-                ("read-cert", "read-interface"),
-                ("read-key", "read-interface"),
-                ("remote", "remote-runner"),
-            ]
-        );
+        assert_eq!(marked, [("remote", "remote-runner"),]);
         let plugins = FEATURES.iter().find(|f| f.name == "plugins").unwrap();
         assert_eq!(plugins.stage, Stage::Shipped, "plugins has shipped");
         assert!(
@@ -960,7 +952,7 @@ mod tests {
 
     /// Each public `--json` row of api/commands.txt and the schemas in api/ of
     /// the objects it prints.
-    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 34] = [
+    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 40] = [
         ("analytics", Some("copy"), &["analytics-copy"]),
         ("answer", None, &["answer"]),
         ("api", None, &["api"]),
@@ -987,6 +979,12 @@ mod tests {
         ("plugin", Some("views"), &["plugin-views"]),
         ("preview", None, &["preview"]),
         ("question", None, &["question", "questions"]),
+        ("read-cert", Some("make"), &["read-cert-make"]),
+        ("read-cert", Some("show"), &["read-cert-show"]),
+        ("read-cert", Some("switch"), &["read-cert-switch"]),
+        ("read-key", Some("list"), &["read-key-list"]),
+        ("read-key", Some("make"), &["read-key-make"]),
+        ("read-key", Some("remove"), &["read-key-remove"]),
         ("refresh", None, &["refresh"]),
         ("start", None, &["start"]),
         ("state", Some("check"), &["state-check"]),
@@ -1024,8 +1022,8 @@ mod tests {
         // output, those of plugins that no public row prints: its manifest's,
         // its ctx and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
-        // above name by its pattern; those of the runner commands and of the
-        // read interface with its commands, still being built; the vetted list, its signers and the hosts the
+        // above name by its pattern; those of the runner commands, still being built,
+        // and of the read interface's routes; the vetted list, its signers and the hosts the
         // release names for plugin distribution.
         named.extend([
             "work-order",
@@ -1046,16 +1044,10 @@ mod tests {
             "plugin-view-request",
             "plugin-view-response",
             "plugin-view-subscribe",
-            "read-cert-make",
-            "read-cert-show",
-            "read-cert-switch",
             "read-decisions",
             "read-endings",
             "read-events",
             "read-issues",
-            "read-key-list",
-            "read-key-make",
-            "read-key-remove",
             "read-log",
             "read-problem",
             "read-run",

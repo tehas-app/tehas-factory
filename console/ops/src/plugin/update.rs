@@ -5,11 +5,14 @@
 //! refused is skipped, never the update; the caller exits 1 at the end.
 //! A view not made at the pin goes, with the head its last refresh began at,
 //! so the next tick refreshes the plugin at the pin.
-//! Then the menu: each plugin ready with `menu` or the bare v1 word
-//! `view` granted is listed in live/plugins.json with each view it is
-//! granted, v1's `view` as a view that opens in the dock. A `view:<id>`
-//! granted without `menu` is served but not listed. With the feature off
-//! it runs nothing, and only takes the file away.
+//! Then the menu: a ready plugin granted `menu` or the bare v1 word
+//! `view` is listed in live/plugins.json with its name, label and the
+//! views the menu may list. A `view:<id>` is listed only when `menu` is
+//! granted; granted without `menu` it is served but not listed. The bare
+//! word lists v1's `view` only, when its panel exists, and opens it in
+//! the dock. A plugin with no view the menu may list has no entry, as
+//! with `menu` alone or only bare `view` without a v1 panel. With the
+//! feature off it runs nothing, and only takes the file away.
 //! Then the signed vetted list of our own plugins: each signing repository
 //! the release's `api/plugins-signers` names is asked for `plugins-v2.json`
 //! and its bundle from its newest release, the candidate is staged beside
@@ -30,7 +33,7 @@ use std::path::Path;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, Live, State as HomeState};
 use tehas_core::plugin::enablement::Enablement;
-use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::state::{Refusal, State, Word};
 use tehas_core::plugin::vetted::{
     self,
     pair::{LIST_FILE, OLDER_LIST_FILE},
@@ -51,12 +54,15 @@ pub struct Said {
     pub unapplied: Vec<String>,
 }
 
+/// What is said of a refused plugin whose state has no reason.
+const NO_REASON: &str = "no reason was kept";
+
 /// How a plugin came out of the step: ready, or refused with why.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Came {
     pub name: String,
     pub commit: String,
-    pub refusal: Option<String>,
+    pub refusal: Option<Refusal>,
 }
 
 impl Said {
@@ -425,19 +431,15 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
             }
         }
         // The bundle first, the list last: the list's own bytes stand for
-        // the accepted pair, so a run that dies between the two renames
-        // leaves the old list and bundle, not half a new pair.
-        match fs::rename(&staged_bundle, &bundle_at)
-            .and_then(|()| fs::rename(&staged_list, &list_at))
-        {
+        // the accepted pair. A run that ends between the two renames leaves
+        // the new bundle beside the old list, which stays in force: nothing
+        // reads the stored bundle, and the next update fetches both.
+        match store_pair(&staged_bundle, &bundle_at, &staged_list, &list_at) {
             Ok(()) => said.lines.push(format!(
                 "plugins: the vetted list is accepted at serial {}",
                 parsed.serial
             )),
-            Err(why) => said.lines.push(format!(
-                "plugins: the vetted list of {} was fetched and verified but not stored: {why}",
-                signer.repository
-            )),
+            Err(why) => said.lines.push(why.line(&signer.repository)),
         }
         return;
     }
@@ -452,6 +454,36 @@ fn stage(list: &Path, bundle: &Path, list_bytes: &[u8], bundle_bytes: &[u8]) -> 
         .and_then(|()| write_atomic(list, list_bytes, 0o644, &Temp::Predictable))
         .and_then(|()| write_atomic(bundle, bundle_bytes, 0o644, &Temp::Predictable))
         .map_err(|e| format!("{e}"))
+}
+
+/// Which rename of the accepted pair failed.
+enum PairStoreError {
+    Bundle(std::io::Error),
+    List(std::io::Error),
+}
+
+impl PairStoreError {
+    fn line(&self, repository: &str) -> String {
+        match self {
+            PairStoreError::Bundle(why) => format!(
+                "plugins: the vetted list of {repository} was fetched and verified but not stored: {why}"
+            ),
+            PairStoreError::List(why) => format!(
+                "plugins: the vetted list of {repository} was fetched and verified; the new bundle is stored, but the list was not stored: {why}; the next tehas update fetches both again"
+            ),
+        }
+    }
+}
+
+/// Store the candidate's bundle first and its list last, naming which rename failed.
+fn store_pair(
+    staged_bundle: &Path,
+    bundle_at: &Path,
+    staged_list: &Path,
+    list_at: &Path,
+) -> Result<(), PairStoreError> {
+    fs::rename(staged_bundle, bundle_at).map_err(PairStoreError::Bundle)?;
+    fs::rename(staged_list, list_at).map_err(PairStoreError::List)
 }
 
 fn plugins(
@@ -632,7 +664,7 @@ fn plugins(
             .and_then(|(_, w)| w.clone());
         if let (Word::Ready, Some(why)) = (s.state, why) {
             s.state = Word::Refused;
-            s.refusal = Some(why);
+            s.refusal = Some(Refusal::of(why));
             if let Err(e) = prepare::write_state(home, &pin.name, &s) {
                 said.lines
                     .push(format!("plugin {}: state.json: {e}", pin.name));
@@ -650,7 +682,7 @@ fn plugins(
             commit: pin.commit.clone(),
             refusal: (s.state != Word::Ready).then(|| {
                 let why = s.refusal.clone();
-                why.unwrap_or_else(|| "no reason was kept".to_string())
+                why.unwrap_or_else(|| Refusal::of(NO_REASON))
             }),
         });
         let line = match (s.state, &s.refusal) {
@@ -660,7 +692,7 @@ fn plugins(
                 format!(
                     "plugin {}: refused and left off: {}",
                     pin.name,
-                    why.as_deref().unwrap_or("no reason was kept")
+                    why.as_deref().unwrap_or(NO_REASON)
                 )
             }
         };
@@ -708,7 +740,8 @@ fn enabled(home: &Path, name: &str, want: &Enablement, said: &mut Said) {
 /// its pin.
 fn not_known(pin: &Pin, s: &State, why: &Unread) -> (String, Option<Came>) {
     let name = &pin.name;
-    let refusal = s.refusal.as_deref().unwrap_or("no reason was kept");
+    let kept = s.refusal.clone();
+    let refusal = kept.unwrap_or_else(|| Refusal::of(NO_REASON));
     let (stays, came) = match s.state {
         // Of a start hook nothing is known: the gate holds for one.
         Word::Unbuilt => (
@@ -724,7 +757,7 @@ fn not_known(pin: &Pin, s: &State, why: &Unread) -> (String, Option<Came>) {
     let came = came.then(|| Came {
         name: name.clone(),
         commit: pin.commit.clone(),
-        refusal: (s.state == Word::Refused).then(|| refusal.to_string()),
+        refusal: (s.state == Word::Refused).then_some(refusal),
     });
     (
         format!("plugin {name}: not known now, and what it needs is not checked: {why}. Until then {stays}"),
@@ -732,12 +765,13 @@ fn not_known(pin: &Pin, s: &State, why: &Unread) -> (String, Option<Came>) {
     )
 }
 
-/// The menu's entry of a ready plugin: its name and label, and each view
-/// granted, v1's `view` as the view `view` at its folder `/`. A plugin is
-/// considered only when granted `menu` or the bare v1 word `view`; the
-/// bare word brings v1's view only, in place of a panel, and a
-/// `view:<id>` is listed only when `menu` is granted, so no entry comes
-/// of a plugin with neither, `menu` included, when no view is granted.
+/// The menu's entry of a ready plugin granted `menu` or the bare v1
+/// word `view`: its name, label and the views the menu may list. A
+/// `view:<id>` is listed only when `menu` is granted; without `menu` it
+/// is served but not listed. The bare word lists v1's `view` only, when
+/// its panel exists, and opens it in the dock. A plugin with no view the
+/// menu may list has no entry, including `menu` alone or only bare `view`
+/// without a v1 panel.
 fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_json::Value> {
     use tehas_core::plugin::manifest::Open;
     if !(caps.contains(&Cap::Menu) || caps.contains(&Cap::View)) {
@@ -782,6 +816,8 @@ fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {
         }
     } else {
         let text = format!("{}\n", serde_json::json!({"api": 1, "plugins": menu}));
+        // Anyone is served this file.
+        let text = tehas_core::served::Folders::of_this_run(home).hidden(&text);
         let new = file.with_file_name(format!("{}.new", Live::Plugins.name()));
         fs::create_dir_all(Home::new(home).live_dir())
             .and_then(|()| fs::write(&new, text))
@@ -962,6 +998,83 @@ pub(super) mod tests {
         assert!(!Home::new(home.path())
             .state(HomeState::VettedListStaging)
             .exists());
+    }
+
+    /// A bundle rename failure leaves the old pair whole and keeps the
+    /// refusal line of the update path.
+    #[test]
+    fn a_bundle_rename_failure_keeps_the_old_pair_and_says_not_stored() {
+        let home = TestDir::new("plugin-update-pair-bundle-rename");
+        let at = Home::new(home.path());
+        let (list_at, bundle_at) = (
+            at.state(HomeState::VettedList),
+            at.state(HomeState::VettedBundle),
+        );
+        let (staged_list, staged_bundle) = (
+            at.state(HomeState::VettedListStaging),
+            at.state(HomeState::VettedBundleStaging),
+        );
+        fs::create_dir_all(list_at.parent().unwrap()).unwrap();
+        fs::write(&list_at, list_json(1)).unwrap();
+        fs::write(&bundle_at, b"bundle old").unwrap();
+        fs::write(&staged_list, list_json(2)).unwrap();
+
+        let error = store_pair(&staged_bundle, &bundle_at, &staged_list, &list_at).unwrap_err();
+        assert!(matches!(&error, PairStoreError::Bundle(_)));
+        assert_eq!(fs::read(&list_at).unwrap(), list_json(1).into_bytes());
+        assert_eq!(fs::read(&bundle_at).unwrap(), b"bundle old");
+        assert_eq!(fs::read(&staged_list).unwrap(), list_json(2).into_bytes());
+
+        let PairStoreError::Bundle(why) = &error else {
+            unreachable!()
+        };
+        assert_eq!(
+            error.line(SIGNER_REPO),
+            format!(
+                "plugins: the vetted list of {SIGNER_REPO} was fetched and verified but not stored: {why}"
+            )
+        );
+    }
+
+    /// A list rename failure leaves the new bundle beside the old list;
+    /// the refusal line describes that pair and the next fetch.
+    #[test]
+    fn a_list_rename_failure_says_the_new_bundle_stored() {
+        let home = TestDir::new("plugin-update-pair-list-rename");
+        let at = Home::new(home.path());
+        let (list_at, bundle_at) = (
+            at.state(HomeState::VettedList),
+            at.state(HomeState::VettedBundle),
+        );
+        let (staged_list, staged_bundle) = (
+            at.state(HomeState::VettedListStaging),
+            at.state(HomeState::VettedBundleStaging),
+        );
+        fs::create_dir_all(list_at.parent().unwrap()).unwrap();
+        fs::write(&list_at, list_json(1)).unwrap();
+        fs::write(&bundle_at, b"bundle old").unwrap();
+        fs::write(&staged_bundle, b"bundle new").unwrap();
+
+        let error = store_pair(&staged_bundle, &bundle_at, &staged_list, &list_at).unwrap_err();
+        assert!(matches!(&error, PairStoreError::List(_)));
+        assert_eq!(fs::read(&list_at).unwrap(), list_json(1).into_bytes());
+        assert_eq!(fs::read(&bundle_at).unwrap(), b"bundle new");
+
+        let PairStoreError::List(why) = &error else {
+            unreachable!()
+        };
+        let line = error.line(SIGNER_REPO);
+        assert!(line.contains("the new bundle is stored"), "{line}");
+        assert!(line.contains("the list was not stored"), "{line}");
+        assert!(line.contains(&why.to_string()), "{line}");
+        assert!(
+            line.contains("the next tehas update fetches both again"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("was fetched and verified but not stored"),
+            "{line}"
+        );
     }
 
     /// A candidate whose signature check refuses it changes nothing: the
@@ -2052,10 +2165,9 @@ pub(super) mod tests {
         );
     }
 
-    /// The same rule read from its other side: the bare v1 word `view`
-    /// lists v1's view only, and a `view:<id>` enters the entry only when
-    /// `menu` is granted with it (tehas-app/tehas-factory#4429, ruling
-    /// A2, round two).
+    /// The bare v1 word `view` lists v1's view only, and a `view:<id>`
+    /// enters the entry only when `menu` is granted with it. Without a v1
+    /// panel or a granted `view:<id>` through `menu`, there is no entry.
     #[test]
     fn listed_lists_a_view_of_id_only_when_menu_is_granted() {
         use tehas_core::plugin::manifest::{Open, View};
@@ -2103,11 +2215,9 @@ pub(super) mod tests {
         );
     }
 
-    /// The same rule through the real step: with the grants "view
-    /// view:map" and no `menu`, and a manifest whose only view is the one
-    /// of an id, the plugin is ready and its view served, but no entry
-    /// reaches `live/plugins.json` (tehas-app/tehas-factory#4429, ruling
-    /// A2, round two).
+    /// Through the real step, bare `view` with a `view:<id>` and no `menu`
+    /// leaves the plugin ready and its view served, but writes no entry:
+    /// the bare word lists v1's view only, and there is no v1 panel.
     #[test]
     fn a_bare_view_with_a_view_of_id_and_no_menu_writes_no_entry() {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
@@ -2512,6 +2622,39 @@ pub(super) mod tests {
         assert_eq!(menu_file(&home), None);
     }
 
+    /// What git said reaches each line of the step masked, and what came of the
+    /// plugin: of one refused now, and of one refused before that cannot be
+    /// read now.
+    #[test]
+    fn a_value_in_a_refusal_is_in_no_line_of_the_step() {
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        let hides = |said: &Said, says: &str| {
+            let all = format!("{said:?}");
+            assert!(said.refused && !all.contains(&token[4..20]), "{all}");
+            let line = |l: &String| l.contains(&format!("{says}***"));
+            assert!(said.lines.iter().any(line), "{says}: {all}");
+            let came = said.came[0].refusal.as_deref().expect("refused");
+            assert_eq!(came, "***");
+        };
+        let (home, mut x, settings) = viewed("plugin-update-masked");
+        x.on("ls-tree -r", stopped(Over::Late));
+        let file = prepare::dir(&home, "floorplan").join("state.json");
+        let kept = State::refused(C, "no WORD here").json();
+        fs::write(&file, kept.replace("WORD", &token)).unwrap();
+        let said = step(&mut x, &home, &home, &on(&settings));
+        hides(&said, "it stays as it was, refused and left off: ");
+
+        let (home, mut x, settings) = viewed("plugin-update-masked-now");
+        let mut failed = ok("");
+        failed.ok = false;
+        failed.err = format!("fatal: no {token} here");
+        x.on("ls-tree -r", failed);
+        let said = step(&mut x, &home, &home, &on(&settings));
+        hides(&said, "refused and left off: ");
+        let kept = fs::read_to_string(prepare::dir(&home, "floorplan").join("state.json"));
+        assert!(!kept.unwrap().contains(&token[4..20]));
+    }
+
     /// A commit that nobody has read yet is not on, and nothing is written
     /// against it. One refused before stays refused, with its reason.
     #[test]
@@ -2895,5 +3038,22 @@ pub(super) mod tests {
         );
         assert!(!step(&mut x, &home, &home, &on(&settings)).refused);
         assert!(serves(&home, "floorplan"));
+    }
+
+    /// The harm: anyone is served the file, and it names the folder that the factory
+    /// stands in.
+    #[test]
+    fn the_written_plugins_name_no_folder_of_the_factory() {
+        let home = TestDir::new("plugin-update-home");
+        let mut said = Said::default();
+        let label = format!("of {}/x", home.display());
+        menued(
+            &home,
+            &[serde_json::json!({"name": "a", "label": label})],
+            &mut said,
+        );
+        assert_eq!(said, Said::default());
+        let file = fs::read_to_string(Home::new(&*home).live(Live::Plugins)).unwrap();
+        assert!(file.contains("\"of ~/tehas/x\""), "{file}");
     }
 }

@@ -753,39 +753,25 @@ fn a_stuck_command_with_the_lock_keeps_no_key_open() {
 #[test]
 fn a_list_that_comes_back_meanwhile_is_in_the_words_of_a_removal() {
     for all in [true, false] {
-        let is_met = (0..50).any(|_| {
-            let d = TestDir::new("key-meanwhile");
-            let f = folder(&d);
-            let one = made(&f, T, "north", 90);
-            let (list, kept) = (f.path(ReadFile::Keys), f.dir().join("kept"));
-            fs::rename(&list, &kept).unwrap();
-            // It comes once, while the removal writes its own list.
-            let back = std::thread::spawn({
-                let dir = f.dir().to_path_buf();
-                let until = std::time::Instant::now() + Duration::from_secs(20);
-                let is_new = |e: io::Result<fs::DirEntry>| {
-                    e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".new"))
-                };
-                move || {
-                    while !fs::read_dir(&dir).unwrap().any(is_new)
-                        && std::time::Instant::now() < until
-                    {}
-                    fs::rename(&kept, &list).unwrap();
-                }
-            });
-            let done = remove(&f, T, (!all).then_some(&*one.id));
-            back.join().unwrap();
-            let opens = ask(&f, &one, T).is_ok();
-            let Err(Stop(rc, why)) = done else {
-                // Every key: the list that came is taken away too.
-                return all && !opens;
-            };
-            assert_eq!((rc, opens), (exit::FAILED, !all), "{why}");
-            assert_eq!(why.contains("still opens what it did"), opens, "{why}");
-            assert_eq!(why.contains("every key is shut now"), !opens, "{why}");
-            true
-        });
-        assert!(is_met, "all {all}: the list came too late each time");
+        let d = TestDir::new("key-meanwhile");
+        let f = folder(&d);
+        let one = made(&f, T, "north", 90);
+        let (list, kept) = (f.path(ReadFile::Keys), f.dir().join("kept"));
+        fs::rename(&list, &kept).unwrap();
+        MEANWHILE.set(Some(Box::new(move || fs::rename(&kept, &list).unwrap())));
+        let done = remove(&f, T, (!all).then_some(&*one.id));
+        assert!(MEANWHILE.take().is_none(), "all {all}: the list came back");
+        let opens = ask(&f, &one, T).is_ok();
+        assert_eq!(opens, !all, "all {all}");
+        if all {
+            // The list that came is taken away too.
+            assert!(done.is_ok() && read_keys::load(&f).unwrap().unwrap().items.is_empty());
+            continue;
+        }
+        let Stop(rc, why) = done.unwrap_err();
+        assert_eq!(rc, exit::FAILED, "{why}");
+        assert!(why.contains("still opens what it did"), "{why}");
+        assert!(!why.contains("every key is shut now"), "{why}");
     }
 }
 

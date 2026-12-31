@@ -139,6 +139,20 @@ pub fn print(given: &[String]) -> u8 {
         Some((&poll, product.to_str(), &Failing::of(&home, now, every))),
         &ends,
     );
+    let left = tehas_core::left_containers::read(&home);
+    if left.silent {
+        tehas_core::outln!("container {}", tehas_core::left_containers::SILENT);
+    }
+    for (issue, names) in left.left {
+        for (name, whose) in names {
+            let said = tehas_core::left_containers::said(issue, &name, &whose);
+            tehas_core::outln!("container {said}");
+        }
+    }
+    // Whatever the health file says, or where there is none.
+    for line in tree_lines(&home) {
+        tehas_core::outln!("{line}");
+    }
     match damaged {
         Some(_) => exit::NO,
         None => rc,
@@ -239,6 +253,20 @@ fn owed_lines(home: &Path) -> Vec<String> {
             format!("owed      #{n}: a note of its cycle got no answer; {then}")
         })
         .collect()
+}
+
+/// Where the trees of each issue are in which a cycle may have worked.
+fn tree_lines(home: &Path) -> Vec<String> {
+    let works = home.join("work");
+    let all = match tehas_core::issue_folders::trees_in(&works) {
+        Ok(all) => all,
+        Err(e) => return vec![format!("trees     {} cannot be read: {e}", works.display())],
+    };
+    let line = |(n, trees): &(u64, Vec<PathBuf>)| {
+        let at: Vec<String> = trees.iter().map(|t| t.display().to_string()).collect();
+        format!("trees     #{n}: {}", at.join(", "))
+    };
+    all.iter().map(line).collect()
 }
 
 /// Why a container's `gh` is not tehas-forge, as the last start of a cycle or
@@ -1435,23 +1463,34 @@ fn cycle_row(c: &J) -> Option<J> {
 
 /// One start of a read-only instance as the answer lists it. A row the
 /// dashboard cannot show is left out: no number, no word for how it started.
+/// The copies keep the schema's limits; an empty workspace, or a change
+/// whose body is too long, is left out rather than the whole start (#4277).
 fn start_row(r: &J) -> Option<J> {
-    if !matches!(r.get("issue"), J::Num(_)) || !matches!(r.get("how"), J::Str(_)) {
+    if !whole_at_least_one(r.get("issue"))
+        || !r
+            .get("how")
+            .as_str()
+            .is_some_and(|how| (1..=40).contains(&how.chars().count()))
+    {
         return None;
     }
     let mut f = vec![
         ("issue", r.get("issue").clone()),
         ("how", r.get("how").clone()),
     ];
-    for k in ["at", "workspace"] {
-        if matches!(r.get(k), J::Str(_)) {
-            f.push((k, r.get(k).clone()));
-        }
+    if matches!(r.get("at"), J::Str(_)) {
+        f.push(("at", r.get("at").clone()));
+    }
+    if not_empty(r.get("workspace")) {
+        f.push(("workspace", r.get("workspace").clone()));
     }
     let c = r.get("change");
     if ["title", "branch", "body"]
         .iter()
         .all(|k| matches!(c.get(k), J::Str(_)))
+        && c.get("body")
+            .as_str()
+            .is_some_and(|body| body.chars().count() <= 4000)
     {
         f.push((
             "change",
@@ -2467,6 +2506,59 @@ mod tests {
                 .as_deref(),
             Some(r#"[{"issue":7,"how":"cycle"}]"#)
         );
+    }
+
+    #[test]
+    fn start_rows_keep_the_issue_and_how_limits() {
+        for row in [
+            h(r#"{"issue":0,"how":"cycle"}"#),
+            h(r#"{"issue":-1,"how":"cycle"}"#),
+            h(r#"{"issue":1.5,"how":"cycle"}"#),
+            h(r#"{"issue":1,"how":""}"#),
+            h(&format!(r#"{{"issue":1,"how":"{}"}}"#, "x".repeat(41))),
+            h(&format!(r#"{{"issue":1,"how":"{}"}}"#, "é".repeat(41))),
+        ] {
+            assert!(start_row(&row).is_none(), "{}", row.dump());
+        }
+        for row in [
+            h(r#"{"issue":1,"how":"x"}"#),
+            h(&format!(r#"{{"issue":1,"how":"{}"}}"#, "x".repeat(40))),
+            h(&format!(r#"{{"issue":1,"how":"{}"}}"#, "é".repeat(40))),
+        ] {
+            assert!(start_row(&row).is_some(), "{}", row.dump());
+        }
+    }
+
+    #[test]
+    fn start_rows_keep_the_workspace_and_change_limits() {
+        let empty = start_row(&h(r#"{"issue":7,"how":"cycle","workspace":""}"#)).unwrap();
+        assert!(empty.get("workspace").is_null());
+        let with_body = |body: String| {
+            start_row(&obj(vec![
+                ("issue", J::num(7.)),
+                ("how", J::str("cycle")),
+                (
+                    "change",
+                    obj(vec![
+                        ("title", J::str("A fix")),
+                        ("branch", J::str("v2/a-fix")),
+                        ("body", J::str(&body)),
+                    ]),
+                ),
+            ]))
+            .unwrap()
+        };
+        let exact = with_body("é".repeat(4000));
+        assert_eq!(
+            exact
+                .get("change")
+                .get("body")
+                .as_str()
+                .map(|body| body.chars().count()),
+            Some(4000)
+        );
+        let over = with_body("x".repeat(4001));
+        assert!(over.get("change").is_null());
     }
 
     #[test]

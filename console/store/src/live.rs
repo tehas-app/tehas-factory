@@ -8,12 +8,13 @@
 //! does not serve) and renamed into place; a failed write or rename fails the
 //! call (B1). It writes, in this order:
 //!
-//!   dispatch.json      the file given with --dispatch, as given
+//!   dispatch.json      the file given with --dispatch, without the home
+//!                      of the account (tehas_core::served), as each of these
 //!   cycles/<n>.json    each running cycle and the last that finished,
 //!                      pretty-printed as tehas work's jq -n wrote it
 //!   endings.json       the ten last ends, oldest first, one line
 //!   running.json       {"cycles": [...], "last": ...}, one line
-//!   health.json        the file given with --health, as given; health.down
+//!   health.json        the file given with --health; health.down
 //!                      is made before a "fail" report is renamed into place
 //!                      (and taken back if that rename fails and this call
 //!                      made it), and removed after any other is
@@ -41,6 +42,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::served::Folders;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Call {
@@ -78,6 +80,10 @@ const MOST: i64 = 1000;
 fn count(s: &str) -> Option<i64> {
     verbs::number(s).filter(|n| (1..=MOST).contains(n))
 }
+
+/// The field of a view that says when the cycle was last heard from, or when it
+/// ended. This name is tehas's own, though GitHub has one like it.
+pub(crate) const UPDATED_AT: &str = "updatedAt";
 
 /// A running heartbeat older than this, whose lock is free, is a lost cycle.
 pub const LOST_AFTER: i64 = 120;
@@ -263,7 +269,7 @@ impl View {
             ("startedAt", j(self.started_at)),
         ];
         if self.is_heard || !self.running {
-            pairs.push(("updatedAt", j(self.updated_at)));
+            pairs.push((UPDATED_AT, j(self.updated_at)));
         }
         pairs.extend([
             ("console", j(format!("console-{}.txt", self.issue))),
@@ -313,7 +319,7 @@ impl Ending {
             ("status", j(self.status.as_str())),
             ("step", j(self.step.as_deref())),
             ("startedAt", j(self.started_at)),
-            ("updatedAt", j(self.ended_at)),
+            (UPDATED_AT, j(self.ended_at)),
         ])
     }
 }
@@ -469,6 +475,9 @@ fn put(dir: &Path, name: &str, bytes: &[u8], n: &mut u32) -> Result<(), Fail> {
         let e = std::io::Error::new(ErrorKind::StorageFull, "no space left on device");
         return Err(write_failed(name, e));
     }
+    // Anyone is served these files.
+    let folders = Folders::of_this_run(dir.parent().unwrap_or(dir));
+    let text = folders.hidden(&String::from_utf8_lossy(bytes));
     let to = dir.join(name);
     let parent = to.parent().unwrap_or(dir);
     *n += 1;
@@ -480,7 +489,7 @@ fn put(dir: &Path, name: &str, bytes: &[u8], n: &mut u32) -> Result<(), Fail> {
             .mode(0o644)
             .open(&tmp)?;
         f.set_permissions(fs::Permissions::from_mode(0o644))?;
-        f.write_all(bytes)?;
+        f.write_all(text.as_bytes())?;
         drop(f);
         fs::rename(&tmp, &to)
     })();

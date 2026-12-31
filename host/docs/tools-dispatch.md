@@ -11,12 +11,40 @@ One poll of the issue queue. Deterministic, no model. The timer runs the same
 script as `tehasbot dispatch`.
 
 ```
-tehas dispatch --dry-run       # report the decision, change nothing
+tehas dispatch --dry-run       # say each write and start, make none
 tehas dispatch                 # start the cycles there is room for, then return
 tehas dispatch --once          # one poll, then exit: the named single pass
 tehas dispatch --soon          # ask for a poll, return at once
 tehas dispatch --help          # print the usage of the command, call nothing
 ```
+
+`--dry-run` reads what a poll reads and decides by the same rules. It writes
+nothing to the code host and starts, stops and removes nothing on this host. In
+the place of each act that the poll decides it prints a line with `would`: `would take
+tehas:ready off #12`, `would say on #12: ...` with the words of the comment,
+`would run a cycle for #12 (...)`. What a poll only keeps for itself on this host
+has no line. The tidy at its end has lines of its own, `tidy #12: would remove ...`. It shows the next poll as the factory stands: for a paused factory,
+the poll of a paused factory. The timer polls by itself, so a real poll may come
+before you have read the answer. A dry poll cannot know:
+
+- whether the code host takes a write. A label or a comment that it refuses is
+  found out by the poll that sends it, and what follows from that write with it.
+- what holds a start only when it is made: a plugin's gate, a sandbox image that
+  is not built yet or carries no credential helper, a unit that systemd cannot
+  load, or a code index that is refreshed first. Some of these keep the start back for
+  a later poll. Where the unit of a start does not come up, the issue gets
+  `needs-human-attention` and a comment that says why.
+- the outcome of an act that is read only when the act is done. The end of a
+  planning turn has a line with `may`: it can write a comment, the issue's title and
+  text, and its labels, with `tehas:ready` the one that starts a cycle. A finish can
+  open its pull request. Of the comment on a finish and of the notice of a start it
+  says that they come, and not their words.
+- which closed issues the status run labels `tehas:shipped`. A poll runs it when
+  the last one is old, which a dry poll says, and again at its end when it changed
+  something, which a dry poll does not say.
+- how a write ends that an earlier poll left open, or whether a note that a cycle
+  left owed still counts. It names the issue; the real poll reads again and may
+  find nothing left to do.
 
 `--soon` runs no poll in the caller's process. It writes
 `~/tehas/state/dispatch.again` and exits 0, or 1 when it cannot write the file.
@@ -392,7 +420,8 @@ the line `skip #N: tehas:running is gone from it since the list was read`. If
 the label change fails nothing is said on the
 issue and the next poll tries again. A closed issue in that state only loses
 `tehas:running`. For either, a container `tehas-work-<issue>` that is still
-there is removed, with the line `removed the container tehas-work-N: no cycle
+there is removed where docker shows that it is this factory's
+([tehas work](/tools-work) says how), with the line `removed the container tehas-work-N: no cycle
 holds the lock of #N`: its client died, and it would work on with the bot's
 token and hold the name. The container of a planning turn that was cut off,
 `tehas-plan-<issue>`, is removed the same way before the turn is reported. A

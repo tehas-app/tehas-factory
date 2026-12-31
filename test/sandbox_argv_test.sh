@@ -122,7 +122,7 @@ sort_env_block() {
     END { if (want) print "-e"; flush() }'
 }
 normalised() { # <file of one call>
-  sed -E -e "s|$T|@T@|g" \
+  sed -E -e "s|$T|@T@|g" -e 's/^(tehas-prepare-7-)[0-9]+$/\1@PID@/' -e 's|(/widget-7\.starting\.)[0-9]+:|\1@START@:|' \
     -e "s|tehas/pi-rukas:uid$(id -u)|tehas/pi-rukas:uid@UID@|" \
     -e "s|^$(id -u):$(id -g)$|@UID@:@GID@|" \
     -e 's/\b[0-9a-f]{40}\b/@COMMIT@/g' \

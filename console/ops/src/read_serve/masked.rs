@@ -39,12 +39,39 @@ pub(super) fn now(account: &Path, instance: &Path) -> Changes {
     changes(&mask::sources(account, instance))
 }
 
+/// How a start writes down what its mask is made from.
+pub type Note = fn(&Home, &Changes) -> io::Result<()>;
+
 /// Written when no server before this one is left, for it is this one's.
-pub(super) fn note(home: &Home, settings: &Changes) -> io::Result<()> {
+pub fn note(home: &Home, settings: &Changes) -> io::Result<()> {
     let text = serde_json::to_vec(settings)?;
     let path = home.state(State::ReadMasked);
     path.parent().map_or(Ok(()), fs::create_dir_all)?;
     write_atomic(&path, &text, 0o600, &Temp::Pid)
+}
+
+/// A disk with no room for the note is no reason to serve nobody: the mask is made
+/// without it. The note of the server before goes, for it tells of another mask, and
+/// with none the health run warns from when there is room until the next start: on a
+/// full disk it writes no file either. What to say then. Any other
+/// `failure`, or a note that stays, is the start's end.
+pub(super) fn or_none(home: &Home, failure: io::Result<()>) -> io::Result<Option<String>> {
+    use io::ErrorKind::{NotFound, QuotaExceeded, StorageFull};
+    let Err(e) = failure else {
+        return Ok(None);
+    };
+    if !matches!(e.kind(), StorageFull | QuotaExceeded) {
+        return Err(e);
+    }
+    match fs::remove_file(home.state(State::ReadMasked)) {
+        Err(gone) if gone.kind() != NotFound => Err(io::Error::new(
+            gone.kind(),
+            format!("no room, and the one of the server before cannot be taken away: {gone}"),
+        )),
+        _ => Ok(Some(format!(
+            "there is no room to write what the mask is made from, so the health file will warn once there is room. Make room, then {AGAIN}: {e}"
+        ))),
+    }
 }
 
 /// What the health file says of the mask of the server that runs. None when it hides
@@ -79,6 +106,42 @@ mod tests {
     use tehas_core::home::Socket;
     use tehas_core::read_front::SOCKET;
     use tehas_core::testdir::TestDir;
+
+    /// The harm: the server that runs on a full disk is judged by the note of the one
+    /// before it, and a secret that its mask lacks is told to nobody. And a failure
+    /// that is no lack of room opens the port.
+    #[test]
+    fn without_room_the_old_note_goes_and_the_health_run_warns() {
+        let dir = TestDir::short();
+        let home = Home::new(dir.path());
+        let (account, instance) = (dir.path().join("a"), dir.path().join("i"));
+        let note_now = || note(&home, &now(&account, &instance));
+        let folder = home.socket_dir(Socket::ReadFront);
+        fs::create_dir_all(&folder).unwrap();
+        let _listener = UnixListener::bind(folder.join(SOCKET)).unwrap();
+        let why = || health(&home, &account, &instance);
+        for full in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+            note_now().unwrap();
+            assert_eq!(why(), None);
+            // The second time there is none left to take away.
+            for _ in 0..2 {
+                let said = or_none(&home, Err(full.into())).unwrap().unwrap();
+                assert!(said.contains("no room"), "{said}");
+                assert!(why().unwrap().starts_with("it is not known with which"));
+            }
+        }
+        // The next start that has room.
+        assert_eq!(or_none(&home, note_now()).unwrap(), None);
+        assert_eq!(why(), None);
+        let other = io::ErrorKind::PermissionDenied;
+        assert_eq!(or_none(&home, Err(other.into())).unwrap_err().kind(), other);
+        assert_eq!(why(), None, "the server before may still run");
+        // One that cannot be taken away would go on telling of another mask.
+        let path = home.state(State::ReadMasked);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        or_none(&home, Err(io::ErrorKind::StorageFull.into())).unwrap_err();
+    }
 
     /// The harm: a key that is added today stands in the logs that readers get, and
     /// nothing tells the operator to start the server again.
@@ -135,5 +198,11 @@ mod tests {
         // One that holds no word of the mask.
         fs::write(account.join(".config/tehas/instance-dir"), "/i").unwrap();
         assert_eq!(why(), None);
+        // A file that cannot be looked at is not one that is gone.
+        let folder = models.parent().unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        assert_eq!(why(), None);
+        fs::write(folder, "").unwrap();
+        assert_eq!(why().unwrap(), changed);
     }
 }

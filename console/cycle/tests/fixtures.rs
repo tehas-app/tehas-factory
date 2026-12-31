@@ -450,6 +450,10 @@ fn a_start_the_check_refused_names_its_cause_in_its_park() {
         ),
         ("tree-not-ours\n", "exists and was not made by tehas"),
         (
+            "container-left\n",
+            "0 min: docker did not say that every container of the issue is gone. Docker on the host did not say",
+        ),
+        (
             "scratch-unmade /mnt/scratch/widget-7\n",
             "0 min: the cycle's scratch could not be made. The cycle's scratch `/mnt/scratch/widget-7` could not be emptied and made",
         ),

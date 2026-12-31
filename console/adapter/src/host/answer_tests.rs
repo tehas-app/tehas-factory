@@ -35,6 +35,7 @@ use tehas_adapter_api::blobs::Given;
 use tehas_adapter_api::cross::Misnamed;
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
+use tehas_core::testing::processor_time;
 use tehas_ports::{At, Branch, ChangeNo};
 
 use super::table_tests::{
@@ -1391,8 +1392,8 @@ fn a_pretty_printed_clean_stub_of_a_null_repository_keeps_its_bytes() {
 
 /// The search for a key that came twice runs once over the node's
 /// keys: a foreign closer with fifty thousand distinct keys is
-/// settled, cut or refused, well inside two seconds even of a debug
-/// build on a busy host.
+/// settled, cut or refused, well inside two seconds of processor time
+/// even of a debug build.
 #[test]
 fn a_closer_of_fifty_thousand_keys_is_settled_within_two_seconds() {
     let mut keys = String::new();
@@ -1401,9 +1402,9 @@ fn a_closer_of_fifty_thousand_keys_is_settled_within_two_seconds() {
     }
     let node = format!(r#"{{"number":5,{keys}"title":"a foreign title",{FOREIGN_ID}}}"#);
     let body = closer_body(&node).into_bytes();
-    let at = std::time::Instant::now();
+    let at = processor_time();
     let checked = checked_persisted_answer(&body, Some(REPO), Some(&answers()));
-    let took = at.elapsed();
+    let took = processor_time() - at;
     assert!(
         matches!(checked, Checked::Cut { .. } | Checked::Refused { .. }),
         "the foreign closer passed: {}",

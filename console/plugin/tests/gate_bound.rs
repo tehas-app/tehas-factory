@@ -3,12 +3,12 @@
 //! KiB and 16 MiB of pages in all; a larger page is not read, and the pages
 //! past 16 MiB are marked, unread. Each page at 512 KiB that the sixth and
 //! seventh reviews found slow or large, and their mixes, as a view of its
-//! own, is kept on a thread of the default 2 MiB stack in under 1 s in a
-//! release build (`cargo test --release -p tehas-plugin --test
+//! own, is kept on a thread of the default 2 MiB stack in under 1 s of
+//! processor time in a release build (`cargo test --release -p tehas-plugin --test
 //! gate_bound`), a page of 8 MiB is not read, and a view of 16 MiB of the
 //! slowest of them is kept in under 60 s, each in under 256 MiB more than
 //! the test held before. A debug build is held to the memory bound and to
-//! 20 seconds a page; the view of 16 MiB runs in a release build only. The
+//! 7 seconds a page; the view of 16 MiB runs in a release build only. The
 //! gate reads no page on a request, which the gate's own tests hold with a
 //! count of reads.
 
@@ -33,6 +33,23 @@ fn records(wrote: &std::collections::BTreeMap<String, Option<String>>) -> usize 
 /// The tests here count the bytes held by the whole binary and time
 /// their work, so they run one at a time.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The measure of these laws: work that waits, as on a busy machine, has
+/// taken no time, and work that goes on has.
+#[test]
+fn a_wait_is_not_counted_and_work_is() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let long = Duration::from_millis(300);
+    let ((), waited, _) = measured(move || std::thread::sleep(long));
+    assert!(waited < long / 3, "{waited:?}");
+    let ((), worked, _) = measured(move || {
+        let mut n = 0u64;
+        while n < 200_000_000 {
+            n = std::hint::black_box(n + 1);
+        }
+    });
+    assert!(worked > Duration::from_millis(20), "{worked:?}");
+}
 
 #[test]
 fn every_page_at_the_cap_is_kept_in_bounded_time_and_memory() {

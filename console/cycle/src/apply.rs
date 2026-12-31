@@ -26,10 +26,12 @@ use tehas_core::call::{store_try, SITE_BOUND};
 use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
 use tehas_core::home::Home;
+use tehas_core::issue_folders::{self, Folders, Ground, Kept, Right, Wait, Went};
 use tehas_core::journal::settle::{self as rules, Settles, Told};
 use tehas_core::journal::{undoable, Found, Journal, Journaled, RowId, HELD};
 use tehas_core::owed::{self, Owed};
 use tehas_core::question::is_handoff_marker;
+use tehas_core::sandbox::DOCKER;
 use tehas_core::verb::Verb;
 use tehas_ports::{
     At, Blobs, Bound, ChangeNo, Depth, Mark, NoBlobs, Outcome, Receipt, Refusal, Sent as Passed,
@@ -1194,28 +1196,24 @@ fn write_private(to: &Path, text: &str) -> bool {
     f.flush().is_ok()
 }
 
-/// `rm -rf`: gone or never there.
-fn remove_all(p: &str) -> bool {
-    match fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(p).is_ok(),
-        Ok(_) => fs::remove_file(p).is_ok(),
-        Err(_) => true,
-    }
-}
-
 /// The cycle's images and its own state: only the container read them. The
 /// workspace stays for a person; what its agents wrote beside it does not.
-fn clear_workspace(workdir: &str) {
-    let marked = Path::new(workdir)
-        .parent()
-        .is_some_and(|p| p.join(".tehas-workspaces").is_file());
-    if !marked {
+fn clear_workspace(right: &Right) {
+    let folders = right.folders();
+    let works = folders.workspace().parent();
+    if !works.is_some_and(|p| p.join(".tehas-workspaces").is_file()) {
         return;
     }
-    for (ext, what) in [(".images", "the images"), (".state", "the cycle's state")] {
-        let p = format!("{workdir}{ext}");
-        if !remove_all(&p) {
-            log(&format!("WARN: could not remove {what} {p}"));
+    let both = [
+        (folders.images(), "the images"),
+        (folders.state(), "the cycle's state"),
+    ];
+    for (p, what) in both {
+        if let Err(e) = right.remove(&p) {
+            log(&format!(
+                "WARN: could not remove {what} {} ({e})",
+                p.display()
+            ));
         }
     }
 }
@@ -1355,6 +1353,22 @@ pub struct How<'a> {
     pub settling: Settling<'a>,
     /// The workspace a tidy removes.
     pub workdir: String,
+    /// The right to the folders of the issue. None: all of them stay, see [`right`].
+    pub right: Option<&'a Right>,
+}
+
+/// The right to what the issue left, at the end of its cycle: its workspace, state,
+/// images, scratch and build output. The client of a container may be gone and the
+/// container not: it may still be at work in them, and the result it wrote before says
+/// how the cycle ended all the same. Asked once, before the first of them goes, and held
+/// for the whole end. Else the sweep of the poll takes them later.
+fn right(docker: &str, folders: &Folders, lock: &Path, signalled: bool) -> Result<Right, Kept> {
+    let wait = if signalled {
+        Wait::AT_A_STOP
+    } else {
+        Wait::USUAL
+    };
+    issue_folders::ask(docker, folders, lock, wait)
 }
 
 /// What a report's writes left for its end.
@@ -1414,11 +1428,17 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
             Action::Tidy { remove, warn } => {
                 if !warn.is_empty() {
                     log(warn);
-                } else {
+                } else if let Some(right) = how.right {
                     // Every path is tried, whichever of them fails.
                     let mut ok = true;
                     for p in remove {
-                        ok &= remove_all(p);
+                        match right.remove_tree(Path::new(p), Ground::Result) {
+                            Ok(Went::Aside(at)) => log(&format!(
+                                "kept {p} at {}: it is not on record as this cycle's",
+                                at.display()
+                            )),
+                            went => ok &= went.is_ok(),
+                        }
                     }
                     if !ok {
                         log(&format!(
@@ -1544,7 +1564,20 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     // what only its container wrote: the record is the only account of the
     // driver's own steps, and nothing else reads it later.
     keep_lean_state(home, &workdir, issue, facts.approved_lean());
-    clear_workspace(&workdir);
+    // A cycle that ran elsewhere left nothing here.
+    let right = (!workdir.is_empty()).then(|| {
+        let work = std::env::var("TEHAS_WORK_DIR").unwrap_or_default();
+        let lock = Home::new(home).cycle_note(issue, Note::Lock);
+        right(DOCKER, &Folders::of(&work, "", issue), &lock, s.signalled)
+    });
+    let stays = matches!(right, Some(Err(_)));
+    match &right {
+        Some(Err(why)) => log(&format!(
+            "WARN: {why}, so all that #{issue} left on this host stays for the poll's sweep: {workdir} and what is beside it"
+        )),
+        Some(Ok(right)) => clear_workspace(right),
+        None => {}
+    }
     let facts = match facts.checked() {
         Ok(f) => f,
         Err(e) => {
@@ -1604,6 +1637,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         again: gh.again,
         settling: Settling::of(s.signalled, s.stop.as_deref()),
         workdir: workdir.clone(),
+        right: right.as_ref().and_then(|r| r.as_ref().ok()),
     };
     let w = match ports {
         Ok(p) => write(home, &how, &mut r, &facts, p),
@@ -1627,6 +1661,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     a.status_cmd = s.status_cmd.clone();
     a.status_args = s.status_args.clone();
     a.workdir = workdir;
+    a.stays = stays;
     after::after(home, &a);
     Reported {
         rc: if on_record && fault_kept { 0 } else { 70 },
@@ -1641,9 +1676,37 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
 #[cfg(test)]
 mod tests {
     use super::{
-        carries_handoff, fs, reported, world, Duration, Handles, Home, Mark, Path, Start, State,
+        carries_handoff, fs, reported, right, world, Duration, Folders, Handles, Home, Instant,
+        Kept, Mark, Path, Start, State,
     };
     use serde_json::json;
+
+    /// The whole stop of a cycle has 300 seconds, so a docker that hangs is waited
+    /// for less there than at the end of a cycle that ran out by itself.
+    #[test]
+    fn the_end_of_a_stopped_cycle_waits_seconds_for_a_docker_that_hangs() {
+        let d = tehas_core::testdir::TestDir::new("apply-docker-hangs");
+        let docker = d.join(tehas_core::testing::DOCKER_BIN);
+        tehas_core::testing::write_exe(&docker, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let began = Instant::now();
+        let folders = Folders::of(&d.join("work/widget").to_string_lossy(), "", 7);
+        let lock = d.join("7.lock");
+        let _held = tehas_core::lock::try_lock(&lock).unwrap().unwrap();
+        let docker_at = docker.to_str().unwrap();
+        let why = right(docker_at, &folders, &lock, true).err();
+        let most: Duration = tehas_core::sandbox::LISTED_AT_A_STOP.iter().sum();
+        assert!(began.elapsed() < most + Duration::from_secs(2));
+        assert_eq!(why, Some(Kept::Silent));
+        // One that answers is believed after a stop as at any other end.
+        for (name, there) in [("tehas-work-7", true), ("tehas-work-71", false)] {
+            let says = format!("#!/bin/sh\necho {name}\n");
+            tehas_core::testing::write_exe(&docker, says).unwrap();
+            for signalled in [true, false] {
+                let why = right(docker_at, &folders, &lock, signalled).err();
+                assert_eq!(why.is_some(), there, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn a_handoff_counts_only_by_its_marker_on_the_first_line() {
@@ -3110,6 +3173,7 @@ esac
             again: None,
             settling: h.settling(),
             workdir: h.dir.join("work").to_string_lossy().into_owned(),
+            right: None,
         };
         let w = write(
             h.dir.path(),

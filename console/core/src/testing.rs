@@ -8,6 +8,7 @@
 //! of its own, which no thread of the test process forks from.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -353,9 +354,62 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
     )))
 }
 
+/// The folder of the stand-ins that refuse for the tools of the machine: docker,
+/// systemctl and incus.
+const NO_TOOLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/host-tools");
+
+/// Where a test program keeps the PATH that it was started with.
+const HOST_PATH: &str = "TEHAS_TEST_HOST_PATH";
+
+/// Where a program is looked for that was started without a PATH.
+const NO_PATH: &str = "/bin:/usr/bin";
+
+/// Places of the machine on every PATH, whatever its own was.
+const MACHINES: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// The PATH `given` to a test program with [`NO_TOOLS`] before every place of the
+/// machine, and what of it is the machine's. In a test program that a test starts,
+/// `machine` is the machine's PATH: what stands before the first place of that one is
+/// the test's own, a stand-in for docker perhaps, and stays in front. None where the
+/// folder is on it already.
+fn behind_no_tools(
+    given: Option<OsString>,
+    machine: Option<OsString>,
+) -> Option<(OsString, OsString)> {
+    let given = given.unwrap_or_else(|| NO_PATH.into());
+    let dirs = std::env::split_paths(&given).collect::<Vec<_>>();
+    let none = Path::new(NO_TOOLS);
+    if dirs.iter().any(|dir| dir == none) {
+        return None;
+    }
+    let own = machine.map_or(0, |machine| {
+        let theirs = std::env::split_paths(&machine)
+            .chain(std::env::split_paths(MACHINES))
+            .collect::<Vec<_>>();
+        let first = dirs.iter().position(|dir| theirs.contains(dir));
+        first.unwrap_or(dirs.len())
+    });
+    let (own, theirs) = dirs.split_at(own);
+    let all = own.iter().map(PathBuf::as_path);
+    let all = all.chain([none]).chain(theirs.iter().map(PathBuf::as_path));
+    let path = std::env::join_paths(all).ok()?;
+    Some((std::env::join_paths(theirs).ok()?, path))
+}
+
+/// The tool `name` of the machine itself, for a law about the real one, which says so by
+/// this call. None where the machine has none.
+pub fn tool_of_the_machine(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os(HOST_PATH)?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|at| crate::file::runnable(at))
+}
+
 /// A test program has none of the machine's settings of git in its environment,
 /// before its first thread is there: the product's git that a test calls runs in
 /// this process, and what a test starts without another environment has them of it.
+/// The same for the machine's docker, systemctl and incus: a test that forgot its
+/// stand-in deleted images and started a factory's poll where there was one to hit.
 #[used]
 #[link_section = ".init_array"]
 static SETTINGS: extern "C" fn() = {
@@ -366,6 +420,12 @@ static SETTINGS: extern "C" fn() = {
             }
             for name in NOT_OURS {
                 std::env::remove_var(name);
+            }
+            if let Some((host, path)) =
+                behind_no_tools(std::env::var_os("PATH"), std::env::var_os(HOST_PATH))
+            {
+                std::env::set_var(HOST_PATH, host);
+                std::env::set_var("PATH", path);
             }
         }
     }
@@ -400,6 +460,16 @@ static READER: extern "C" fn() = {
     }
     reader
 };
+
+/// The processor time this thread has used so far, for a law on how fast work
+/// is. A thread that waits for a processor uses none, so a busy machine adds
+/// nothing to what a law reads. What the work gives to another thread or to a
+/// program is not in it: a law on such work wants another measure.
+pub fn processor_time() -> std::time::Duration {
+    let stat = fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
+    let nanos = stat.split(' ').next().and_then(|n| n.parse().ok());
+    std::time::Duration::from_nanos(nanos.expect("a count of nanoseconds"))
+}
 
 /// The kernel's folder of a process whose protections hold, made at `at`: a
 /// network of its own with a host's fallback tunnel in it. For a law that
@@ -515,6 +585,13 @@ pub fn cut_shows_no_more(line: &str, out: &str, than: &str, names: &[&str]) -> b
             .any(|out| shows_no_more(line, &out, than, names))
 }
 
+/// What a stand-in for docker says to [`crate::left_containers::ours`]: the container it is
+/// asked for has the folder `folder` of the host, in the shell's words, and its name stands
+/// for its id. It goes in front of the stand-in's own lines.
+pub fn docker_shows(folder: &str) -> String {
+    format!("[ \"$1\" != inspect ] || {{ for n; do :; done; printf '%s\\n%s\\n' \"$n\" \"{folder}\"; exit 0; }}\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,6 +607,116 @@ mod tests {
     use crate::testdir::TestDir;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+
+    /// What a test starts by the name of a tool of the machine is the stand-in that
+    /// refuses. A law about the real one gets it by asking for it.
+    #[test]
+    fn a_test_program_does_not_reach_the_tools_of_the_machine() {
+        for tool in [DOCKER_BIN, SYSTEMCTL_BIN, "incus"] {
+            let out = Command::new(tool).arg("--version").output().unwrap();
+            assert_eq!(out.status.code(), Some(127), "{tool}");
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(
+                said.starts_with(&format!("{tool}: not for a test")),
+                "{said}"
+            );
+        }
+        for tool in [DOCKER_BIN, SYSTEMCTL_BIN, "incus"] {
+            // Not every machine has them.
+            let real = tool_of_the_machine(tool);
+            assert!(!real.is_some_and(|at| at.starts_with(NO_TOOLS)), "{tool}");
+        }
+        let sh = tool_of_the_machine("sh").expect("every machine has a shell");
+        assert!(sh.is_absolute() && !sh.starts_with(NO_TOOLS));
+        assert_eq!(tool_of_the_machine("no-such-tool-of-tehas"), None);
+    }
+
+    /// This test program once more, for the one test `law`.
+    fn again(law: &str) -> Command {
+        let mut me = Command::new(std::env::current_exe().unwrap());
+        me.args(["--exact", law]);
+        me
+    }
+
+    /// A stand-in of a test's own wins, also in a test program that the test starts with a
+    /// PATH of its own, on which our folder is not. A tool without one is refused there too.
+    #[test]
+    fn a_tests_own_stand_in_wins_in_a_test_program_that_it_starts() {
+        const INSIDE: &str = "OWN_STAND_IN_OF_A_TEST";
+        let law = "testing::tests::a_tests_own_stand_in_wins_in_a_test_program_that_it_starts";
+        if std::env::var_os(INSIDE).is_some() {
+            let said = |tool: &str| {
+                let out = Command::new(tool).arg("start").output().unwrap();
+                let words = String::from_utf8(out.stdout).unwrap();
+                (out.status.code(), words)
+            };
+            assert_eq!(said(SYSTEMCTL_BIN), (Some(0), "own start\n".into()));
+            assert_eq!(said(DOCKER_BIN), (Some(127), String::new()));
+            return;
+        }
+        let d = TestDir::new("testing-own-stand-in");
+        write_exe(d.join(SYSTEMCTL_BIN), "#!/bin/sh\necho \"own $*\"\n").unwrap();
+        let path = format!("{}:/usr/bin:/bin", d.path().display());
+        let out = again(law)
+            .env(INSIDE, "1")
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    /// The folder of the stand-ins goes before every place of the machine on a PATH that
+    /// lacks it, whatever else a test program was started with, but behind what a test
+    /// put in front for the program that it starts. It is not put on one twice.
+    #[test]
+    fn the_stand_ins_go_before_each_path_that_lacks_them() {
+        let behind = |given: Option<&str>, machine: Option<&str>| {
+            behind_no_tools(given.map(OsString::from), machine.map(OsString::from))
+                .map(|(host, path)| (host.into_string().unwrap(), path.into_string().unwrap()))
+        };
+        let put =
+            |own: &str, host: &str| Some((host.to_string(), format!("{own}{NO_TOOLS}:{host}")));
+        assert_eq!(behind(Some("/a:/b"), None), put("", "/a:/b"));
+        assert_eq!(behind(None, None), put("", NO_PATH));
+        assert_eq!(behind(Some(&format!("{NO_TOOLS}:/a")), None), None);
+        assert_eq!(behind(Some(&format!("/own:{NO_TOOLS}:/a")), None), None);
+        // A test that starts one with stubs of its own, before the machine's places.
+        let machine = Some("/home/me/bin:/usr/bin");
+        assert_eq!(
+            behind(Some("/stubs:/usr/bin:/bin"), machine),
+            put("/stubs:", "/usr/bin:/bin")
+        );
+        assert_eq!(
+            behind(Some("/stubs:/home/me/bin:/bin"), machine),
+            put("/stubs:", "/home/me/bin:/bin")
+        );
+        assert_eq!(
+            behind(Some("/stubs:/bin"), Some("/other")),
+            put("/stubs:", "/bin")
+        );
+        assert_eq!(
+            behind(Some("/usr/bin:/bin"), machine),
+            put("", "/usr/bin:/bin")
+        );
+
+        let law = "testing::tests::a_test_program_does_not_reach_the_tools_of_the_machine";
+        for path in [Some("/usr/bin:/bin"), None] {
+            let mut me = again(law);
+            me.env_remove("PATH");
+            // Left over from another program, it says nothing of this one's PATH.
+            me.env(HOST_PATH, format!("{NO_TOOLS}:/of/another"));
+            if let Some(path) = path {
+                me.env("PATH", path);
+            }
+            let out = me.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{path:?}: {said}"
+            );
+        }
+    }
 
     /// The test starts itself in the environment of a machine with settings, and
     /// looks there: what a test program starts with is not what it was given.

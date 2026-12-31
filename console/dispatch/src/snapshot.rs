@@ -381,6 +381,8 @@ pub struct PlanView {
     pub refused: Option<Vec<u64>>,
     pub held: Option<Vec<u64>>,
     pub opened: Opened,
+    /// How many turns it had.
+    pub turns: u64,
 }
 
 /// How much of the hold of refreshes on record a poll reads: a longer one
@@ -412,6 +414,7 @@ pub(crate) fn plan_view(view: &Value) -> Option<PlanView> {
         refused: ids("millwright_refused"),
         held: ids("held"),
         opened: Record::of(view).unwrap_or_default().opened,
+        turns: view.get("turns").and_then(Value::as_u64).unwrap_or(0),
     })
 }
 
@@ -969,6 +972,10 @@ pub struct Leftover {
     /// One of its names, or the lock, was used within TEHAS_WORKSPACE_KEEP_DAYS
     /// days, or cannot be dated.
     pub young: bool,
+    /// There is more of it than trees set aside and clones of starts.
+    pub rest: bool,
+    /// A tree set aside is old, or a start that was cut off left its clone.
+    pub due: bool,
     /// The lock is a lock file, or there is none.
     pub lock_ok: bool,
 }
@@ -1821,6 +1828,14 @@ pub struct Snapshot {
     /// nothing of them: no cycle starts then.
     pub(crate) pulls_unread: Option<String>,
     pub leftovers: Option<Vec<Leftover>>,
+    /// The issues with a container that outlived its cycle and is still there, and why.
+    pub container_left: BTreeMap<u64, String>,
+    /// Docker did not say which containers it has.
+    pub docker_silent: bool,
+    /// The names of each issue's trees on this host.
+    pub trees: BTreeMap<u64, String>,
+    /// How many of them were set aside.
+    pub trees_aside: u64,
     /// What this poll read of the issues it would end something of, by
     /// number: open or closed, or unread with the line of why. A number
     /// not here is missing.
@@ -2130,7 +2145,8 @@ fn issue(v: &Value) -> Issue {
             let text = |v: &Value| v.as_str().map(str::to_string);
             let planning = |row: &Value| {
                 let mut view = plan_view(&shape(row))?;
-                view.opened = plan_view(row)?.opened;
+                let of_row = plan_view(row)?;
+                (view.opened, view.turns) = (of_row.opened, of_row.turns);
                 Some(Planning {
                     comment_id: match row.get("comment_id") {
                         None | Some(Value::Null) => String::new(),
@@ -2678,12 +2694,30 @@ impl Snapshot {
                 .get("pulls_unread")
                 .filter(|why| !why.is_null())
                 .map(|why| why.as_str().unwrap_or("").to_string()),
+            trees: v
+                .get("trees")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(n, all)| Some((n.parse().ok()?, all.as_str()?.to_string())))
+                .collect(),
+            trees_aside: v.get("trees_aside").and_then(Value::as_u64).unwrap_or(0),
+            container_left: v
+                .get("container_left")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(n, why)| Some((n.parse().ok()?, why.as_str()?.to_string())))
+                .collect(),
+            docker_silent: v.get("docker_silent").and_then(Value::as_bool) == Some(true),
             leftovers: v.get("leftovers").and_then(Value::as_array).map(|a| {
                 a.iter()
                     .filter_map(|l| {
                         Some(Leftover {
                             issue: l.get("issue").and_then(number)?,
                             young: l.get("young").and_then(Value::as_bool) == Some(true),
+                            rest: l.get("rest").and_then(Value::as_bool) != Some(false),
+                            due: l.get("due").and_then(Value::as_bool) == Some(true),
                             lock_ok: l.get("lock_ok").and_then(Value::as_bool) != Some(false),
                         })
                     })

@@ -270,9 +270,10 @@ pub struct Facts {
     pub workdir: String,
     /// The parent of the workspace holds .tehas-workspaces.
     pub workspaces_marked: bool,
-    /// The workspace, and the one moved aside, are directories now.
+    /// The workspace is a directory now.
     pub workdir_dir: bool,
-    pub before_retry_dir: bool,
+    /// The trees that starts of the issue set aside, the newest first.
+    pub aside: Vec<String>,
     /// tehas work's exit status, and whether a signal stopped the cycle.
     pub rc: i64,
     pub signalled: bool,
@@ -382,7 +383,14 @@ impl Facts {
             workdir: st(v, "workdir"),
             workspaces_marked: flag("workspaces_marked"),
             workdir_dir: flag("workdir_dir"),
-            before_retry_dir: flag("before_retry_dir"),
+            aside: v["aside"]
+                .as_array()
+                .map(|all| {
+                    all.iter()
+                        .filter_map(|p| p.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
             rc: int("rc")?,
             signalled,
             started,

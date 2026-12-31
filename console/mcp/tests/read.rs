@@ -233,11 +233,15 @@ fn a_start_without_all_that_it_needs_is_78_and_repeats_no_word() {
 /// The exit of the health run's question to `at` for the server of `host`, and what
 /// it says.
 fn probed(host: &Host, at: SocketAddr) -> (Option<i32>, String) {
-    let mut asks = host.command();
-    asks.arg("probe").arg("--home").arg(host.root.path());
-    let out = asks.args(["--at", &at.to_string()]).output().unwrap();
+    let out = probe(host, at);
     let why = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.code(), why)
+}
+
+fn probe(host: &Host, at: SocketAddr) -> Output {
+    let mut asks = host.command();
+    asks.arg("probe").arg("--home").arg(host.root.path());
+    asks.args(["--at", &at.to_string()]).output().unwrap()
 }
 
 /// A port, and who takes the one that comes there.
@@ -266,7 +270,7 @@ fn a_probe_takes_a_401_of_the_factorys_own_certificate_and_nothing_else() {
     let program = host.start();
     for (asks, code, why) in [
         (&host, 0, ""),
-        (&other, 1, "shows another certificate than read/current.pem"),
+        (&other, 1, "has not this factory's certificate and its key"),
     ] {
         let server = program.client();
         let (at, ended) = port(move |tcp| joined(tcp, server));
@@ -306,8 +310,13 @@ fn a_probe_takes_a_401_of_the_factorys_own_certificate_and_nothing_else() {
         let mut server = ServerConnection::new(Arc::new(config)).unwrap();
         assert!(server.complete_io(&mut &tcp).is_err());
     });
-    let (is, said) = probed(&host, at);
-    assert_eq!(is, Some(1));
+    let out = probe(&host, at);
+    let [why, said] = [&out.stdout, &out.stderr].map(|t| String::from_utf8_lossy(t));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        why.trim(),
+        "who answers has not this factory's certificate and its key"
+    );
     assert!(said.contains("BadSignature"), "{said}");
     ended.join().unwrap();
     // One that takes the connection and says nothing, and nobody.
@@ -324,7 +333,7 @@ fn a_probe_takes_a_401_of_the_factorys_own_certificate_and_nothing_else() {
     ended.join().unwrap();
     let (is, said) = probed(&host, at);
     assert_eq!(is, Some(1));
-    assert!(said.contains("refused"), "{said}");
+    assert_eq!(said, "nobody listens there");
     std::fs::remove_file(host.read.path(ReadFile::Current)).unwrap();
     let (is, said) = probed(&host, at);
     assert_eq!(is, Some(1));
@@ -438,6 +447,84 @@ fn both_doors_mask_the_same_words_of_the_host() {
             "{address}: {text}"
         );
     }
+    mcp.stop();
+    program.end();
+}
+
+// Harm: a new door breaks the old one: what one server has to do, or its restart,
+// changes what the other says of the same factory, the links of a run among it.
+#[test]
+fn neither_servers_load_nor_its_restart_changes_an_answer_of_the_other() {
+    let host = Host::new();
+    let link = |kind: &str, n: u64| format!("https://fake.test/acme/widget/{kind}/{n}");
+    let repo = json!({"repo": "acme/widget", "generatedAt": iso(now())}).to_string();
+    std::fs::write(host.home.live_dir().join("status.json"), repo).unwrap();
+    let links = json!({"repo": "acme/widget", "issues": {"7": link("b", 7)}, "changes": {"21": link("c", 21)}});
+    let sessions = host.root.join("mcp");
+    std::fs::write(sessions.join("links.json"), links.to_string()).unwrap();
+    let t = iso(now() - 600);
+    let head = json!({"api": 1, "days": 30, "generatedAt": t, "sessions": SESSIONS_SHAPE});
+    let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7, "started": t,
+        "outcome": "merged", "change": 21});
+    std::fs::write(sessions.join("sessions.jsonl"), format!("{head}\n{run}\n")).unwrap();
+
+    let keys = host.keys([1, 2, 3, 4, 5]);
+    let path = |dir: PathBuf| dir.display().to_string();
+    let start_mcp = || {
+        let (live, logs) = (path(host.home.live_dir()), path(host.root.join("logs")));
+        Server::start_full(
+            &live,
+            &path(host.root.join("mcp")),
+            &logs,
+            &[],
+            MCP_KEY,
+            None,
+            None,
+        )
+    };
+    let ours = |program: &Program, key: &str| {
+        let answer = program.ask(&get("/v1/runs/work-7-1792485967", key));
+        assert_eq!(status(&answer), "200", "{answer}");
+        let body = answer.split_once("\r\n\r\n").unwrap().1;
+        serde_json::from_str::<Value>(body).unwrap()["run"].clone()
+    };
+    let theirs = |mcp: &Server| {
+        let said = by_mcp(mcp, "factory_session", r#"{"id":"work-7-1792485967"}"#);
+        let said: Value = serde_json::from_str(&said).unwrap();
+        said["result"]["structuredContent"]["session"].clone()
+    };
+
+    let (program, mcp) = (host.start(), start_mcp());
+    let run = ours(&program, &keys[0]);
+    assert_eq!(run["issueUrl"], link("b", 7), "{run}");
+    assert_eq!(run["prUrl"], link("c", 21), "{run}");
+    assert_eq!(theirs(&mcp), run);
+
+    // The load: four readers of the one that ask on while the other is asked.
+    std::thread::scope(|all| {
+        let load: Vec<_> = (keys[1..].iter())
+            .map(|key| all.spawn(|| (0..25).for_each(|_| assert_eq!(ours(&program, key), run))))
+            .collect();
+        (0..25).for_each(|_| assert_eq!(theirs(&mcp), run));
+        load.into_iter().for_each(|one| one.join().unwrap());
+    });
+    std::thread::scope(|all| {
+        let load =
+            [(); 4].map(|()| all.spawn(|| (0..25).for_each(|_| assert_eq!(theirs(&mcp), run))));
+        (0..25).for_each(|_| assert_eq!(ours(&program, &keys[0]), run));
+        load.into_iter().for_each(|one| one.join().unwrap());
+    });
+
+    // Each is away, and there again, beside the other.
+    mcp.stop();
+    assert_eq!(ours(&program, &keys[0]), run, "with the MCP server away");
+    let mcp = start_mcp();
+    assert_eq!(ours(&program, &keys[0]), run, "with a new MCP server");
+    program.end();
+    assert_eq!(theirs(&mcp), run, "with the read server away");
+    let program = host.start();
+    assert_eq!(theirs(&mcp), run, "with a new read server");
+    assert_eq!(ours(&program, &keys[0]), run);
     mcp.stop();
     program.end();
 }
@@ -559,17 +646,20 @@ fn as_many_log_answers_as_there_can_be_stay_inside_the_containers_memory() {
     }
     std::fs::write(&log, line.repeat((16 << 10) - 1)).unwrap();
     slow.push(ask(&keys[3]));
-    let mut refused = 0;
-    for key in keys.iter().cycle().take(24) {
-        refused += usize::from(ask(key).0 == "429");
-    }
-    assert_eq!(refused, 24);
+    // With these all places of readers are taken, and none is given back.
+    let refused: Vec<_> = keys.iter().cycle().take(24).map(|key| ask(key)).collect();
+    assert!(refused.iter().all(|(code, _)| code == "429"));
     let status = std::fs::read_to_string(format!("/proc/{}/status", program.child.id())).unwrap();
     let most = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
     let most: u64 = most
         .and_then(|l| l.trim().strip_suffix(" kB"))
         .and_then(|l| l.parse().ok())
         .unwrap();
+    eprintln!(
+        "{most} KiB at most, with {} connections open",
+        refused.len() + slow.len()
+    );
+    drop(refused);
     for (code, mut tls) in slow {
         assert_eq!(code, "200");
         let body = rest(&mut tls).unwrap();

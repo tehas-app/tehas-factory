@@ -987,12 +987,9 @@ fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
         &r1.out,
         "console: --private: Compiled regex exceeds size limit",
     );
-    assert!(
-        w.ws.exists(),
-        "the refused start made no workspace: {}",
-        r1.out
-    );
-    // What the cycle before left in the workspace, to see it come back.
+    assert!(!w.ws.exists(), "the clone goes with its start: {}", r1.out);
+    // What the cycle before left in the workspace, to see that it is not touched.
+    fs::create_dir_all(&w.ws).unwrap();
     fs::write(w.ws.join("kept"), "x\n").unwrap();
     w.fresh();
     w.clear_calls();
@@ -1005,18 +1002,14 @@ fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
     // The preflight and the capability probe may have asked docker; the
     // cycle's own container must not have started.
     assert_eq!(cidfile_calls(&w), 0, "the cycle's container was run");
-    // A refused mask leaves no work tree: the clone is gone and the
-    // workspace of the last cycle stands again where it was.
-    assert!(
-        w.ws.join("kept").exists(),
-        "the workspace was not put back: {}",
-        w.ws.display()
-    );
-    assert!(
-        !Path::new(&format!("{}.before-retry", w.ws.display())).exists(),
-        "the workspace of the cycle before was left beside: {}",
-        w.ws.display()
-    );
+    // A refused mask leaves no work tree: the clone is gone, and the workspace of the
+    // last cycle was never moved.
+    assert!(w.ws.join("kept").exists(), "{}", r.out);
+    let trees = tehas_core::issue_folders::trees_in(w.ws.parent().unwrap()).unwrap();
+    assert_eq!(trees, [(7, vec![w.ws.clone()])]);
+    let names = fs::read_dir(w.ws.parent().unwrap()).unwrap().flatten();
+    let mut names = names.map(|e| e.file_name().into_string().unwrap());
+    assert!(!names.any(|n| n.contains(".starting.")));
 }
 
 #[test]
@@ -1443,12 +1436,19 @@ fn freeze_left(w: &World, names: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// For the script of a container: it goes on once the watch has said that the
+/// cycle is frozen, two minutes at most. A container that sleeps for a second
+/// instead is over, or has thawed itself, before a busy machine's first look.
+const FROZEN: &str =
+    r#"for _ in $(seq 2400); do [ ! -s "$T_CYCLES/7.frozen" ] || break; "$nap" 0.05; done"#;
+
 #[test]
 fn a_frozen_cycle_is_paused_is_not_stopped_as_stalled_and_its_freeze_ends_with_it() {
     let w = clocked("frozen");
     w.fs("clock.check", "stalled\n");
     w.home_file(Home::new(&w.home).cycle_note(7, "freeze"), "{}\n");
-    w.container(r#""$nap" 1; says handoff; exit 10"#);
+    // It stays for one whole look more: a frozen cycle is asked nothing.
+    w.container(&format!("{FROZEN}; looked; looked; says handoff; exit 10"));
     let r = w.work7();
     assert_eq!(r.rc, 10, "{}", r.out);
     has(&r.out, "#7 frozen: its container is paused");
@@ -1462,10 +1462,10 @@ fn a_thaw_unpauses_the_container_moves_its_start_and_its_clocks_count_again() {
     let w = clocked("thaw");
     w.fs("clock.check", "stalled\n");
     w.home_file(Home::new(&w.home).cycle_note(7, "freeze"), "{}\n");
-    // The container thaws itself a second in, as tehas thaw would, and is
+    // The container thaws itself once it is frozen, as tehas thaw would, and is
     // then stopped as stalled: the clock's answer counts once it is thawed.
     w.container(&format!(
-        r#""$nap" 1; rm -f "$T_CYCLES/7.freeze"; {HOLD}; {GONE}"#
+        r#"{FROZEN}; rm -f "$T_CYCLES/7.freeze"; {HOLD}; {GONE}"#
     ));
     let r = w.work7();
     ok2(&r);

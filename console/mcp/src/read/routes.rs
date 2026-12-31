@@ -127,20 +127,26 @@ impl Route {
         }
     }
 
-    /// What its tool calls the list or the object of the answer, and what the
-    /// route calls it, where the two differ.
+    /// What its tool calls a field at the top of the answer, and what the route calls
+    /// it, where the two differ.
     pub(super) const fn renames(self) -> Option<(&'static str, &'static str)> {
         match self {
             Route::Runs => Some(("sessions", "runs")),
             Route::Run => Some(("session", "run")),
+            Route::Stop => Some(("provider", "providerOutage")),
             Route::Status
             | Route::Issues
             | Route::Endings
             | Route::Events
             | Route::Decisions
-            | Route::Stop
             | Route::Log => None,
         }
+    }
+
+    /// Whether a renamed field stands under its tool's name too, until 3.0: a
+    /// release has had that name for it.
+    pub(super) const fn keeps_the_tools_name(self) -> bool {
+        matches!(self, Route::Stop)
     }
 }
 

@@ -12,6 +12,7 @@ use std::time::Duration;
 use tehas_core::call;
 use tehas_core::driver::Driver;
 use tehas_core::home::Home;
+use tehas_core::issue_folders::Folders;
 use tehas_core::verb::Verb;
 
 use crate::facts::{answer, Facts, File, RunLog};
@@ -261,7 +262,7 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Facts
         hostname,
         workspaces_marked: parent.join(".tehas-workspaces").is_file(),
         workdir_dir: is_dir(&workdir),
-        before_retry_dir: is_dir(&format!("{workdir}.before-retry")),
+        aside: aside(&workdir, s.issue),
         rc: s.rc,
         signalled: s.signalled,
         started: s.started,
@@ -288,6 +289,13 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Facts
         work_state,
         workdir,
     }
+}
+
+/// The trees beside `workdir` that starts of the issue set aside.
+fn aside(workdir: &str, issue: u64) -> Vec<String> {
+    let base = workdir.strip_suffix(&format!("-{issue}")).unwrap_or("");
+    let all = Folders::of(base, "", issue).aside().unwrap_or_default();
+    all.iter().map(|a| a.path.display().to_string()).collect()
 }
 
 /// The cycle's workspace, $TEHAS_WORK_DIR-<issue>.
@@ -552,7 +560,7 @@ mod tests {
             f.driver_default,
             tehas_core::driver::Driver::default_of("lean")
         );
-        assert!(f.workdir_dir && !f.before_retry_dir && !f.workspaces_marked);
+        assert!(f.workdir_dir && f.aside.is_empty() && !f.workspaces_marked);
         assert_eq!(
             f.file("result.json"),
             &File::Text("{\"schemaVersion\":5}\n".into())

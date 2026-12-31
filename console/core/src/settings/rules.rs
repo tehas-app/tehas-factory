@@ -520,7 +520,7 @@ pub const HOST: &[Setting] = &[
     given("TEHAS_MCP_KEYS", Rule::McpKeys),
     given("TEHAS_MCP_DASHBOARD_KEYS", Rule::McpKeys),
     given("TEHAS_MCP_CHECKOUT", Rule::Checkout),
-    // The read interface, being built for 2.4 (core/src/features.rs).
+    // The read interface.
     given("TEHAS_READ_SERVER", SWITCH),
     given_or("TEHAS_UPDATE_LOCK_WAIT", Rule::Seconds(300), "10"),
 ];

@@ -39,7 +39,7 @@ tehasbot github-writes         # refused with exit 1: the operator adapter makes
 tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
-tehasbot read serve           # the read interface's server, still being built; what tehas-read.service runs
+tehasbot read serve           # the read interface's server; what tehas-read.service runs
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs
 ```
 
@@ -303,10 +303,12 @@ park reason: when a plugin's filed files are not the ones its record pins,
 `tehas work` leaves the note `state/cycles/<issue>.plugin-files-changed`, and
 the park's reason is `plugin-files-changed` rather than the one of any other
 exit 4.
-A retry moves a stopped workspace to
-`<name>-<issue>.before-retry`, which goes when that retry ends. A retry that
-ends before its container runs puts it back at `<name>-<issue>` first.
-The dispatcher removes a kept workspace at once when its issue is closed, and
+A retry sets a stopped workspace aside as
+`<name>-<issue>.before-retry.<time>`, right before its container runs
+([where the work of earlier cycles is](/tools-work#where-the-work-of-earlier-cycles-is)).
+The dispatcher removes that tree by its age alone. It
+removes a kept workspace at once when its issue is closed, where it is on record as the
+one of the last start and else sets it aside, and
 otherwise once no cycle has run on its issue for `TEHAS_WORKSPACE_KEEP_DAYS`
 days (7 by default), three issues a poll at most. With the workspace go what a cycle leaves
 outside it: the agents' transcripts in
@@ -318,7 +320,9 @@ own: the sweep looks for them whether or not the issue still has a workspace.
 The two guards of `tehas stop` and `tehasbot clean` hold for all of it: the
 issue's lock has to be a lock file, and every name it goes by has to be one the
 poll can date, with one `stat` for all of them. Each name is built from the issue number, so the sweep of 5 touches nothing of
-51, and the dated directories of `~/.pi/agent/ensemble-runs` are the runner's
+51. Under the lock it asks docker too: until docker says that the containers of the
+issue are gone, the cycle's and that of a killed finish, nothing of the issue goes,
+the log says why, and the next poll tries again. The dated directories of `~/.pi/agent/ensemble-runs` are the runner's
 and stay for a person. `tehas export` reads `~/.pi/agent/ensemble-runs/issue-
 <issue>`, so an export made after the sweep has no transcripts of that issue.
 A
@@ -531,11 +535,10 @@ call.
 
 ## tehasbot read serve
 
-The server of [the read interface](/read-interface), which is still being built
-([what it leaves visible](/contract#read-interface)): a release that builds it
-stops every command that loads the settings while `TEHAS_READ_SERVER` is `on`. `tehas-read.service` runs the
+The server of [the read interface](/read-interface). `tehas-read.service` runs the
 command. Two steps switch it on: `TEHAS_READ_SERVER=on` in `~/.config/tehas/env`, and
-`systemctl --user enable --now tehas-read.service`.
+`systemctl --user enable --now tehas-read.service`. **Nobody has tried to break into it
+yet:** read [who may reach the port until then](/read-interface) before you take them.
 
 While the setting is off or unset, the command removes a container left running,
 starts nothing and exits 0, so the unit stays stopped. A server that runs reads the
@@ -558,8 +561,23 @@ server may still listen with the setting off, `tehasbot health` warns. When
 `TEHAS_PLUGIN_GATE_ADDR` names port 8083, the plugins' gate keeps that port: the
 command ends with 78 and names both settings. Give the gate another port.
 
+**On a full disk** the server starts and answers, as long as Docker can start its container. It
+gives no log that is not yet on record, and within a minute none at all, because it cannot write
+down who reads one. It cannot write its time either, so an hour after the last one the port is
+shut. [The health file](/tools-health#tehasbot-health) cannot be written then: it keeps its last
+state and its `time` stops. The journal of `tehas-read.service` says that there is no room.
+
+Make room, then restart the unit. Once there is room the health file is written again, and it
+warns until that restart, because it cannot tell whether a secret was added since the start. When
+the port was shut for that hour, run [`tehas read confirm`](/tools-control#tehas-read-cert) first.
+
 It needs no key, and makes its first certificate ([tehas read-cert](/tools-control#tehas-read-cert)) itself:
 without one the server refuses every request.
+
+The first start fetches one image, Caddy, from Docker Hub, unless the host has it already.
+That takes about a minute, and the port opens after it. On a host without a way out to Docker
+Hub the port stays shut: `checks.read` in [the health file](/tools-health#tehasbot-health)
+warns, the journal of `tehas-read.service` names the image, and the unit tries again by itself.
 
 It starts two parts of `~/tehas/libexec/tehas-read` and stays while both run. One
 is on the host. It has port 8083 on `TEHAS_HOST_ADDR` (the loopback address without

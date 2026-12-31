@@ -12,9 +12,10 @@ Usage:
   tehasbot preview [--sweep]    keep the previews of pull requests (the timers)
   tehasbot refresh --pr N       tehas refresh --pr N, by its old name
   tehasbot clean                remove what the host can make again (the timer)
-  tehasbot mcp serve            the read-only MCP server (the service)
+  tehasbot mcp serve            the read-only MCP server (the service); deprecated,
+                                it leaves the factory in 3.0
   tehasbot mcp fetch            fetch the MCP server's shared checkout (tehas-mcp-fetch.socket)
-  tehasbot read serve           the read interface's server (still being built)
+  tehasbot read serve           the read interface's server
   tehasbot plugin-gate          the gate of the plugins' views, while plugins
                                 are on (the service)
   tehasbot adapter-token [--cycle | --session | --lend | --read | --release] [--check]

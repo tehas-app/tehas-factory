@@ -325,8 +325,14 @@ Then it removes what says a cycle runs, owes something, or is parked:
 `.refused`, `.plugin-files-changed`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
 `.frozen` and `.heads`, a `.nostart.new`, `.runner_exit.new` or `.status.new` whose
 write never finished, `~/tehas/live/console-12.txt`, `~/.pi/agent/ensemble-runs/issue-12`, and the
-workspace `~/tehas/work/<name>-12` with its `.state`, `.before-retry` and
-`.images` beside it, and what a killed finish of it left. `--keep-workspace` keeps the workspace for you to read.
+workspace `~/tehas/work/<name>-12` with its `.state` and
+`.images` beside it, its scratch, and what a killed finish of it left. The trees that
+retries set aside stay and go by their age; the command names those of the project's
+name of today, and `tehas status` those of a former name too. The
+workspace itself goes only where it is on record as the one of the last start. A retry
+that ended or is stopped before its container ran has not touched it, so it is the work
+of the cycle before: it is set aside as well, however often you run the command, and the
+command says where it is and the first day on which it can go. `--keep-workspace` keeps the workspace for you to read.
 
 A [finish](/tools-tehasbot#tehasbot-cycle) of the issue that is at work holds the
 same lock and has no unit. Then the command stops and removes nothing, names the
@@ -342,7 +348,8 @@ of its container can take some minutes, so wait until it has ended and run the
 command again. Any other process that holds the lock gets no signal: it is
 named, nothing is removed, and the command exits 1. Where a cycle was killed, its
 container `tehas-work-12` works on and holds the lock. The command names it: end
-that container with `docker rm -f tehas-work-12` and run the command again.
+that container with `docker rm -f tehas-work-12` and run the command again. That
+run removes the workspace too, unless you give it `--keep-workspace`.
 
 Before it asks the unit or the process to stop, it writes `state/cycles/12.stopped`: the time
 and the account that ran it. The cycle's record then says "A person stopped it
@@ -381,6 +388,15 @@ tehas-cycle@12`, or send a TERM to a `tehas work 12` that you began. That ends
 the cycle, which stops its container as far as docker lets it, and removes
 nothing here. Run `tehas stop 12` when docker answers again.
 
+Just before the removals, under the issue's lock, it asks docker again. Until
+docker says that the containers of issue 12 are gone, `tehas-work-12`, that of
+a killed finish and those of a start's checks, one may still be at work in the workspace. Then nothing of the
+issue is removed, and the command leaves `tehas:running` on, says what is still
+there or that docker did not answer, and exits 1. End that container with `docker rm -f <name>`, or see that
+docker answers, and run the command again. A container that docker does not show to be
+this factory's is not ended, and the command names its folder instead: run it again when
+that container is gone. With a broken docker the leftovers stay.
+
 It prints one line for each thing it stopped or removed, and
 `nothing to stop for #12` when there is nothing to do, so running it twice is
 safe. It names only paths for the number it was given: stopping 12 touches
@@ -418,7 +434,7 @@ as `#12 is not an issue; tehas stops only issues`, exit 1, and nothing is
 taken off: no read failed, so no warning about the labels is said.
 
 Exit 0 when the leftovers are gone or there was nothing to do, 1 when the cycle
-still holds its lock after the stop, a process that is no cycle of the issue holds it, a finish of the issue is at work, something could not be removed,
+still holds its lock after the stop, a process that is no cycle of the issue holds it, a finish of the issue is at work, systemd or docker did not answer, docker did not say that the issue's containers are gone, something could not be removed,
 `tehas:running` could not be read or taken off the issue,
 `needs-human-attention` could not be put on it, or a cycle of that
 issue took its lock again before the label was read, the number is not an
@@ -446,7 +462,10 @@ tehas plugin test <dir> [--filter <text>] [--json]
 The plugins of this factory, as its settings set them: each one's pin, with
 the commit beside [a version](/plugins#pin-a-version), what
 is granted at the pin, its state: `unbuilt`, `ready` (with the parts that do not work yet, or `on, but not working` where nothing does) or `refused` with why, as the last `tehas update` left it, or `off` with the reason its enablement record keeps for a plugin named on `TEHAS_PLUGINS_OFF`, and its last run and the
-model tokens its runs used today, from the state store. With the feature on,
+model tokens its runs used today, from the state store.
+Where a plugin that is off was also refused, the line says both:
+`off: <reason> (refused: <why>)`; `--json` gives the off reason alone.
+With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
 checks its manifest, skills and `dist/`, then prunes the repository to the
 pin's commit. A copy there that git cannot open is fetched anew; where that
@@ -742,17 +761,20 @@ page. Only an account that can see the adapter's app can sign in: the app
 that owns it, an outside collaborator among them, gets GitHub's 404 page.
 See [the view and the sign-in](/plugins#the-view-and-the-sign-in).
 
-`tehas update` lists each view in the plugins menu: a ready plugin granted
-`menu`, or the bare v1 word `view`, is listed, and a `view:<id>` enters
-the menu only when `menu` is granted. Granted without `menu` it is still
-served behind the sign-in but is not listed. v1's `view`: for each plugin that is
-ready at its pin, has `view` granted and a `view` in its manifest, it
-lists the view `view` in `live/plugins.json` with the manifest's
-`view.label` and the URL
+`tehas update` lists a ready plugin granted `menu` or the bare v1 word
+`view` in the plugins menu when it has a view the menu may list. A
+`view:<id>` enters the menu only when `menu` is granted; granted without
+`menu` it is still served behind the sign-in but is not listed. For v1,
+a plugin that is ready at its pin, has `view` granted and a `view` in
+its manifest gets the view `view` listed in `live/plugins.json`, with
+the manifest's `view.label` as its label and the URL
 `https://plugin-<name>.<domain>/` (`plugin-<name>-<sub>.<domain>` with
 `TEHAS_EDGE_ONE_LEVEL=on`), opening in the dock
-([The plugins menu](/plugins#the-plugins-menu)). A plugin that goes or is
-refused leaves the menu, and so does every plugin while the feature is off.
+([The plugins menu](/plugins#the-plugins-menu)). A plugin with no view
+the menu may list has no entry: `menu` with no granted view, or bare
+`view` with no v1 panel and no other listed view. A plugin that goes or
+is refused leaves the menu, and so does every plugin while the feature
+is off.
 
 ## tehas read-key
 
@@ -763,10 +785,8 @@ tehas read-key remove <id> [--json]
 tehas read-key remove --all [--json]
 ```
 
-The keys of [the read interface](/read-interface), which will answer programs that read this
-factory with plain JSON. It is still being built
-([what it leaves visible](/contract#read-interface)): keys can be made and
-taken out, and nothing answers them yet. The two lists of keys of
+The keys of [the read interface](/read-interface), which answers programs that read this
+factory with plain JSON. The two lists of keys of
 [the MCP server](/mcp-server) are other keys and are not touched.
 
 A key names what its reader may read and stops working on its end date, so a
@@ -776,7 +796,8 @@ it does not ask whether the interface is on.
 - **`make`** prints the key once. Only the SHA-256 of its secret is kept.
   `--rights` is one or more of `status`, `events`, `runs` and `logs`, with
   commas between. None includes another. `logs` is the free text of the models
-  and their tools: give it to a reader that needs it. `--days` is 1 to 365, 90
+  and their tools: give it to a reader that needs it. `runs` gives pieces of that too: the
+  reason why a run stopped comes with lines from the result log of the run, masked. `--days` is 1 to 365, 90
   when left out. When the answer cannot be written, the new key is taken out
   again and the command does not end 0.
 - **A name belongs to one reader.** It is 1 to 64 lower-case letters, digits,
@@ -878,8 +899,7 @@ tehas read-cert switch --to <pin> [--json]
 tehas read confirm
 ```
 
-The certificate of [the read interface](/read-interface), which is still being built
-([what it leaves visible](/contract#read-interface)). The commands work also
+The certificate of [the read interface](/read-interface). The commands work also
 while the interface is off.
 
 - **`show`** gives the pin and the dates of the certificate that is served and of

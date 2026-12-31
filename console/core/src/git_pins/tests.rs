@@ -1,8 +1,8 @@
 use super::*;
 use crate::testdir::TestDir;
-use crate::testing::{DOCKER_BIN, GIT_BIN};
+use crate::testing::{tool_of_the_machine, DOCKER_BIN, GIT_BIN};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 /// A git for these cases: it reads words, settings and hooks as the version in
@@ -307,6 +307,11 @@ fn a_git_is_tried_newer_or_not_read() {
 
 const REAL: &str = include_str!("real_versions.sh");
 
+/// The docker of this machine: under its name a test program finds a stand-in that refuses.
+fn docker() -> PathBuf {
+    tool_of_the_machine(DOCKER_BIN).expect("this machine has docker")
+}
+
 /// With the real versions, the oldest and the newest whose settings name hooks:
 /// `cargo test -p tehas-core -- --ignored real_versions`. It needs docker and
 /// the two images.
@@ -315,7 +320,7 @@ const REAL: &str = include_str!("real_versions.sh");
 fn the_real_versions_run_no_hook_that_the_settings_name() {
     for tag in ["v2.54.0", "latest"] {
         let name = format!("tehas-git-pins-{}-{tag}", std::process::id());
-        let started = Command::new(DOCKER_BIN)
+        let started = Command::new(docker())
             .args([
                 "run",
                 "--rm",
@@ -332,7 +337,7 @@ fn the_real_versions_run_no_hook_that_the_settings_name() {
         assert!(started.success(), "{tag}");
         let _gone = Gone(&name);
         let inside = |program: &[&str]| {
-            let mut cmd = Command::new(DOCKER_BIN);
+            let mut cmd = Command::new(docker());
             cmd.args(["exec", "-e", OFF, "-e"])
                 .arg(format!("EVENTS={}", EVENTS.join(" ")))
                 .arg(&name)
@@ -378,7 +383,7 @@ struct Gone<'a>(&'a str);
 
 impl Drop for Gone<'_> {
     fn drop(&mut self) {
-        let _ = Command::new(DOCKER_BIN)
+        let _ = Command::new(docker())
             .args(["rm", "--force", self.0])
             .stdout(Stdio::null())
             .status();

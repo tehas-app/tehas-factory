@@ -11,7 +11,7 @@ use std::process::Command;
 use tehas_core::home::Home;
 use tehas_core::testing::DOCKER_BIN;
 use work::{
-    body_sha256, commit, count_of, epoch, git_out, git_rc, has, lacks, root, security_doc_rows,
+    body_sha256, commit, count_of, epoch, git_out, has, lacks, root, security_doc_rows,
     security_line, security_of, unknown_options, Run, World, RUNNER, SECURITY_OPTS, WANT,
 };
 
@@ -27,6 +27,14 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
 
 fn before_retry(w: &World) -> PathBuf {
     with_suffix(&w.ws, ".before-retry")
+}
+
+/// The clones of starts that are there.
+fn starting(w: &World) -> Vec<PathBuf> {
+    let base = w.ws.display().to_string();
+    let base = base.strip_suffix("-7").unwrap();
+    let folders = tehas_core::issue_folders::Folders::of(base, "", 7);
+    folders.starting().unwrap()
 }
 
 fn there(p: &Path) -> bool {
@@ -193,7 +201,7 @@ fn a_product_with_no_gate_and_no_stack_the_runner_can_guess_parks_the_cycle_78_n
         "acme/widget has no .pi/verify-cmd and no package.json or Cargo.toml",
     );
     assert_eq!(docker_runs(&w), 0);
-    assert_eq!(git_rc(&w.ws, &["rev-parse", "--verify", "origin/main"]), 0);
+    assert!(!w.ws.exists() && starting(&w).is_empty());
 }
 
 #[test]
@@ -212,7 +220,7 @@ fn a_park_leaves_the_workspace_it_made_and_what_the_last_cycle_left_and_says_so(
         fs::read_to_string(br.join("left-over.txt")).unwrap(),
         "unrecoverable\n"
     );
-    has(&r.out, "holds what the last cycle left");
+    assert!(starting(&w).is_empty());
     assert_eq!(docker_runs(&w), 0);
 }
 
@@ -741,12 +749,8 @@ fn a_refresh_that_conflicts_in_one_file_starts_no_container_on_an_image_that_can
         w.refresh_conflict(),
         r#"{"branch":"main","more":0,"paths":["conflict.txt"],"pr":50}"#
     );
-    // The workspace is left as it was made: main's tip, no merge in it.
-    assert_eq!(git_out(&w.ws, &["status", "--porcelain"]), "");
-    assert_eq!(
-        fs::read_to_string(w.ws.join("conflict.txt")).unwrap(),
-        "main moved on\n"
-    );
+    // The clone of a start that ends before its container goes with it.
+    assert!(!w.ws.exists() && starting(&w).is_empty());
 }
 
 #[test]
@@ -1105,6 +1109,18 @@ fn an_image_that_gives_no_answer_or_not_json_stops_the_cycle() {
 }
 
 #[test]
+fn an_answer_that_another_program_still_holds_past_the_wait_stops_the_cycle() {
+    let w = world("held-answer");
+    caps_fresh(&w);
+    w.env("TEHAS_CAPS_WAIT", "2");
+    w.fs("caps-held", "");
+    let r = w.work7();
+    caps_refused(&w, &r);
+    has(&r.out, "gave no --capabilities answer (exit 124)");
+    assert_eq!(refused(&w), "caps-unreadable 124");
+}
+
+#[test]
 fn names_in_the_answer_are_not_run_as_patterns_beyond_their_own_characters() {
     let w = world("patterns");
     caps_fresh(&w);
@@ -1132,7 +1148,7 @@ fn the_push_checks_container_gets_the_workspace_the_same_variables_and_the_secur
         unknown_options(
             &pa,
             &w.image,
-            "--user -e -w -v --entrypoint --cap-drop --cap-add --security-opt --tmpfs",
+            "--user -e -w -v --name --entrypoint --cap-drop --cap-add --security-opt --tmpfs",
             "--rm"
         ),
         Vec::<String>::new()
@@ -1143,8 +1159,9 @@ fn the_push_checks_container_gets_the_workspace_the_same_variables_and_the_secur
     assert_eq!(count_of(&pa, "--tmpfs"), 1);
     // The workspace, and the cycle's credential folder read-only beside it:
     // the check's git signs from the two files there, as a cycle's does.
+    assert!(security_of(&pa, "--name")[0].starts_with("tehas-prepare-7-"));
     assert_eq!(
-        security_of(&pa, "-v"),
+        w.of_the_clone(security_of(&pa, "-v")),
         [
             format!("{}:{}", w.ws.display(), w.inside.display()),
             format!(
@@ -1455,26 +1472,9 @@ fn host_aliases_become_add_host_entries() {
 
 // --- The product's install ----------------------------------------------------
 
-/// A lockfile on top of the product, gate and all.
-fn lockfile(w: &World) {
-    fs::create_dir_all(w.upstream.join("extension")).unwrap();
-    fs::write(w.upstream.join("extension/bun.lock"), "{}\n").unwrap();
-    git_out(&w.upstream, &["add", "-f", "--", "extension/bun.lock"]);
-    commit(&w.upstream, "lock", None);
-    git_out(
-        &w.checkout,
-        &[
-            "fetch",
-            "-q",
-            &up(w),
-            "+refs/heads/main:refs/remotes/origin/main",
-        ],
-    );
-}
-
 fn locked(name: &str) -> World {
     let w = world(name);
-    lockfile(&w);
+    w.lockfile();
     caps_fresh(&w);
     w
 }
@@ -1517,7 +1517,7 @@ fn a_product_with_a_lockfile_is_installed_in_its_workspace_in_the_sandbox_before
     assert_eq!(security_line(&ia), format!("{SECURITY_OPTS} "));
     assert_eq!(ia[1], "--pull=never");
     assert_eq!(
-        security_of(&ia, "-v"),
+        w.of_the_clone(security_of(&ia, "-v")),
         [format!("{}:{}", w.ws.display(), w.inside.display())]
     );
     assert_eq!(

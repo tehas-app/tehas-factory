@@ -37,6 +37,7 @@ use tehas_core::credit::Credits;
 use tehas_core::hold::{Held, Report, HELD_TEXT_MAX};
 use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::left_containers;
 use tehas_core::poll_cost::{read_tally, Writes};
 use tehas_core::verb::Verb;
 
@@ -116,6 +117,25 @@ fn refresh_warn(snap: &Value) -> impl Iterator<Item = &str> {
 fn pass(lines: &[String]) {
     for l in lines {
         tehas_core::outln!("{l}");
+    }
+}
+
+/// A step of the poll beside its decision that writes or starts something. The one
+/// place that asks for such a step whether the poll is dry: both ways are named,
+/// `act`, and the lines that a dry poll says in its place.
+fn beside(
+    dry: bool,
+    w: &mut Writer,
+    would: impl FnOnce(&mut Writer) -> Vec<String>,
+    act: impl FnOnce(&mut Writer, &mut Vec<String>),
+) {
+    let mut lines = Vec::new();
+    match dry {
+        true => lines = would(w),
+        false => act(w, &mut lines),
+    }
+    for l in &lines {
+        say(l);
     }
 }
 
@@ -282,7 +302,7 @@ fn own_words(hook: bool, words: &[&str]) -> Vec<String> {
 
 /// The poll's own defaults for the two bounds of a planning turn: seconds a
 /// turn may run, and turns a session may take.
-const PLAN_DEFAULTS: (u64, u64) = (3600, 20);
+const PLAN_DEFAULTS: (u64, u64) = (3600, crate::settings::PLAN_MAX_TURNS);
 
 /// One bound of a planning turn as the poll was given it, read by the rule
 /// the settings load reads it with, so the poll refuses what the load
@@ -754,10 +774,27 @@ pub fn run_poll(
         ));
         return 78;
     }
+    let work_dir = PathBuf::from(std::env::var("TEHAS_WORK_DIR").unwrap_or_default());
+    let works = work_dir.parent().unwrap_or(Path::new("/"));
+    if !dry {
+        let secs = std::env::var("TEHAS_POLL_SECS").ok();
+        let secs: u64 = secs.and_then(|s| s.parse().ok()).unwrap_or(120);
+        if let Err(e) = tehas_core::tree_ages::count(home, works, 2 * secs) {
+            say(&format!("WARN: the age of the workspaces could not be counted ({e}), so none gets older by this poll"));
+        }
+    }
     let started = tehas_core::time::now_f64();
     let adopted = adopt_login(home, settings);
     let settings = adopted.as_ref().unwrap_or(settings);
     let mut w = writer(home, settings, 0, tehas_core::time::now(), events);
+    // Before the decision, so that an issue whose container stays takes no place.
+    let docker = tehas_core::sandbox::DOCKER;
+    beside(
+        dry,
+        &mut w,
+        |_| left_containers::would_end(home, docker, works),
+        |_, lines| lines.extend(left_containers::end(home, docker, works)),
+    );
     w.assignee = match wiring.assignee {
         Some(Ok(id)) => Some(id),
         Some(Err(why)) => {
@@ -863,29 +900,16 @@ fn body(
     // poll pays it for no reason. A journal the store would not answer is not
     // an empty one, so its WARN is said and the settling waits for the next
     // poll.
-    if !dry {
-        let mut lines = Vec::new();
-        let open = w.journal_open(&mut lines);
-        for l in &lines {
-            say(l);
-        }
+    beside(dry, w, Writer::would_settle, |w, lines| {
+        let open = w.journal_open(lines);
         if let Some(open) = open.filter(|open| !open.is_empty()) {
-            let mut lines = Vec::new();
-            w.settle_actions(w.before, open, &mut lines);
-            for l in &lines {
-                say(l);
-            }
+            w.settle_actions(w.before, open, lines);
         }
-    }
-    if !dry {
-        let mut lines = Vec::new();
-        w.owed_notes(&mut lines);
-        for l in &lines {
-            say(l);
-        }
-    }
-    if !dry && status_due(home, w.before) {
-        refresh_status(w);
+    });
+    beside(dry, w, Writer::would_send_owed, Writer::owed_notes);
+    if status_due(home, w.before) {
+        let would = "would run the status, which gives the shipped label to each closed issue that a merged pull request closed and that lacks it";
+        beside(dry, w, |_| vec![would.into()], |w, _| refresh_status(w));
     }
     let now = w.before;
     let mut src = Sources {
@@ -976,16 +1000,15 @@ fn body(
     // While a push fault stands nothing starts that could find out that the push
     // works again. Past its wait the poll starts a check that belongs to no
     // issue, when something waits for it. The fault on record still holds this
-    // poll. A dry poll starts none.
-    if !dry {
-        if let Some(line) = w.push_probe_said() {
-            say(&line);
-        }
-        if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
-            && may_start(&snap)
-        {
-            say(&w.push_probe());
-        }
+    // poll. A dry poll says so and starts none.
+    if let Some(line) = (!dry).then_some(&*w).and_then(Writer::push_probe_said) {
+        say(&line);
+    }
+    if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
+        && may_start(&snap)
+    {
+        let would = |_: &mut Writer| vec!["would ask the sandbox whether it can push".to_string()];
+        beside(dry, w, would, |w, lines| lines.push(w.push_probe()));
     }
     // Before its first start, and
     // only when one stands ready to be made, the poll asks the image once
@@ -1090,6 +1113,12 @@ fn body(
                 say(&d.log[l]);
                 continue;
             }
+            PlanStep::Would(l, a) => {
+                if d.may_say(a) {
+                    say(&d.log[l]);
+                }
+                continue;
+            }
             PlanStep::SweepLocks => {
                 sweep_locks(w, dry);
                 continue;
@@ -1190,7 +1219,8 @@ fn body(
     if d.exit == 0 && d.tidy && !dry {
         write_starts(home, &d);
     }
-    if d.exit == 0 && d.tidy && !d.paused && !dry {
+    // A dry poll goes through the same steps, whose hands say what they would do.
+    if d.exit == 0 && d.tidy && !d.paused {
         let mut root = RootCheck {
             snap: Snapshot::parse(&snap),
             settings,
@@ -1199,9 +1229,9 @@ fn body(
             src: &mut src,
             identity,
         };
-        let doubts = finish_step(home, root.again(), w, &snap, &d);
+        let doubts = finish_step(home, root.again(), w, &snap, &d, dry);
         report_again(home, w, &mut d, doubts);
-        auto_finish_step(home, root, w, &snap, &d);
+        auto_finish_step(home, root, w, &snap, &d, dry);
     }
     // A poll that held an issue for a read it could not make still says so
     // in its status, having decided the rest.
@@ -1405,6 +1435,8 @@ impl<'s> RootCheck<'_, 's> {
 /// The poll's hands for the finish step: its writes and the host's
 /// `tehas-cycle finish`, or the command `TEHAS_FINISH_CMD` names for a test.
 struct FinishHands<'a, 's> {
+    /// The hands of a dry poll do nothing and say what they would do.
+    dry: bool,
     root: RootCheck<'a, 's>,
     w: &'a mut Writer,
     cmd: String,
@@ -1420,8 +1452,15 @@ impl crate::finish::Hands for FinishHands<'_, '_> {
         self.root.stands(n, root, self.w)
     }
 
+    fn goes(&mut self, would: String) -> bool {
+        self.goes_on(&would)
+    }
+
     fn unlabel(&mut self, n: u64) -> bool {
         let label = crate::finish::LABEL;
+        if !self.goes_on(&format!("would take {label} off #{n}")) {
+            return true;
+        }
         let done = format!("finish #{n}: {label} off");
         let fail = format!("WARN: label change on #{n} failed: --remove-label {label}");
         let off = LabelChange::new(n, &[label], fail)
@@ -1443,6 +1482,9 @@ impl crate::finish::Hands for FinishHands<'_, '_> {
     }
 
     fn acted(&mut self, n: u64, by: &str, at: &str) {
+        if self.dry {
+            return;
+        }
         // `ticket.acted` of the ask the step took, keyed on the moment the
         // asker's label event says (T11.9).
         let mut log = Vec::new();
@@ -1479,6 +1521,10 @@ impl crate::auto_finish::Hands for FinishHands<'_, '_> {
         self.root.stands(n, root, self.w)
     }
 
+    fn goes(&mut self, would: String) -> bool {
+        self.goes_on(&would)
+    }
+
     fn finish(&mut self, n: u64, reason: &str) -> Result<String, String> {
         self.run(n, reason)
     }
@@ -1492,6 +1538,9 @@ impl crate::auto_finish::Hands for FinishHands<'_, '_> {
     }
 
     fn keep(&mut self, r: &tehas_core::end_fault::EndFault) -> bool {
+        if self.dry {
+            return true;
+        }
         match tehas_core::end_fault::write(Path::new(&self.home), r) {
             Ok(()) => true,
             Err(why) => {
@@ -1502,6 +1551,9 @@ impl crate::auto_finish::Hands for FinishHands<'_, '_> {
     }
 
     fn drop(&mut self, n: u64) {
+        if self.dry {
+            return;
+        }
         if let Err(why) = tehas_core::end_fault::remove(Path::new(&self.home), n) {
             say(&format!(
                 "WARN: the failed end of #{n} could not be removed: {why}"
@@ -1511,8 +1563,21 @@ impl crate::auto_finish::Hands for FinishHands<'_, '_> {
 }
 
 impl FinishHands<'_, '_> {
+    /// Whether these hands do what comes next: those of a dry poll say `would`
+    /// in its place.
+    fn goes_on(&self, would: &str) -> bool {
+        if self.dry {
+            say(would);
+        }
+        !self.dry
+    }
+
     /// `tehas-cycle finish` for `n`.
     fn run(&mut self, n: u64, reason: &str) -> Result<String, String> {
+        // The step asks `goes` first. This is the wall behind it.
+        if self.dry {
+            return Err("a dry poll finishes nothing".into());
+        }
         let args: Vec<String> = [
             "finish",
             &n.to_string(),
@@ -1549,6 +1614,10 @@ impl FinishHands<'_, '_> {
             say: reply.text,
             markers: reply.markers,
         };
+        if self.dry {
+            post.would().iter().for_each(|line| say(line));
+            return;
+        }
         let done = self.w.apply(&[Value::from(&post)]);
         for l in &done.log {
             say(l);
@@ -1566,6 +1635,7 @@ fn finish_step(
     w: &mut Writer,
     snap: &Value,
     d: &crate::Decision,
+    dry: bool,
 ) -> Vec<Held> {
     use crate::finish::{by_person, counted, step, turns, Ask};
     use tehas_core::events::Events;
@@ -1631,7 +1701,7 @@ fn finish_step(
         });
     }
     let credits = root.credits.clone();
-    let mut hands = finish_hands(home, root, w);
+    let mut hands = finish_hands(home, root, w, dry);
     step(settings, &credits, &asks, &mut hands);
     hands.held
 }
@@ -1640,8 +1710,10 @@ fn finish_hands<'a, 's>(
     home: &Path,
     root: RootCheck<'a, 's>,
     w: &'a mut Writer,
+    dry: bool,
 ) -> FinishHands<'a, 's> {
     FinishHands {
+        dry,
         cmd: std::env::var("TEHAS_FINISH_CMD")
             .ok()
             .filter(|c| !c.is_empty())
@@ -1671,6 +1743,7 @@ fn auto_finish_step(
     w: &mut Writer,
     snap: &Value,
     d: &crate::Decision,
+    dry: bool,
 ) {
     use crate::auto_finish::{order, step, wants, Case, PER_POLL};
     let records = tehas_core::end_fault::all(home);
@@ -1725,7 +1798,7 @@ fn auto_finish_step(
         };
     }
     cases.extend(rest);
-    let mut hands = finish_hands(home, root, w);
+    let mut hands = finish_hands(home, root, w, dry);
     step(cases, now, &mut hands, settings);
 }
 
@@ -2485,7 +2558,7 @@ mod tests {
             src: &mut src,
             identity: |_| Err(tehas_ports::Outcome::NotFound),
         };
-        super::auto_finish_step(&home, root, &mut w, &snap, &d);
+        super::auto_finish_step(&home, root, &mut w, &snap, &d, false);
         // No port answered, so nothing was decided of the record: it stands
         // for the next poll, which reads the issue on the ports or waits
         // again. Nothing ran, and the step's own line says why.

@@ -1275,13 +1275,18 @@ fn a_plugin_unbuilt_at_its_pin_holds_the_start() {
 /// state recorded, and no start of it goes.
 #[test]
 fn a_refused_plugin_names_its_refusal_in_the_hold() {
+    // The hold masks the refusal it carries.
+    let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
     let door = a_door("state-refused", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_timed(true, 30));
     let home = TestDir::new("state-refused");
     served(home.path(), PLUGIN);
     fs::write(
         home.path().join("plugins").join(PLUGIN).join("state.json"),
-        State::refused(COMMIT, "vetting refused the dist").json(),
+        // As a tehas that masked no refusal left it.
+        State::refused(COMMIT, "vetting refused the dist with WORD")
+            .json()
+            .replace("WORD", &token),
     )
     .expect("the refused state stands");
     let step = the_gate_env(
@@ -1296,10 +1301,15 @@ fn a_refused_plugin_names_its_refusal_in_the_hold() {
     assert!(step.proceed.is_empty(), "refused at the pin is no allow");
     assert_eq!(step.held.len(), 1, "the refused state holds");
     assert!(
+        !step.held[0].text.contains(&token[4..20]),
+        "{}",
+        step.held[0].text
+    );
+    assert!(
         step.held[0]
             .text
-            .contains("it is refused: vetting refused the dist"),
-        "the hold carries the refusal's own why: {}",
+            .contains("it is refused: ***; to end this hold"),
+        "the hold says that it is refused: {}",
         step.held[0].text
     );
     names_the_way_out(&step.held[0].text);
@@ -2423,6 +2433,7 @@ fn a_gate_component_past_a_module_s_cap_is_asked_without_the_entry_in_its_module
             signal: None,
             out: big.clone(),
             err: String::new(),
+            as_it_came: None,
             why: None,
             over: None,
         },
@@ -2773,6 +2784,23 @@ fn a_gated_hook_entry_of_no_known_shape_holds_the_start() {
         x.ran
     );
     names_the_way_out(&step.held[0].text);
+}
+
+/// The words of a manifest are no refusal kept as a state, and the hold masks
+/// them all the same.
+#[test]
+fn a_hold_masks_what_the_manifest_says() {
+    let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+    let door = a_door("hook-masked", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(&format!("dist/hook/{token}.txt"), None));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(step.held.len(), 1);
+    let text = &step.held[0].text;
+    let held = "the gate hook of plugin guard: ***; to end this hold";
+    assert!(
+        text.contains(held) && !text.contains(&token[4..20]),
+        "{text}"
+    );
 }
 
 /// Listing the extension is not enough: a `.wasm` entry the manifest does

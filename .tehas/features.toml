@@ -26,10 +26,9 @@ description = "Plugins: a repository's own code beside the factory. A host turns
 added = 2026-11-21
 
 [features.read-interface]
-state = "building"
+state = "shipped"
 description = "Plain JSON over HTTPS for programs that read a factory"
 added = 2026-12-27
-retire-by = 2027-03-27
 
 [features.remote-runner]
 state = "building"

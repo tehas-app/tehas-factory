@@ -5,6 +5,10 @@ description: "A read-only MCP server for agents outside the host: what it shows,
 
 # The MCP server
 
+**The MCP server is deprecated from 2.4 and leaves the factory in 3.0.** It works as before
+until then. [The contract](/contract#deprecated-the-mcp-server) names what takes the place of each
+tool, command and setting; for programs that is mostly [the read interface](/read-interface).
+
 Agents outside this host, such as Hermes or OpenClaw agents, can ask a factory
 how it is doing over MCP: whether it is working, what is in line, what ended,
 and a running cycle's console, as the dashboard shows them, one issue's story, and the sessions of the last 30 days and their logs, masked,

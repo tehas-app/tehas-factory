@@ -32,15 +32,19 @@ pub const MOST_LEFT: usize = 100;
 
 static AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9T:.Z-]+\z").unwrap());
 static BY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9-]+\z").unwrap());
+
+fn how_regex(words: &[&str]) -> Regex {
+    let pattern = words
+        .iter()
+        .map(|word| regex::escape(word))
+        .collect::<Vec<_>>()
+        .join("|");
+    Regex::new(&format!("^({pattern})\\z")).unwrap()
+}
+
 // The words are core's set, joined: attach reads a manifest's how and must
 // accept exactly the words `approval-record` writes.
-static HOW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        "^({})\\z",
-        tehas_core::grammar::APPROVAL_HOWS.join("|")
-    ))
-    .unwrap()
-});
+static HOW: LazyLock<Regex> = LazyLock::new(|| how_regex(&tehas_core::grammar::APPROVAL_HOWS));
 
 static NULL: Value = Value::Null;
 static NONE: Value = Value::Array(Vec::new());
@@ -1022,6 +1026,13 @@ fn write_whole(file: &Path, manifest: &str) -> Result<(), Refused> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_how_regex_escapes_each_word() {
+        let how = how_regex(&["a.b"]);
+        assert!(how.is_match("a.b"));
+        assert!(!how.is_match("axb"));
+    }
 
     /// The how of a manifest is the set core's `grammar` owns: exactly those
     /// words match, and no shape a manifest must not carry does.

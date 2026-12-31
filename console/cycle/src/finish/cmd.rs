@@ -31,8 +31,8 @@ pub const BOUND: Duration = Duration::from_secs(600);
 /// How long docker may take for one question, and to end a container.
 const ASKED: Duration = Duration::from_secs(30);
 
-/// How long it may take to end one when the run was stopped, and then to leave:
-/// who stops a run waits [`tehas_core::call::GRACE`] for all of it.
+/// How long it may take to end one when the run was stopped, and again to say that
+/// it is gone, and then to leave: who stops a run waits [`tehas_core::call::GRACE`] for all of it.
 const ENDED: Duration = Duration::from_secs(2);
 const LEFT: Duration = Duration::from_secs(1);
 
@@ -149,7 +149,9 @@ pub trait Host {
     /// End what [`Host::sender`] started and a call that failed may have left.
     fn end_sender(&mut self);
 
-    /// Take the run's scratch away, the one thing every path does.
+    /// Take the run's scratch away, the one thing every path does. It stays where
+    /// docker does not say that the run's container is gone: the folder names the
+    /// container, and the next sweep ends both.
     fn clean(&mut self, dir: &Path);
 
     /// The flag that a signal to the run sets. No call is made once it is set.
@@ -215,6 +217,15 @@ impl Live {
         Live {
             docker: docker.display().to_string(),
             ..self
+        }
+    }
+
+    /// How long docker may take over the end of this run.
+    fn time_to_end(&self) -> Duration {
+        if self.stop.load(Ordering::SeqCst) {
+            ENDED
+        } else {
+            ASKED
         }
     }
 
@@ -284,7 +295,7 @@ impl Host for Live {
     }
 
     fn sender(&self, workspace: &Path) -> String {
-        self.sender.words(workspace)
+        self.sender.words(&self.docker, workspace)
     }
 
     fn end_sender(&mut self) {
@@ -292,9 +303,7 @@ impl Host for Live {
             return;
         };
         let args = ["rm", "-f", &reader.name].map(String::from);
-        let stopped = self.stop.load(Ordering::SeqCst);
-        let bound = if stopped { ENDED } else { ASKED };
-        let last = Instant::now() + bound;
+        let last = Instant::now() + self.time_to_end();
         for ask in 1..=ENDS {
             let left = last.saturating_duration_since(Instant::now());
             let done = self.ask_docker(&args, left, LEFT, &AtomicBool::new(false));
@@ -307,9 +316,15 @@ impl Host for Live {
     }
 
     fn clean(&mut self, dir: &Path) {
+        if let Some(reader) = self.sender.container() {
+            let there =
+                tehas_core::sandbox::containers_within(&self.docker, self.time_to_end(), LEFT);
+            if there.is_none_or(|all| all.contains(&reader.name)) {
+                return;
+            }
+        }
         if dir_exists(dir) {
-            tehas_core::finish_folder::flatten(dir);
-            let _ = std::fs::remove_dir_all(dir);
+            tehas_core::finish_folder::remove(dir);
         }
     }
 
@@ -623,5 +638,12 @@ mod tests {
         };
         let host = Live::on_path(&path, reader).unwrap();
         assert_eq!(host.docker, tehas_core::testing::DOCKER_BIN);
+        // One docker for its questions and for the line that git gives to a shell.
+        let line = host.sender(Path::new("/w"));
+        let (first, rest) = line.split_once(' ').unwrap();
+        assert_eq!(first, tehas_core::install::quoted(DOCKER));
+        let other = host.with_docker(Path::new("/other/docker"));
+        let quoted = tehas_core::install::quoted("/other/docker");
+        assert_eq!(other.sender(Path::new("/w")), format!("{quoted} {rest}"));
     }
 }

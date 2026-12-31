@@ -53,6 +53,8 @@ fn checkout(name: &str, suite: &str) -> (TestDir, PathBuf) {
     .unwrap();
     write_exe(d.join("bin/node"), "#!/bin/sh\n").unwrap();
     fs::write(tree.join("a.txt"), "one\n").unwrap();
+    // The architecture test, which runs in every mode: a script that checks nothing.
+    fs::write(tree.join("scripts/architecture.py"), "").unwrap();
     git(&tree, &["init", "-q", "-b", "main"]);
     git(&tree, &["add", "-A"]);
     git(&tree, &["commit", "-q", "-m", "base"]);
@@ -171,10 +173,12 @@ fn a_run_that_leaves_the_checkout_alone_passes_and_none_is_compared_outside_git(
     let (d, tree) = checkout("alone", "");
     assert_eq!(gate(&d, &tree, &[]), (Some(0), format!("ok    {STEP}")));
     fs::remove_dir_all(tree.join(".git")).unwrap();
+    // Outside git the step is a skip line; the gate fails all the same, as
+    // the architecture test finds no base to compare with.
     assert_eq!(
         gate(&d, &tree, &[]),
         (
-            Some(0),
+            Some(1),
             format!("skip  {STEP} (git reads no checkout here)")
         )
     );
@@ -265,7 +269,8 @@ fn the_change_is_measured_from_the_branch_that_origin_head_names() {
 }
 
 /// A project's branch that shares no commit with the work is no reason to
-/// measure from another one: everything runs.
+/// measure from another one: everything runs, and the architecture test,
+/// which has no base to compare with, fails.
 #[test]
 fn a_named_branch_without_a_common_commit_asks_for_the_whole_gate() {
     let (d, tree) = checkout("apart", "");
@@ -276,7 +281,9 @@ fn a_named_branch_without_a_common_commit_asks_for_the_whole_gate() {
     let to = "refs/remotes/origin/v2.4";
     git(&tree, &["symbolic-ref", "refs/remotes/origin/HEAD", to]);
     let (rc, said, err) = run(&d, &tree, &["--changed"]);
-    assert_eq!(rc, Some(0), "{said}{err}");
+    assert_eq!(rc, Some(1), "{said}{err}");
+    let arch = "FAIL  the architecture test (scripts/architecture.py)\n      no merge base of HEAD with origin/v2.4 here";
+    assert!(said.contains(arch), "{said}");
     let whole = "note  the full gate: there is no merge base with origin/v2.4\n";
     assert!(said.contains(whole), "{said}");
 }

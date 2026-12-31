@@ -422,7 +422,7 @@ pub enum Action {
         pr: String,
         body: String,
     },
-    /// The workspace removed, with the one moved aside; `warn` instead when
+    /// The workspace removed, and no tree that was set aside; `warn` instead when
     /// its directory is not one tehas work marked.
     Tidy {
         remove: Vec<String>,
@@ -1322,6 +1322,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         log_where += &format!(", and what its driver said is in `~/tehas/logs/{log}{end}` there");
     }
     let kept_said = workspace::kept(f);
+    let (beside, standing) = (workspace::beside(f), workspace::standing(f));
     let tidy = workspace::tidy(f);
     let mut rc = f.rc;
     // A refresh lean finished answers 0 with a handoff: it merged the base
@@ -1412,7 +1413,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         if rc == 0 && status == "merged" {
             r.arm = "merged";
             r.actions.push(comment(&|s| {
-                format!("Tehas cycle finished: {summary}. The change was merged: {merged_pr}{killed}{s}")
+                format!("Tehas cycle finished: {summary}. The change was merged: {merged_pr}{beside}{killed}{s}")
             }));
             r.actions.push(tidy);
         } else {
@@ -1447,12 +1448,12 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                 format!("Pull request #{refreshed}")
             };
             r.actions.push(comment(&|s| {
-                format!("Tehas started no refresh: {fault}. {its} is still open, as it was, and its refresh starts by itself once the push works again; {log_where}.{s}")
+                format!("Tehas started no refresh: {fault}. {its} is still open, as it was, and its refresh starts by itself once the push works again; {log_where}.{standing}{s}")
             }));
         } else {
             r.actions.push(to(State::NeedsPerson));
             r.actions.push(comment(&|s| {
-                format!("Tehas started no cycle: {fault}, and nothing of it ran. Once the push works again, a person applies `tehas:ready` to this issue once more; {log_where}.{s}")
+                format!("Tehas started no cycle: {fault}, and nothing of it ran. Once the push works again, a person applies `tehas:ready` to this issue once more; {log_where}.{standing}{s}")
             }));
         }
     } else if *unread && !no_push {
@@ -1471,7 +1472,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             branch.clone()
         };
         r.actions.push(park(park_args("", cap, &status, step, &pr), format!(
-            "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `{}` ({summary}). Nothing was removed; {log_where}.{killed}{open_pr}{foreign}",
+            "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `{}` ({summary}). Nothing was removed. {kept_said}; {log_where}.{killed}{open_pr}{foreign}",
             said_branch(&b)
         ), String::new()));
     } else if (continued
@@ -1508,7 +1509,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             String::new()
         };
         r.actions.push(comment(&|s| {
-            format!("Tehas cycle finished: {summary}. Pull request waiting for a human: {pr}{again}{killed}{s}")
+            format!("Tehas cycle finished: {summary}. Pull request waiting for a human: {pr}{beside}{again}{killed}{s}")
         }));
         let u = if usage.is_empty() {
             "No token usage was recorded for this cycle.".to_string()
@@ -1678,12 +1679,12 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                 runner_rc,
                 &log_where,
             );
-            parked = said.text;
+            parked = said.text + &standing;
             park_why = said.reason;
         } else if let Some(said) = &conflicted {
             r.arm = "refresh-conflict";
             park_why = crate::conflict::NOTE;
-            parked = format!("{said} {log_where}.{killed}");
+            parked = format!("{said} {log_where}.{standing}{killed}");
         } else if provider {
             // The kind is the result's word, and the result is the container's:
             // the park is said as an outage but owes no retry of its own.
@@ -1693,7 +1694,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             } else {
                 format!(": {reason}")
             };
-            parked = format!("Tehas cycle parked by a provider outage: {summary} (runner exit {runner_rc}), cap `{cap}`{rs}; {log_where}.{killed}{open_pr}{foreign}");
+            parked = format!("Tehas cycle parked by a provider outage: {summary} (runner exit {runner_rc}), cap `{cap}`{rs}; {log_where}. {kept_said}.{killed}{open_pr}{foreign}");
             parked += " Only the cycle's own result names the outage, so tehas does not start it again on its own: it waits for a person.";
         }
         parked_now = true;

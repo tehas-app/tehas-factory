@@ -383,6 +383,16 @@ fn main() {
             if start.console.is_empty() || start.status_cmd.is_empty() {
                 wrong(&args);
             }
+            // What the end removes wants the issue's lock. A report by itself takes it.
+            // Where it cannot, the end says so and leaves the folders: the report is
+            // owed all the same.
+            let path = Home::new(&home).cycle_note(start.issue, Note::Lock);
+            let own = !lock::held_here(&path);
+            let held = own.then(|| lock::take(&path, Duration::ZERO));
+            let held = held.and_then(|taken| taken.ok().flatten());
+            if let Some(f) = &held {
+                lock::hand_down(f).unwrap_or_else(|e| fail(e));
+            }
             ports_start(&home);
             std::process::exit(apply::run(&home, &start, handles));
         }

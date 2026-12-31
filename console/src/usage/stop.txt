@@ -26,7 +26,7 @@ What goes is only what says a cycle runs, is owed, or is parked:
                  the issue again on its own after a provider outage
   live/console-<issue>.txt
   ~/.pi/agent/ensemble-runs/issue-<issue>
-  work/<repo>-<issue>, with its .state, .before-retry and .images beside it,
+  work/<repo>-<issue>, with its .state and .images beside it and its scratch,
                  unless --keep-workspace
   work/<repo>-<issue>.finish.<number>, what a killed finish left, when nothing
                  works in it, unless --keep-workspace
@@ -40,6 +40,7 @@ the end of its container can take some minutes, so wait until it has ended and
 run this again. Any other process that holds the lock gets no signal: it is
 named, and nothing is removed. Where a cycle was killed, its container works on
 and holds the lock: this names the container, and ending it frees the rest.
+Then run this again, with --keep-workspace to keep what the cycle wrote.
 
 Before the unit or the process is asked to stop, one line goes to state/cycles/<issue>.stopped:
 the time and the account. tehasbot cycle reads it and says in the record that
@@ -63,6 +64,12 @@ approval on the state store, state/cycles/<issue>.json, .manifest.json,
 .runner_exit and .status, and everything under logs/. A cycle stopped by hand
 did not end well, and nothing here records its pi-rukas as proven.
 
+A workspace that a retry set aside, work/<repo>-<issue>.before-retry.<time>,
+stays: it goes by its age, after TEHAS_WORKSPACE_KEEP_DAYS. Each one is named.
+The workspace itself goes only where it is on record as the one of the last
+start. Else it is the work of a cycle before, of a retry whose container never
+ran or of an older version: it is set aside so too, and named.
+
 Usage:
   tehas stop <issue>                    end the cycle, take its workspace too
   tehas stop <issue> --keep-workspace   end it and keep the workspace to read
@@ -71,7 +78,11 @@ Usage:
 Each path is built from TEHAS_HOME, the repository name in the settings and
 the issue number, never from a glob: stopping #5 touches nothing of #51 or
 #55. Nothing is removed while a cycle holds that issue's lock, and the lock is
-held for as long as the removals take, so no cycle starts among them.
+held for as long as the removals take, so no cycle starts among them. docker is
+asked once more under that lock. Until it says that the containers of the issue
+are gone, one may be at work in the workspace: then nothing of the issue goes
+and its label stays, this says what is still there, and exits 1. With a docker
+that is broken the leftovers stay until it answers.
 
 Before anything goes, systemd and docker are asked what is at work. Where one
 of them does not answer, that is said, and nothing is stopped or removed. When

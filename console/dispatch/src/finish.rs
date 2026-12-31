@@ -473,6 +473,9 @@ pub trait Hands {
     /// Whether the approval `root` that the cycle rests on still stands, asked
     /// last, of the millwright's ask alone.
     fn stands(&mut self, n: u64, root: &Base) -> Result<(), Halt>;
+    /// Whether the finish runs. The hands of a dry poll say `would` in its place
+    /// and answer no.
+    fn goes(&mut self, would: String) -> bool;
     /// `tehas:finish` off the issue; false when it did not come off.
     fn unlabel(&mut self, n: u64) -> bool;
     /// Record the person's ask as `ticket.acted`, keyed on the moment their
@@ -598,6 +601,13 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
                 if let Err(Halt::Unread(why)) = stands {
                     hands.log(log_line::wait(n, format!("{LABEL} waits: {why}; an allowed account's own {LABEL} runs it without that"
                     )));
+                    continue;
+                }
+                let would = format!(
+                    "would take {LABEL} off #{n}, finish it, which may open its pull request, and say there how that ended, asked by {by} ({how}): {}",
+                    one_line(&reason)
+                );
+                if stands.is_ok() && !hands.goes(would) {
                     continue;
                 }
                 if !hands.unlabel(n) {

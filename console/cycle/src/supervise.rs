@@ -144,10 +144,8 @@ fn commit_of(cmd: &[&str], image: &str, bound: Duration) -> Option<String> {
         "{{index .Config.Labels \"tehas.rukas\"}}|{{index .Config.Labels \"tehas.rukas.images\"}}";
     let args = strings(cmd, &["image", "inspect", "--format", format, image]);
     let out = run_full(cmd[0], &args, None, bound, READ_GRACE, &[]);
-    if !out.ok() {
-        return None;
-    }
-    let commit = out.out.lines().next()?.split('|').next()?;
+    let said = out.answer()?;
+    let commit = said.lines().next()?.split('|').next()?;
     let shaped = (7..=40).contains(&commit.len())
         && commit
             .bytes()
@@ -480,6 +478,14 @@ fn supervise(
 /// on `events`. Its exit status.
 pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     let n = g.issue.to_string();
+    if let Err(e) = tehas_core::issue_folders::begin(
+        &Home::new(home).cycle_note(g.issue, cycle_notes::Note::Lock),
+    ) {
+        log(&format!(
+            "ERROR: #{n}: the record of the last workspace could not be cleared: {e}, not starting a cycle"
+        ));
+        return 78;
+    }
     let answer = match start_on_record(home, g.issue, events) {
         Ok(a) => a,
         Err(rc) => return rc,

@@ -181,21 +181,15 @@ impl Poll<'_> {
     /// taken away with the note, and a reply's choice is answered by the
     /// note, which the next poll sees after it and reads the reply no more.
     pub(super) fn decline(&mut self, n: u64, ans: &Asked, note: Option<&str>) {
-        self.decline_failing(n, ans, note, None);
-    }
-
-    /// A decline whose failure to take an answer away logs `fail`, or the
-    /// default line when None.
-    fn decline_failing(&mut self, n: u64, ans: &Asked, note: Option<&str>, fail: Option<String>) {
         if ans.tick.answered {
             let question = match &ans.comment {
                 Some(Given::Number(c)) => c.as_u64().unwrap_or(0),
                 _ => 0,
             };
-            self.drop_answer_failing(n, question, note, fail);
+            self.drop_answer(n, question, note);
             return;
         }
-        if let (Some(note), false) = (note, self.dry) {
+        if let Some(note) = note {
             let question = tehas_ports::CommentId::new(Given::said(ans.comment.as_ref()));
             self.act(Action::Say {
                 issue: n,
@@ -214,12 +208,6 @@ impl Poll<'_> {
     /// to compare, never a reason to ask again.
     fn adopt(&mut self, n: u64, id: &str, ans: &Asked) {
         use tehas_core::question::{q_text, question_sum};
-        if self.dry {
-            self.log(format!(
-                "would adopt the sum of #{n}'s question as its visible text's"
-            ));
-            return;
-        }
         self.act(Action::Adopt {
             issue: n,
             id: id.to_string(),
@@ -244,16 +232,10 @@ impl Poll<'_> {
             ));
             return;
         };
-        if self.dry {
-            self.log(format!(
-                "would ask #{n}'s question again in the words of 2.0"
-            ));
-            return;
-        }
         let offers: Vec<&str> = r.offers.iter().map(|c| c.word()).collect();
         // A stop closed with nothing to ask waits on no question any more.
         let unlabel = r.body.is_none().then(|| ASKS[0].to_string());
-        self.act(Action::Reask {
+        let again = Action::Reask {
             unlabel,
             issue: n,
             kind: ans.kind.clone(),
@@ -262,33 +244,20 @@ impl Poll<'_> {
             since: ans.revision.clone(),
             body: r.body,
             offers: offers.join(","),
-        });
+        };
+        self.act_as(
+            again,
+            format!("would ask #{n}'s question again in the words of 2.0"),
+        );
     }
 
     /// The answer `tehas answer` gave to question `question` taken away, as a
-    /// box is unticked, with its note. A dry run takes nothing away.
+    /// box is unticked, with its note.
     pub(super) fn drop_answer(&mut self, n: u64, question: u64, note: Option<&str>) {
-        self.drop_answer_failing(n, question, note, None);
-    }
-
-    /// A drop of an answer whose failure logs `fail`, or the default line
-    /// when None.
-    fn drop_answer_failing(
-        &mut self,
-        n: u64,
-        question: u64,
-        note: Option<&str>,
-        fail: Option<String>,
-    ) {
-        if self.dry {
-            return;
-        }
         self.act(Action::AnswerDrop {
             issue: n,
             id: question,
-            fail: fail.unwrap_or_else(|| {
-                format!("WARN: could not take away the answer to the question on #{n}")
-            }),
+            fail: format!("WARN: could not take away the answer to the question on #{n}"),
             say: note.map(str::to_string),
         });
     }
@@ -302,9 +271,6 @@ impl Poll<'_> {
             n,
             format!("pull request {url} is open and closes it"),
         ));
-        if self.dry {
-            return;
-        }
         let note = format!(
             "Retry was asked for and nothing was started: {url} is open and closes this issue. Merge or close that pull request, then answer retry again."
         );
@@ -368,19 +334,10 @@ impl Poll<'_> {
             let Some(start) = self.retry_start(n, &have, &q, &retry)? else {
                 continue;
             };
-            if self.dry {
-                self.log(format!(
-                    "would run a cycle for #{n} (retry answered by {})",
-                    start.starter
-                ));
-                return Err(End(0));
-            }
+            let why = format!("retry answered by {}", start.starter);
             self.d.picked.push(n);
             self.act_gates(n);
-            self.act_start(n, start);
-            // The answer of `tehas answer` is spent; a reply needs nothing: its
-            // question is no longer on record.
-            self.decline_failing(n, &q.ans, None, Some(format!("WARN: could not take away the answer to the retry on #{n}; its question is no longer on record, so it starts nothing more")));
+            self.act_start(n, start, Some(why));
             return Err(End(0));
         }
         Ok(())
@@ -520,9 +477,7 @@ impl Poll<'_> {
                 n,
                 format!("{by} answered a choice its question does not offer"),
             ));
-            if !self.dry {
-                self.decline(n, ans, Some("The reply names a choice this question does not offer, so nothing was started. Reply with the word of one of the choices it lists."));
-            }
+            self.decline(n, ans, Some("The reply names a choice this question does not offer, so nothing was started. Reply with the word of one of the choices it lists."));
             return Ok(None);
         }
         if ans.kind != "park" || tick != "one" {
@@ -533,9 +488,7 @@ impl Poll<'_> {
                 n,
                 "a choice was made in a question this host has no record of",
             ));
-            if !self.dry {
-                self.decline(n, ans, Some("This question is not one the factory is waiting on. To retry, apply `tehas:ready`."));
-            }
+            self.decline(n, ans, Some("This question is not one the factory is waiting on. To retry, apply `tehas:ready`."));
             return Ok(None);
         }
         // What was ticked is read from the label of the ticked box, which
@@ -547,11 +500,9 @@ impl Poll<'_> {
         // labels, read as the retries they stand for.
         let retry = ans.ticked_label().and_then(tehas_core::question::retry_of);
         let Some(with_comments) = retry else {
-            if !self.dry {
-                let mut l = LabelChange::new(n, &ASKS, Self::label_fail(n, &ASKS, &[]));
-                l.answered = Some((q.id.clone(), by.clone()));
-                self.act(Action::Label(l));
-            }
+            let mut l = LabelChange::new(n, &ASKS, Self::label_fail(n, &ASKS, &[]));
+            l.answered = Some((q.id.clone(), by.clone()));
+            self.act(Action::Label(l));
             return Ok(None);
         };
         // A press of Hold after the answer ends it, and a press of Release
@@ -574,13 +525,11 @@ impl Poll<'_> {
                 n,
                 "a retry was answered but the issue is not parked",
             ));
-            if !self.dry {
-                self.decline(
-                    n,
-                    ans,
-                    Some("Retry was asked for, but this issue is not parked, so nothing was started."),
-                );
-            }
+            self.decline(
+                n,
+                ans,
+                Some("Retry was asked for, but this issue is not parked, so nothing was started."),
+            );
             return Ok(None);
         }
         // The park of a lean start tehas work refused: the same start
@@ -630,7 +579,7 @@ impl Poll<'_> {
     ) -> Step<Option<Start>> {
         let ans = &q.ans;
         let by = ans.tick.by.clone();
-        if !self.image_ok(n)? || !self.image_missing_ok(n) {
+        if self.waits_for_container(n) || !self.image_ok(n)? || !self.image_missing_ok(n) {
             return Ok(None);
         }
         // A person's tehas:ready that park_holds held comes off with this
@@ -647,13 +596,11 @@ impl Poll<'_> {
             Choice::Wait => return Ok(None),
             Choice::Stranger(s) => {
                 self.lean_deny(n, &s);
-                if !self.dry {
-                    let note = format!(
-                        "Retry was asked for and nothing was started: {}, then answers retry again.",
-                        s.said()
-                    );
-                    self.decline(n, ans, Some(&note));
-                }
+                let note = format!(
+                    "Retry was asked for and nothing was started: {}, then answers retry again.",
+                    s.said()
+                );
+                self.decline(n, ans, Some(&note));
                 return Ok(None);
             }
             d => d,
@@ -667,10 +614,8 @@ impl Poll<'_> {
                     n,
                     format!("the retry that {by} answered is not started: {why}"),
                 ));
-                if !self.dry {
-                    let note = format!("Retry was asked for and nothing was started: {why}. A person writes that block, then answers retry again.");
-                    self.decline(n, ans, Some(&note));
-                }
+                let note = format!("Retry was asked for and nothing was started: {why}. A person writes that block, then answers retry again.");
+                self.decline(n, ans, Some(&note));
                 return Ok(None);
             }
         }
@@ -763,16 +708,13 @@ impl Poll<'_> {
                 Owed::Held => continue,
                 Owed::Unread => return Ok(()),
             };
-            if self.dry {
-                self.log(format!(
-                    "would run a cycle for #{n} (retry after a provider outage, started by {})",
-                    start.starter
-                ));
-                return Err(End(0));
-            }
+            let why = format!(
+                "retry after a provider outage, started by {}",
+                start.starter
+            );
             self.act_gates(n);
             self.d.picked.push(n);
-            self.act_start(n, *start);
+            self.act_start(n, *start, Some(why));
             return Err(End(0));
         }
         Ok(())
@@ -838,13 +780,11 @@ impl Poll<'_> {
             self.log(log_line::skip(n, format!("its retry after a provider outage is not started: its park record has no time its cycle began (started_at={})",
                 p.started_said
             )));
-            if !self.dry {
-                self.act(Action::ParkRetry(n));
-            }
+            self.act(Action::ParkRetry(n));
             return Ok(Owed::Held);
         };
         let by = p.started_by.text_or_empty().to_string();
-        if self.running(n) {
+        if self.running(n) || self.waits_for_container(n) {
             return Ok(Owed::Held);
         }
         let view = match self.owed_view(n) {
@@ -880,9 +820,7 @@ impl Poll<'_> {
             }
             Some(Ok(None)) => {
                 self.log(log_line::skip(n, "its retry after a provider outage is not started: it rests on no approval on record; it waits for a person"));
-                if !self.dry {
-                    self.act(Action::ParkRetry(n));
-                }
+                self.act(Action::ParkRetry(n));
                 return Ok(Owed::Held);
             }
             Some(Ok(Some(r))) => r,
@@ -907,9 +845,7 @@ impl Poll<'_> {
             None => {
                 self.log(log_line::skip(n, "its retry after a provider outage is not started: it rests on no approval of a person the list names now; it waits for a person"));
                 self.tell_ready_on(n, &record, super::comment_gone::OUTAGE);
-                if !self.dry {
-                    self.act(Action::ParkRetry(n));
-                }
+                self.act(Action::ParkRetry(n));
                 return Ok(Owed::Held);
             }
         };
@@ -943,19 +879,17 @@ impl Poll<'_> {
                 n,
                 "its retry after a provider outage is not started; it waits for a person",
             ));
-            if !self.dry {
-                self.act(Action::ParkRetry(n));
-                if let Choice::Stranger(s) = &driver {
-                    let say = format!("Tehas did not start this issue again after the provider outage: {}, then applies `tehas:ready`.", s.said());
-                    self.act(Action::Say {
-                        issue: n,
-                        say,
-                        markers: Vec::new(),
-                    });
-                }
-                if changed {
-                    self.outage_text_changed(n);
-                }
+            self.act(Action::ParkRetry(n));
+            if let Choice::Stranger(s) = &driver {
+                let say = format!("Tehas did not start this issue again after the provider outage: {}, then applies `tehas:ready`.", s.said());
+                self.act(Action::Say {
+                    issue: n,
+                    say,
+                    markers: Vec::new(),
+                });
+            }
+            if changed {
+                self.outage_text_changed(n);
             }
             return Ok(Owed::Held);
         }
@@ -986,9 +920,7 @@ impl Poll<'_> {
         };
         if let Some(what) = over {
             self.log(log_line::skip(n, format!("its retry after a provider outage is not started: {what}; it waits for a person")));
-            if !self.dry {
-                self.act(Action::ParkRetry(n));
-            }
+            self.act(Action::ParkRetry(n));
             return Ok(Owed::Held);
         }
         // Whoever changed it: the text is the one approved, as a refresh and a
@@ -1002,10 +934,8 @@ impl Poll<'_> {
             Some(false) => {
                 let by = &root.by;
                 self.log(log_line::skip(n, format!("its retry after a provider outage is not started: its text is not the text {by} first approved; it waits for a person")));
-                if !self.dry {
-                    self.act(Action::ParkRetry(n));
-                    self.outage_text_changed(n);
-                }
+                self.act(Action::ParkRetry(n));
+                self.outage_text_changed(n);
                 return Ok(Owed::Held);
             }
         }
@@ -1016,17 +946,15 @@ impl Poll<'_> {
                 self.log(log_line::skip(n, format!("its retry after a provider outage is not started: {}; it waits for a person",
                     text::no_spec()
                 )));
-                if !self.dry {
-                    self.act(Action::ParkRetry(n));
-                    let why = text::no_spec_said(READY);
-                    self.act(Action::Say {
-                        issue: n,
-                        say: format!(
-                            "Tehas did not start this issue again after the provider outage: {why}"
-                        ),
-                        markers: Vec::new(),
-                    });
-                }
+                self.act(Action::ParkRetry(n));
+                let why = text::no_spec_said(READY);
+                self.act(Action::Say {
+                    issue: n,
+                    say: format!(
+                        "Tehas did not start this issue again after the provider outage: {why}"
+                    ),
+                    markers: Vec::new(),
+                });
                 return Ok(Owed::Held);
             }
         }
@@ -1159,10 +1087,9 @@ impl Poll<'_> {
 
     fn refresh_drop(&mut self, n: u64, why: &str) -> Step<Option<Start>> {
         self.log(format!("drop the refresh of #{n}: {why}"));
-        if !self.dry {
-            self.act(Action::RefreshDrop(n));
-            self.refresh_gone(n);
-        }
+        self.refresh_dropped = Some((n, why.to_string()));
+        self.act(Action::RefreshDrop(n));
+        self.refresh_gone(n);
         Ok(None)
     }
 
@@ -1187,7 +1114,7 @@ impl Poll<'_> {
             self.need("refresh_said");
             return Ok(None);
         };
-        if !self.dry && said != key {
+        if said != key {
             self.act(Action::SayOnce {
                 issue: n,
                 key: key.to_string(),
@@ -1227,6 +1154,9 @@ impl Poll<'_> {
         if self.running(n) {
             // A refresh that ran nothing writes its request before it ends.
             return self.refresh_later(n, "a cycle runs on it");
+        }
+        if self.waits_for_container(n) {
+            return Ok(None);
         }
         if self.plan_open(n) {
             return self.refresh_drop(n, "a planning session is open on it");

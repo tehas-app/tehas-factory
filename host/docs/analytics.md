@@ -482,15 +482,18 @@ commands of the gate) are masked by the console's rules before they are filtered
 and cut. `tehas-cycle` does so for its line of history and its progress summary,
 and the analytics for what they read themselves. A secret is found by its shape,
 or by its value: as it is, with other line ends (returns), or with the escapes
-of a JSON text, also of one inside another. A value of several lines is not
-found when its line ends became spaces, were dropped or indented, or when one
-line of it stands alone. Neither is an encoded value: [what the mask does not
-catch](/host#what-the-mask-reads) is on the host's page. The branch, the pull
-request's address and the ids of the build are filtered to plain characters and
-not masked; of these the database keeps the pull request's number, the build's
-commit, and the build's version, which it masks. A name that is hidden whole is
-`withheld`, and a second role of that name `withheld-2`, so the step, the
-failure and the usage still count. Of a long text only the start is read. Rows
+of a JSON text, also of one inside another. One line of a value of several lines is
+not found when it stands alone. Neither is an encoded value: [what the mask does not
+catch](/host#what-the-mask-reads) is on the host's page. The branch and the pull
+request's address are filtered to plain characters and not masked; of these the
+database keeps the pull request's number. The build's commit is kept where it is one,
+and its version is masked. A word is given whole or not at
+all: one in which the mask hides something is `withheld`. In a failure cause what the
+mask hides is shown as `***`. A word, and a cause after that, is `withheld` when it
+holds a secret's value once both are filtered alike, also with spaces, tabs, line
+ends or signs between its characters, while at least eight characters of the value
+are left by that. A second role of that name is `withheld-2`, so the step,
+the failure and the usage still count. Of a long text only the start is read. Rows
 written by an earlier release stay as they are.
 
 What was agreed with the program that archives the factories' runs (tehas #377):

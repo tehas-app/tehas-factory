@@ -9,8 +9,9 @@
 
 use crate::loose::Node;
 use crate::runner;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::process::{Command, Stdio};
+use tehas_core::call;
 use tehas_core::driver::Driver;
 use tehas_core::sandbox;
 use tehas_core::slice::{self, Host, Load};
@@ -212,21 +213,10 @@ fn shared_cpu(ours: &[u32], docker: &[u32]) -> Option<u32> {
 }
 
 /// What a command printed on both streams, as `2>&1` puts them on one pipe,
-/// at most `runner::LOG_TAIL` bytes of it. The read end closes there, so a
-/// command that goes on printing ends on its next write.
+/// at most `runner::LOG_TAIL` bytes of it, until it has ended.
 fn merged_head(cmd: &mut Command) -> io::Result<Vec<u8>> {
-    let (reader, writer) = io::pipe()?;
-    cmd.stdin(Stdio::null())
-        .stdout(writer.try_clone()?)
-        .stderr(writer);
-    let child = cmd.spawn();
-    // The command holds the writers; the read ends only once they are closed.
-    cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = child?;
-    let mut bytes = vec![];
-    let read = reader.take(runner::LOG_TAIL).read_to_end(&mut bytes);
-    let _ = child.wait();
-    read.map(|_| bytes)
+    let most = usize::try_from(runner::LOG_TAIL).unwrap_or(usize::MAX);
+    call::both_until_its_end(cmd.stdin(Stdio::null()), most).map(|(_, said, _)| said)
 }
 
 /// The `tehas-cycle sandbox smoke-run <image> <uid>` verb: the turn of
@@ -684,6 +674,15 @@ mod tests {
         let mut cmd = Command::new("yes");
         let bytes = merged_head(&mut cmd).unwrap();
         assert_eq!(bytes.len() as u64, runner::LOG_TAIL);
+    }
+
+    #[test]
+    fn a_smoke_run_does_not_wait_for_what_docker_left_running() {
+        let began = std::time::Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 60 & echo said"]);
+        assert_eq!(merged_head(&mut cmd).unwrap(), b"said\n");
+        assert!(began.elapsed() < std::time::Duration::from_secs(40));
     }
 
     #[test]

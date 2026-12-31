@@ -88,28 +88,16 @@ const BUILDING_FIELDS: &[(&str, &str)] = &[
     ("status.last.workOrder", "work-orders"),
     ("history.runs[].workOrder", "work-orders"),
     ("export.runs[].workOrder", "work-orders"),
+    ("read-events.events[].workOrder", "work-orders"),
+    ("read-run.run.workOrder", "work-orders"),
+    ("read-runs.runs[].workOrder", "work-orders"),
+    ("read-status.cycles[].workOrder", "work-orders"),
 ];
 
 /// Schemas of api/ that are a building feature's whole, with the feature:
 /// none of their fields is on the surface until it ships. A shipped
 /// feature's open schemas are on [`OPEN`].
 const BUILDING_SCHEMAS: &[(&str, &str)] = &[
-    ("read-cert-make", "read-interface"),
-    ("read-cert-show", "read-interface"),
-    ("read-cert-switch", "read-interface"),
-    ("read-decisions", "read-interface"),
-    ("read-endings", "read-interface"),
-    ("read-events", "read-interface"),
-    ("read-issues", "read-interface"),
-    ("read-key-list", "read-interface"),
-    ("read-key-make", "read-interface"),
-    ("read-key-remove", "read-interface"),
-    ("read-log", "read-interface"),
-    ("read-problem", "read-interface"),
-    ("read-run", "read-interface"),
-    ("read-runs", "read-interface"),
-    ("read-status", "read-interface"),
-    ("read-stop", "read-interface"),
     ("remote-attempt", "remote-runner"),
     ("remote-check-in", "remote-runner"),
     ("remote-hold", "remote-runner"),
@@ -475,8 +463,8 @@ fn every_public_name_is_in_the_baseline() {
     assert!(new.is_empty(), "{}", append_message(&new));
 }
 
-/// The planned names of 2.4's list are all those of the read interface and
-/// no other, and each is marked while it is building and no longer.
+/// 2.4's list has a planned name of a feature only while that is building. Since the read
+/// interface has shipped it has none.
 #[test]
 fn the_planned_names_are_those_of_their_building_feature() {
     let text = read(PLANNED_BASELINE);
@@ -569,7 +557,12 @@ fn the_api_files_agree_with_the_registry_on_each_features_stage() {
                 "api/features.txt".to_string(),
                 words.iter().any(|w| w == f.name),
             ),
-            ("flags.required".to_string(), required.contains(&f.name)),
+            // A release of 2.4 had this one and did not require it, and a name
+            // that is required later is a change (C4).
+            (
+                "flags.required".to_string(),
+                required.contains(&f.name) != (f.name == "read-interface"),
+            ),
             (
                 "the field in a baseline".to_string(),
                 listed.contains(&format!("field api.flags.{}", f.name)),

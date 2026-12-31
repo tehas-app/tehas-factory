@@ -1667,16 +1667,17 @@ mod bot_tests {
         let line = unsettled(d.path()).unwrap();
         assert!(line.contains(State::BotLogin.relative()), "{line}");
         assert!(!line.contains(super::FILE), "{line}");
-        // No permission for this reader: unreadable, as the ids file says.
+        // No permission for this reader when the mode binds this user.
         let p = home_with(Some("tehas-bot[bot]"), Some(ids));
-        fs::set_permissions(
-            Home::new(p.path()).state(State::BotLogin),
-            fs::Permissions::from_mode(0o000),
-        )
-        .unwrap();
-        assert!(settled(p.path()).is_err());
-        let line = unsettled(p.path()).unwrap();
-        assert!(line.contains("by this user"), "{line}");
+        let login = Home::new(p.path()).state(State::BotLogin);
+        fs::set_permissions(&login, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root can read a mode-000 file; then there is no permission fault to assert.
+        if fs::read(&login).is_err() {
+            assert!(settled(p.path()).is_err());
+            let line = unsettled(p.path()).unwrap();
+            assert!(line.contains("by this user"), "{line}");
+        }
+        fs::set_permissions(&login, fs::Permissions::from_mode(0o600)).unwrap();
         // Bytes no login can be: unreadable too, not the empty answer.
         let p = home_with(None, Some(ids));
         write_login(p.path(), &[0xff_u8, 0xfe]);

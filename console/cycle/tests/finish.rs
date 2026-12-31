@@ -258,7 +258,9 @@ fn a_finish_reads_the_workspace_through_its_container_alone() {
     assert_eq!(r.rc, 0, "{}", r.out);
     let asked = asked(&w);
     let verbs: Vec<&str> = asked.iter().filter_map(|l| l.split(' ').next()).collect();
-    assert_eq!(verbs, ["image", "ps", "run"], "{asked:?}");
+    // The last asks whether it is gone, before the folder that names it goes.
+    assert_eq!(verbs, ["image", "ps", "run", "ps"], "{asked:?}");
+    assert_eq!(asked[3], tehas_core::sandbox::LIST.join(" "));
     let at = s(&w.workdir());
     has(&asked[2], "--name tehas-finish-7-");
     has(
@@ -291,7 +293,8 @@ fn a_finish_that_is_stopped_ends_the_container_that_reads() {
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(began.elapsed() < Duration::from_secs(8), "{said}");
     has(&said, "tehas-cycle: finish: #7: the finish was stopped: ");
-    assert_eq!(asked(&w).last(), Some(&format!("rm -f {name}")));
+    let end = [format!("rm -f {name}"), tehas_core::sandbox::LIST.join(" ")];
+    assert!(asked(&w).ends_with(&end), "{:?}", asked(&w));
     assert_eq!(folders(&w), Vec::<String>::new());
 }
 

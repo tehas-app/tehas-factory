@@ -12,6 +12,8 @@ use tehas_core::cycle_notes::Note;
 use tehas_core::file::{read_regular, ReadError, READ_BOUND};
 use tehas_core::hold::{Held, KEY_HELD};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::issue_folders::{self, Aside, Folders};
+use tehas_core::tree_ages::Ages;
 
 /// Whether a lock file is held by someone, or cannot be told apart from one
 /// that is: anything but no lock and a lock the probe took counts as held, as
@@ -80,7 +82,7 @@ pub fn turn(home: &Path, n: u64, systemctl: &str) -> (bool, bool) {
         ],
         Duration::from_secs(30),
     );
-    let active = !r.ok()
+    let active = !r.whole()
         || matches!(
             r.out.trim(),
             "active" | "activating" | "deactivating" | "reloading"
@@ -310,22 +312,17 @@ pub fn hostname() -> String {
         .unwrap_or_default()
 }
 
-fn secs(var: &str, default: u64) -> Duration {
-    let n = std::env::var(var)
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|n| (1..=99).contains(n))
-        .unwrap_or(default);
-    Duration::from_secs(n)
-}
-
 /// What `console slice ok` and `slice room` read of the host, in the shape
 /// the snapshot's slice takes: systemctl show, docker info, the cgroup
 /// files, nproc and the running cycles' cid files.
 pub fn slice(home: &Path, running: &[u64]) -> Value {
-    let wait = secs("TEHAS_SLICE_WAIT", 10);
     let root = std::env::var("TEHAS_CGROUP_ROOT").unwrap_or_else(|_| "/sys/fs/cgroup".into());
     let mut v = json!({"root": root});
+    // As `tehas_core::slice` reads it: with a time that is none nothing answers, and no
+    // cycle is started that would end on the same setting.
+    let Ok(wait) = tehas_core::slice::wait() else {
+        return v;
+    };
     let a = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let show = run(
         "systemctl",
@@ -341,7 +338,7 @@ pub fn slice(home: &Path, running: &[u64]) -> Value {
         ]),
         wait,
     );
-    if show.ok() && !show.out.trim().is_empty() {
+    if show.whole() && !show.out.trim().is_empty() {
         let mut m = serde_json::Map::new();
         for line in show.out.lines() {
             if let Some((k, val)) = line.split_once('=') {
@@ -357,7 +354,7 @@ pub fn slice(home: &Path, running: &[u64]) -> Value {
         &a(&["info", "--format", "{{.CgroupDriver}} {{.CgroupVersion}}"]),
         wait,
     );
-    if docker.ok() {
+    if docker.whole() {
         v["docker"] = json!(docker.out.lines().next().unwrap_or(""));
     }
     let root = Path::new(&root);
@@ -365,7 +362,7 @@ pub fn slice(home: &Path, running: &[u64]) -> Value {
         v["controllers"] = json!(t.lines().next().unwrap_or(""));
     }
     let nproc = run("nproc", &[], wait);
-    if nproc.ok() {
+    if nproc.whole() {
         v["cpus"] = json!(nproc.out.trim());
     }
     let dir = root.join("tehas.slice");
@@ -407,7 +404,7 @@ pub fn disk(home: &Path) -> Value {
     let kb = tehas_core::disk::free_kb(&home.to_string_lossy(), |program, args| {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let r = run(program, &args, wait);
-        r.ok().then_some(r.out)
+        r.answer()
     });
     kb.map_or(Value::Null, |kb| json!(kb))
 }
@@ -443,18 +440,8 @@ pub fn leftovers(home: &Path, work_dir: &str, user_home: &Path, now: i64, days: 
     };
     let mut list: Vec<u64> = Vec::new();
     if marked {
-        let prefix = format!("{base}-");
         for name in names(works) {
-            let Some(rest) = name.strip_prefix(&prefix) else {
-                continue;
-            };
-            let n = [".before-retry", ".images", ".state"]
-                .iter()
-                .find_map(|x| rest.strip_suffix(x))
-                .unwrap_or(rest);
-            if let Some(n) = number(n) {
-                list.push(n);
-            }
+            list.extend(issue_folders::issue_of(&name, base));
         }
     }
     let runs = user_home.join(".pi/agent/ensemble-runs");
@@ -474,6 +461,7 @@ pub fn leftovers(home: &Path, work_dir: &str, user_home: &Path, now: i64, days: 
             list.push(n);
         }
     }
+    let ages = Ages::read(home);
     let mut seen = Vec::new();
     let mut out = Vec::new();
     for n in list {
@@ -487,10 +475,10 @@ pub fn leftovers(home: &Path, work_dir: &str, user_home: &Path, now: i64, days: 
         let lock_ok =
             !lock.exists() || fs::symlink_metadata(&lock).is_ok_and(|m| m.file_type().is_file());
         let mut files = vec![lock];
+        let folders = Folders::of(work_dir, "", n);
         if marked {
-            for x in ["", ".before-retry", ".images", ".state"] {
-                files.push(works.join(format!("{base}-{n}{x}")));
-            }
+            files.push(folders.workspace().to_path_buf());
+            files.extend([folders.state(), folders.images()]);
         }
         files.push(runs.join(format!("issue-{n}")));
         files.push(runs.join(format!("plan-{n}")));
@@ -506,7 +494,15 @@ pub fn leftovers(home: &Path, work_dir: &str, user_home: &Path, now: i64, days: 
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .is_none_or(|t| (t.as_secs() as i64) > now - days as i64 * 86_400),
         });
-        out.push(json!({"issue": n, "young": young, "lock_ok": lock_ok}));
+        // The workspace has a count of its own too, and so has each tree set aside.
+        let ws = folders.workspace();
+        let young = young || (marked && ws.is_dir() && !ages.is_old(ws, None, days, now));
+        let rest = files[1..].iter().any(|f| fs::symlink_metadata(f).is_ok());
+        let aside = folders.aside().unwrap_or_default();
+        let old = |a: &Aside| ages.is_old(&a.path, a.at, days, now);
+        let due = marked
+            && (aside.iter().any(old) || folders.starting().is_ok_and(|all| !all.is_empty()));
+        out.push(json!({"issue": n, "young": young, "rest": rest, "due": due, "lock_ok": lock_ok}));
     }
     Value::Array(out)
 }
@@ -902,8 +898,8 @@ mod tests {
         assert_eq!(
             got,
             json!([
-                {"issue": 5, "young": true, "lock_ok": false},
-                {"issue": 6, "young": true, "lock_ok": true},
+                {"issue": 5, "young": true, "rest": true, "due": false, "lock_ok": false},
+                {"issue": 6, "young": true, "rest": true, "due": false, "lock_ok": true},
             ]),
             "#6 is young by its console alone"
         );

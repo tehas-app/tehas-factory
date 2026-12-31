@@ -802,13 +802,20 @@ impl Writer {
             },
             None => None,
         };
-        self.reap(name, why, log);
+        // The issue is marked as running here, and a container of its name may be another
+        // factory's all the same.
+        let works = Path::new(&self.host.work_dir).parent();
+        let works = works.unwrap_or(Path::new(""));
+        if let Ok(id) = tehas_core::left_containers::ours(&self.docker, name, n, works) {
+            self.reap(name, &id, why, log);
+        }
     }
 
-    fn reap(&mut self, name: &str, why: &str, log: &mut Vec<String>) {
+    /// The container `name` ended by its `id`, which may be its name.
+    fn reap(&mut self, name: &str, id: &str, why: &str, log: &mut Vec<String>) {
         let r = run(
             &self.docker,
-            &["rm".into(), "-f".into(), name.into()],
+            &["rm".into(), "-f".into(), id.into()],
             Duration::from_secs(60),
         );
         if r.ok() && !r.out.trim().is_empty() {
