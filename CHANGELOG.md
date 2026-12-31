@@ -454,6 +454,112 @@ Two entries of "Only if you have it" below are for before the update too: `TEHAS
 
 17. Take the label `tehas:lean` off where it is on, or the first poll takes `tehas:ready` off there. Take `tehas:refine` off too: v2.3.4 opens a planning session for it, and it holds no start there, so take `tehas:ready` or `tehas:blocked` off as well where you want no cycle. Then start the units as that page says, all but `tehas-read.service`, and `tehas limit clear`. Put `tehas:ready` on again where it was given on 2.4: v2.3.4 does not start an approval that names lean.
 
+## v2.3.6 (2026-12-31)
+
+The sixth patch of tehas 2.3. The health page no longer shows what git says when a push is refused, and a folder for a cycle's scratch that would take workspaces with it is refused. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6. This is the last release of tehas 2.3; what is found from now on is mended in tehas 2.4, which follows.
+
+tehas hides secrets in its logs as well as it can, and a place can have been missed: treat the logs of a factory as you treat its keys, and give them to nobody unread.
+
+### Changes
+
+- When the sandbox cannot push, the health page, `/live/health.json`, `tehas status`, `state/push-fault.json` and the dispatcher's log give the reason in tehas's own words: the faults that git names, such as `denied to (rest hidden)`, or `its own words are not shown`. Before, the first line of git stood there, through the mask. A token that stands alone before the `@` of an address, or one that was cut off, could pass the mask, and whoever reaches the health page can read it. What git said to the start that found it out is on the host whole, in the `.preflight` log beside that cycle's log, until the cleaner takes it after seven days; a later check by the dispatcher takes its own log away when it ends.
+- A start is refused with 78 where the scratch that `TEHAS_SCRATCH_DIR` gives the issue is a workspace, lies in one, or has the workspaces or the factory's home in it. The end of a cycle and `tehasbot clean` leave such a folder alone and say so. Before, it was emptied, with work that was not pushed ([tehas-app/tehas-factory#6296](https://github.com/tehas-app/tehas-factory/issues/6296)).
+- The manual says what the fourth field of `console slice room` gives for a `TEHAS_CYCLE_RESERVE` that is no size.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.6`, then `sudo industry factory upgrade <project> --tag v2.3.6`. An industry takes no factory newer than the one that it carries, so stay on the version that you run until industry v2.3.6 is out. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From v2.3.4 or older, do what the page of v2.3.5 says as well: its step for the host's tree of Pi, and its search for lines that were written before. From a 2.2, do the steps on the page of v2.3.0 too, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.6`. The update starts the services anew by itself.
+
+**Look at `TEHAS_SCRATCH_DIR`** in the factory's `instance.env`, if it is set. When it is the folder of the workspaces, `~/tehas/work`, or a link to it, or when the path of the factory's home goes through a folder directly below it that is called like the project with a number, such as `widget-7`, give it a folder of its own that holds nothing else, such as `/mnt/scratch`. Until then no cycle of an issue that it concerns starts. If you stopped `tehas-clean.timer` as the page of v2.3.5 said, start it again: `systemctl --user start tehas-clean.timer`, then `tehas resume`.
+
+**Look whether git ever said a secret there.** It can have, if the address of the product checkout's `origin` has a token or a password in it. As the factory's user, where nobody else sees your screen, run
+
+```
+git -C ~/tehas/repos/<name> remote get-url origin
+grep -rE 'the sandbox cannot push: ' ~/tehas/logs
+```
+
+If the first shows a token or a password, or the second a line with one, make that secret anew where it was issued, and make the old one invalid there.
+
+**Then take an old reason off the health page.** One that an older version kept stays there until the next check of the push, and a factory that is paused, that has nothing waiting or that cannot ask makes none by itself. To check at once, also while the factory is paused, run as its user
+
+```
+~/tehas/bin/tehasbot push-probe
+~/tehas/bin/tehasbot health
+```
+
+The first takes the old reason away where the sandbox can push, and writes it anew in tehas's own words where it cannot; the second writes the health page anew. If the first says that the sandbox could not be asked, the old reason stands still. Take it away by hand then: `rm ~/tehas/state/push-fault.json`, and `~/tehas/bin/tehasbot health` once more. Nothing is lost by it, for every start asks by itself whether it can push.
+
+### Known issues
+
+- The known issues on the page of v2.3.5 stand, but for the one about `TEHAS_SCRATCH_DIR`, which this release mends.
+
+## v2.3.5 (2026-12-31)
+
+The fifth patch of tehas 2.3, a security fix: in many places tehas said the value of a setting that it refused or could not use, and a secret can stand there by mistake. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.
+
+### Changes
+
+- Many lines said the value of a setting that tehas refused or could not use, and it stayed in the journal, in a log, on a page or in a comment on an issue. They name the setting now, and a word in a list by its place, such as `word 2`. These are the reasons for which a setting is refused when it is loaded, a model that its endpoint does not offer, a folder for a cycle's scratch that cannot be made, a branch that a finish cannot fetch, an issue type that the owner does not have, a check that cannot be read, an account that cannot be assigned, the folders and the repository that a command cannot use, and what `tehas setup` and `tehas config set` were given. An address of the product checkout's `origin` that has `://` in it is said without the account and the password in it.
+- **What is still said,** in a log, the journal, the state or on a screen: a word shorter than eight characters; numbers and sizes, such as a time limit that is too long; an absolute path and `TEHAS_HOME`; the names of the repository, of the release repository, of the branch and of the sandbox image; the release line, the branch and the address of the repository of pi-rukas, with an account that stands in it; the name, the address and the commit of a plugin; an account by its login; and, in the record of a cycle and in the analytics, the model, the provider, the branch and the other `PI_ENSEMBLE_` settings that it ran with, where they look like plain words. A value that keeps its rule and is refused later by another program can still stand in what that program says, and in a place that we missed. So put a secret only where its page says that it belongs.
+- **What others can read,** when it works as it is meant: in a comment on an issue `TEHAS_HOME`, such as the folder of a kept workspace, the time limit of a cycle, the size of its scratch and the free space at which it stops, another limit once it is reached, the name of the branch that cycles start from, and the words that pi-rukas gives for a cycle or a planning turn that failed; in the description of a pull request that name too, the domain of its preview, the free space that a preview needs and the number of previews; on the factory's pages the domain, the analytics script and its name; on the health page the address that the factory listens on, its reserve, its limits of cycles and of issues that await a merge, the free space under which no cycle starts, and the name of the branch when its check is red.
+- The pinned npm tree of Pi takes ws 8.23.4, past two advisories of 31 December (GHSA-25qv-j4h4-x525, GHSA-8862-65x6-997w), as the check of the lockfiles asks. Both tell of a peer that can hold up the program it is connected to; neither tells of a secret or of code that runs. Pi stays at 1.10.0. The `pi` program has a copy of ws of its own inside its bundle, older than 8.23, and the clone of pi-rukas on a host has one too, 8.20.1 with pi-rukas 3.0.1, both from before the cure; this does not change them. An update builds the sandbox image anew with the tree. The tree that the host itself has stays as it is until `bootstrap.sh user` runs, which `tehas update` does not do.
+- `console settings valid`, which an industry asks before it writes a factory's settings, gives its reasons in the same words.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.6`, then `sudo industry factory upgrade <project> --tag v2.3.5`. An industry takes no factory newer than the one that it carries. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.5`. The update starts the services anew by itself. It builds the sandbox image anew too, so it takes longer than the last ones and wants the network.
+
+**Then, on a factory without an industry,** bring the host's tree of Pi to the pinned one; behind an industry its upgrade of the factory does this by itself. When the update has finished and no cycle runs, run as the factory's user the line that the update printed after `later:`. On a host installed from a release it is
+
+```
+~/tehas/current/bootstrap.sh user
+```
+
+and on one installed from a checkout `~/tehas/platform/bootstrap.sh user`. Until then `install.sh --check` from the same folder says `Dependencies: NOT OK` and names pi as `not the pinned tree`; afterwards it says `Dependencies: OK`.
+
+**Then look once for a line that was written before.** The update changes none of them. Each search shows the whole line, with a secret that stands in it, so run it where nobody else sees your screen. As the factory's user, run
+
+```
+old='is not valid: |TEHAS_ISSUE_TYPES maps |could not be read: cycles start|no instance.env in |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not offer |could not assign |has no check named |TEHAS_HOST_ADDR is |PI_ENSEMBLE_IMAGE=|is not an absolute path: |its finish was refused: |finish #[0-9]+: refused|the finish of #[0-9]+ was refused'
+journalctl --user --no-pager | grep -E "$old"
+grep -rE "$old" ~/tehas/logs
+```
+
+The adapter host writes to the journal of the system, which the factory's user does not see. On the factory's own machine, also without an industry, run
+
+```
+sudo journalctl --no-pager | grep -E 'TEHAS_REPO .+ is not owner/name'
+```
+
+**If you know which secret stood in a wrong setting, look for it by itself.** This finds it in the files as well. Run this one line, then type or paste the secret and press Enter; it is not shown. It prints the names of the files that hold it:
+
+```
+read -rs secret; if [ -n "$secret" ]; then grep -srlaF -f <(printf '%s\n' "$secret") ~/tehas/logs ~/tehas/live ~/tehas/state ~/tehas/mcp; echo 'search ended'; else echo 'nothing was typed, nothing was searched'; fi; unset secret
+```
+
+When it prints `search ended` and no name before it, it was not found in these files. `live/health.json`, `live/rukas.json`, `state/rukas-target` and `state/branch-check` are written anew by the first polls after the update and hold no such value then; `state/check-product.json` when `tehas check-product` runs again. The state store, `state/tehas.db`, and the analytics keep what each cycle ran with, and nothing takes a value out of them: make that secret anew.
+
+**Others can have read such a line.** The widest place is a comment on an issue, for everybody who can read the repository can read it. A folder in `TEHAS_SCRATCH_DIR` that could not be made stood there with its whole path. If that setting ever held anything but a folder, search the comments of the product's repository on GitHub for `repo:<owner>/<name> in:comments "could not be emptied and made"`, delete the comment, and make the secret anew all the same: a comment that was deleted can have been read, and sent by mail. The value of `TEHAS_BRANCH` stood in a comment when a finish could not fetch that branch. If that setting ever held anything but a branch, search in the same way for `"could not be fetched"` and for `"is no branch name"`. The next place is the factory's own pages: the name of a model that its endpoint did not offer stood there, for everybody who can open them, and in `tehas status`, until the setting was mended. If a key ever stood in the setting of a model (`PI_ENSEMBLE_SUBAGENT_MODEL` or `PI_ENSEMBLE_MODEL_<ROLE>`), make it anew without looking any further. The dispatcher's log is where `factory_events` of the MCP server takes its answers from, so an agent or a program that asks there was given the line too. And an industry that finds such a value in a factory's settings, at a create or an upgrade, says why in the journal of its own host. There, run
+
+```
+old='tehas [^ ]+ refuses: |is not valid: |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not list model '
+sudo journalctl --no-pager | grep -E "$old"
+```
+
+Most lines that these find hold no secret. If one shows a token, a password or a key, make that secret anew where it was issued, and make the old one invalid there. Then put the new one where it belongs. Do this also when the setting itself was mended long ago, for the line stays where it was written. What a command said on your own screen, such as `tehas config set` or `tehas setup`, is written nowhere by tehas, so no search finds it.
+
+### Known issues
+
+- The known issues on the page of v2.3.4 stand.
+- Two factories on one Docker daemon: a factory can end a cycle of the other, where both work on an issue of the same number. Give each factory a daemon of its own, as the manual says under [What a factory machine needs](https://github.com/tehas-app/tehas-factory/blob/v2.3.5/host/docs/host.md#what-a-factory-machine-needs). tehas 2.4 mends it.
+- **`TEHAS_SCRATCH_DIR` at the wrong place loses work that was not pushed** ([tehas-app/tehas-factory#6296](https://github.com/tehas-app/tehas-factory/issues/6296)). If you never set it, there is nothing to do. Where it is `~/tehas/work` or a link to it, the hourly clean-up, a start and the end of a cycle remove workspaces with the work in them. The whole home of the factory is removed where its path goes through a folder directly below the scratch that is called like the project with a number, such as `/srv/widget-7/tehas` with the scratch `/srv`.
+  **What to do,** as the factory's user: run `tehas pause`, so that no cycle starts, and `systemctl --user stop tehas-clean.timer`. A cycle that runs already still uses the old folder when it ends: if its work matters to you, copy its workspace to another place before that. Then set `TEHAS_SCRATCH_DIR` to a folder of its own that holds nothing else, outside the factory's home, such as `/data/scratch`, or take the line out; a cycle's `/tmp` is in memory then. The line is in the factory's `instance.env`, or behind an industry in the factory's folder of the settings repository. When the factory's `instance.env` has the new line, run `systemctl --user start tehas-clean.timer` and `tehas resume`. tehas 2.4 will refuse both.
+
 ## v2.3.4 (2026-12-30)
 
 The fourth patch of tehas 2.3. What git says when a plugin is refused goes through the mask of secrets. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.5.
