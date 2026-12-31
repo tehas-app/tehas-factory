@@ -44,7 +44,16 @@ git -C ~/tehas/repos/<name> remote get-url origin
 grep -rE 'the sandbox cannot push: ' ~/tehas/logs
 ```
 
-If the first shows a token or a password, or the second a line with one, make that secret anew where it was issued, and make the old one invalid there. A reason that an older version kept is on the health page until the next check of the push, ten minutes at most while something waits.
+If the first shows a token or a password, or the second a line with one, make that secret anew where it was issued, and make the old one invalid there.
+
+**Then take an old reason off the health page.** One that an older version kept stays there until the next check of the push, and a factory that is paused, that has nothing waiting or that cannot ask makes none by itself. To check at once, also while the factory is paused, run as its user
+
+```
+~/tehas/bin/tehasbot push-probe
+~/tehas/bin/tehasbot health
+```
+
+The first takes the old reason away where the sandbox can push, and writes it anew in tehas's own words where it cannot; the second writes the health page anew. If the first says that the sandbox could not be asked, the old reason stands still. Take it away by hand then: `rm ~/tehas/state/push-fault.json`, and `~/tehas/bin/tehasbot health` once more. Nothing is lost by it, for every start asks by itself whether it can push.
 
 ### Known issues
 
