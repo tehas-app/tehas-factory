@@ -182,7 +182,8 @@ fn over_all(name: &str, reads: Reads, serve: impl Fn(&str) -> Host) {
         }
     }
     assert!(found.is_empty(), "{}:\n{}", found.len(), found.join("\n"));
-    assert!(polls > 60, "{polls} polls: some part asked nothing");
+    let least = if reads == Reads::All { 100 } else { 60 };
+    assert!(polls > least, "{polls} polls: some part asked nothing");
 }
 
 #[test]
@@ -296,16 +297,18 @@ fn finish_asked(name: &str) -> Host {
     let at = |when: &str| common::epoch(when);
     let labelled = at("2026-10-02T00:00:00Z");
     let applied = common::credited_mark(&site, finish.clone(), "alice", labelled, "LA_act_finish");
-    let ask = "<!-- tehas:millwright issue=7 action=finish -->\nThe disk was full.";
+    let asks = common::words::marker("Millwright", &[("issue", "7"), ("action", "finish")]);
+    let ask = format!("{asks}\nThe disk was full.");
     let site = site.ticket(7, |t| {
         t.title("Seven")
             .text("Words.")
             .mark(finish)
-            .note(71, "alice", At::new(at("2026-10-01T23:59:00Z")), ask)
+            .note(71, "alice", At::new(at("2026-10-01T23:59:00Z")), &ask)
             .seeded(applied)
     });
     let (w, served) = common::served_world(&site, name, 1);
-    common::pins_saved(&w, &[("tehas:finish", "LA_act_finish")]);
+    let label = common::label_of_mark("Act::Finish");
+    common::pins_saved(&w, &[(&label, "LA_act_finish")]);
     w.past(7, "alice", "approved", "2026-10-01T00:00:00Z", &[]);
     real_finish(&w);
     (w, served, site)
@@ -325,7 +328,7 @@ fn finish_by_the_poll(name: &str) -> Host {
     common::ready_known(&site);
     let (w, served) = common::served_world(&site, name, 1);
     let record = json!({"issue": 7, "attempt": 1, "step": "push", "adapter": true,
-        "host": true, "why": "HTTP 502", "at": tehas_core::time::now() - 660, "tries": [],
+        "host": true, "why": "the site failed", "at": tehas_core::time::now() - 660, "tries": [],
         "stopped": "", "said": false});
     fs::create_dir_all(w.cycles_dir()).unwrap();
     let file = w.cycles_dir().join("7.end-failed.json");
