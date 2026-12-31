@@ -126,7 +126,6 @@
 "console/ops/src/settings.rs" = { count = 1, why = "nproc starts no other program" }
 "console/ops/src/setup.rs" = { count = 4, why = "steps of a setup, which a person waits for at a terminal, and git that asks the local checkout" }
 "console/ops/src/setup/product.rs" = { count = 1, why = "git asks the local checkout; a filter that the checkout names, which its status can run, it waits for itself" }
-"console/ops/src/update/push.rs" = { count = 1, why = "NOT CURED: the push that an update tries is read until the last holder of its output is gone: tehas-app/tehas-factory#6243" }
 "console/ops/src/update/release.rs" = { count = 1, why = "minisign starts no other program" }
 "console/plugin/src/gate/catalog.rs" = { count = 1, why = "git reads a local repository" }
 "console/src/plan/start.rs" = { count = 1, why = "tehas-cycle says the limits of a container and starts nothing that stays" }

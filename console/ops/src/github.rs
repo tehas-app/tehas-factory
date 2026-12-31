@@ -394,6 +394,8 @@ impl App {
             .arg(&self.key)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            // Its words name files of this host; the caller says what failed.
+            .stderr(Stdio::null())
             .spawn()
             .ok()?;
         if let Some(mut stdin) = child.stdin.take() {

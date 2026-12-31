@@ -46,19 +46,27 @@ fn who_looks_at_the_words_of_a_program_is_on_the_list() {
         ("ops/src/plugin/account.rs", 2),
         ("ops/src/plugin/take.rs", 3),
         // Where they are given.
-        ("core/src/plugin/exec.rs", 1),
+        ("core/src/plugin/exec.rs", 2),
+        ("core/src/broken_off.rs", 2),
     ];
     let want = want.map(|(file, times)| (file.to_string(), times));
     // The name alone, so that a caller that hands the function on is seen too.
     assert_eq!(asked("words_as_said"), BTreeMap::from(want));
+    // Only the lines that tehas itself writes are shown. The name alone, as above.
+    let ours = [
+        ("core/src/broken_off.rs", 2), // itself, and the line of the type that names it
+        ("ops/src/update/push.rs", 1), // tehasbot adapter-token
+    ];
+    let ours = ours.map(|(file, times)| (file.to_string(), times));
+    assert_eq!(asked("told_as_ours"), BTreeMap::from(ours));
 }
 
 /// The field that holds the words, in the file that alone can name it: a second way to them
 /// would stand here.
 #[test]
 fn no_other_way_leads_to_the_words() {
-    let ways = asked(".said.words");
-    assert_eq!(ways.get("core/src/plugin/exec.rs"), Some(&3), "{ways:?}");
+    let ways = asked("self.words");
+    assert_eq!(ways.get("core/src/broken_off.rs"), Some(&3), "{ways:?}");
 }
 
 /// An answer is another program's too. Each of these reads a name, a number or a file out of

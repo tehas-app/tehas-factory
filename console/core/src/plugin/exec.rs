@@ -5,7 +5,7 @@
 //! and the core's answers to a run's `git.*` calls share, so the rules of a
 //! fixed git run are written once.
 
-use crate::broken_off;
+use crate::broken_off::Said;
 use crate::call::AFTER;
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -191,24 +191,6 @@ pub struct Done {
     pub over: Option<Over>,
 }
 
-/// The end of what a program said on standard error, looked at and never shown.
-///
-/// No text for a person is made of it but by [`Done::told`]. A program can cut its own words
-/// or break off, or a helper of it can, and nobody sees it: curl holds a message in 256
-/// bytes, git in 4096. The mask knows a value only whole, so it hides no part of one.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Said {
-    words: String,
-    /// Whether both of its streams were read to their end.
-    ended: bool,
-}
-
-impl std::fmt::Debug for Said {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("***")
-    }
-}
-
 impl Done {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.out).trim_end().to_string()
@@ -225,12 +207,12 @@ impl Done {
 
     /// What it said on standard error, for a caller that decides by it and shows none of it.
     pub fn words_as_said(&self) -> &str {
-        &self.said.words
+        self.said.words_as_said()
     }
 
     /// Whether it is known to have said nothing: a program that it left running may still.
     pub fn silent(&self) -> bool {
-        self.said.ended && self.said.words.is_empty()
+        self.said.silent()
     }
 
     /// Why it failed, as a person is told it: in the host's own words where the host knows,
@@ -240,7 +222,7 @@ impl Done {
         if let Some(why) = &self.why {
             return why.clone();
         }
-        let told = broken_off::told(self.said.words.as_bytes());
+        let told = self.said.told();
         match &self.by_hand {
             Some(line) => format!("{told}; {line}"),
             None => told,
@@ -468,10 +450,7 @@ fn heard(child: &mut Child, pipes: &mut Pipes, within: Option<Within>) -> io::Re
         }
         break;
     }
-    let said = Said {
-        words: String::from_utf8_lossy(&end).trim_end().to_string(),
-        ended: out.is_none() && err.is_none(),
-    };
+    let said = Said::of(&end, out.is_none() && err.is_none());
     Ok(Ok((got, said)))
 }
 
@@ -683,10 +662,7 @@ pub mod fake {
 
     /// What a program said that has ended.
     pub fn said(words: &str) -> Said {
-        Said {
-            words: words.to_string(),
-            ended: true,
-        }
+        Said::of(words.as_bytes(), true)
     }
 
     pub fn fails(err: &str) -> Done {
@@ -812,6 +788,7 @@ mod unshown_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broken_off;
 
     /// What a person is told of its words, without the command.
     fn told(done: &Done) -> String {
@@ -976,7 +953,7 @@ mod tests {
         waitid(WaitId::Pid(Pid::from_child(&child)), ended).unwrap();
         let mut pipes = (child.stdout.take(), child.stderr.take());
         let (out, said) = heard(&mut child, &mut pipes, None).unwrap().unwrap();
-        assert_eq!((out.len(), &*said.words), (300_000, "why"));
+        assert_eq!((out.len(), said.words_as_said()), (300_000, "why"));
         assert_eq!(child.wait().unwrap().code(), Some(3));
     }
 

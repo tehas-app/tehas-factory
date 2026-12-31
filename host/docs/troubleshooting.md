@@ -1398,8 +1398,7 @@ so the update says so first:
 
 ```
 Cycle token:  CANNOT PUSH (tehas-app-bot[bot] was refused a dry-run push to origin)
-    remote: Write access to repository not granted.
-    fatal: unable to access 'https://github.com/tehas-app/tehas-factory.git/': The requested URL returned error: 403
+    returned error: 403, access to repository not granted (rest hidden)
 ```
 
 The update exits 1. What it installed stays installed. A drained factory stays

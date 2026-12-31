@@ -14,10 +14,12 @@ use std::path::PathBuf;
 use tehas_core::home::{State, TokenDir};
 use tehas_core::time::now;
 
-/// dgst signs with a fixed signature, unless SIGN_FAILS; the stub records
-/// the key it was given.
+/// dgst signs with a fixed signature, unless SIGN_FAILS, where it says what openssl says of
+/// a key that it cannot read; the stub records the key it was given.
 const OPENSSL: &str = r#"case "$1" in
-dgst) cat >/dev/null; [ -z "${SIGN_FAILS:-}" ] || exit 1; printf "signature" ;;
+dgst) cat >/dev/null
+  if [ -n "${SIGN_FAILS:-}" ]; then echo "Could not find private key from madeUp01" >&2; exit 1; fi
+  printf "signature" ;;
 esac"#;
 
 /// Its config on standard input, where the bearer goes, is kept in
@@ -362,6 +364,7 @@ fn a_key_that_cannot_sign_asks_nothing_of_github() {
     let r = token(&w, "");
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "could not be signed");
+    lacks(&r.out, "madeUp01");
     assert_eq!(w.calls("curl"), "");
 }
 
