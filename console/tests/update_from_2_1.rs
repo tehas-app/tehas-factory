@@ -421,6 +421,7 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
         ("release:2", 0),
         ("release:2.1", 78),
         ("release:3.0", 0),
+        ("release:3.2", 0),
         ("branch:main", 0),
         (commit.as_str(), 0),
     ] {
@@ -439,7 +440,7 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
             let set = if follow.starts_with("release:1") || follow == "release:2.1" {
                 "release:2.2"
             } else {
-                "release:3.0"
+                "release:3.2"
             };
             has(&holds.out, &format!("; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW={set} ("));
         }

@@ -13,8 +13,10 @@ use tehas_core::driver::Driver;
 use tehas_core::rukas::LEAN_FLOOR;
 
 /// Version 2 is pi-rukas 2.0's: 20 and 21 left the set with the classic driver.
-const EXIT_CODES: u64 = 2;
-const NDJSON_STABLE: u64 = 1;
+/// Version 3, from pi-rukas 3.1, adds 20 for its verb merge-audit alone: the
+/// codes of the verbs a cycle runs are those of 2.
+const EXIT_CODES: &[u64] = &[2, 3];
+const NDJSON_STABLE: &[u64] = &[1];
 
 static ABSENT: Field = Field::Absent;
 
@@ -197,11 +199,11 @@ pub fn polyfill_inputs(text: &str, labels: &str) -> Vec<(String, String)> {
     out
 }
 
-/// What a contract's version says when it is not `want`, of the version a
+/// What a contract's version says when it is none of `want`, of the version a
 /// path came to (None where it ran through a value of another type).
-fn version(got: Option<&Field>, want: u64, what: &str) -> Option<Option<String>> {
+fn version(got: Option<&Field>, want: &[u64], what: &str) -> Option<Option<String>> {
     let got = got?;
-    if is_num(got, want) {
+    if want.iter().any(|w| is_num(got, *w)) {
         return Some(None);
     }
     let shown = match got {
@@ -209,7 +211,11 @@ fn version(got: Option<&Field>, want: u64, what: &str) -> Option<Option<String>>
         Field::Num(x) => num(x),
         v => v.json(),
     };
-    Some(Some(format!("{what} version {shown}, not {want}")))
+    let want: Vec<String> = want.iter().map(u64::to_string).collect();
+    Some(Some(format!(
+        "{what} version {shown}, not {}",
+        want.join(" or ")
+    )))
 }
 
 /// The version at the end of a path of the contracts: Field::Absent past
@@ -258,7 +264,7 @@ pub fn unsupported(
         ),
         (
             contract(&caps, |c| step(Some(&c.result_schema))),
-            RESULT_SCHEMA,
+            &[RESULT_SCHEMA],
             "result schema",
         ),
         (
@@ -510,7 +516,7 @@ mod tests {
         );
         assert_eq!(
             unsupported("{}", "work", "", "", "").unwrap(),
-            "exit codes version null, not 2\nresult schema version null, not 5\nstable NDJSON version null, not 1\n"
+            "exit codes version null, not 2 or 3\nresult schema version null, not 5\nstable NDJSON version null, not 1\n"
         );
     }
 
@@ -645,7 +651,7 @@ mod tests {
         let a = "{\"contracts\":{\"exitCodes\":{\"version\":\"1\\u001b[31m;x|y\"}}}";
         assert!(unsupported(a, "work", "", "", "")
             .unwrap()
-            .starts_with("exit codes version 131mxy, not 2\n"));
+            .starts_with("exit codes version 131mxy, not 2 or 3\n"));
     }
 
     #[test]

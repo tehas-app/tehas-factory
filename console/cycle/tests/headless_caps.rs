@@ -40,6 +40,12 @@ fn rcaps_3_0() -> String {
     read(fixture("headless-3.0.0").join("capabilities.json"))
 }
 
+/// The --capabilities answer of the v3.2.0 release (c11b434), as its
+/// bin/pi-rukas-headless prints it in a base image built from that commit.
+fn rcaps_3_2() -> String {
+    read(fixture("headless-3.2.0").join("capabilities.json"))
+}
+
 /// `caps unsupported <flags> <names> <features>` of an answer.
 fn unsupported(answer: &str, flags: &str, names: &str, features: &str) -> Out {
     exec(
@@ -116,6 +122,30 @@ fn the_runner_of_v300_takes_a_cycle_and_names_the_settings_it_dropped() {
     );
 }
 
+/// The runner of 3.2 publishes the exit codes as version 3, which adds the code
+/// of its verb merge-audit alone, and takes what a cycle gives one of 3.0.
+#[test]
+fn the_runner_of_v320_takes_a_cycle_as_the_one_of_v300_does() {
+    let given = format!(
+        "{GIVEN} PI_ENSEMBLE_EXTRA_IMAGE_DIRS PI_ENSEMBLE_HANDOFF_CHANNEL PI_ENSEMBLE_HANDOFF_TIMEOUT_MS PI_ENSEMBLE_CYCLE_DEADLINE
+  PI_ENSEMBLE_VERIFY_CONCURRENCY PI_ENSEMBLE_SPAWN_TIMEOUT_MS PI_ENSEMBLE_LEAN_DIRECT_LAND PI_ENSEMBLE_LEAN_MERGE"
+    );
+    let features = "leanHandoffHost leanDeadline";
+    let answer = rcaps_3_2();
+    assert!(answer.contains("\"unchecked\": 20"), "{answer}");
+    for flags in [
+        "--timeout 360 --json --continue-pr",
+        "--timeout 360 --json --base main",
+    ] {
+        assert_eq!(
+            unsupported(&answer, flags, &given, features).out,
+            "",
+            "{flags}"
+        );
+    }
+    assert_eq!(reads_images(&answer), "1");
+}
+
 /// The inputs a host may set in the --capabilities answer of the v1.0.0
 /// release (a4e3a72), a family as each of its members and an open one as a
 /// name of its own. The fixture keeps the names, scopes and members alone.
@@ -181,7 +211,7 @@ fn a_runner_before_worklean_is_refused_every_flag_and_the_lean_checks() {
     let flags = "--timeout 360 --json --restart".to_string();
     assert_eq!(
         unsupported(&scaps(), &flags, "", "").out,
-        "exit codes version 1, not 2
+        "exit codes version 1, not 2 or 3
 the feature workLeanResultSchema 5
 pi-rukas 0.14.0, older than 2.2.0
 the flag --timeout
@@ -205,7 +235,7 @@ fn a_runner_on_result_schema_3_is_refused_for_its_contracts() {
     // These runners came before the suite tier and its bound.
     let old_given = GIVEN.replacen(" PI_ENSEMBLE_VERIFY_SUITE_TIMEOUT_MS", "", 1);
     let names = format!("{old_given} PI_ENSEMBLE_EXTRA_IMAGE_DIRS");
-    let refused = "exit codes version 1, not 2
+    let refused = "exit codes version 1, not 2 or 3
 result schema version 3, not 5
 the feature workLeanResultSchema 5
 pi-rukas 0.12.80, older than 2.2.0";
@@ -242,12 +272,12 @@ fn only_the_flags_are_checked_not_their_values() {
 
 #[test]
 fn each_contract_version_is_checked() {
-    let mut answer = edit(&scaps(), "/contracts/exitCodes/version", Some("3"));
+    let mut answer = edit(&scaps(), "/contracts/exitCodes/version", Some("4"));
     answer = edit(&answer, "/contracts/resultSchema/version", Some("6"));
     answer = edit(&answer, "/contracts/ndjson/stable/version", Some("9"));
     assert_eq!(
         unsupported(&answer, "", "", "").out,
-        "exit codes version 3, not 2
+        "exit codes version 4, not 2 or 3
 result schema version 6, not 5
 stable NDJSON version 9, not 1
 the feature workLeanResultSchema 5
@@ -282,7 +312,7 @@ fn what_is_said_of_the_answer_is_plain_characters() {
     let out = unsupported(answer, "", "", "").out;
     assert_eq!(
         out.lines().next().unwrap_or(""),
-        "exit codes version 131mxy, not 2"
+        "exit codes version 131mxy, not 2 or 3"
     );
 }
 

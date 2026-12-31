@@ -248,7 +248,7 @@ fn plain(v: &J) -> J {
 
 /// The cause a failure names. Lean names none: of a failure of its own checks
 /// it is then the step and the names of what was red, from the last of them that
-/// was red. pi-rukas 3.0 names one check, so it says `ci:full`; the names of
+/// was red. pi-rukas 3.0 and 3.2 name one check, so it says `ci:full`; the names of
 /// criteria are read where a driver gives them.
 fn cause(entry: &J, failure: &J) -> J {
     let named = plain(failure.get("cause"));
