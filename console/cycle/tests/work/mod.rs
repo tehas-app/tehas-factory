@@ -73,7 +73,8 @@ pub const WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
 
 /// What the docker stub says for a push check the sandbox refused.
 #[allow(dead_code)] // each test file uses a part of this module
-pub const PUSH_SAYS: &str = "fatal: could not read from remote repository";
+/// What is told of what the stub git says of a refused push.
+pub const PUSH_TOLD: &str = "read from remote repository (rest hidden)";
 
 /// What the cycle's container is given (AGENTS.md rule 4): its variables, by
 /// name, in the order the shell tests list them.
@@ -266,7 +267,7 @@ exit 0"#;
 /// `$T/image.labels` and `$T/image.label` the image's reads, and `$T/cid` is
 /// written to a cid file, refused when one is there already. What the
 /// container of a cycle does is `$T/container.sh`. The variables CAPS_RC,
-/// PUSH_RC, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
+/// PUSH_RC, PUSH_SAYS, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
 /// rm-slow, stop-hangs and kill-hangs, change how a verb answers.
 const DOCKER: &str = r#"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
 case " $* " in *" --capabilities "*)
@@ -314,7 +315,7 @@ case " $* " in
     [ ! -e "$T/push-hangs" ] || exec "$(command -pv sleep)" 300
     [ ! -e "$T/push-slow" ] || slow
     [ "${PUSH_RC:-0}" != 125 ] || { echo "docker: Error response from daemon: failed to create task" >&2; exit 125; }
-    [ "${PUSH_RC:-0}" = 0 ] || { echo "fatal: could not read from remote repository" >&2; exit "$PUSH_RC"; } ;;
+    [ "${PUSH_RC:-0}" = 0 ] || { printf '%s\n' "${PUSH_SAYS:-fatal: could not read from remote repository}" >&2; exit "$PUSH_RC"; } ;;
   *" --entrypoint bash "*)
     [ -z "${INSTALL_SAYS:-}" ] || echo "$INSTALL_SAYS" >&2
     exit "${INSTALL_RC:-0}" ;;

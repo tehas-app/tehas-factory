@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 use tehas_core::home::{Home, State};
 use tehas_core::testing::DOCKER_BIN;
-use work::{has, lacks, World, GONE, HOLD, PUSH_SAYS};
+use work::{has, lacks, World, GONE, HOLD, PUSH_TOLD};
 
 /// A world for a stopped cycle: the laws whose start says something to the
 /// issue stand it on the site, which takes their notes.
@@ -582,7 +582,7 @@ fn a_push_check_the_sandbox_refused_records_the_fault_and_ends_the_start_as_push
     let parts: Vec<&str> = parts.lines().collect();
     assert_eq!(parts.first(), Some(&"true"));
     assert_eq!(parts.get(1), Some(&w.cycle_account().as_str()));
-    assert_eq!(parts.get(2), Some(&PUSH_SAYS));
+    assert_eq!(parts.get(2), Some(&PUSH_TOLD));
     let v: Value = serde_json::from_str(&file(&Home::new(&w.home).state(State::PushFault)))
         .expect("the fault file");
     let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
@@ -604,7 +604,7 @@ fn a_push_fault_is_recorded_even_when_the_store_will_not_take_the_end_of_the_sta
     w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
-    assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_SAYS));
+    assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_TOLD));
     has(&r.out, "the push fault of #7 is not on its record");
     assert!(w.writes().is_empty(), "{:?}", w.writes());
 }
@@ -614,7 +614,7 @@ fn a_push_check_that_passes_after_a_refused_one_takes_the_fault_off_the_host() {
     let w = refused("stop-push-fault-passes", 0, "", "1");
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
-    assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_SAYS));
+    assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_TOLD));
     // The next start of the same attempt, with the refusal taken away.
     w.env_unset("PUSH_RC");
     let a = w.attempt(7).to_string();

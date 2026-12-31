@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
 use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
@@ -955,16 +956,6 @@ fn install(
 /// name. The poll holds starts on it and re-probes it; status and health say it.
 pub const PUSH_FAULT: &str = tehas_core::sandbox::PUSH_FAULT;
 
-/// Why the sandbox cannot push, as `git` said it: the first line of its log,
-/// which is masked whole before the line is taken. An empty log says nothing.
-fn fault_line(text: &[u8]) -> String {
-    tehas_core::text::masked(&String::from_utf8_lossy(text))
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_default()
-}
-
 /// The record put on the file, or taken off it. A check that passed removes the
 /// fault: the next start is judged on its own check, not on this one's.
 fn record_fault(home: &Path, line: &str, at: i64) {
@@ -974,9 +965,15 @@ fn record_fault(home: &Path, line: &str, at: i64) {
 
 /// Can the sandbox push at all? The client passes the timeout's TERM on to git
 /// in the container. None only when the check ran and passed; else the status
-/// to exit with. A check the host could not run is not a fault of the sandbox:
-/// it records none.
-fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path) -> Option<i32> {
+/// to exit with, and why the push was refused ([`sandbox::push_refused`]). A check the
+/// host could not run is not a fault of the sandbox: it records none.
+fn push_check(
+    t: &Tree,
+    home: &Path,
+    state: &Value,
+    tree: &str,
+    preflight: &Path,
+) -> Option<(i32, String)> {
     let image = env("PI_ENSEMBLE_IMAGE");
     // Before the check can take an older image's silence for a refused
     // push: does the image carry the helper a container's git signs with?
@@ -997,7 +994,7 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
             tehas_core::sandbox::CREDENTIAL_HELPER,
             home.join("sandbox/build.sh").display()
         );
-        return Some(78);
+        return Some((78, String::new()));
     }
     let credentials = Home::new(home)
         .token_dir(tehas_core::home::TokenDir::Cycle)
@@ -1035,7 +1032,7 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
                 preflight.display(),
                 tehas_core::mask::mask(&e.to_string())
             );
-            return Some(78);
+            return Some((78, String::new()));
         }
     };
     let rc = code(
@@ -1047,32 +1044,30 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
     if rc == 0 {
         return None;
     }
-    if let Some(rc) = could_not_run(rc, &preflight_line(preflight)) {
-        return Some(rc);
+    // A log that cannot be read says nothing of a refusal, and no fault is recorded.
+    let said = fs::read(preflight);
+    let text = said.as_deref().unwrap_or_default();
+    if let Some(rc) = could_not_run(rc, text) {
+        return Some((rc, String::new()));
     }
-    if matches!(rc, 124 | 137) {
-        let line = format!("the push check did not end within {}s", t.push_wait);
-        to_preflight(preflight, &line);
-    } else if preflight_line(preflight).is_empty() {
-        // A refusal with no word of its own is a refusal: the fault needs a line.
-        let line = format!("the push check ended with exit {rc} and said nothing");
-        to_preflight(preflight, &line);
+    let why = sandbox::push_refused(text, rc, Duration::from_secs(t.push_wait));
+    if matches!(rc, 124 | 137) || text.trim_ascii().is_empty() {
+        to_preflight(preflight, &why);
     }
     say("tehas work: the sandbox cannot push to origin, not starting a cycle:");
     for line in last_lines(preflight, 3, &format!("the push check (exit {rc})")) {
         say(&format!("    {line}"));
     }
-    Some(i32::from(NO_PUSH))
+    let why = if said.is_ok() { why } else { String::new() };
+    Some((i32::from(NO_PUSH), why))
 }
 
 /// 78 when the host could not run the push check at all: docker could not
 /// start its container, or `timeout` could not run docker. Those are the
 /// host's words, not git's refusal, so the start records no push fault, as the
 /// poll's probe does not ([`sandbox::host_words`]).
-fn could_not_run(rc: i32, line: &str) -> Option<i32> {
-    if !sandbox::host_words(line, rc) {
-        return None;
-    }
+fn could_not_run(rc: i32, text: &[u8]) -> Option<i32> {
+    let line = sandbox::host_refused(text, rc)?;
     eprintln!(
         "tehas work: the sandbox could not be asked whether it can push (exit {rc}), not starting a cycle: {line}"
     );
@@ -1102,13 +1097,6 @@ fn to_preflight(preflight: &Path, line: &str) {
             preflight.display()
         );
     }
-}
-
-/// The first line of that log, which is what a fault names: git's own words,
-/// masked. Empty when the log wrote nothing, which is the caller's word that no
-/// check of the sandbox ran, as opposed to one that was refused.
-pub fn preflight_line(preflight: &Path) -> String {
-    fault_line(&fs::read(preflight).unwrap_or_default())
 }
 
 /// What a refresh continues, as its record names it.
@@ -1403,12 +1391,11 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
         eprintln!("tehas work: could not list the files of {tree}, not starting a cycle");
         return 78;
     };
-    if let Some(rc) = push_check(t, home, &state, &tree, &preflight) {
+    if let Some((rc, line)) = push_check(t, home, &state, &tree, &preflight) {
         // A check the sandbox refused is the host's fault, not the issue's. One
         // that could not be run at all is not: it wrote no words of its own, and
         // the filesystem fault that stopped it is no refusal of a push.
         if rc == i32::from(NO_PUSH) {
-            let line = preflight_line(&preflight);
             let again = asked_again(t.issue, serde_json::from_value(state["continues"].clone()))
                 .unwrap_or_else(|why| {
                     eprintln!("{why}");
@@ -2454,16 +2441,14 @@ pub(crate) mod tests {
                 "/nonexistent",
                 nowhere
             ),
-            Some(78)
+            Some((78, String::new()))
         );
-        // The log of a check the host could not run wrote no words of its own,
-        // so it names no fault: a filesystem fault is no refusal of a push, and
-        // no file is left to make the host look unable to push.
-        assert_eq!(preflight_line(nowhere), "");
+        // It names no fault: a filesystem fault is no refusal of a push, and no file is left
+        // to make the host look unable to push.
         let d = tehas_core::testdir::TestDir::new("push-fault-unmade");
         fs::create_dir_all(Home::new(d.path()).state_dir()).unwrap();
         fs::write(d.join(PUSH_FAULT), "a fault of an earlier start\n").unwrap();
-        push_fault(d.path(), 7, &preflight_line(nowhere), None, None);
+        push_fault(d.path(), 7, "", None, None);
         assert_eq!(
             fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end(),
             "a fault of an earlier start"
@@ -2491,7 +2476,7 @@ pub(crate) mod tests {
             ),
             (124, "timeout: failed to run command 'docker'"),
         ] {
-            assert_eq!(could_not_run(rc, line), Some(78), "{rc} {line}");
+            assert_eq!(could_not_run(rc, line.as_bytes()), Some(78), "{rc} {line}");
         }
         for (rc, line) in [
             (128, "fatal: could not read from remote repository"),
@@ -2503,7 +2488,7 @@ pub(crate) mod tests {
             (137, ""),
             (3, ""),
         ] {
-            assert_eq!(could_not_run(rc, line), None, "{rc} {line}");
+            assert_eq!(could_not_run(rc, line.as_bytes()), None, "{rc} {line}");
         }
     }
 
@@ -2515,27 +2500,17 @@ pub(crate) mod tests {
         let _env = fault_env();
         use std::os::unix::fs::PermissionsExt;
         let d = tehas_core::testdir::TestDir::new("push-fault");
-        let preflight = d.join("logs/work-7.preflight");
-        fs::create_dir_all(d.join("logs")).unwrap();
         fs::create_dir_all(Home::new(d.path()).token_dir(tehas_core::home::TokenDir::App)).unwrap();
         fs::write(
             Home::new(d.path()).state(State::BotLogin),
             "acme-app[bot]\n",
         )
         .unwrap();
-        fs::write(
-            &preflight,
-            "\nremote: Permission to acme/widget denied to acme-app[bot].\n",
-        )
-        .unwrap();
-        push_fault(d.path(), 7, &preflight_line(&preflight), None, None);
+        push_fault(d.path(), 7, "denied to (rest hidden)", None, None);
         let file = d.join(PUSH_FAULT);
         let v: Value = serde_json::from_str(fs::read_to_string(&file).unwrap().trim_end()).unwrap();
         assert_eq!(v["login"], "acme-app[bot]");
-        assert_eq!(
-            v["line"],
-            "remote: Permission to acme/widget denied to acme-app[bot]."
-        );
+        assert_eq!(v["line"], "denied to (rest hidden)");
         let at = v["at"].as_str().unwrap();
         assert!(tehas_core::time::from_iso(at).is_some(), "{at}");
         assert_eq!(
@@ -2557,40 +2532,26 @@ pub(crate) mod tests {
         std::env::set_var("TEHAS_REPO", "acme/widget");
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
         let d = tehas_core::testdir::TestDir::new("push-fault-no-attempt");
-        let preflight = d.join("work-7.preflight");
-        fs::write(&preflight, "fatal: could not read from remote repository\n").unwrap();
-        push_fault(d.path(), 7, &preflight_line(&preflight), None, None);
+        push_fault(d.path(), 7, "denied to (rest hidden)", None, None);
         let v: Value =
             serde_json::from_str(fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end())
                 .unwrap();
-        assert_eq!(v["line"], "fatal: could not read from remote repository");
+        assert_eq!(v["line"], "denied to (rest hidden)");
         assert!(!Home::new(d.path()).cycles_dir().exists());
         std::env::remove_var("TEHAS_REPO");
     }
 
-    #[test]
-    fn the_fault_line_is_the_first_that_says_something_and_is_masked() {
-        assert_eq!(fault_line(b"\n\n  \n"), "");
-        assert_eq!(fault_line(b""), "");
-        assert_eq!(fault_line(b"one\ntwo\n"), "one");
-        // A token in git's words never reaches the host's file: its shape is
-        // hidden, as the mask of the host hides it.
-        assert_eq!(
-            fault_line(b"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"),
-            "ghp_***"
-        );
-    }
-
     /// A made-up secret of two lines is hidden before the first line is taken.
     #[test]
-    fn a_secret_of_two_lines_leaves_no_half_in_the_fault_line() {
-        let name = "prepare::tests::a_secret_of_two_lines_leaves_no_half_in_the_fault_line";
+    fn a_secret_of_two_lines_leaves_no_half_in_the_hosts_own_line() {
+        let name = "prepare::tests::a_secret_of_two_lines_leaves_no_half_in_the_hosts_own_line";
         let secret = "first-half-4417\nsecond-half-9026";
         if !crate::testenv::has_secret(name, secret) {
             return;
         }
-        let said = fault_line(format!("\nfatal: {secret} refused\nmore\n").as_bytes());
-        assert_eq!(said, "fatal: *** refused");
+        let said = format!("\ndocker: {secret} refused\nmore\n");
+        let line = sandbox::host_refused(said.as_bytes(), 1);
+        assert_eq!(line.as_deref(), Some("docker: *** refused"));
     }
 
     /// The two environment names the bot answer reads, held against the
