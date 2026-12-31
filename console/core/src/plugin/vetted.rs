@@ -90,6 +90,7 @@
 
 use crate::time;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 pub use tehas_plugin_manifest::held;
 pub(crate) use tehas_plugin_manifest::shapes::{
@@ -2611,8 +2612,17 @@ impl RepositoryAnswer {
                 "the repository asked is not one owner and one name: {asked}"
             ));
         }
-        let value: serde_json::Value = serde_json::from_str(answer)
-            .map_err(|e| format!("the code host's answer does not parse: {e}"))?;
+        let value: serde_json::Value = match serde_json::from_str(answer) {
+            Ok(value) => value,
+            Err(e) => {
+                if let Some(shown_id) = raw_numeric_id_outside_u64(answer) {
+                    return Err(format!(
+                        "the code host's answer's id is no numeric repository id: {shown_id}"
+                    ));
+                }
+                return Err(format!("the code host's answer does not parse: {e}"));
+            }
+        };
         let Some(fields) = value.as_object() else {
             return Err("the code host's answer is not an object".to_string());
         };
@@ -2622,15 +2632,26 @@ impl RepositoryAnswer {
         let Some(id) = fields.get("id") else {
             return Err("the code host's answer has no id".to_string());
         };
+        let shown_id = if id.is_number() {
+            let raw_fields: BTreeMap<String, Box<RawValue>> = serde_json::from_str(answer)
+                .map_err(|e| format!("the code host's answer does not parse: {e}"))?;
+            raw_fields
+                .get("id")
+                .ok_or_else(|| "the code host's answer has no id".to_string())?
+                .get()
+                .to_string()
+        } else {
+            id.to_string()
+        };
         let Some(number) = id.as_u64() else {
             return Err(format!(
-                "the code host's answer's id is no numeric repository id: {id}"
+                "the code host's answer's id is no numeric repository id: {shown_id}"
             ));
         };
         let id = number.to_string();
         if !is_numeric_repository_id(&id) {
             return Err(format!(
-                "the code host's answer's id is no numeric repository id: {id}"
+                "the code host's answer's id is no numeric repository id: {shown_id}"
             ));
         }
         let Some(full_name) = fields.get("full_name") else {
@@ -2667,12 +2688,27 @@ impl RepositoryAnswer {
     }
 }
 
+/// A numeric id outside `serde_json`'s float range still has a JSON token.
+/// Read it without converting the whole answer, so its refusal can quote it.
+fn raw_numeric_id_outside_u64(answer: &str) -> Option<String> {
+    let fields: BTreeMap<String, Box<RawValue>> = serde_json::from_str(answer).ok()?;
+    let raw = fields.get("id")?.get();
+    let numeric = raw
+        .as_bytes()
+        .first()
+        .is_some_and(|b| *b == b'-' || b.is_ascii_digit());
+    (numeric && raw.parse::<u64>().is_err()).then(|| raw.to_string())
+}
+
 /// The numeric repository id, as `api/plugins-signers` and
 /// `api/plugins-blessed` name a repository: 1 to 20 ASCII digits with no
-/// leading zero, the id the code host answers for the repository and the
-/// signing certificate carries.
+/// leading zero and no value above `u64::MAX`, the id the code host answers
+/// for the repository and the signing certificate carries.
 fn is_numeric_repository_id(s: &str) -> bool {
-    (1..=20).contains(&s.len()) && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit())
+    (1..=20).contains(&s.len())
+        && !s.starts_with('0')
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<u64>().is_ok()
 }
 
 /// The most bytes of industry's vouched set answer read.
@@ -3873,5 +3909,7 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
 
 #[cfg(test)]
 mod host_laws;
+#[cfg(test)]
+mod repository_id_laws;
 #[cfg(test)]
 mod tests;
