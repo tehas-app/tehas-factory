@@ -142,11 +142,40 @@ fn a_probe_that_is_refused_writes_the_fault_fresh() {
     w.env("PUSH_RC", "1");
     let r = w.push_probe();
     assert_eq!(r.rc, 3, "{}", r.out);
-    has(&r.out, work::PUSH_SAYS);
+    has(&r.out, work::PUSH_TOLD);
     let kept = kept(&w);
-    assert_eq!(kept["line"], work::PUSH_SAYS);
+    assert_eq!(kept["line"], work::PUSH_TOLD);
     assert_ne!(kept["at"], "2026-10-01T00:00:00Z");
     nothing_left(&w);
+}
+
+/// The health page shows the fault to everybody who reaches it, and git can be stopped in
+/// the middle of a token: neither the probe nor a start keeps a word of its text.
+#[test]
+fn a_token_that_git_was_stopped_in_is_in_no_fault() {
+    for (rc, told) in [
+        ("137", "the push check did not end within 300s"),
+        ("143", tehas_core::broken_off::NOT_SHOWN),
+    ] {
+        let w = faulted(&format!("probe-cut-{rc}"));
+        w.env("PUSH_RC", rc);
+        w.env("PUSH_SAYS", "fatal: no https://made0up2token3kV7q");
+        let r = w.push_probe();
+        assert_eq!(r.rc, 3, "{}", r.out);
+        assert_eq!(kept(&w)["line"], told);
+        lacks(&r.out, "made0up");
+        w.home_file(state(&w, State::PushFault), format!("{OLD}\n"));
+        w.fresh();
+        w.under_cycle();
+        w.issue_is("Words.", "", "");
+        w.writes_to_site();
+        let r = w.work7();
+        assert_eq!(r.rc, 3, "{}", r.out);
+        assert_eq!(kept(&w)["line"], told);
+        // git's words do not say that the time ran out, so the start's own log does.
+        let logged = r.out.lines().any(|line| line.trim() == told);
+        assert_eq!(logged, rc == "137", "{}", r.out);
+    }
 }
 
 /// A host that cannot ask learned nothing: the fault stays as it was, to the
