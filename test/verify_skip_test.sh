@@ -116,7 +116,21 @@ t_eq "$(tr '\n' ' ' <"$T/order")" "cargo cargo-end shell "
 t_case "from 4 processors the two run side by side"
 order
 t_run "TEHAS_VERIFY_CPUS=4 && export TEHAS_VERIFY_CPUS && $gate"
-t_eq "$(tr '\n' ' ' <"$T/order")" "cargo shell cargo-end "
+t_eq "$t_rc" 0
+t_eq "$(tail -n 1 "$T/order")" cargo-end
+
+t_case "a cgroup quota of this run's own cgroup counts, not only the host's CPUs"
+order
+group=$(sed -n 's/^0:://p' /proc/self/cgroup)
+mkdir -p "$T/cg$group" && echo "150000 100000" >"$T/cg$group/cpu.max"
+t_run "TEHAS_VERIFY_CGROUP='$T/cg' && export TEHAS_VERIFY_CGROUP && $gate"
+t_eq "$(tr '\n' ' ' <"$T/order")" "cargo cargo-end shell "
+
+t_case "a count that is not a number is a note, and the processors are counted"
+order
+t_run "TEHAS_VERIFY_CPUS=two && export TEHAS_VERIFY_CPUS && $gate"
+t_eq "$t_rc" 0
+t_contains "$t_out" "TEHAS_VERIFY_CPUS is not a number (two)"
 
 t_case "under 4 processors a run that stops leaves the shell tests out after a failure"
 order 1

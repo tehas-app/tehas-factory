@@ -53,9 +53,9 @@
 # by its own name, `the names in platform files`. No
 # network, no sandbox image, no product checkout: except that cargo fetches the
 # workspace's crates the first time it builds it. The workspace's tests run at
-# the same time as the shell tests, and before them under 4 usable processors
-# (TEHAS_VERIFY_CPUS stands in for the count); each step's output is printed in
-# the order below. They run with cargo nextest, every test of every program in one pool,
+# the same time as the shell tests, and before them under 4 usable
+# processors; each step's output is printed in the order below. They run
+# with cargo nextest, every test of every program in one pool,
 # where its version is the NEXTEST_VERSION of host/versions.env, and their
 # documentation tests, which nextest does not run, in a step of their own.
 # With another nextest or none, cargo test runs them, one program after the
@@ -619,17 +619,26 @@ watch_gate() { # a job's first step
   trap 'kill "$watcher" 2>/dev/null' EXIT
 }
 
-# The processors this run may use: the CPUs it may run on, capped by a
-# cgroup quota (a container's --cpus), which nproc does not see.
-# TEHAS_VERIFY_CPUS stands in for both.
+# The processors this run may use: the CPUs it may run on, capped by the
+# smallest cgroup quota from its own cgroup up (a container's --cpus, a
+# slice's CPUQuota), which nproc does not see. TEHAS_VERIFY_CPUS stands in
+# for the count, TEHAS_VERIFY_CGROUP for /sys/fs/cgroup.
 usable_cpus() {
-  local n q p
-  n=${TEHAS_VERIFY_CPUS:-$(nproc 2>/dev/null || echo 1)}
-  [ -z "${TEHAS_VERIFY_CPUS:-}" ] || { echo "$n"; return; }
-  if read -r q p </sys/fs/cgroup/cpu.max 2>/dev/null && [ "$q" != max ] && [ "${p:-0}" -gt 0 ]; then
-    q=$(((q + p - 1) / p))
-    [ "$q" -ge "$n" ] || n=$q
+  local n q p group root=${TEHAS_VERIFY_CGROUP:-/sys/fs/cgroup}
+  if [ -n "${TEHAS_VERIFY_CPUS:-}" ]; then
+    [[ ! $TEHAS_VERIFY_CPUS =~ ^[1-9][0-9]*$ ]] || { echo "$TEHAS_VERIFY_CPUS"; return; }
+    echo "note  TEHAS_VERIFY_CPUS is not a number ($TEHAS_VERIFY_CPUS): the processors are counted" >&2
   fi
+  n=$(nproc 2>/dev/null) || n=1
+  group=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+  while :; do
+    if { read -r q p <"$root$group/cpu.max"; } 2>/dev/null && [[ $q =~ ^[0-9]+$ && $p =~ ^[1-9][0-9]*$ ]]; then
+      q=$(((q + p - 1) / p))
+      [ "$q" -ge "$n" ] || n=$q
+    fi
+    [ -n "${group%/}" ] || break
+    group=${group%/*}
+  done
   echo "$n"
 }
 
@@ -650,7 +659,7 @@ if [ -n "$cargo_pid" ] && [ "$(usable_cpus)" -lt 4 ]; then
   cargo_ended=0
   wait "$cargo_pid" || cargo_ended=$?
   reaped "$cargo_pid"
-  [ "$stop" = 0 ] || [ "$(cat "$tmp/cargo.rc" 2>/dev/null)" = 0 ] || failed=1
+  [ "$stop" = 0 ] || [ "$cargo_ended" = 0 ] || failed=1
 fi
 if [ "$changed" = 0 ] || [ "${#tests[@]}" -gt 0 ] || [ "${#paths[@]}" -gt 0 ]; then
   if runs "$shell_step"; then
