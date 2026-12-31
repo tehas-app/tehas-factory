@@ -54,8 +54,8 @@ const ASKS: &[(&str, &str, usize, &str)] = &[
     (
         "decide.rs",
         "branch_check",
-        1,
-        "the host's own note of what it said last",
+        2,
+        "the host's own note of what it said last, written and taken away",
     ),
     (
         "decide.rs",

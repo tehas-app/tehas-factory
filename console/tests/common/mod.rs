@@ -30,7 +30,7 @@ use std::sync::{Arc, Once};
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, write_exe, EMAIL, RESOLVER};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, EMAIL, RESOLVER};
 use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 use tehas_ports::{
     AccountKind, Actor, At, BlueprintNo, Caller, ChangeNo, Depth, Mark, Relation, Scope, Standing,
@@ -121,12 +121,10 @@ fn which(name: &str) -> String {
         .unwrap_or_else(|| format!("/usr/bin/{name}"))
 }
 
-/// A hard link of a built program, or a copy where the two cannot link.
+/// A built program, linked: where the two cannot link, to the one copy of this process, for
+/// a test with many hosts would else hold a copy for each.
 fn place(from: &Path, to: &Path) {
-    let _ = fs::remove_file(to);
-    if fs::hard_link(from, to).is_err() {
-        copy_exe(from, to).unwrap();
-    }
+    link_exe(from, to).unwrap();
 }
 
 /// The end of one run: its exit status and what it printed, both streams.
@@ -251,7 +249,7 @@ impl World {
         // drain`, `tehas stop` and the poll go there, and their absence
         // would print the line to a command's output instead.
         fs::create_dir_all(home.join("logs")).unwrap();
-        copy_exe(store_binary(), t.join("store-bin")).unwrap();
+        place(Path::new(&store_binary()), &t.join("store-bin"));
         let console = t.join("console-bin");
         place(Path::new(env!("CARGO_BIN_EXE_console")), &console);
         // The command as a host has it: bin/tehasbot above the console, with

@@ -43,18 +43,23 @@ fn is_type(name: &str) -> bool {
 /// The pairs of the setting, or why it is no such value.
 pub fn parse(value: &str) -> Result<Vec<(Kind, String)>, String> {
     let mut out: Vec<(Kind, String)> = Vec::new();
-    for pair in value.split(' ').filter(|p| !p.is_empty()) {
+    let pairs = value.split(' ').filter(|p| !p.is_empty());
+    for (at, pair) in pairs.enumerate() {
+        let place = format!("pair {}", at + 1);
+        let failed = |word: &str| crate::settings::failed_word(word, &place);
         let Some((word, name)) = pair.split_once('=') else {
             return Err(format!(
-                "expected kind=Type pairs, such as improvement=Improvement, not {pair}"
+                "expected kind=Type pairs, such as improvement=Improvement: {} is none",
+                failed(pair)
             ));
         };
         let Some(kind) = Kind::ALL.into_iter().find(|k| k.word() == word) else {
-            return Err(format!("{word} is no kind: expected improvement"));
+            return Err(format!("{} is no kind: expected improvement", failed(word)));
         };
         if !is_type(name) {
             return Err(format!(
-                "{name:?} is no issue type name: one word of letters, digits, - and _"
+                "{} has no issue type name: one word of letters, digits, - and _",
+                place
             ));
         }
         if out.iter().any(|(k, _)| *k == kind) {

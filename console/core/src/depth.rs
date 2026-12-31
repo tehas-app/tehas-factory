@@ -22,17 +22,22 @@ const READ_WAIT: Duration = Duration::from_secs(60);
 /// the setting: an unset or malformed value never falls back to full history.
 pub fn from_env() -> Result<u32, String> {
     let dir = env::var("TEHAS_INSTANCE_DIR").unwrap_or_default();
-    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    let file = crate::settings::instance_file(&dir);
     let Ok(value) = env::var(SETTING) else {
         return Err(format!("tehas: {SETTING} is not set (see {file})"));
     };
-    parse(&value).map_err(|why| format!("tehas: {SETTING} is not valid: {why} (see {file})"))
+    parse(&value).map_err(|why| {
+        format!(
+            "tehas: {} (see {file})",
+            crate::settings::invalid(SETTING, &why)
+        )
+    })
 }
 
 /// A value of the setting as the load's rule reads it.
 pub fn parse(value: &str) -> Result<u32, String> {
     rules::check(SETTING, value)?;
-    value.parse().map_err(|_| format!("{value} is no number"))
+    value.parse().map_err(|_| "expected a number".to_string())
 }
 
 /// The words of `git fetch` that cut history at `depth` commits: none for 0.

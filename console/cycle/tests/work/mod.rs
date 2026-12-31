@@ -268,7 +268,7 @@ exit 0"#;
 /// `$T/image.labels` and `$T/image.label` the image's reads, and `$T/cid` is
 /// written to a cid file, refused when one is there already. What the
 /// container of a cycle does is `$T/container.sh`. The variables CAPS_RC,
-/// PUSH_RC, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
+/// PUSH_RC, PUSH_SAYS, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
 /// install-slow, caps-held, caps-slow, image-held, rm-slow, rm-fails, not-started, docker-silent, stop-hangs and
 /// kill-hangs, change how a verb answers; not-started holds the seconds until it fails.
 /// `$T/containers` holds the names of the containers that are there.
@@ -331,7 +331,7 @@ case " $* " in
     [ ! -e "$T/push-hangs" ] || exec "$(command -pv sleep)" 300
     [ ! -e "$T/push-slow" ] || slow
     [ "${PUSH_RC:-0}" != 125 ] || { echo "docker: Error response from daemon: failed to create task" >&2; exit 125; }
-    [ "${PUSH_RC:-0}" = 0 ] || { echo "fatal: could not read from remote repository" >&2; exit "$PUSH_RC"; } ;;
+    [ "${PUSH_RC:-0}" = 0 ] || { printf '%s\n' "${PUSH_SAYS:-fatal: could not read from remote repository}" >&2; exit "$PUSH_RC"; } ;;
   *" --entrypoint bash "*)
     [ ! -e "$T/install-slow" ] || slow
     [ -z "${INSTALL_SAYS:-}" ] || echo "$INSTALL_SAYS" >&2

@@ -796,7 +796,7 @@ for name in "${names[@]}"; do
   for value in "${values[@]}"; do printf '%s\0%s\0' "$name" "$value"; done
 done >"$T/pairs"
 TEHAS_HOME=/h/tehas TEHAS_INSTANCE_DIR=/i/ TEHAS_WORK_REPO=/w "$T_CONSOLE" settings valid <"$T/pairs" >"$T/verb"
-t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "b86e6105d55d81b15ac49b4f7be47e29ea8d0d33ecc885f1efe5657ee006a8f2"
+t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "f1df92a3613a65963c070c46b0eb67b8cd429ac353622e51db31efa2e29881aa"
 
 t_stub nproc 'echo 8'
 t_case "each kind of instance leaves the environment and the words bash left"

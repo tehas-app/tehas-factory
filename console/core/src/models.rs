@@ -57,6 +57,28 @@ pub fn used_from(env: impl Fn(&str) -> String) -> Vec<(String, String)> {
     used
 }
 
+/// A model or a provider that cannot be used, as a line names it: a short word as it is,
+/// and else by the setting it comes of. A key of a model can stand there by mistake.
+pub fn said(kind: Kind, value: &str, env: impl Fn(&str) -> String) -> String {
+    let (word, of) = match kind {
+        Kind::Model => ("MODEL", "the model of"),
+        Kind::Provider => ("PROVIDER", "the provider of"),
+    };
+    let roles = crate::settings::rules::ROLES.iter();
+    let setting = std::iter::once(format!("PI_ENSEMBLE_SUBAGENT_{word}"))
+        .chain(roles.map(|r| format!("PI_ENSEMBLE_{word}_{r}")))
+        .find(|name| env(name) == value)
+        .unwrap_or_else(|| "the settings".to_string());
+    crate::settings::failed_word(value, &format!("{of} {setting}"))
+}
+
+/// What [`said`] names.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Model,
+    Provider,
+}
+
 /// curl with these arguments and the text on its standard input, as a caller
 /// runs it: what it printed, or how it failed.
 pub type Curl<'a> = &'a dyn Fn(&[String], &str) -> Result<String, NoAnswer>;
@@ -75,7 +97,10 @@ pub enum NoAnswer {
 pub fn ask(server: &dyn ModelServer, at: &ModelEndpoint, models: &[String]) -> Result<(), String> {
     let offered = server.offered(at).map_err(why)?;
     match models.iter().find(|m| !offered.contains(m)) {
-        Some(m) => Err(format!("does not offer {m}")),
+        Some(m) => {
+            let env = |k: &str| std::env::var(k).unwrap_or_default();
+            Err(format!("does not offer {}", said(Kind::Model, m, env)))
+        }
         None => Ok(()),
     }
 }
@@ -584,6 +609,31 @@ mod tests {
         let out = std::cell::RefCell::new(Some(out));
         let server = CurlModels::new(|_: &[String], _: &str, _| out.take().expect("one request"));
         ask(&server, &ModelEndpoint::new("u", "w"), &["a".to_string()])
+    }
+
+    /// A key can be typed for a model: a long one is named by its setting.
+    #[test]
+    fn a_long_model_is_named_by_its_setting() {
+        let env = |k: &str| match k {
+            "PI_ENSEMBLE_SUBAGENT_MODEL" => "hunter2hunter".to_string(),
+            "PI_ENSEMBLE_PROVIDER_OPS" => "hunter3hunter".to_string(),
+            _ => String::new(),
+        };
+        assert_eq!(
+            said(Kind::Model, "hunter2hunter", env),
+            "the model of PI_ENSEMBLE_SUBAGENT_MODEL"
+        );
+        assert_eq!(
+            said(Kind::Provider, "hunter3hunter", env),
+            "the provider of PI_ENSEMBLE_PROVIDER_OPS"
+        );
+        let server =
+            CurlModels::new(|_: &[String], _: &str, _| printed(r#"{"data":[{"id":"b"}]}"#));
+        let long = ["hunter2hunter".to_string()];
+        assert_eq!(
+            ask(&server, &ModelEndpoint::new("u", "w"), &long).unwrap_err(),
+            "does not offer the model of the settings"
+        );
     }
 
     #[test]

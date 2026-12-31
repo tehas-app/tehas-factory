@@ -484,7 +484,7 @@ fn follow_refusal(vars: &Vars) -> Option<String> {
         ),
     };
     let dir = vars.text("TEHAS_INSTANCE_DIR");
-    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    let file = tehas_core::settings::instance_file(&dir);
     Some(format!(
         "tehas: PI_RUKAS_FOLLOW={follow} follows {why}; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW={set} (see {file})"
     ))
@@ -495,13 +495,16 @@ fn follow_refusal(vars: &Vars) -> Option<String> {
 pub(crate) fn refusal(names: &[&str], vars: &Vars) -> Option<String> {
     let bad = load::bad(vars);
     let dir = vars.text("TEHAS_INSTANCE_DIR");
-    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    let file = tehas_core::settings::instance_file(&dir);
     names.iter().find_map(|name| {
         if vars.text(name).trim_matches(' ').is_empty() {
             return Some(format!("tehas: {name} is not set (see {file})"));
         }
         let (_, reason) = bad.iter().find(|(bad, _)| bad == name)?;
-        Some(format!("tehas: {name} is not valid: {reason} (see {file})"))
+        Some(format!(
+            "tehas: {} (see {file})",
+            tehas_core::settings::invalid(name, reason)
+        ))
     })
 }
 
@@ -685,7 +688,7 @@ fn host_env(file: &str) -> Result<HostEnv, (String, String)> {
             Entry::Redacted => None,
         };
         if let Some(Err(why)) = value.as_ref().map(|v| rules::check(&name, v)) {
-            return refuse(&name, format!("{name} is not valid: {why}"));
+            return refuse(&name, tehas_core::settings::invalid(&name, &why));
         }
         if name == "TEHAS_HOME" || name == "TEHAS_INSTANCE_DIR" {
             continue;
@@ -716,6 +719,10 @@ fn managed(name: &str, why: &str) -> &'static str {
 /// sets, else its first word that is a setting's name, else the file it is
 /// about: models.json when it names that file, else instance.env.
 fn named(why: &str, names: &[String]) -> String {
+    // A model that the list has not is the list's fault, though the line names a setting.
+    if why.starts_with("models.json does not list ") {
+        return "models.json".to_string();
+    }
     let words: Vec<&str> = why
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| !w.is_empty())
@@ -741,8 +748,10 @@ fn named(why: &str, names: &[String]) -> String {
         )
 }
 
+/// Why `value` is no value of the setting, through the mask: others show this answer.
 fn why(name: &str, value: &str) -> Option<String> {
-    rules::check(name, value).err()
+    let why = rules::check(name, value).err()?;
+    Some(tehas_core::text::masked_seen(&why))
 }
 
 fn valid_stream() -> u8 {

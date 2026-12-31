@@ -77,6 +77,17 @@ pub fn masked_seen(text: &str) -> String {
     "***".to_string()
 }
 
+/// The address of a git remote as a person is shown it: without the account and the
+/// password that can stand in it, and through the mask. The other form of a remote,
+/// `git@host:path`, has no place for a password.
+pub fn address(url: &str) -> String {
+    if url.contains("://") {
+        masked_seen(&tehas_ports::shown_address(url))
+    } else {
+        masked_seen(url)
+    }
+}
+
 /// A title or a body that an agent wrote, as the host posts it: [`masked`],
 /// and with every mention broken, so its text notifies nobody. What is looked
 /// for in a posted text, such as a marker, is looked for in what this gives.

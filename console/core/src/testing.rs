@@ -304,7 +304,7 @@ pub fn stub_gh(dir: impl AsRef<Path>, body: impl AsRef<str>) -> io::Result<PathB
 
 /// Make `to` the program `from` as a hard link, or, where no link can be made
 /// (another file system), a link of one copy this process shares, kept under
-/// the test directories' root. A link is safe while cargo builds: cargo and
+/// the test directories' root, or in the folder of [`share_exes`]. A link is safe while cargo builds: cargo and
 /// its linker write a rebuilt program as a new file, so a link keeps the
 /// program it named. A rewrite of `to` replaces it and leaves `from` as it
 /// was: `install` unlinks the file it writes over.
@@ -319,13 +319,33 @@ pub fn link_exe(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> 
     let _held = crate::testdir::ROOT
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let dir = crate::testdir::root().join(crate::testdir::SHARED);
+    let dir = std::env::var_os(SHARED_EXE).map_or_else(
+        || crate::testdir::root().join(crate::testdir::SHARED),
+        PathBuf::from,
+    );
+    let shared = one_copy(from, &dir)?;
+    fs::hard_link(&shared, to).or_else(|_| install(from, to))
+}
+
+/// Names the folder that a run of a test program shares its programs in.
+const SHARED_EXE: &str = "TEHAS_TEST_SHARED_EXE";
+
+/// `run`, a test program that a test starts, keeps the copies of [`link_exe`] in `dir`
+/// with every other run that is given it. A test that starts itself a dozen times would
+/// else hold each program a dozen times, and fill the scratch that all tests share.
+pub fn share_exes(run: &mut Command, dir: &crate::testdir::TestDir) {
+    run.env(SHARED_EXE, dir.path());
+}
+
+/// The one copy of `from` in `dir`, made by the first that asks: the others wait for it.
+fn one_copy(from: &Path, dir: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
     let shared = dir.join(from.to_string_lossy().replace('/', "%"));
+    let _held = crate::lock::Held::take(fs::File::create(dir.join(".lock"))?)?;
     if !shared.is_file() {
-        fs::create_dir_all(&dir)?;
         install(from, &shared)?;
     }
-    fs::hard_link(&shared, to).or_else(|_| install(from, to))
+    Ok(shared)
 }
 
 fn beside(path: &Path) -> PathBuf {
@@ -863,6 +883,49 @@ mod tests {
         };
         assert_eq!(run(&a), "one\n");
         assert_eq!(run(&b), "two\n");
+    }
+
+    /// Set where this test runs itself: the source of the copy.
+    const ONE_COPY: &str = "TEHAS_TEST_ONE_COPY";
+
+    #[test]
+    fn the_runs_that_a_test_starts_share_one_copy_of_a_program() {
+        if let Some(from) = std::env::var_os(ONE_COPY) {
+            let dir = std::env::var_os(SHARED_EXE).expect("the folder of the test");
+            let one = one_copy(Path::new(&from), Path::new(&dir)).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            let its = fs::metadata(&one).unwrap();
+            crate::outln!("COPY {} {}", its.ino(), its.len());
+            return;
+        }
+        let (d, shared) = (TestDir::new("one-copy"), TestDir::new("one-copy-shared"));
+        let from = d.join("program");
+        fs::write(&from, vec![b'x'; 8 << 20]).unwrap();
+        let runs: Vec<_> = (0..8)
+            .map(|_| {
+                let mut run = Command::new(std::env::current_exe().unwrap());
+                let name =
+                    "testing::tests::the_runs_that_a_test_starts_share_one_copy_of_a_program";
+                run.args(["--exact", name, "--nocapture"]);
+                run.env(ONE_COPY, &from)
+                    .stdout(std::process::Stdio::piped());
+                share_exes(&mut run, &shared);
+                run.spawn().unwrap()
+            })
+            .collect();
+        let copies: BTreeSet<String> = runs
+            .into_iter()
+            .map(|run| {
+                let out = run.wait_with_output().unwrap();
+                let said = String::from_utf8_lossy(&out.stdout).into_owned();
+                assert!(out.status.success(), "{said}");
+                let copy = said.split_once("COPY ").expect("a copy").1;
+                copy.lines().next().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let whole = format!(" {}", 8 << 20);
+        assert!(copies.iter().all(|c| c.ends_with(&whole)), "{copies:?}");
     }
 
     #[test]

@@ -22,7 +22,7 @@
 
 use crate::file::read_regular;
 use crate::kept::{self, Holds};
-use crate::secret::secret_name;
+use crate::secret::{secret_name, SHORTEST_SECRET};
 use crate::served::Folders;
 use regex::{Captures, Regex};
 use std::cmp::Reverse;
@@ -1627,9 +1627,6 @@ fn model_key_values(text: &str) -> Vec<String> {
     }
     values
 }
-
-// A shorter value would mask ordinary words.
-const SHORTEST_SECRET: usize = 8;
 
 // The type words of the private keys the key block rule hides, as their
 // markers write them.

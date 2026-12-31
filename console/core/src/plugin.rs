@@ -234,7 +234,7 @@ pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
         return Ok(Vec::new());
     }
     let mut entries: Vec<Entry> = Vec::new();
-    for entry in value.split(' ') {
+    for (at, entry) in value.split(' ').enumerate() {
         let shape = entry
             .split_once('=')
             .and_then(|(name, rest)| rest.rsplit_once('@').map(|(u, c)| (name, u, c)));
@@ -243,27 +243,29 @@ pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
                 "expected <name>=<url>@<commit> entries separated by single spaces".to_string(),
             );
         };
+        // A name that keeps its rule can be a password too.
+        let word = crate::settings::failed_word(name, &format!("word {}", at + 1));
         if !is_name(name) {
             return Err(format!(
-                "{name:?} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
+                "{word} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
             ));
         }
         if SECRET_WORDS.contains(&name) {
             return Err(format!(
-                "{name} is a word tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}: choose another name",
+                "choose another name than {name}, which tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}",
                 name.to_ascii_uppercase()
             ));
         }
         if !is_url(url) {
             return Err(format!(
-                "{name}: expected an https:// address with no user, password, query or fragment"
+                "{word}: expected an https:// address with no user, password, query or fragment"
             ));
         }
         if let Some(plain) = plain_url(url) {
-            let odd = format!("{name}: the path of {url} has an empty, . or .. part");
+            let odd = format!("{word}: the path of its address has an empty, . or .. part");
             return Err(match plain {
-                Some(plain) => format!(
-                    "{odd}, so it can name another repository than it reads as: write {plain}"
+                Some(_) => format!(
+                    "{odd}, so it can name another repository than it reads as: write it without"
                 ),
                 None => format!("{odd} and names no repository"),
             });
@@ -274,11 +276,11 @@ pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
             At::Version(pinned.to_string())
         } else {
             return Err(format!(
-                "{name}: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>"
+                "{word}: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>"
             ));
         };
         if entries.iter().any(|e| e.name == name) {
-            return Err(format!("{name} is named twice"));
+            return Err(format!("{word} is named twice"));
         }
         entries.push(Entry {
             name: name.to_string(),
@@ -302,14 +304,15 @@ pub fn off_list(value: &str) -> Result<Vec<String>, String> {
     if value.is_empty() {
         return Ok(names);
     }
-    for name in value.split(' ') {
+    for (at, name) in value.split(' ').enumerate() {
+        let word = crate::settings::failed_word(name, &format!("word {}", at + 1));
         if !is_name(name) {
             return Err(format!(
-                "{name:?} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
+                "{word} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
             ));
         }
         if names.iter().any(|n| n == name) {
-            return Err(format!("{name} is named twice"));
+            return Err(format!("{word} is named twice"));
         }
         names.push(name.to_string());
     }
@@ -609,7 +612,7 @@ mod tests {
             assert!(pins(&bad).is_err(), "{bad}");
         }
         assert_eq!(pins("floorplan").unwrap_err(), shape);
-        let name = "\"Floor\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first";
+        let name = "Floor is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first";
         assert_eq!(
             pins(&format!("Floor=https://h.example/x@{C}")).unwrap_err(),
             name
@@ -638,12 +641,12 @@ mod tests {
         }
         assert_eq!(
             pins(&format!("{} {}", floorplan(), floorplan())).unwrap_err(),
-            "floorplan is named twice"
+            "word 2 is named twice"
         );
         for word in SECRET_WORDS {
             assert_eq!(
                 pins(&format!("{word}=https://h.example/x@{C}")).unwrap_err(),
-                format!("{word} is a word tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}: choose another name", word.to_ascii_uppercase())
+                format!("choose another name than {word}, which tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}", word.to_ascii_uppercase())
             );
         }
         assert!(pins(&format!("keyring=https://h.example/x@{C}")).is_ok());
@@ -675,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn an_address_that_can_name_another_repository_is_refused_with_the_one_to_write() {
+    fn an_address_that_can_name_another_repository_is_refused_and_not_said() {
         for (path, plain) in [
             ("one/../two/plugin", "two/plugin"),
             ("./two/plugin", "two/plugin"),
@@ -689,12 +692,7 @@ mod tests {
         ] {
             let at = format!("https://h.example:8443/{path}");
             let why = entries_of(&format!("a={at}@{C}"), 1).unwrap_err();
-            assert!(
-                why.starts_with(&format!("a: the path of {at} has ")),
-                "{why}"
-            );
-            let end = format!(": write https://h.example:8443/{plain}");
-            assert!(why.ends_with(&end), "{path}: {why}");
+            assert_eq!(why, "a: the path of its address has an empty, . or .. part, so it can name another repository than it reads as: write it without");
             let plain = format!("a=https://h.example:8443/{plain}@{C}");
             assert!(entries_of(&plain, 1).is_ok(), "{plain}");
         }

@@ -153,7 +153,7 @@ fn the_units_folder(vars: &Vars) -> Result<(), Fail> {
     }
     Err(Bad(format!(
         "TEHAS_INSTANCE_DIR of this shell is {}, and the factory's units read {}: nothing was changed. Run setup again in a new login shell, or after unset TEHAS_INSTANCE_DIR. If the first folder is the right one, write its path in {}",
-        ours_dir.display(),
+        tehas_core::settings::folder("TEHAS_INSTANCE_DIR", &ours_dir.to_string_lossy()),
         theirs_dir.display(),
         pointer.display()
     )))
@@ -328,7 +328,10 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
             "--control-issue" => {
                 let v = args.next().ok_or(Fail::Usage)?;
                 if !is_number(v) {
-                    return Err(Bad(format!("the control issue is a number, not: {v}")));
+                    return Err(Bad(format!(
+                        "the control issue is a number, not: {}",
+                        typed(v)
+                    )));
                 }
                 if !control_said {
                     control_said = true;
@@ -1632,6 +1635,11 @@ fn way_on(why: &tehas_ports::Outcome, after: &str) -> String {
     }
 }
 
+/// The value of an option that is not taken, as the refusal says it.
+fn typed(value: &str) -> String {
+    tehas_core::settings::failed_word(value, "what was given")
+}
+
 /// What is said of the repository instance.env takes its releases from:
 /// they are read without an account unless the app is installed on that
 /// repository, so it has to be public, or private with the app on it;
@@ -1773,7 +1781,8 @@ fn files(dir: &Folder, args: &[String], adapter: &Path, bash: &str) -> Result<Wr
     };
     if let Some(why) = why {
         say(&format!(
-            "TEHAS_HOME is not valid: {why} (see the environment)"
+            "{} (see the environment)",
+            tehas_core::settings::invalid("TEHAS_HOME", &why)
         ));
         return Err(Stop(exit::SETTINGS));
     }
@@ -1872,7 +1881,7 @@ fn files_in(
         {
             say(&format!(
                 "--upstream {} needs --upstream-spki, --upstream-cert and --upstream-cert-key",
-                g.upstream
+                typed(&g.upstream)
             ));
             return Err(Fail::Usage);
         }
@@ -1933,7 +1942,7 @@ fn files_in(
         if let Some(not) = not {
             return Err(Bad(format!(
                 "the app's key: {} is not {not} (see {})",
-                app_key.display(),
+                tehas_core::settings::folder("TEHAS_ADAPTER_APP_KEY", &app_key.to_string_lossy()),
                 inst.display()
             )));
         }
@@ -1946,11 +1955,11 @@ fn files_in(
                 let taken = if key_parts {
                     format!(
                         "the app's key at {}, not at {}",
-                        left.key,
+                        tehas_core::settings::folder("TEHAS_ADAPTER_APP_KEY", &left.key),
                         app_key.display()
                     )
                 } else {
-                    format!("the app {}, not {kept_id}", left.id)
+                    format!("the app {}, not {}", typed(&left.id), typed(&kept_id))
                 };
                 return Err(Bad(format!(
                     "the shell tehas setup runs in has {0} set, and with it the factory would take {taken}: run unset {0} in that shell, then tehas setup again; no app was made and nothing was written",
@@ -2020,19 +2029,19 @@ fn files_in(
     if !is_repo(&g.repo) {
         return Err(Bad(format!(
             "the repository is owner/name, not: {}",
-            g.repo
+            typed(&g.repo)
         )));
     }
     if !is_logins(&g.labelers) {
         return Err(Bad(format!(
             "the labelers are logins separated by spaces, not: {}",
-            g.labelers
+            typed(&g.labelers)
         )));
     }
     if !is_endpoint(&g.endpoint) {
         return Err(Bad(format!(
             "the endpoint is an http or https address, not: {}",
-            shown_address(&g.endpoint)
+            typed(&shown_address(&g.endpoint))
         )));
     }
     if g.endpoint.ends_with('/') {
@@ -2041,11 +2050,11 @@ fn files_in(
     if !is_provider(&g.provider) {
         return Err(Bad(format!(
             "the provider is a lowercase name, not: {}",
-            g.provider
+            typed(&g.provider)
         )));
     }
     if !g.model.is_empty() && !is_model(&g.model) {
-        return Err(Bad(format!("not a model id: {}", g.model)));
+        return Err(Bad(format!("not a model id: {}", typed(&g.model))));
     }
     // Each upstream value by the rule its setting holds. The certificate
     // and its key are root's files and setup runs as the person: the two
@@ -2053,8 +2062,9 @@ fn files_in(
     for (name, value, _) in upstream_writes(&g) {
         if let Err(why) = rule_check(name, &value) {
             return Err(Bad(format!(
-                "{} takes {value}: {why}",
-                upstream_option(name)
+                "{} does not take {}: {why}",
+                upstream_option(name),
+                typed(&value)
             )));
         }
     }
@@ -2072,7 +2082,8 @@ fn files_in(
         } else if configured {
             if g.new_app {
                 say(&format!(
-                    "instance.env names the app {kept_id} and its key is at {}: it is checked, no new app is made",
+                    "instance.env names the app {} and its key is at {}: it is checked, no new app is made",
+                    typed(&kept_id),
                     app_key.display()
                 ));
             }
@@ -2081,8 +2092,10 @@ fn files_in(
             }
         } else if !kept_id.is_empty() {
             return Err(Bad(format!(
-                "instance.env names the app {kept_id}, and its key is not at {}: give --app-id {kept_id} --app-key-file <key>",
-                app_key.display()
+                "instance.env names the app {}, and its key is not at {}: give --app-id {} --app-key-file <key>",
+                typed(&kept_id),
+                app_key.display(),
+                tehas_core::settings::failed_word(&kept_id, "<id>")
             )));
         } else if app_key.exists() {
             return Err(Bad(format!(
@@ -2110,11 +2123,15 @@ fn files_in(
                 g.app_name.clone()
             };
             if !is_login(&owner) {
-                return Err(Bad(format!("the app's owner is a login, not: {owner}")));
+                return Err(Bad(format!(
+                    "the app's owner is a login, not: {}",
+                    typed(&owner)
+                )));
             }
             if !is_app_name(&name) {
                 return Err(Bad(format!(
-                    "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {name}; give --app-name"
+                    "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {}; give --app-name",
+                    typed(&name)
                 )));
             }
             Way::New { owner, name }
@@ -2240,7 +2257,7 @@ fn files_in(
             }
             let pick = ask("Which one (number)", false);
             if !is_number(&pick) {
-                return Err(Bad(format!("not a number from the list: {pick}")));
+                return Err(Bad(format!("not a number from the list: {}", typed(&pick))));
             }
             let n: usize = pick.parse().unwrap_or(usize::MAX);
             ids.get(n - 1)
@@ -2257,7 +2274,7 @@ fn files_in(
         return Err(Die(format!(
             "{} does not offer {}; it offers: {}",
             shown_address(&g.endpoint),
-            g.model,
+            tehas_core::settings::failed_word(&g.model, "the model given"),
             ids.join(" ")
         )));
     }
@@ -2451,7 +2468,8 @@ fn files_in(
             .collect::<Vec<_>>()
             .join(", ");
         say(&format!(
-            "the adapter's app {kept_id} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept"
+            "the adapter's app {} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept",
+            typed(&kept_id)
         ));
         for dir in dirs {
             let kept = Home::new(&tehas_home).token_dir(dir);
@@ -2971,30 +2989,31 @@ fn unassignable_owner_over(
     // name keeps its rule to itself and says nothing of its own.
     let repo = repo.as_str();
     let login = tehas_ports::Login::new(&owner);
+    let shown = tehas_core::settings::failed_word(&owner, "the account it names");
     let account = match who.account_by_login(&login) {
         Ok(account) => account,
         Err(tehas_ports::Outcome::NotFound) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE is not valid: the site has no account {owner} to assign issues in {repo} (see {dir}/instance.env)"
+                "TEHAS_ASSIGNEE is not valid: the site has no account {shown} to assign issues in {repo} (see {dir}/instance.env)"
             ));
         }
         Err(outcome) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} to the read of {owner} in {repo} (see {dir}/instance.env)",
+                "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} to the read of {shown} in {repo} (see {dir}/instance.env)",
                 line = outcome.line()
             ));
         }
     };
     match account.id.as_ref().map(|id| who.assignable(id)) {
         None => Some(format!(
-            "TEHAS_ASSIGNEE is not valid: the site has no stable id for {owner} to ask of {repo} (see {dir}/instance.env)"
+            "TEHAS_ASSIGNEE is not valid: the site has no stable id for {shown} to ask of {repo} (see {dir}/instance.env)"
         )),
         Some(Ok(true)) => None,
         Some(Ok(false)) => Some(format!(
-            "TEHAS_ASSIGNEE is not valid: the site does not say {owner} can be assigned issues in {repo} (see {dir}/instance.env)"
+            "TEHAS_ASSIGNEE is not valid: the site does not say {shown} can be assigned issues in {repo} (see {dir}/instance.env)"
         )),
         Some(Err(outcome)) => Some(format!(
-            "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} for {owner} in {repo} (see {dir}/instance.env)",
+            "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} for {shown} in {repo} (see {dir}/instance.env)",
             line = outcome.line()
         )),
     }
@@ -4758,6 +4777,14 @@ mod tests {
         made
     }
 
+    /// A key can be typed for a model.
+    #[test]
+    fn the_long_value_of_an_option_is_not_said() {
+        assert_eq!(typed("m 1"), "what was given");
+        assert_eq!(typed("hunter2hunter"), "what was given");
+        assert_eq!(typed("M1"), "M1");
+    }
+
     #[test]
     fn conversion_writes_key_600_and_id() {
         let d = scratch("conversion");
@@ -6139,7 +6166,7 @@ mod tests {
         let lines = [id, "TEHAS_ADAPTER_APP_KEY=\"~/elsewhere.pem\""];
         let (end, _) = again_on_2_1("quoted-tilde", &lines, "elsewhere.pem", &[]);
         assert!(
-            end.contains("~/elsewhere.pem is not an absolute path"),
+            end.contains("TEHAS_ADAPTER_APP_KEY is not an absolute path"),
             "{end}"
         );
     }
@@ -9083,33 +9110,35 @@ mod tests {
     fn an_owner_the_child_host_does_not_assign_is_refused() {
         use tehas_ports::fake::{FakeSite, World};
         use tehas_ports::{AccountKind, Standing};
-        let d = scratch("assignee-child-no");
-        let (mut vars, adapter) = child_tree(&d);
-        vars.set("TEHAS_ASSIGNEE", "dave");
-        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
-        let world = World::new()
-            .with_account("dave", AccountKind::Person, Standing::Read)
-            .assignable("dave", false);
-        let site = FakeSite::new(&world);
-        let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
-            use tehas_ports::Site;
-            site.identity(
-                &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
-                tehas_ports::Caller::new("test"),
-            )
-            .map_err(|why| why.line().to_string())
-        })
-        .expect("an unassignable owner is refused");
-        assert!(
-            line.starts_with(
-                "TEHAS_ASSIGNEE is not valid: the site does not say dave can be assigned issues in acme/widget"
-            ),
+        for (owner, shown) in [("dave", "dave"), ("hunter2hunter", "the account it names")] {
+            let d = scratch("assignee-child-no");
+            let (mut vars, adapter) = child_tree(&d);
+            vars.set("TEHAS_ASSIGNEE", owner);
+            vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+            let world = World::new()
+                .with_account(owner, AccountKind::Person, Standing::Read)
+                .assignable(owner, false);
+            let site = FakeSite::new(&world);
+            let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
+                use tehas_ports::Site;
+                site.identity(
+                    &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
+                    tehas_ports::Caller::new("test"),
+                )
+                .map_err(|why| why.line().to_string())
+            })
+            .expect("an unassignable owner is refused");
+            assert!(
+            line.starts_with(&format!(
+                "TEHAS_ASSIGNEE is not valid: the site does not say {shown} can be assigned issues in acme/widget"
+            )),
             "the refusal says what the site said: {line}"
         );
-        assert!(
-            line.contains("instance.env"),
-            "the refusal names where to look: {line}"
-        );
+            assert!(
+                line.contains("instance.env"),
+                "the refusal names where to look: {line}"
+            );
+        }
     }
 
     /// Where no adapter host stands the ask refuses without opening a
