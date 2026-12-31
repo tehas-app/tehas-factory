@@ -16,6 +16,7 @@ use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use tehas_core::testing::copy_exe;
 use tehas_ports::{Mark, State, Write};
 
 /// The notes a stop takes away (GO of the shell).
@@ -316,7 +317,7 @@ impl ByHand {
         fs::create_dir_all(state(w)).unwrap();
         let program = dir.join("tehas-cycle");
         if !program.exists() {
-            fs::copy("/bin/bash", &program).unwrap();
+            copy_exe("/bin/bash", &program).unwrap();
         }
         let lock = note(w, 5, "lock");
         let script = format!(
@@ -488,7 +489,7 @@ fn what_outlived_its_cycle_is_named_and_nothing_goes() {
         // Its client: a shell under that name, with the words of one.
         let dir = w.t().join("client");
         fs::create_dir_all(&dir).unwrap();
-        fs::copy("/bin/bash", dir.join(program)).unwrap();
+        copy_exe("/bin/bash", dir.join(program)).unwrap();
         fs::write(
             dir.join("client.sh"),
             "echo held; while :; do command sleep 0.05; done",
@@ -608,7 +609,7 @@ fn a_finish_at_work_is_named_with_what_ends_it() {
     fs::remove_file(note(&w, 5, "stopped")).unwrap();
     // A program of that name.
     let program = w.t().join("tehas-cycle");
-    fs::copy("/bin/sleep", &program).unwrap();
+    copy_exe("/bin/sleep", &program).unwrap();
     let mut run = Command::new(&program).arg("60").spawn().unwrap();
     let folder = works(&w).join(tehas_core::finish_folder::name("widget-5", run.id()));
     write(folder.join(tehas_core::finish_folder::LOCK), "");
