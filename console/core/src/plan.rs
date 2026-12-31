@@ -17,6 +17,44 @@ use serde_json::{json, Value};
 /// update` names it.
 pub const UPDATE: &str = "Update this issue";
 
+/// The sentence a drafted plan's question ends with, which offers [`UPDATE`]
+/// as option `1`: the console asks it, and the dispatcher takes it out with
+/// the option when the issue cannot hold the plan whole ([`unoffered`]).
+pub const DRAFTED: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, or reply in your own words to change it.";
+
+/// What the question of a drafted plan says after a warning of lean's, before
+/// it asks: the plan can be taken all the same.
+pub const TAKE_ALL_THE_SAME: &str =
+    "You can take the plan all the same, or reply to change it first.";
+
+/// The question of a drafted plan once [`UPDATE`] is not offered: without
+/// [`DRAFTED`] and without [`TAKE_ALL_THE_SAME`], which both say that the plan
+/// can be taken. What else it asks, the open points and a warning, stays as
+/// it was.
+pub fn unoffered(question: &str) -> String {
+    question
+        .replace(&format!("{TAKE_ALL_THE_SAME}\n\n"), "")
+        .replace(DRAFTED, "")
+        .trim_end()
+        .to_string()
+}
+
+/// Whether the issue's own `pi-spec v1` block leaves no room for the drafted
+/// plan under it: with no block of the draft's own (`block`), the plan `spec`
+/// goes under the block of the issue's text `was`, and when that block alone
+/// fills what an issue holds, no plan fits there however short it is (see
+/// `keep_spec`).
+pub fn no_room_under(block: Option<&str>, spec: &str, was: &str) -> bool {
+    if block.is_some() {
+        return false;
+    }
+    let plan = clip_plan(spec);
+    if spec_block(&crate::text::disarm(&plan)).is_some() {
+        return false;
+    }
+    spec_block(was).is_some_and(|block| CLIP <= block.chars().count() + 3 + 2 * NOTE.len())
+}
+
 /// A GitHub comment holds 65,536 characters; the plan is cut well before.
 pub const CLIP: usize = 40_000;
 
@@ -566,6 +604,25 @@ mod tests {
     /// rule after the info string.
     fn spec_body(rest: &str) -> String {
         format!("```pi-spec v1\n---\n{{\"intent\":\"faster search\"}}\n```\n\n{rest}")
+    }
+
+    /// A question that no longer offers the plan says nothing of taking it,
+    /// and keeps what else it asks.
+    #[test]
+    fn a_question_without_the_offer_keeps_its_open_points_alone() {
+        let open = "Open points, with the planner's proposals:\n\n1. Both?\n   Proposed: Yes";
+        let warning = "- AC1 asks for a test at `a/tests/b.rs`.";
+        for (asked, left) in [
+            (DRAFTED.to_string(), String::new()),
+            (format!("{open}\n\n{DRAFTED}"), open.to_string()),
+            (
+                format!("{warning}\n\n{TAKE_ALL_THE_SAME}\n\n{open}\n\n{DRAFTED}"),
+                format!("{warning}\n\n{open}"),
+            ),
+            ("Tick.".to_string(), "Tick.".to_string()),
+        ] {
+            assert_eq!(unoffered(&asked), left, "{asked}");
+        }
     }
 
     #[test]

@@ -28,7 +28,7 @@ use std::io::Read;
 use std::path::Path;
 use tehas_core::plan::{
     checked, clip_plan, holds_whole, made, refusal_document, text_of, text_over, APPLY_READY,
-    SPEC_INFO,
+    DRAFTED, SPEC_INFO, TAKE_ALL_THE_SAME,
 };
 use tehas_core::question;
 
@@ -51,8 +51,6 @@ const MIN_WORDS: usize = 6;
 const MAX_SUFFIX: usize = 13;
 /// What a turn is asked to plan when the brief holds no title at all.
 const NO_TITLE: &str = "the work in .tehas/brief.md";
-const DRAFTED: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, or reply in your own words to change it.";
-const TAKE_ALL_THE_SAME: &str = "You can take the plan all the same, or reply to change it first.";
 /// What a drafted plan the check refuses is asked, around the rule it failed.
 const WITHHELD: &str = "Tehas does not offer this plan as the text of an issue";
 const WITHHELD_NEXT: &str =

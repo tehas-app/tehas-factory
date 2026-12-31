@@ -31,8 +31,8 @@ use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::log_line;
 use tehas_core::plan::{
-    carries_update, checked, holds_whole, is_refusal, made, refusal_document, says_refusal,
-    text_of, text_over, Refused, APPLY_READY, WHY_MAX,
+    carries_update, checked, holds_whole, is_refusal, made, no_room_under, refusal_document,
+    says_refusal, text_of, text_over, Refused, APPLY_READY, REFUSED, WHY_MAX,
 };
 use tehas_core::question::{self, Kind, MAX_OPTIONS};
 use tehas_core::verb::{Plans, Verb};
@@ -156,13 +156,42 @@ const NOT_KNOWN: &str = "Tehas did not write its plan onto this issue. There is 
 /// Why a plan with no open points asks when a part of it would be lost.
 const CUT: &str = "the issue cannot hold the whole plan, so it would be cut";
 
-/// What the question that offers such a plan says of it.
-const CUT_ASKED: &str = "This issue cannot hold the whole plan: with **Update this issue**, the end of its text or of its title is cut.";
+/// The mark of an outcome whose question had **Update this issue** taken
+/// out, as the issue cannot hold its plan whole.
+const CUT_MARK: &str = "cut";
 
-/// What the issue is told, after `APPLY_READY`, that got a cut plan an earlier
-/// release had kept to start.
-const CUT_THERE: &str =
-    "The plan was longer than the issue can hold and is cut at its end, so read it first.";
+/// The mark of such an outcome when no shorter plan would fit either: the
+/// issue's own block fills the room.
+const NO_ROOM: &str = "no room";
+
+/// How a drafted plan would go onto its issue as the issue is now.
+enum Fits {
+    Whole,
+    Cut,
+    /// Cut, and the issue's own block leaves no room for any plan.
+    NoRoom,
+}
+
+/// What the person is told after the cut when the issue's own block leaves
+/// no room for a plan: a shorter plan would be cut as well.
+fn no_room() -> String {
+    format!("Here no shorter plan fits either: the `pi-spec v1` block in this issue's text fills all the room the issue has. Make that block shorter, then apply the label `{PLAN}` to plan anew, or end the session.")
+}
+
+/// The words of an issue that holds the plan as a release before this one
+/// wrote it, cut, when the answer to that write was lost before the update.
+/// Said after [`APPLY_READY`], as that release said it.
+const CUT_THERE: &str = "The release before this one wrote the plan, and cut it at its end: it was longer than the issue can hold. Nothing more was written and no work starts on it, so read it first.";
+
+/// What the question of such a plan says in place of the tick it does not
+/// offer: a cut could land in the contract or in the request it was made from.
+const CUT_ASKED: &str = "This issue cannot hold the whole plan, so **Update this issue** is not offered: Tehas never writes a cut plan, as the cut could take the contract or the request. Reply to make the plan or its title shorter, and the next turn drafts it again.";
+
+/// What the issue is told whose plan was ticked, or kept to start, when the
+/// issue could not hold it whole: nothing is written.
+fn cut_refused() -> String {
+    format!("{REFUSED}: {CUT}. The plan stands as shown and nothing was written. Reply to make the plan or its title shorter, and the next turn drafts it again.")
+}
 
 /// How the text gets its plan after either.
 fn plan_anew(why: &str) -> String {
@@ -220,9 +249,14 @@ pub fn plan_view(row: &Value) -> Value {
 /// strings: `plan_post` asks nothing of one that does not, as it holds no text
 /// for the write and the pre-check has nothing to refuse.
 enum DraftCheck {
-    /// The draft behind the document holds text the check lets through, and
-    /// whether the document holds all of it.
-    Write { whole: bool },
+    /// The draft behind the document holds text the check lets through,
+    /// whether the document holds all of it, and whether the issue's own block
+    /// leaves room for any plan under it.
+    Write { whole: bool, room: bool },
+    /// The draft is cut on this issue, but no write would go over it: the
+    /// issue holds the plan already, as a release before this one wrote it
+    /// cut, or somebody changed its text. What `plan_write` would have found.
+    Gone(Planned),
     /// The rule the draft's own text failed, in a [`Refused`] whose line the
     /// poll posts as its own comment. The document keeps the `update` it
     /// holds on disk, as `plan_clear` leaves the outcome for a clear draft it
@@ -878,6 +912,10 @@ impl Writer {
             ""
         };
         if !session.is_empty() {
+            if !self.cut_offer(n, log) {
+                return false;
+            }
+            let out = self.outcome(n);
             let mut labels: Vec<String> = Vec::new();
             let options = out
                 .pointer("/question/options")
@@ -1191,19 +1229,33 @@ impl Writer {
         // is said once, whichever of them refused it.
         let mut why = if comment.is_empty() && carries_update(&out) {
             match self.draft_refused(n, &out) {
-                DraftCheck::Write { whole } => {
-                    if !whole && out.get("start").is_some() {
+                DraftCheck::Write { whole: true, .. } => None,
+                // A plan the issue cannot hold whole is not written, ticked
+                // or kept to start: the cut could take its contract.
+                DraftCheck::Write { whole: false, room } => {
+                    if out.get("start").is_some() {
                         self.plan_start_drop(n);
-                        log.push(format!("planning #{n} asks: {CUT}"));
-                        let said = s(&out, "/text");
-                        let old = said.find("\n\n<details>").map_or("", |at| &said[at..]);
-                        out["text"] = json!(format!("{APPLY_READY} {CUT_THERE}{old}"));
-                        if let Some(o) = out.as_object_mut() {
-                            o.remove("start");
-                        }
                     }
-                    None
+                    Some(match room {
+                        true => cut_refused(),
+                        false => format!("{} {}", cut_refused(), no_room()),
+                    })
                 }
+                // The plan as a release before this one wrote it, cut: the
+                // issue is told so, as that release told it, and nothing
+                // starts on it.
+                DraftCheck::Gone(Planned::There) => {
+                    self.plan_start_drop(n);
+                    let (title, body) =
+                        update_text(s(&out, "/update/title"), s(&out, "/update/body"));
+                    let _ = std::fs::write(self.st(n, ".over"), text_sum(&title, &body));
+                    log.push(format!("planning #{n}: {CUT_THERE}"));
+                    let there = format!("{APPLY_READY} {CUT_THERE}");
+                    let said = s(&out, "/text");
+                    let old = said.find("\n\n<details>").map_or("", |at| &said[at..]);
+                    return self.plan_end(n, &format!("{there}{old}"), false, false, log);
+                }
+                DraftCheck::Gone(changed) => return self.not_over(n, changed, log),
                 DraftCheck::Refused(refused) => Some(refused.line()),
                 DraftCheck::Unknown(why) => {
                     // No write, and no comment of its own either: the question
@@ -1380,34 +1432,87 @@ impl Writer {
         } else {
             format!("Filed in this turn: {what}")
         };
-        let offers = |o: &Value| s(o, "/label") == tehas_core::plan::UPDATE;
-        let options = out.pointer("/question/options").and_then(Value::as_array);
-        if ask.comment.is_empty() && options.is_some_and(|o| o.iter().any(offers)) {
-            match self.would_cut(n) {
-                Some(true) if line.is_empty() => line = CUT_ASKED.to_string(),
-                Some(true) => line = format!("{line}\n\n{CUT_ASKED}"),
-                Some(false) => {}
-                None => log.push(format!(
-                    "WARN: #{n} could not be read before its plan was shown, so its question does not say whether the plan would be cut"
-                )),
-            }
+        let cut = match out.get(CUT_MARK) {
+            Some(v) if *v == json!(true) => Some(CUT_ASKED.to_string()),
+            Some(v) if *v == json!(NO_ROOM) => Some(format!("{CUT_ASKED} {}", no_room())),
+            _ => None,
+        };
+        if let Some(cut) = cut.filter(|_| ask.comment.is_empty()) {
+            line = if line.is_empty() {
+                cut
+            } else {
+                format!("{line}\n\n{cut}")
+            };
         }
         self.plan_ask(n, &out, &line, &ask, log)
     }
 
-    /// Whether the issue, as it is now, would hold the kept draft cut. None
-    /// when the issue could not be read. With no draft there is nothing to say.
-    fn would_cut(&mut self, n: u64) -> Option<bool> {
+    /// The turn's outcome kept without **Update this issue** when the issue
+    /// cannot hold its draft whole, marked for its question to say why. It is
+    /// kept before the options go on record, so the boxes the question shows
+    /// and the ones an answer is read by are the same list, numbered alike.
+    /// False when it could not be kept, for the next poll to try again.
+    fn cut_offer(&mut self, n: u64, log: &mut Vec<String>) -> bool {
+        let mut out = self.outcome(n);
+        let offers = |o: &Value| s(o, "/label") == tehas_core::plan::UPDATE;
+        let options = out.pointer("/question/options").and_then(Value::as_array);
+        if !options.is_some_and(|o| o.iter().any(offers)) {
+            return true;
+        }
+        let mark = match self.would_cut(n) {
+            Some(Fits::Cut) => json!(true),
+            Some(Fits::NoRoom) => json!(NO_ROOM),
+            Some(Fits::Whole) => return true,
+            None => {
+                log.push(format!(
+                    "WARN: #{n} could not be read before its plan was shown, so its question does not say whether the plan would be cut"
+                ));
+                return true;
+            }
+        };
+        if let Some(o) = out
+            .pointer_mut("/question/options")
+            .and_then(Value::as_array_mut)
+        {
+            o.retain(|x| !offers(x));
+        }
+        // The sentence that offers it as `1` goes with it: `1` would now name
+        // no box, and be read as a reply in words.
+        let asked = tehas_core::plan::unoffered(s(&out, "/question/question"));
+        out["question"]["question"] = json!(asked);
+        out[CUT_MARK] = mark;
+        if !self.outcome_said(n, &out) {
+            log.push(format!(
+                "WARN: the outcome of #{n} could not be kept without the tick that would cut its plan; the next poll tries again"
+            ));
+            return false;
+        }
+        true
+    }
+
+    /// Whether the issue, as it is now, would hold the kept draft cut, and
+    /// whether its own block leaves room for any plan. None when the issue
+    /// could not be read. With no draft there is nothing to say.
+    fn would_cut(&mut self, n: u64) -> Option<Fits> {
         let Some(draft) = std::fs::read_to_string(self.keep(n).join("draft.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         else {
-            return Some(false);
+            return Some(Fits::Whole);
         };
         let now = self.plan_ticket(n)?;
         let was = json!({"title": now.digest.title, "body": now.text});
         let (title, body) = text_over(&draft, &was);
-        Some(!holds_whole(&body, &text_of(draft.get("spec"))) || !title_fits(&title))
+        let block = draft.get("block").and_then(Value::as_str);
+        Some(
+            match holds_whole(&body, &text_of(draft.get("spec"))) && title_fits(&title) {
+                true => Fits::Whole,
+                false if no_room_under(block, &text_of(draft.get("spec")), &now.text) => {
+                    Fits::NoRoom
+                }
+                false => Fits::Cut,
+            },
+        )
     }
 
     /// The ask of a posted turn: the turn's question on the issue when
@@ -1514,20 +1619,28 @@ impl Writer {
         };
         let kept = json!({"title": s(out, "/update/title"), "body": s(out, "/update/body")});
         let (title, body) = update_text(s(&kept, "/title"), s(&kept, "/body"));
-        let was = match self.plan_goes(n, &now, &text_sum(&title, &body)) {
+        let goes = self.plan_goes(n, &now, &text_sum(&title, &body));
+        let was = match goes {
             Ok(_) => json!({"title": now.digest.title, "body": now.text}),
             Err(_) => kept,
         };
         let (its_title, its_body) = text_over(&draft, &was);
         let whole = holds_whole(&its_body, &text_of(draft.get("spec"))) && title_fits(&its_title);
+        let block = draft.get("block").and_then(Value::as_str);
+        let room = !no_room_under(block, &text_of(draft.get("spec")), s(&was, "/body"));
         let (its_title, its_body) = update_text(&its_title, &its_body);
         // A title is the same with a space at its end, as in `text_sum`.
         if (its_title.trim(), &its_body) != (title.trim(), &body) {
             return DraftCheck::Unknown("the kept draft does not make its text".to_string());
         }
-        match checked(&draft) {
-            Err(refused) => DraftCheck::Refused(refused),
-            Ok(()) => DraftCheck::Write { whole },
+        match (checked(&draft), goes) {
+            (Err(refused), _) => DraftCheck::Refused(refused),
+            // Cut, and nothing would be written anyway: say what is so.
+            (
+                Ok(()),
+                Err(gone @ (Planned::There | Planned::Changed | Planned::Maybe | Planned::Unknown)),
+            ) if !whole => DraftCheck::Gone(gone),
+            (Ok(()), _) => DraftCheck::Write { whole, room },
         }
     }
 
@@ -1721,26 +1834,7 @@ impl Writer {
                 return false;
             }
             changed @ (Planned::Changed | Planned::Maybe | Planned::Unknown) => {
-                self.plan_start_drop(n);
-                let (why, said) = match changed {
-                    Planned::Changed => (
-                        "its text was changed after the plan's session read it",
-                        NOT_OVER,
-                    ),
-                    Planned::Maybe => (
-                        "its text is neither what the plan's session read nor the plan, after a write of the plan that got no answer",
-                        NOT_SURE,
-                    ),
-                    _ => (
-                        "no record says which text the plan was made from (the factory was updated or stopped as the session began)",
-                        NOT_KNOWN,
-                    ),
-                };
-                log.push(format!(
-                    "planning #{n}: {why}, so the plan is not written over it; `{}` on the issue plans anew from the text as it is",
-                    crate::read::queue_shapes::PLAN
-                ));
-                return self.plan_end(n, &plan_anew(said), false, true, log);
+                return self.not_over(n, changed, log);
             }
         }
         let Some(by) = start.map(|x| text(x, "by")) else {
@@ -1752,6 +1846,32 @@ impl Writer {
         // The poll plan_close asks for is the one that starts it, now and not
         // at the next timer.
         self.plan_wind_up(n, said, false, false, true, log)
+    }
+
+    /// The end of a session whose plan is not written as its issue's text
+    /// was changed after the session read it, or no record says which text
+    /// that was: nothing starts, and the person is told how to plan anew.
+    fn not_over(&mut self, n: u64, changed: Planned, log: &mut Vec<String>) -> bool {
+        self.plan_start_drop(n);
+        let (why, said) = match changed {
+            Planned::Changed => (
+                "its text was changed after the plan's session read it",
+                NOT_OVER,
+            ),
+            Planned::Maybe => (
+                "its text is neither what the plan's session read nor the plan, after a write of the plan that got no answer",
+                NOT_SURE,
+            ),
+            _ => (
+                "no record says which text the plan was made from (the factory was updated or stopped as the session began)",
+                NOT_KNOWN,
+            ),
+        };
+        log.push(format!(
+            "planning #{n}: {why}, so the plan is not written over it; `{}` on the issue plans anew from the text as it is",
+            crate::read::queue_shapes::PLAN
+        ));
+        self.plan_end(n, &plan_anew(said), false, true, log)
     }
 
     /// post_question: the turn's text, then its question comment, and the
