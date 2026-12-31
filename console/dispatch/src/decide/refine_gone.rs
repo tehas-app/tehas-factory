@@ -20,7 +20,7 @@ impl Poll<'_> {
             return;
         };
         for n in list.iter().filter_map(|i| i.number) {
-            if self.s.refine_told.contains(&n) {
+            if self.unread(n) || self.s.refine_told.contains(&n) {
                 continue;
             }
             let say = format!("`{REFINE}` starts nothing. {INSTEAD} While `{REFINE}` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.");

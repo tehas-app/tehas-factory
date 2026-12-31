@@ -1602,6 +1602,9 @@ impl<'a> Poll<'a> {
         let lists = [&self.s.ready.0, &self.s.blocked.0];
         for i in lists.into_iter().flatten().flatten() {
             let Some(n) = i.number else { continue };
+            if self.unread(n) {
+                continue;
+            }
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
                 || has(&i.labels, REFINE)
@@ -4913,6 +4916,99 @@ mod millwright_tests {
     #[test]
     fn an_approval_whose_account_has_a_newline_on_the_end_is_no_base() {
         assert_eq!(record_base(&person("alice\n")), None);
+    }
+}
+
+#[cfg(test)]
+mod unread_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn blocked_issue() -> Value {
+        json!({
+            "events": [{
+                "event": "labeled",
+                "label": {"name": "tehas:blocked"},
+                "actor": {"login": "alice"},
+                "created_at": "2026-10-01T00:00:00Z"
+            }],
+            "comments": {
+                "data": {
+                    "repository": {
+                        "issue": {
+                            "comments": {
+                                "nodes": [{
+                                    "databaseId": 1,
+                                    "author": {"login": "alice"},
+                                    "body": "<!-- tehas:blocked by=99 -->",
+                                    "createdAt": "2026-10-01T00:01:00Z"
+                                }]
+                            }
+                        }
+                    }
+                }
+            },
+            "blockers": {"99": "CLOSED"}
+        })
+    }
+
+    #[test]
+    fn an_unread_cleared_hold_takes_no_action_beside_a_readable_one() {
+        let v = json!({
+            "blocked": [
+                {"number": 1, "labels": [{"name": "tehas:blocked"}]},
+                {"number": 2, "labels": [{"name": "tehas:blocked"}]}
+            ],
+            "issues": {"1": blocked_issue(), "2": blocked_issue()},
+            "unread": {"1": "no read"},
+            "known": {"2": "open"}
+        });
+        let c = Settings::parse(&json!({
+            "TEHAS_REPO": "acme/widget",
+            "TEHAS_BOT_LOGIN": "tehas-bot",
+            "TEHAS_ALLOWED_LABELERS": "alice",
+        }));
+        let credits = crate::case_credits::of_snapshot(
+            &v.to_string(),
+            &crate::case_credits::Who {
+                allowed: &c.allowed,
+                bot: &c.bot_login,
+                millwright: &c.millwright,
+            },
+            &Default::default(),
+        );
+        let snap = Snapshot::parse(&v);
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        p.hold_cleared();
+        p.net();
+        assert_eq!(p.d.exit, 0);
+        let acted: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
+        assert_eq!(acted, [2]);
+    }
+
+    #[test]
+    fn the_net_still_drops_an_action_that_names_an_unread_issue() {
+        let v = json!({"unread": {"1": "no read"}});
+        let c = Settings::parse(&json!({
+            "TEHAS_REPO": "acme/widget",
+            "TEHAS_BOT_LOGIN": "tehas-bot",
+            "TEHAS_ALLOWED_LABELERS": "alice",
+        }));
+        let credits = crate::case_credits::of_snapshot(
+            &v.to_string(),
+            &crate::case_credits::Who {
+                allowed: &c.allowed,
+                bot: &c.bot_login,
+                millwright: &c.millwright,
+            },
+            &Default::default(),
+        );
+        let snap = Snapshot::parse(&v);
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        p.d.actions.push(Action::PlanPost(1));
+        p.net();
+        assert_eq!(p.d.exit, 1);
+        assert!(p.d.actions.is_empty());
     }
 }
 
