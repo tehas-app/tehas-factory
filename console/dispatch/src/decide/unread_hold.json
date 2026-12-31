@@ -1,0 +1,102 @@
+{
+  "blocked": [
+    {
+      "number": 1,
+      "labels": [
+        {
+          "name": "tehas:blocked"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "labels": [
+        {
+          "name": "tehas:blocked"
+        }
+      ]
+    }
+  ],
+  "issues": {
+    "1": {
+      "events": [
+        {
+          "event": "labeled",
+          "label": {
+            "name": "tehas:blocked"
+          },
+          "actor": {
+            "login": "alice"
+          },
+          "created_at": "2026-10-01T00:00:00Z"
+        }
+      ],
+      "comments": {
+        "data": {
+          "repository": {
+            "issue": {
+              "comments": {
+                "nodes": [
+                  {
+                    "databaseId": 1,
+                    "author": {
+                      "login": "alice"
+                    },
+                    "body": "<!-- tehas:blocked by=99 -->",
+                    "createdAt": "2026-10-01T00:01:00Z"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "blockers": {
+        "99": "CLOSED"
+      }
+    },
+    "2": {
+      "events": [
+        {
+          "event": "labeled",
+          "label": {
+            "name": "tehas:blocked"
+          },
+          "actor": {
+            "login": "alice"
+          },
+          "created_at": "2026-10-01T00:00:00Z"
+        }
+      ],
+      "comments": {
+        "data": {
+          "repository": {
+            "issue": {
+              "comments": {
+                "nodes": [
+                  {
+                    "databaseId": 1,
+                    "author": {
+                      "login": "alice"
+                    },
+                    "body": "<!-- tehas:blocked by=99 -->",
+                    "createdAt": "2026-10-01T00:01:00Z"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "blockers": {
+        "99": "CLOSED"
+      }
+    }
+  },
+  "unread": {
+    "1": "no read"
+  },
+  "known": {
+    "2": "open"
+  }
+}

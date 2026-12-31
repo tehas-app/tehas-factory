@@ -46,3 +46,26 @@ impl Poll<'_> {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_unread_issue_is_not_told_of_the_label_beside_a_readable_one() {
+        let labelled = |n: u64| json!({"number": n, "labels": [{"name": REFINE}]});
+        let v = json!({
+            "refines": [labelled(1), labelled(2)],
+            "unread": {"1": "no read"},
+            "known": {"2": "open"}
+        });
+        let (snap, c, credits) = super::super::read_for_test(&v.to_string());
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        p.refine_told();
+        p.net();
+        assert_eq!(p.d.exit, 0);
+        let told: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
+        assert_eq!(told, [2]);
+    }
+}

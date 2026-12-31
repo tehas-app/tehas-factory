@@ -48,8 +48,6 @@ impl Poll<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Settings;
-    use crate::snapshot::Snapshot;
     use serde_json::json;
 
     #[test]
@@ -60,21 +58,7 @@ mod tests {
             "unread": {"1": "no read"},
             "known": {"2": "open"}
         });
-        let c = Settings::parse(&json!({
-            "TEHAS_REPO": "acme/widget",
-            "TEHAS_BOT_LOGIN": "tehas-bot",
-            "TEHAS_ALLOWED_LABELERS": "alice",
-        }));
-        let credits = crate::case_credits::of_snapshot(
-            &v.to_string(),
-            &crate::case_credits::Who {
-                allowed: &c.allowed,
-                bot: &c.bot_login,
-                millwright: &c.millwright,
-            },
-            &Default::default(),
-        );
-        let snap = Snapshot::parse(&v);
+        let (snap, c, credits) = super::super::read_for_test(&v.to_string());
         let mut p = Poll::new(&snap, &c, &credits, false);
         p.epic_titles();
         p.net();

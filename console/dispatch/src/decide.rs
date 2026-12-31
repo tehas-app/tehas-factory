@@ -4919,65 +4919,36 @@ mod millwright_tests {
     }
 }
 
+/// What a poll of the `snapshot`, written as JSON, decides on, for a test of one
+/// rule: the snapshot read, the settings with `alice` allowed, and the credits.
+#[cfg(test)]
+fn read_for_test(snapshot: &str) -> (Snapshot, Settings, Credits) {
+    let c = Settings::parse(&serde_json::json!({
+        "TEHAS_REPO": "acme/widget",
+        "TEHAS_BOT_LOGIN": "tehas-bot",
+        "TEHAS_ALLOWED_LABELERS": "alice",
+    }));
+    let credits = crate::case_credits::of_snapshot(
+        snapshot,
+        &crate::case_credits::Who {
+            allowed: &c.allowed,
+            bot: &c.bot_login,
+            millwright: &c.millwright,
+        },
+        &Default::default(),
+    );
+    let read = serde_json::from_str(snapshot).expect("the snapshot of a test is JSON");
+    (Snapshot::parse(&read), c, credits)
+}
+
 #[cfg(test)]
 mod unread_tests {
     use super::*;
     use serde_json::json;
 
-    fn blocked_issue() -> Value {
-        json!({
-            "events": [{
-                "event": "labeled",
-                "label": {"name": "tehas:blocked"},
-                "actor": {"login": "alice"},
-                "created_at": "2026-10-01T00:00:00Z"
-            }],
-            "comments": {
-                "data": {
-                    "repository": {
-                        "issue": {
-                            "comments": {
-                                "nodes": [{
-                                    "databaseId": 1,
-                                    "author": {"login": "alice"},
-                                    "body": "<!-- tehas:blocked by=99 -->",
-                                    "createdAt": "2026-10-01T00:01:00Z"
-                                }]
-                            }
-                        }
-                    }
-                }
-            },
-            "blockers": {"99": "CLOSED"}
-        })
-    }
-
     #[test]
     fn an_unread_cleared_hold_takes_no_action_beside_a_readable_one() {
-        let v = json!({
-            "blocked": [
-                {"number": 1, "labels": [{"name": "tehas:blocked"}]},
-                {"number": 2, "labels": [{"name": "tehas:blocked"}]}
-            ],
-            "issues": {"1": blocked_issue(), "2": blocked_issue()},
-            "unread": {"1": "no read"},
-            "known": {"2": "open"}
-        });
-        let c = Settings::parse(&json!({
-            "TEHAS_REPO": "acme/widget",
-            "TEHAS_BOT_LOGIN": "tehas-bot",
-            "TEHAS_ALLOWED_LABELERS": "alice",
-        }));
-        let credits = crate::case_credits::of_snapshot(
-            &v.to_string(),
-            &crate::case_credits::Who {
-                allowed: &c.allowed,
-                bot: &c.bot_login,
-                millwright: &c.millwright,
-            },
-            &Default::default(),
-        );
-        let snap = Snapshot::parse(&v);
+        let (snap, c, credits) = read_for_test(include_str!("decide/unread_hold.json"));
         let mut p = Poll::new(&snap, &c, &credits, false);
         p.hold_cleared();
         p.net();
@@ -4989,21 +4960,7 @@ mod unread_tests {
     #[test]
     fn the_net_still_drops_an_action_that_names_an_unread_issue() {
         let v = json!({"unread": {"1": "no read"}});
-        let c = Settings::parse(&json!({
-            "TEHAS_REPO": "acme/widget",
-            "TEHAS_BOT_LOGIN": "tehas-bot",
-            "TEHAS_ALLOWED_LABELERS": "alice",
-        }));
-        let credits = crate::case_credits::of_snapshot(
-            &v.to_string(),
-            &crate::case_credits::Who {
-                allowed: &c.allowed,
-                bot: &c.bot_login,
-                millwright: &c.millwright,
-            },
-            &Default::default(),
-        );
-        let snap = Snapshot::parse(&v);
+        let (snap, c, credits) = read_for_test(&v.to_string());
         let mut p = Poll::new(&snap, &c, &credits, false);
         p.d.actions.push(Action::PlanPost(1));
         p.net();

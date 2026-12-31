@@ -248,7 +248,7 @@
       }
     },
     {
-      "case": "a decision that names an unread issue in an action ends with no actions",
+      "case": "an unread issue with an epic title is left for a later poll",
       "snapshot": {
         "ready": [],
         "epic_titled": [
@@ -264,11 +264,11 @@
         }
       },
       "expect": {
-        "exit": 1,
+        "exit": 0,
         "picked": [],
         "nothing": true,
         "log": [
-          "ERROR: the decision named #7, which could not be read this poll, so the poll acts on nothing"
+          "skip #7: it could not be read this poll (the site failed; it may have been sent): nothing of it is started, stopped, removed, finished or written to"
         ]
       }
     },

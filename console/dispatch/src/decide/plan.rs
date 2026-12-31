@@ -751,26 +751,7 @@ mod tests {
         json!({"session": "s", "turns": flags.len() + 1, "by": "alice", "answers": answers})
     }
 
-    use super::super::Room;
-    use crate::snapshot::Snapshot;
-
-    fn planning_poll(v: Value) -> (Snapshot, Settings, tehas_core::credit::Credits) {
-        let c = Settings::parse(&json!({
-            "TEHAS_REPO": "acme/widget",
-            "TEHAS_BOT_LOGIN": "tehas-bot",
-            "TEHAS_ALLOWED_LABELERS": "alice",
-        }));
-        let credits = crate::case_credits::of_snapshot(
-            &v.to_string(),
-            &crate::case_credits::Who {
-                allowed: &c.allowed,
-                bot: &c.bot_login,
-                millwright: &c.millwright,
-            },
-            &Default::default(),
-        );
-        (Snapshot::parse(&v), c, credits)
-    }
+    use super::super::{read_for_test, refine_gone::REFINE, Room};
 
     fn room() -> Room {
         Room {
@@ -791,14 +772,17 @@ mod tests {
             {"issue": 2, "running": true, "rc": true},
             {"issue": 3, "pending": true},
             {"issue": 4, "pending": true},
-            {"issue": 5, "label": "tehas:refine"},
-            {"issue": 6, "label": "tehas:refine"}
+            {"issue": 5, "label": REFINE},
+            {"issue": 6, "label": REFINE}
         ]);
-        let (snap, c, credits) = planning_poll(json!({
-            "plan_open": sessions.clone(),
-            "unread": {"1": "no read", "3": "no read", "5": "no read"},
-            "known": {"2": "open", "4": "open", "6": "open"}
-        }));
+        let (snap, c, credits) = read_for_test(
+            &json!({
+                "plan_open": sessions.clone(),
+                "unread": {"1": "no read", "3": "no read", "5": "no read"},
+                "known": {"2": "open", "4": "open", "6": "open"}
+            })
+            .to_string(),
+        );
         let mut p = Poll::new(&snap, &c, &credits, false);
         let fresh = p.plan_turns(&room());
         p.plan_over(&fresh, &[]);
@@ -816,10 +800,10 @@ mod tests {
         let acted: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
         assert_eq!(acted, [2, 4, 6]);
 
-        let (snap, c, credits) = planning_poll(json!({
+        let (snap, c, credits) = read_for_test(&json!({
             "plan_open": sessions,
             "known": {"1": "open", "2": "open", "3": "open", "4": "open", "5": "open", "6": "open"}
-        }));
+        }).to_string());
         let mut p = Poll::new(&snap, &c, &credits, false);
         let fresh = p.plan_turns(&room());
         p.plan_over(&fresh, &[]);
@@ -836,11 +820,14 @@ mod tests {
             {"issue": 2, "running": true, "rc": true},
             {"issue": 3, "running": true, "in_flight": true}
         ]);
-        let (snap, c, credits) = planning_poll(json!({
-            "plan_open": sessions.clone(),
-            "unread": {"1": "no read", "3": "no read"},
-            "known": {"2": "open"}
-        }));
+        let (snap, c, credits) = read_for_test(
+            &json!({
+                "plan_open": sessions.clone(),
+                "unread": {"1": "no read", "3": "no read"},
+                "known": {"2": "open"}
+            })
+            .to_string(),
+        );
         let mut p = Poll::new(&snap, &c, &credits, false);
         p.plan_turns(&room());
         assert_eq!(p.plan_busy, Some(3));
@@ -849,10 +836,13 @@ mod tests {
         let acted: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
         assert_eq!(acted, [2]);
 
-        let (snap, c, credits) = planning_poll(json!({
-            "plan_open": sessions,
-            "known": {"1": "open", "2": "open", "3": "open"}
-        }));
+        let (snap, c, credits) = read_for_test(
+            &json!({
+                "plan_open": sessions,
+                "known": {"1": "open", "2": "open", "3": "open"}
+            })
+            .to_string(),
+        );
         let mut p = Poll::new(&snap, &c, &credits, false);
         p.plan_turns(&room());
         let acted: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
