@@ -12,7 +12,7 @@
 //! report, and core runs on whatever the read answers.
 //!
 //! The same step reads the running processes of the adapter host and of the
-//! operator ([`tehas_core::plugin::fences`]) and keeps a second standing
+//! operator ([`tehas_plugin_host::fences`]) and keeps a second standing
 //! alert while a protection of their units is not in force on one.
 
 use std::env;
@@ -20,10 +20,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use tehas_core::features;
-use tehas_core::plugin::fences::{self, Cure, Look, Seen};
 use tehas_core::plugin::gate::{self, Held};
 use tehas_core::plugin::supervise as detection;
 use tehas_core::settings::load;
+use tehas_plugin_host::fences::{self, Cure, Look, Seen};
 
 use crate::host_message::{self, Asked, Message};
 

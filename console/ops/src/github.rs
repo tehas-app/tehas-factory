@@ -123,10 +123,10 @@ use tehas_core::file::base64url as b64url;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::kept;
 use tehas_core::lock::Held;
-use tehas_core::plugin::fences::{self, Cure, Look, Seen};
 use tehas_core::plugin::unit;
 use tehas_core::{read_only, settings, time};
 use tehas_cycle::renew;
+use tehas_plugin_host::fences::{self, Cure, Look, Seen};
 use tehas_ports::{Outcome, Passing, Secret, Sent, Unread};
 
 const USAGE: &str =

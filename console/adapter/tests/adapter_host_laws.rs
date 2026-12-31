@@ -671,7 +671,7 @@ fn run_host(upstream: &[(&str, &std::ffi::OsStr)]) -> (Option<i32>, String, Vec<
 #[test]
 fn the_host_starts_without_a_protection_in_force() {
     assert!(
-        tehas_core::plugin::fences::own(Path::new("/proc/self")).is_err(),
+        tehas_plugin_host::fences::own(Path::new("/proc/self")).is_err(),
         "the tests run with every protection in force, so this law sees nothing"
     );
     let (status, told, bound) = run_host(&[]);

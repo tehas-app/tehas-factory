@@ -26,10 +26,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::json;
-use tehas_core::plugin::fences;
 use tehas_core::text::coded;
 use tehas_core::{exit, outln};
 use tehas_operator::cases::{self, Ran};
+use tehas_plugin_host::fences;
 
 const USAGE: &str = "usage: tehas-operator test <dir> [--filter <text>]";
 
