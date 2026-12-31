@@ -91,6 +91,8 @@ pub struct Run {
     pub sums: String,
     /// The files that both were made from, as they were then.
     pub settings: masked::Changes,
+    /// Writes them down: [`masked::note`], but for a test that has no full disk.
+    pub note: masked::Note,
 }
 
 /// The four folders that the container reads, by their names in the home.
@@ -335,6 +337,7 @@ fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
         private,
         sums,
         settings,
+        note: masked::note,
     })
 }
 
@@ -563,8 +566,11 @@ fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8,
     // Before anybody can find the server: what one before it said is no longer so.
     keeper::note(&Home::new(&run.home), time::now(), None);
     // Nor earlier: a start that ends before this leaves the server before it running.
-    masked::note(&Home::new(&run.home), &run.settings)
-        .map_err(|e| failed(format!("could not write what the mask is made from: {e}")))?;
+    let home = Home::new(&run.home);
+    masked::or_none(&home, (run.note)(&home, &run.settings))
+        .map_err(|e| failed(format!("could not write what the mask is made from: {e}")))?
+        .iter()
+        .for_each(|why| say(why));
     let mut front = start_front(run, listen)?;
     let client = Command::new(docker)
         .args(run_args(run))
