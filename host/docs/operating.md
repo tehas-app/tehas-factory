@@ -600,15 +600,21 @@ work](/tools-work#tehas-work)).
   issue says why. One on a record that names lean runs as that record says and
   asks nothing of the block. Tehas checks only that the block is there and reads as
   JSON; what it holds is the driver's to judge. A plan written over an issue by
-  `Update this issue` holds the block pi-rukas assembled for the plan, at the
-  top, when the drafted plan opens with one under `## Spec (pi-spec v1)`; any
-  other `pi-spec v1` fence in the plan is renamed `pi-spec-example v1`. A plan
-  with no such block keeps the block the issue had, at the top.
+  `Update this issue` holds the block pi-rukas assembled for the plan: the
+  first `pi-spec v1` fence at the top level of the drafted plan, kept where it
+  stands, under a heading or not, above the prose or below it, when it closes
+  and reads as JSON. Only a later `pi-spec v1` fence at the top level is
+  renamed `pi-spec-example v1`. One inside another fence, named or bare, is a
+  quote: it is left as it is and is no block. When the first one does not
+  read, no later one is taken in its place. A plan with no such block keeps
+  the block the issue had, at the top.
 - The block is the only text the lean driver reads, so the words a person adds
   to the issue plan nothing: what goes inside the fence is the whole brief, and
   its fields are pi-rukas's to define. pi-rukas's `/plan` writes one, and
   [Troubleshooting](/troubleshooting#the-cycle-parked-needs-human-attention) says what to do when the
-  block is missing. A second block, or one that is no JSON, counts as none.
+  block is missing. A second block, or one that is no JSON, counts as none, and
+  so does one that stands inside another fence, a bare `~~~` or backtick
+  wrapper too: that is a quote of a block.
 - Once lean runs, `tehasbot cycle` reads how it ended from its result, and
   its end comment names the driver: ``driver `lean` ``. Exit 0 with a
   merged pull request takes the cycle's labels off. A green pull request that

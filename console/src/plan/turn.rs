@@ -38,8 +38,9 @@
 //!                   is given nothing new.
 //!   exit            the runner's exit status of the last turn.
 //!   draft.json      the title and spec of the last drafted plan (exit 12),
-//!                   and "block": the `pi-spec v1` block pi-rukas placed at
-//!                   the top of the spec, when it placed one.
+//!                   and "block": the `pi-spec v1` block pi-rukas placed in
+//!                   the spec, its first such fence at the top level wherever
+//!                   it stands, when it placed one.
 //!   images/         the issue's images, with TEHAS_WORK_IMAGES=1: fetched on
 //!                   the first turn as tehas work fetches a cycle's. Each turn is given
 //!                   a copy, $TEHAS_HOME/work/<name>-plan-<issue>.images,
