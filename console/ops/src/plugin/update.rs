@@ -391,17 +391,16 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
         };
         // Fetched to a staging file first, as 4.1 asks: a run that dies
         // before the rename leaves the old list in force.
-        if let Err(why) = stage(&staged_list, &staged_bundle, &list, &bundle) {
-            said.lines
-                .push(named(format!("the candidate was not staged: {why}")));
-            continue;
-        }
         let discard = |said: &mut Said, why: String| {
             for path in [&staged_list, &staged_bundle] {
                 let _ = fs::remove_file(path);
             }
             said.lines.push(named(why));
         };
+        if let Err(why) = stage(&staged_list, &staged_bundle, &list, &bundle) {
+            discard(said, format!("the candidate was not staged: {why}"));
+            continue;
+        }
         let parsed = match vetted::parse(&list) {
             Ok(l) => l,
             Err(why) => {
@@ -933,6 +932,77 @@ pub(super) mod tests {
     /// The bytes of the list the home holds, if it holds one.
     fn held_list(home: &Path) -> Option<Vec<u8>> {
         fs::read(Home::new(home).state(HomeState::VettedList)).ok()
+    }
+
+    /// Run the whole step with an accepted pair and a staging write blocked
+    /// at `blocked`. The block is on the atomic temporary name, so the
+    /// staging path itself is absent when the write fails there.
+    fn staging_failure(home: &TestDir, blocked: HomeState) -> Said {
+        let at = Home::new(home.path());
+        let accepted = list_json(1);
+        let list_at = at.state(HomeState::VettedList);
+        let bundle_at = at.state(HomeState::VettedBundle);
+        fs::create_dir_all(list_at.parent().unwrap()).unwrap();
+        fs::write(&list_at, &accepted).unwrap();
+        fs::write(&bundle_at, b"bundle old").unwrap();
+
+        let staged = at.state(blocked);
+        let mut temporary = staged.as_os_str().to_owned();
+        temporary.push(".new");
+        fs::create_dir(std::path::PathBuf::from(temporary)).unwrap();
+
+        let fresh = list_json(2);
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        super::step(
+            &mut x,
+            home,
+            home,
+            &on(&[]),
+            &fetcher(fresh.as_bytes(), b"bundle new"),
+            &verifies,
+        )
+    }
+
+    /// Both staging paths are gone, the accepted pair is byte for byte
+    /// unchanged, and the one refusal names the staging reason.
+    fn assert_staging_failure(home: &TestDir, said: &Said) {
+        let at = Home::new(home.path());
+        assert_eq!(
+            fs::read(at.state(HomeState::VettedList)).unwrap(),
+            list_json(1).into_bytes()
+        );
+        assert_eq!(
+            fs::read(at.state(HomeState::VettedBundle)).unwrap(),
+            b"bundle old"
+        );
+        assert!(!at.state(HomeState::VettedListStaging).exists());
+        assert!(!at.state(HomeState::VettedBundleStaging).exists());
+        assert_eq!(said.lines.len(), 1, "{:?}", said.lines);
+        assert!(
+            said.lines[0]
+                .contains("the candidate was not staged: the temporary name is not ours to remove"),
+            "{:?}",
+            said.lines
+        );
+    }
+
+    /// A bundle that cannot be staged leaves the list alone: the half pair
+    /// is discarded and the accepted pair stays.
+    #[test]
+    fn a_staging_failure_after_the_list_is_written_discards_the_half_pair() {
+        let home = TestDir::new("plugin-update-vetted-stage-half");
+        let said = staging_failure(&home, HomeState::VettedBundleStaging);
+        assert_staging_failure(&home, &said);
+    }
+
+    /// A failure before the first write has no file to remove and is no
+    /// error of its own: it gives the same single refusal.
+    #[test]
+    fn a_staging_failure_before_any_write_discards_nothing() {
+        let home = TestDir::new("plugin-update-vetted-stage-none");
+        let said = staging_failure(&home, HomeState::VettedListStaging);
+        assert_staging_failure(&home, &said);
     }
 
     /// The signer file this release ships reads as the one signer it
