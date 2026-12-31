@@ -281,11 +281,11 @@ fn a_crate_whose_tests_run_the_stores_program_selects_the_store_and_no_more() {
     let t = Tree::new();
     assert_eq!(
         t.pick_ws(&["console/dispatch/src/poll.rs"]),
-        "crate console\ncrate store\ncrate tehas-dispatch"
+        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch"
     );
     assert_eq!(
         t.pick_ws(&["console/cycle/src/work.rs"]),
-        "crate console\ncrate store\ncrate tehas-cycle"
+        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch"
     );
     assert_eq!(
         t.pick_ws(&["console/src/main.rs"]),

@@ -996,7 +996,7 @@ fn defaults(vars: &mut Vars, host: &mut dyn Host, uid: &str) {
 
 fn valid(vars: &Vars, name: &str, file: &str) -> Result<(), String> {
     rules::check(name, &vars.text(name))
-        .map_err(|why| format!("{name} is not valid: {why} (see {file})"))
+        .map_err(|why| format!("{} (see {file})", super::invalid(name, &why)))
 }
 
 /// The settings of `when` given that hold a value before the load's
@@ -1084,7 +1084,7 @@ fn host_values(vars: &Vars, text: &[u8], file: &str) -> Result<(), String> {
                 }
                 _ => credential_file(vars),
             };
-            return Err(format!("{name} is not valid: {why} (see {place})"));
+            return Err(format!("{} (see {place})", super::invalid(name, &why)));
         }
     }
     Ok(())
@@ -1161,14 +1161,16 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
     }
     // A disabled name must be a plugin of the pins: turning off a thing the
     // factory does not have is a line an operator meant for another name.
-    for name in plugins::off_list(&vars.text("TEHAS_PLUGINS_OFF")).unwrap_or_default() {
-        if !pins.iter().any(|p| p.name == name) {
+    let off = plugins::off_list(&vars.text("TEHAS_PLUGINS_OFF")).unwrap_or_default();
+    for (at, name) in off.iter().enumerate() {
+        if !pins.iter().any(|p| p.name == *name) {
             return Err(format!(
-                "TEHAS_PLUGINS_OFF names {name}, which TEHAS_PLUGINS does not name: take the name out of TEHAS_PLUGINS_OFF or add the plugin to TEHAS_PLUGINS (see {file})"
+                "word {} of TEHAS_PLUGINS_OFF names no plugin of TEHAS_PLUGINS: take it out of TEHAS_PLUGINS_OFF or add the plugin to TEHAS_PLUGINS (see {file})",
+                at + 1
             ));
         }
     }
-    let mut web: Option<(String, String)> = None;
+    let mut web: Option<(String, &str)> = None;
     for name in vars.prefixed(caps::GRANTS) {
         let Some(pin) = pins.iter().find(|p| caps::grants_setting(&p.name) == name) else {
             return Err(format!(
@@ -1176,13 +1178,17 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
             ));
         };
         let grants = caps::grants(&vars.text(&name))
-            .map_err(|why| format!("{name} is not valid: {why} (see {file})"))?;
+            .map_err(|why| format!("{} (see {file})", super::invalid(&name, &why)))?;
         let shown = grants
             .caps
             .iter()
             .find(|c| matches!(c, caps::Cap::View | caps::Cap::Action(_)));
         if let (None, Some(cap)) = (&web, shown) {
-            web = Some((pin.name.clone(), cap.ask()));
+            let shown = match cap {
+                caps::Cap::View => "view",
+                _ => "action",
+            };
+            web = Some((pin.name.clone(), shown));
         }
     }
     let Some((plugin, cap)) = web else {
@@ -1367,7 +1373,8 @@ fn run_instance(vars: &mut Vars, host: &mut dyn Host) -> Result<(String, Vec<u8>
     let file = instance.file(kept::INSTANCE_ENV).display().to_string();
     let Some(text) = host.read(&file) else {
         return Err(format!(
-            "no instance.env in {dir} (run tehas setup, or copy instances/example and fill it in)"
+            "no instance.env in {} (run tehas setup, or copy instances/example and fill it in)",
+            super::folder("TEHAS_INSTANCE_DIR", &dir)
         ));
     };
     sweep(vars);
@@ -2490,10 +2497,10 @@ mod tests {
         let at = |path: &str| format!("TEHAS_PLUGINS=floorplan=https://h.example/{path}@{PIN}");
         let why = plugged_refused(&[&at("one/../two/x")]);
         assert!(
-            why.starts_with("TEHAS_PLUGINS is not valid: floorplan: "),
+            why.starts_with("TEHAS_PLUGINS is not valid: word 1: the path of its address has "),
             "{why}"
         );
-        assert!(why.contains("write https://h.example/two/x"), "{why}");
+        assert!(!why.contains("h.example"), "{why}");
         assert_eq!(plugged(&[&at("two/x/")]).1, Ok(()));
     }
 
@@ -2532,7 +2539,7 @@ mod tests {
         let line = plugins_line();
         assert_eq!(
             plugged_refused(&[&line, "TEHAS_PLUGINS_OFF=stats"]),
-            format!("TEHAS_PLUGINS_OFF names stats, which TEHAS_PLUGINS does not name: take the name out of TEHAS_PLUGINS_OFF or add the plugin to TEHAS_PLUGINS (see {FILE})")
+            format!("word 1 of TEHAS_PLUGINS_OFF names no plugin of TEHAS_PLUGINS: take it out of TEHAS_PLUGINS_OFF or add the plugin to TEHAS_PLUGINS (see {FILE})")
         );
         assert_eq!(plugged(&[&line, "TEHAS_PLUGINS_OFF=floorplan"]).1, Ok(()));
         assert_eq!(plugged(&[&line, "TEHAS_PLUGINS_OFF="]).1, Ok(()));
@@ -2543,7 +2550,7 @@ mod tests {
         let line = format!("TEHAS_PLUGINS=token=https://h.example/x@{PIN}");
         assert_eq!(
             plugged_refused(&[&line]),
-            format!("TEHAS_PLUGINS is not valid: token is a word tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_TOKEN: choose another name (see {FILE})")
+            format!("TEHAS_PLUGINS is not valid: choose another name than token, which tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_TOKEN (see {FILE})")
         );
         let stray = format!("TEHAS_PLUGIN_GRANTS_KEY={PIN} product");
         assert!(plugged_refused(&[&plugins_line(), &stray])
@@ -2556,7 +2563,7 @@ mod tests {
         let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product net:api.example.org");
         assert_eq!(
             plugged_refused(&[&line, &grants]),
-            format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN is not valid: net:api.example.org is reserved for plugins v2 (see {FILE})")
+            format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN is not valid: grant 2, net:.. is reserved for plugins v2 (see {FILE})")
         );
     }
 
@@ -2573,15 +2580,15 @@ mod tests {
     #[test]
     fn a_view_or_an_action_needs_the_domain_and_the_access() {
         let line = plugins_line();
-        for cap in ["view", "action:refresh"] {
+        for (cap, said) in [("view", "view"), ("action:refresh", "action")] {
             let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product {cap}");
             assert_eq!(
                 plugged_refused(&[&line, &grants, "TEHAS_PLUGIN_ACCESS=write"]),
-                format!("floorplan is granted {cap} and TEHAS_DOMAIN is not set: a plugin's view and its actions are served only at a name of the domain, behind a sign-in over https (see {FILE})")
+                format!("floorplan is granted {said} and TEHAS_DOMAIN is not set: a plugin's view and its actions are served only at a name of the domain, behind a sign-in over https (see {FILE})")
             );
             assert_eq!(
                 plugged_refused(&[&line, &grants, "TEHAS_DOMAIN=example.org"]),
-                format!("floorplan is granted {cap} and TEHAS_PLUGIN_ACCESS is not set: name the least permission on TEHAS_REPO that lets a person in, read, triage, write, maintain or admin (see {FILE})")
+                format!("floorplan is granted {said} and TEHAS_PLUGIN_ACCESS is not set: name the least permission on TEHAS_REPO that lets a person in, read, triage, write, maintain or admin (see {FILE})")
             );
             let (_, got) = plugged(&[
                 &line,

@@ -780,7 +780,7 @@ fn the_release_ask_without_a_release_repository_stops_with_78() {
     let w = host("release-no-setting");
     let r = token(&w, "--release");
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "TEHAS_RELEASE_REPO () is not <owner>/<name>");
+    has(&r.out, "TEHAS_RELEASE_REPO is not <owner>/<name>");
     assert_eq!(mints(&w), 0);
     assert_eq!(w.calls("curl"), "");
 }

@@ -245,7 +245,7 @@ fn a_model_that_models_json_does_not_list_fails() {
     assert_eq!(
         lines(&r),
         [
-            "fail models.json: models.json does not list model unlisted-model under provider local",
+            "fail models.json: models.json does not list the model of PI_ENSEMBLE_MODEL_CODE_REVIEW_SPECIALIST under provider local",
             "fail"
         ]
     );

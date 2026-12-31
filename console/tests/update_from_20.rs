@@ -115,7 +115,9 @@ fn a_commit_followed_that_is_too_old_stops_the_crossing_before_it_switches() {
         let found = h.sh("\"$TEHAS_SETTINGS_CMD\" update findings \"$(id -u)\"");
         assert_eq!(found.rc, if crosses { 0 } else { 78 }, "{}", found.out);
         if !crosses {
-            has(&found.out, &format!("PI_RUKAS_FOLLOW={follow} names "));
+            has(&found.out, "PI_RUKAS_FOLLOW names ");
+            // Harm: a refused value may be a secret put in the wrong place.
+            lacks(&found.out, &follow);
         }
         let r = cross(&h);
         if crosses {
@@ -124,7 +126,8 @@ fn a_commit_followed_that_is_too_old_stops_the_crossing_before_it_switches() {
             continue;
         }
         assert_eq!(r.rc, 78, "{}", r.out);
-        has(&r.out, &format!("PI_RUKAS_FOLLOW={follow} names "));
+        has(&r.out, "PI_RUKAS_FOLLOW names ");
+        lacks(&r.out, &follow);
         has(&r.out, "; drop the line to follow the pin this release carries, or name a commit or branch of v2.2.0 or later, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 (");
         has(&r.out, "nothing was switched");
         assert_eq!(current(&h), "versions/v2.0.1");

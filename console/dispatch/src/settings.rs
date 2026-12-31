@@ -183,7 +183,7 @@ impl Settings {
         let value = v.get(k).and_then(Value::as_str).unwrap_or("");
         tehas_core::kinds::parse(value)
             .err()
-            .map(|why| format!("{k} is not valid: {why}"))
+            .map(|why| tehas_core::settings::invalid(k, &why))
     }
 
     /// tehas_allowed_labeler: an empty name is nobody. The list is the

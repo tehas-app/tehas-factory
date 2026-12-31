@@ -343,7 +343,7 @@ reset
 rm -f "$fx/head"
 t_run "$build"
 t_eq "$t_rc" 1
-t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=release:3.2 in https://github.com/Up-Owner/pi-rukas.git"
+t_contains "$t_out" "no pi-rukas commit answers to PI_RUKAS_FOLLOW in the repository of PI_RUKAS_REPO"
 t_eq "$(t_calls docker)" ""
 
 t_case "branch:<name> builds on the head of that branch"
@@ -360,7 +360,7 @@ reset
 sed -i 's/^PI_RUKAS_FOLLOW=.*/PI_RUKAS_FOLLOW=main/' "$home/versions.env"
 t_run "$build"
 t_eq "$t_rc" 1
-t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=main"
+t_contains "$t_out" "no pi-rukas commit answers to PI_RUKAS_FOLLOW in the repository of PI_RUKAS_REPO"
 t_eq "$(t_calls git)$(t_calls docker)" ""
 sed -i 's/^PI_RUKAS_FOLLOW=.*/PI_RUKAS_FOLLOW=release/' "$home/versions.env"
 

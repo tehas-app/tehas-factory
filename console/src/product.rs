@@ -237,7 +237,8 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
     let home = setting("TEHAS_HOME")?;
     let name = setting("TEHAS_REPO")?;
     let repo = setting("TEHAS_WORK_REPO")?;
-    let models_file = format!("{}/models.json", setting("TEHAS_INSTANCE_DIR")?);
+    let instance = setting("TEHAS_INSTANCE_DIR")?;
+    let models_file = format!("{instance}/models.json");
     let bound = if sandbox { verify_bound()? } else { 0 };
 
     let mut run = Run::default();
@@ -249,7 +250,8 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
     let head = head.as_str();
     let mut known = false;
     if !Path::new(&repo).join(".git").is_dir() {
-        run.fail("origin", format!("no product checkout at {repo}"));
+        let at = tehas_core::settings::folder("TEHAS_WORK_REPO", &repo);
+        run.fail("origin", format!("no product checkout at {at}"));
     } else {
         let url = read(git(&repo).args(["config", "--get", "remote.origin.url"]));
         match origin_mismatch(&repo, &name, url.as_deref().unwrap_or("")) {
@@ -307,7 +309,11 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
         }
         let settings = read(git(&repo).args(["show", &format!("{head}:.pi/settings.json")]));
         let models = fs::read_to_string(&models_file).ok();
-        match model_check(settings.as_deref(), models.as_deref(), &models_file) {
+        match model_check(
+            settings.as_deref(),
+            models.as_deref(),
+            &models_said(&instance),
+        ) {
             Ok(words) => run.pass("model", &words),
             Err(words) if cycles_read_the_product_settings(&sandbox::host_settings()) => {
                 run.fail("model", words);
@@ -363,6 +369,12 @@ fn in_commit(repo: &str, head: &str, path: &str) -> bool {
     quiet(git(repo).args(["cat-file", "-e", &format!("{head}:{path}")]))
 }
 
+// The instance's models.json as a line names it: by the setting where that is no path.
+fn models_said(instance: &str) -> String {
+    let folder = tehas_core::settings::folder("TEHAS_INSTANCE_DIR", instance);
+    format!("{folder}/models.json")
+}
+
 // What is wrong with the checkout's origin, the words of tehas_checkout.
 fn origin_mismatch(dir: &str, repo: &str, url: &str) -> Option<String> {
     let url = url.strip_suffix('/').unwrap_or(url);
@@ -371,7 +383,13 @@ fn origin_mismatch(dir: &str, repo: &str, url: &str) -> Option<String> {
         return None;
     }
     let found = if url.is_empty() { "nothing" } else { url };
-    Some(format!("{dir} is a checkout of {found}, not of {repo}"))
+    let found = tehas_core::text::address(found);
+    let wanted = if tehas_core::settings::rules::is_repo(repo) {
+        repo
+    } else {
+        "the repository of TEHAS_REPO"
+    };
+    Some(format!("{dir} is a checkout of {found}, not of {wanted}"))
 }
 
 fn is_space(c: char) -> bool {
@@ -520,7 +538,8 @@ fn verify_bound() -> Result<u64, u8> {
         Ok(n) if n > 0 => Ok(n),
         _ => {
             complain(&format!(
-                "tehas: TEHAS_VERIFY_TIMEOUT is not a whole number of seconds: {text}"
+                "tehas: {} is not a whole number of seconds",
+                tehas_core::settings::named("TEHAS_VERIFY_TIMEOUT", &text)
             ));
             Err(78)
         }
@@ -1479,6 +1498,15 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_of_the_instance_that_is_no_path_is_not_said() {
+        assert_eq!(models_said("/i"), "/i/models.json");
+        assert_eq!(
+            models_said("hunter2hunter"),
+            "TEHAS_INSTANCE_DIR/models.json"
+        );
+    }
+
+    #[test]
     fn the_origin_compare_is_tehas_checkout() {
         for url in [
             "https://github.com/acme/widget",
@@ -1495,6 +1523,10 @@ mod tests {
             "/r is a checkout of https://x/acme/other, not of acme/widget"
         );
         assert_eq!(said(""), "/r is a checkout of nothing, not of acme/widget");
+        assert_eq!(
+            origin_mismatch("/r", "hunter2hunter", "").unwrap(),
+            "/r is a checkout of nothing, not of the repository of TEHAS_REPO"
+        );
         assert_eq!(
             said("https://x/notacme/widget2"),
             "/r is a checkout of https://x/notacme/widget2, not of acme/widget"

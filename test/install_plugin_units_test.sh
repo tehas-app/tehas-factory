@@ -219,4 +219,5 @@ rm "$dev_etc/tehas/instances/0a1b2c3d"
 t_run "$install"
 t_eq "$t_rc" 0
 
+t_case "a stand-in that is not written whole ends the test with its own words"; mkdir -p "$T/full/libexec" && ln -s /dev/full "$T/full/libexec/tehas-adapter"; t_contains "$(th=$T/full; plant_home_child "$T/ids-world.json" 2>&1; echo went on)" "was not written whole"; t_lacks "$(th=$T/full; plant_home_child "$T/ids-world.json" 2>&1; echo went on)" "went on"
 t_done

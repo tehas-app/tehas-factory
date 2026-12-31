@@ -72,7 +72,7 @@
 //!
 //! What tehasbot clean removes, see ops/src/clean.rs.
 //!
-//!   console rukas target <follow> <repo> | image <repo> <commit> | fetch <clone> <commit>
+//!   console rukas target <follow> <repo> | image <repo> <commit> | fetch <clone> <commit> | reason
 //!
 //! Which pi-rukas commit a host follows, the image upstream publishes for it,
 //! and that commit fetched into the host's clone, for the sandbox build,

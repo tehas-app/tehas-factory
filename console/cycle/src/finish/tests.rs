@@ -1317,6 +1317,34 @@ fn a_finish_whose_account_ids_cannot_be_read_refuses_before_it_reads_anything() 
     assert!(w.drafts().is_empty());
 }
 
+/// Harm: the reason of a refusal is told on the issue, and it held what stood in
+/// TEHAS_BRANCH, which any word can be. What git says of it is no part of the reason.
+#[test]
+fn a_branch_the_remote_has_not_is_named_by_its_setting() {
+    for (branch, says) in [
+        (
+            "hunter2hunter",
+            "the branch of TEHAS_BRANCH could not be fetched",
+        ),
+        (
+            "hunter2..hunter",
+            "what TEHAS_BRANCH holds is no branch name",
+        ),
+        ("none", "origin/none could not be fetched"),
+    ] {
+        let w = World::new("no-such-branch");
+        w.kept("feature/issue-7", &[("a.txt", "x\n")]);
+        let plan = Plan {
+            default: branch.to_string(),
+            ..w.plan()
+        };
+        let got = finish(&plan, &mut w.host(), &mut w.ports());
+        assert!(got.why.contains(says), "{branch}: {}", got.why);
+        assert!(!got.why.contains("hunter2"), "{}", got.why);
+        assert!(!w.remote_has("finish/issue-7"));
+    }
+}
+
 #[test]
 fn a_plan_with_no_remote_pushes_to_the_code_host_s_remote() {
     let w = World::new("host-remote");

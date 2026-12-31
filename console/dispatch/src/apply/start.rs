@@ -1525,7 +1525,8 @@ impl Writer {
             (true, Some(who)) => who,
             _ => return,
         };
-        let owner = self.host.owner.clone();
+        let owner =
+            tehas_core::settings::failed_word(&self.host.owner, "the account of TEHAS_ASSIGNEE");
         match self.send(
             n,
             &Write::Assign {

@@ -1552,6 +1552,84 @@ fn an_install_that_fails_starts_no_cycle_78_with_what_it_said() {
     assert_eq!(refused(&w), "install-failed 1");
 }
 
+/// What the product's install or git prints can hold a secret, and both logs of a start
+/// stand on the host for days: the last lines are masked in the one, and the other is read
+/// by the factory's account alone, as the first is.
+#[test]
+fn what_failed_before_a_cycle_is_said_masked_in_logs_that_no_other_account_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let secrets = [["ghp", "_kV7qm2Zr9tLw4xB8nC3dF6gH1jK5pQ0sT7uY"].concat()];
+    let secrets = [&secrets[0], "up2pass9word", "hunter3hunter"];
+    let says = format!(
+        "one {}\ntwo https://made:{}@registry.example/x\n_authToken={}\nplain",
+        secrets[0], secrets[1], secrets[2]
+    );
+    for (name, rc, text, lines) in [
+        ("said-install", "INSTALL_RC", "INSTALL_SAYS", 4),
+        ("said-push", "PUSH_RC", "PUSH_SAYS", 3),
+    ] {
+        let w = locked(name);
+        w.issue_is("Words.", "", "");
+        w.writes_to_site();
+        fs::create_dir_all(Home::new(&w.home).cycles_dir()).unwrap();
+        let sum = body_sha256("Words.");
+        let at = epoch("2026-10-01T00:00:00Z");
+        w.approve(7, "alice", "approved", at, &["--body-sha", &sum]);
+        w.env(rc, "1");
+        w.env(text, &says);
+        // As an earlier release left it.
+        let run = w.home.join("logs/dispatch-work-7.log");
+        fs::create_dir_all(w.home.join("logs")).unwrap();
+        fs::write(&run, "an earlier run\n").unwrap();
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o644)).unwrap();
+        let r = w.cycle7();
+        let said = fs::read_to_string(&run).unwrap();
+        has(&said, "an earlier run\n");
+        let told = said.lines().rev().take_while(|l| l.starts_with("    "));
+        assert_eq!(told.count(), lines, "{said}{}", r.out);
+        has(&said, "    plain");
+        for secret in secrets {
+            lacks(&said, secret);
+            has(&preflight_logs(&w), secret);
+        }
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&run), 0o600);
+        let logs = fs::read_dir(w.home.join("logs")).unwrap().flatten();
+        let logs: Vec<PathBuf> = logs.map(|e| e.path()).collect();
+        let of = |p: &&PathBuf| p.to_string_lossy().ends_with(".preflight");
+        let preflight = logs.iter().find(of).expect("a preflight log");
+        assert_eq!(mode(preflight), 0o600);
+    }
+}
+
+/// The mask knows a key block by its first line, which stands before the last lines: so the
+/// whole text goes through it before they are taken.
+#[test]
+fn a_key_that_begins_before_the_last_lines_has_no_line_among_them() {
+    let body: Vec<String> = (0..8).map(|n| format!("madeUp{n}key{n}line")).collect();
+    let says = format!("no\n-----BEGIN PRIVATE KEY-----\n{}", body.join("\n"));
+    for (name, rc, text, failed) in [
+        (
+            "key-install",
+            "INSTALL_RC",
+            "INSTALL_SAYS",
+            "install failed",
+        ),
+        ("key-push", "PUSH_RC", "PUSH_SAYS", "cannot push"),
+    ] {
+        let w = locked(name);
+        w.issue_is("Words.", "", "");
+        w.env(rc, "1");
+        w.env(text, &says);
+        let r = w.work7();
+        has(&r.out, failed);
+        has(&preflight_logs(&w), &body[7]);
+        for line in &body {
+            lacks(&r.out, line);
+        }
+    }
+}
+
 #[test]
 fn an_install_docker_refused_for_its_cpus_leaves_both_numbers_for_the_park() {
     let w = locked("install-cpus");

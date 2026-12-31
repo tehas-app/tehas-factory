@@ -44,10 +44,9 @@ t_serve() {
   t_serve_pid=$!
   exec 9<>"$T/serve-in"
   local waited=0
-  while [ ! -e "$SERVE_DIR/ready" ]; do
+  while [ ! -s "$SERVE_DIR/ready" ]; do
     kill -0 "$t_serve_pid" 2>/dev/null || { t_bad "serve-fake stopped before binding: $(cat "$T/serve.log")"; return; }
-    waited=$((waited + 1))
-    [ "$waited" -lt 200 ] || { t_bad "serve-fake did not bind in time: $(cat "$T/serve.log")"; return; }
+    [ $((waited += 1)) -lt 200 ] || { t_bad "serve-fake did not bind in time: $(cat "$T/serve.log")"; return; }
     sleep 0.05
   done
 }
@@ -100,7 +99,7 @@ plant_home_child() {
   # adapter host; the fixture case expects it by this name and by no other.
   export planted_adapter_file=./tehas/libexec/tehas-adapter
   rm -f "$T/asked-child.json" "$T/writes-child.json"
-  cat >"$th/libexec/tehas-adapter" <<EOF
+  cat >"$th/libexec/tehas-adapter" <<EOF || { t_bad "plant_home_child: the stand-in for the adapter was not written whole: $(df -h "$th" | tail -n 1)"; exit 1; }
 #!/bin/sh
 PATH=/usr/bin:/bin
 [ "\$1" = --child ] || { echo "plant: not the child start" >&2; exit 64; }
@@ -128,8 +127,8 @@ mkfifo "\$d/in"
 $T_SERVE_BIN "$world" "\$s" <"\$d/in" 2>>"$T/serve-child.log" &
 sf=\$!
 exec 3<>"\$d/in"
-for w in \$(seq 200); do [ -e "\$s/ready" ] && break; kill -0 "\$sf" 2>/dev/null || { echo "plant: the served fake died before binding" >&2; exit 78; }; sleep 0.05; done
-[ -e "\$s/ready" ] || { echo "plant: the served fake wrote no ready line, its words were: \$(cat "$T/serve-child.log" 2>/dev/null)" >&2; exit 78; }
+for w in \$(seq 200); do [ -s "\$s/ready" ] && break; kill -0 "\$sf" 2>/dev/null || { echo "plant: the served fake died before binding" >&2; exit 78; }; sleep 0.05; done
+[ -s "\$s/ready" ] || { echo "plant: the served fake wrote no ready line, its words were: \$(cat "$T/serve-child.log" 2>/dev/null)" >&2; exit 78; }
 echo "ready \$d"  # the ready line names the child's directory, whose project folder holds the bound sockets and the evidence
 cat >/dev/null
 exec 3>&-
