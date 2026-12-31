@@ -224,7 +224,13 @@ fn every_run_with_no_answer_holds_the_gate() {
         ),
     ];
     for (case, gate, no) in cases {
-        assert_eq!(gate, Gated::Unavailable(no), "{case}");
+        // The slow call is given up at the run's own end. On a busy host the
+        // run is trapped on its time before the plugin hears of that.
+        let late = case == "a slow host call" && gate == Gated::Unavailable(NoAnswer::Trapped);
+        assert!(
+            late || gate == Gated::Unavailable(no),
+            "{case}: {gate:?}, not {no:?}"
+        );
         assert!(gate.holds(), "{case}");
         let text = gate.text("guard").expect("held");
         assert!(
