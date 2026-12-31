@@ -557,6 +557,16 @@ server may still listen with the setting off, `tehasbot health` warns. When
 `TEHAS_PLUGIN_GATE_ADDR` names port 8083, the plugins' gate keeps that port: the
 command ends with 78 and names both settings. Give the gate another port.
 
+**On a full disk** the server starts and answers, as long as Docker can start its container. It
+gives no log that is not yet on record, and within a minute none at all, because it cannot write
+down who reads one. It cannot write its time either, so an hour after the last one the port is
+shut. [The health file](/tools-health#tehasbot-health) cannot be written then: it keeps its last
+state and its `time` stops. The journal of `tehas-read.service` says that there is no room.
+
+Make room, then restart the unit. Once there is room the health file is written again, and it
+warns until that restart, because it cannot tell whether a secret was added since the start. When
+the port was shut for that hour, run [`tehas read confirm`](/tools-control#tehas-read-cert) first.
+
 It needs no key, and makes its first certificate ([tehas read-cert](/tools-control#tehas-read-cert)) itself:
 without one the server refuses every request.
 
