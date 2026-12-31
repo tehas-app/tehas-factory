@@ -12,16 +12,18 @@ const REST: &str = " (rest hidden)";
 
 /// What git, ssh, curl, tar, the code host and the system say of a fault that a person can do something
 /// about, with `LC_ALL=C`. None has a part that varies, as a name or an address would.
-pub const FAULTS: [&str; 57] = [
+pub const FAULTS: [&str; 59] = [
     "Could not resolve host",
     "Could not resolve proxy",
     "Failed to connect",
     "Connection refused",
+    "connect to the Docker daemon",
     "Connection reset",
     "Connection timed out",
     "Operation timed out",
     "Host key verification failed",
     "Permission denied",
+    "permission denied",
     "Authentication failed",
     "could not read Username",
     "could not read Password",

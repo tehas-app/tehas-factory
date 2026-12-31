@@ -1227,8 +1227,9 @@ What comes back on the issue is one comment of the bot's:
   The reply points to this section for the marked comment's first line and
   does not quote it.
   The line is the rule's own words, with at most the HTTP status, limit,
-  timeout or connection words of what git or gh said. What the command said
-  can quote a commit subject of the cycle, so it goes to the log only.
+  timeout or connection words of what git or gh said. What git or docker said
+  is not shown, for it can quote what the cycle wrote: the log names the faults
+  of a fixed list that stood in it.
 
 An ask whose label events, comments or approval record cannot be read waits
 with the label on for the next poll. Each ask taken leaves one line in
@@ -1236,7 +1237,10 @@ with the label on for the next poll. Each ask taken leaves one line in
 (<label|millwright>): <reason>` or `finish #<n>: refused, asked by <who>:
 <why>`, which the MCP server's `factory_decisions` answers as the decision
 `finish`. A refusal on a command's failure is preceded by `the finish of #<n>
-was refused, the command said: <its first line>`.
+was refused, the command said: <what>`. That is what the finish itself knows of
+the call, such as that it did not end in its time; or the faults of a fixed list
+that the command named, as in `Connection refused (rest hidden)`; or
+`its own words are not shown`.
 
 ### A cycle whose push or pull request GitHub failed
 

@@ -180,6 +180,7 @@ mod tests {
                 status,
                 out: String::new(),
                 err: err.into(),
+                ours: None,
             })
         };
         assert_eq!(said(Some(0), ""), None);

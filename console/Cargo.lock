@@ -4298,8 +4298,10 @@ dependencies = [
  "signal-hook",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-dispatch",
  "tehas-forge",
  "tehas-forge-supervise",
+ "tehas-mcp",
  "tehas-ports",
 ]
 

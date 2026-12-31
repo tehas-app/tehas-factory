@@ -21,6 +21,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tehas_core::broken_off;
 use tehas_core::git_pins::PINS;
 use tehas_core::sandbox::DOCKER;
 use tehas_core::text::masked;
@@ -77,6 +78,9 @@ pub struct Done {
     pub status: Option<i32>,
     pub out: String,
     pub err: String,
+    /// The run's own line of the call, where it has one: it ended it, could not make it, or
+    /// got nothing but a process left behind. No word of the program is in it.
+    pub ours: Option<String>,
 }
 
 impl Done {
@@ -86,13 +90,21 @@ impl Done {
 
     /// What the run says of a call that it ended at its bound of time.
     pub(super) fn late(&self) -> Option<&str> {
-        let line = self.err.lines().next()?;
+        let line = self.ours.as_deref()?;
         (self.status.is_none() && line.ends_with(LATE)).then_some(line)
     }
 
-    /// The command's own words: the first line it said on either stream, each
-    /// masked whole before the line is taken.
+    /// What a person is told of the call, and a log: the run's own line of it, or what
+    /// [`broken_off::told`] says of the command's words. None where there is nothing to tell.
     pub fn said(&self) -> Option<String> {
+        self.first_line()?;
+        let all = || broken_off::told(format!("{}\n{}", self.err, self.out).as_bytes());
+        Some(self.ours.as_deref().map_or_else(all, masked))
+    }
+
+    /// The first line that the command said on either stream, each masked whole before the
+    /// line is taken. For a caller that decides by it and shows none of it.
+    pub(super) fn first_line(&self) -> Option<String> {
         let (err, out) = (masked(&self.err), masked(&self.out));
         err.lines()
             .chain(out.lines())
@@ -121,6 +133,7 @@ pub(crate) fn missing(why: &str) -> Done {
         status: None,
         out: String::new(),
         err: why.to_string(),
+        ours: Some(why.to_string()),
     }
 }
 
@@ -461,6 +474,19 @@ pub(super) fn within(
     )
 }
 
+/// [`within`], for a run that `stop` ends.
+#[cfg(test)]
+pub(super) fn stoppable(
+    program: &str,
+    args: &[String],
+    dir: &Path,
+    bound: Duration,
+    stop: &AtomicBool,
+) -> Done {
+    let call = Call::Reads(crate::host_git::Read::Refs);
+    until(program, plain(program, args), dir, bound, bound, stop, call)
+}
+
 /// A program that is no git, with its words.
 fn plain<'a>(program: &'a str, args: &'a [String]) -> impl Fn() -> Command + 'a {
     move || {
@@ -494,7 +520,7 @@ fn until(
     }
 }
 
-/// Why a program did not begin, and whether a writer holds it.
+/// Why a program did not begin, in words for a person, and whether a writer holds it.
 struct Unrun {
     said: String,
     busy: bool,
@@ -553,8 +579,7 @@ fn once(
         .file_name()
         .map_or(program.into(), |n| n.to_string_lossy());
     // Whether the run stopped the call at its bound. A status of None alone does
-    // not say so: a program that died of a signal has no code either, and its
-    // own last words are the line a refusal quotes.
+    // not say so: a program that died of a signal has no code either.
     let mut grown = false;
     let (status, stopped) = loop {
         match child.try_wait() {
@@ -599,27 +624,38 @@ fn once(
         if let Some(said) = err.strip_prefix(NOT_STARTED) {
             return Err(Unrun {
                 busy: said.contains("Text file busy"),
-                said: said.trim_end().to_string(),
+                // git itself can end so, and say so: these are another program's words.
+                said: broken_off::told(said.as_bytes()),
             });
         }
     }
-    if stopped && over() {
-        err = format!("{STOPPED}\n{err}");
+    let held = !(out_ended && err_ended);
+    let left = || format!("{name} left a process that held its output open; it was not waited for");
+    let silent = out.trim().is_empty() && err.trim().is_empty();
+    let ours = if stopped && over() {
+        Some(STOPPED.to_string())
     } else if grown {
-        err = format!("{GROWN}\n{err}");
-    } else if stopped {
-        // The first line is what a refusal quotes, so it names the call.
-        err = format!("{name} did not end within {}{LATE}\n{err}", bound.as_secs());
+        Some(GROWN.to_string())
+    } else {
+        // It names the call, as a refusal quotes it.
+        stopped.then(|| format!("{name} did not end within {}{LATE}", bound.as_secs()))
+    };
+    if let Some(ours) = &ours {
+        err = format!("{ours}\n{err}");
     }
-    if !(out_ended && err_ended) {
+    if held {
         if !err.is_empty() && !err.ends_with('\n') {
             err.push('\n');
         }
-        err.push_str(&format!(
-            "{name} left a process that held its output open; it was not waited for\n"
-        ));
+        err.push_str(&format!("{}\n", left()));
     }
-    Ok(Done { status, out, err })
+    let ours = ours.or_else(|| (held && silent).then(left));
+    Ok(Done {
+        status,
+        out,
+        err,
+        ours,
+    })
 }
 
 #[cfg(test)]
