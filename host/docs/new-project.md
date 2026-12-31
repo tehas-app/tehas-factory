@@ -214,6 +214,10 @@ below says.
   `instance.env`. Without either, a green run waits in `tehas:awaiting-merge`
   for a person. Protect the branch first:
   [before a cycle may merge](#before-a-cycle-may-merge).
+  To pause the merges of every cycle of the product, open a ticket in its
+  repository with the label `merge-paused`, spelt so, in small letters. No
+  cycle merges while that ticket is open: each green pull request waits for a
+  person. Close the ticket, or take the label off, and cycles merge again.
 - `verify.fast` and `verify.full` are shell commands run from the repository
   root, fast first. With the file there, lean does not read `.pi/verify-cmd`.
   `tehas work` still asks for `.pi/verify-cmd`, `package.json` or `Cargo.toml`

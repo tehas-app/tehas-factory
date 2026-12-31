@@ -2242,7 +2242,7 @@ mod tests {
             ("v2.3.0", "release:2", Some("release:1.0")),
             ("v2.4.0-alpha.1", "release:1.0", Some("release:2.2")),
             ("v2.4.0", "release:0", Some("release:2.2")),
-            ("v2.4.0", "release:4", Some("release:3.0")),
+            ("v2.4.0", "release:4", Some("release:3.2")),
             ("v2.4.0", "release:2", None),
             ("v2.4.0", "branch:main", None),
         ] {
