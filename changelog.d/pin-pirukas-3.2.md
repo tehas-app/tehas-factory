@@ -9,5 +9,6 @@
 ### Adopter action
 
 - None for most hosts: the next `tehas update` builds the sandbox image on pi-rukas 3.2. It worked when the health file names a pi-rukas 3.2 release under `checks.harness`.
+- To pause the merges of a product's cycles, open a ticket in its repository with the label `merge-paused`, in small letters; close it, or take the label off, and they merge again. The manual says so where it speaks of `autoMerge`.
 - An instance whose `instance.env` sets `PI_RUKAS_FOLLOW=release:3.0` stays on 3.0; take the line out to follow 3.2. `release:3`, `release:3.0`, `release:3.2`, `branch:` and `commit:` are all taken.
 - A project whose `.pi/work.json` sets `lean.direct` to `"attempts"` gets no certificate on pi-rukas 3.2 (trail-openers/pi-rukas#3236): such a run has no review, so each of its pull requests stays a draft and is never merged. To have them reviewed and merged, take the key out of `.pi/work.json`. `PI_RUKAS_FOLLOW=release:3.0` does not help: on 3.0 a run of that mode is not merged either.
