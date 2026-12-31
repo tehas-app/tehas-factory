@@ -263,7 +263,9 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           # --changed reads its base as a ref, and the checkout has
           # fetch-depth 0, so origin/<base> is here, as the names job reads.
-          TEHAS_VERIFY_BASE: origin/${{ github.base_ref }}
+          # A push has no base: its own branch, whose merge base is the
+          # commit, is the base of the architecture test of every run.
+          TEHAS_VERIFY_BASE: origin/${{ github.base_ref || github.ref_name }}
           # The whole log of every task, which the script copies into this
           # directory and names on its last line, lives where the artifact
           # step below can reach it after a red.

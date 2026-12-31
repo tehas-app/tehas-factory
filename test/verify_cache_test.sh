@@ -9,11 +9,9 @@ tree=$T/tree
 g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
 fresh() {
   rm -rf "$tree" "$T/wt" "$T/calls/suite" "$T/calls/cargo" "$T/suite_rc" "$T/touch"
-  mkdir -p "$tree/scripts"
+  mkdir -p "$tree/scripts" && : >"$tree/scripts/architecture.py"
   cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/check-generic.sh"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/check-bash-lines.sh"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/check-test-lines.sh"
+  for s in check-generic check-bash-lines check-test-lines; do printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/$s.sh"; done
   # The selection names one test file: a change to scripts/verify.sh itself
   # asks for the whole gate, which would run cargo test whatever the case is
   # about, and some cases count the runs of the workspace's tests.
@@ -163,7 +161,7 @@ fresh
 rm -rf "$tree/.git"
 t_run "GIT_CEILING_DIRECTORIES='$T' $gate"
 t_run "GIT_CEILING_DIRECTORIES='$T' $gate"
-t_eq "$t_rc" 0
+t_eq "$t_rc" 1 # the architecture test finds no base outside a repository, and fails
 t_eq "$(runs)" 2
 
 t_case "the names list arriving runs the gate again"

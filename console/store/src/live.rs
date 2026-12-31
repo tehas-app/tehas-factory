@@ -81,6 +81,10 @@ fn count(s: &str) -> Option<i64> {
     verbs::number(s).filter(|n| (1..=MOST).contains(n))
 }
 
+/// The field of a view that says when the cycle was last heard from, or when it
+/// ended. This name is tehas's own, though GitHub has one like it.
+pub(crate) const UPDATED_AT: &str = "updatedAt";
+
 /// A running heartbeat older than this, whose lock is free, is a lost cycle.
 pub const LOST_AFTER: i64 = 120;
 /// The heartbeats kept per issue.
@@ -265,7 +269,7 @@ impl View {
             ("startedAt", j(self.started_at)),
         ];
         if self.is_heard || !self.running {
-            pairs.push(("updatedAt", j(self.updated_at)));
+            pairs.push((UPDATED_AT, j(self.updated_at)));
         }
         pairs.extend([
             ("console", j(format!("console-{}.txt", self.issue))),
@@ -315,7 +319,7 @@ impl Ending {
             ("status", j(self.status.as_str())),
             ("step", j(self.step.as_deref())),
             ("startedAt", j(self.started_at)),
-            ("updatedAt", j(self.ended_at)),
+            (UPDATED_AT, j(self.ended_at)),
         ])
     }
 }

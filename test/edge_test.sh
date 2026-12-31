@@ -220,11 +220,11 @@ t_eq "$(printf '%s\n' "$handler" | grep -c 'status 503')" 1
 t_eq "$(printf '%s\n' "$handler" | grep -c 'rewrite \* /health.json')" 1
 t_eq "$(printf '%s\n' "$handler" | grep -c 'root \* /srv/live')" 1
 
-# The sample files stand where a host has what the store's publish and
-# tehasbot health write. Their keys are pinned to those two, so a change there
-# is seen here.
+# The sample files stand where a host has what the store's publish and tehasbot
+# health write. Their keys are pinned to those two, a key behind a constant too.
 t_case "the preview's sample running.json is the live view, and its cycle has the keys the store publishes, but for the console"
-written=$(sed -n '/fn pairs/,/^    }/p' "$T_ROOT/console/store/src/live.rs" | grep -oE '\("[A-Za-z]+", j\(' | cut -d'"' -f2 | LC_ALL=C sort | tr '\n' ' ')
+live=$T_ROOT/console/store/src/live.rs names=$(sed -nE 's/^.*const ([A-Z_]+): &str = "([A-Za-z]+)";$/s|(\1, j(|("\2", j(|/p' "$live")
+written=$(sed -n '/fn pairs/,/^    }/p' "$live" | sed "$names" | grep -oE '\("[A-Za-z]+", j\(' | cut -d'"' -f2 | LC_ALL=C sort | tr '\n' ' ')
 t_eq "$written" "attempt by console how issue running startedAt status statusText step updatedAt "
 # The view: no cycle runs in a preview, and one finished last.
 t_eq "$(jq -c '[keys, .cycles]' "$T_ROOT/preview/live/running.json")" '[["cycles","last"],[]]'

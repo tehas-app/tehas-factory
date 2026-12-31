@@ -128,6 +128,10 @@ impl Poll<'_> {
             .map(|s| s.issue);
         for s in running {
             let n = s.issue;
+            if self.unread(n) {
+                fresh.push(n);
+                continue;
+            }
             if s.in_flight {
                 if s.refused {
                     let since = self
@@ -163,6 +167,9 @@ impl Poll<'_> {
         }
         for s in self.s.sessions.clone().iter().filter(|s| s.pending) {
             let n = s.issue;
+            if self.unread(n) {
+                continue;
+            }
             if fresh.contains(&n) {
                 continue;
             }
@@ -172,6 +179,9 @@ impl Poll<'_> {
         }
         // A session that refines asks and answers nothing: it ends.
         for s in self.s.sessions.clone().iter().filter(|s| s.refine) {
+            if self.unread(s.issue) {
+                continue;
+            }
             if !fresh.contains(&s.issue) {
                 self.refine_over(s.issue);
                 fresh.push(s.issue);
@@ -739,6 +749,104 @@ mod tests {
             })
             .collect();
         json!({"session": "s", "turns": flags.len() + 1, "by": "alice", "answers": answers})
+    }
+
+    use super::super::{read_for_test, refine_gone::REFINE, Room};
+
+    fn room() -> Room {
+        Room {
+            want: 1,
+            want_all: 1,
+            want_refresh: None,
+            hold: String::new(),
+            slice_ok: true,
+            limit_ok: true,
+            limit_plan_ok: true,
+        }
+    }
+
+    #[test]
+    fn unread_planning_sessions_take_no_action_beside_readable_ones() {
+        let sessions = json!([
+            {"issue": 1, "running": true, "rc": true},
+            {"issue": 2, "running": true, "rc": true},
+            {"issue": 3, "pending": true},
+            {"issue": 4, "pending": true},
+            {"issue": 5, "label": REFINE},
+            {"issue": 6, "label": REFINE}
+        ]);
+        let (snap, c, credits) = read_for_test(
+            &json!({
+                "plan_open": sessions.clone(),
+                "unread": {"1": "no read", "3": "no read", "5": "no read"},
+                "known": {"2": "open", "4": "open", "6": "open"}
+            })
+            .to_string(),
+        );
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        let fresh = p.plan_turns(&room());
+        p.plan_over(&fresh, &[]);
+        p.net();
+        assert_eq!(p.d.exit, 0);
+        assert!(!p.d.actions.iter().any(|a| {
+            matches!(
+                a,
+                Action::PlanClose {
+                    issue: 1 | 3 | 5,
+                    ..
+                }
+            )
+        }));
+        let acted: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
+        assert_eq!(acted, [2, 4, 6]);
+
+        let (snap, c, credits) = read_for_test(&json!({
+            "plan_open": sessions,
+            "known": {"1": "open", "2": "open", "3": "open", "4": "open", "5": "open", "6": "open"}
+        }).to_string());
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        let fresh = p.plan_turns(&room());
+        p.plan_over(&fresh, &[]);
+        p.net();
+        assert_eq!(p.d.exit, 0);
+        let acted: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
+        assert_eq!(acted, [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn an_unread_running_turn_still_holds_the_planning_lock() {
+        let sessions = json!([
+            {"issue": 1, "running": true, "rc": true},
+            {"issue": 2, "running": true, "rc": true},
+            {"issue": 3, "running": true, "in_flight": true}
+        ]);
+        let (snap, c, credits) = read_for_test(
+            &json!({
+                "plan_open": sessions.clone(),
+                "unread": {"1": "no read", "3": "no read"},
+                "known": {"2": "open"}
+            })
+            .to_string(),
+        );
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        p.plan_turns(&room());
+        assert_eq!(p.plan_busy, Some(3));
+        p.net();
+        assert_eq!(p.d.exit, 0);
+        let acted: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
+        assert_eq!(acted, [2]);
+
+        let (snap, c, credits) = read_for_test(
+            &json!({
+                "plan_open": sessions,
+                "known": {"1": "open", "2": "open", "3": "open"}
+            })
+            .to_string(),
+        );
+        let mut p = Poll::new(&snap, &c, &credits, false);
+        p.plan_turns(&room());
+        let acted: Vec<_> = p.d.actions.iter().filter_map(Action::issue).collect();
+        assert_eq!(acted, [1, 2]);
     }
 
     #[test]

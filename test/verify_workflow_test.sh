@@ -69,7 +69,7 @@ t_contains "$step_block" "- name: scripts/verify.sh"
 t_case "the step reads the event, the head branch and the base from the environment"
 t_contains "$step_block" "EVENT: \${{ github.event_name }}"
 t_contains "$step_block" "HEAD_REF: \${{ github.head_ref }}"
-t_contains "$step_block" "TEHAS_VERIFY_BASE: origin/\${{ github.base_ref }}"
+t_contains "$step_block" "TEHAS_VERIFY_BASE: origin/\${{ github.base_ref || github.ref_name }}"
 
 t_case "the route is the head branch, never the pull request title"
 t_eq "$runs_line" "    runs-on: \${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"forge\"]') }}"
