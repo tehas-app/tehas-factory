@@ -19,6 +19,37 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.3.6 (2026-12-31)
+
+The sixth patch of tehas 2.3. The health page no longer shows what git says when a push is refused, and a folder for a cycle's scratch that would take workspaces with it is refused. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.7.
+
+### Changes
+
+- When the sandbox cannot push, the health page, `/live/health.json`, `tehas status`, `state/push-fault.json` and the dispatcher's log give the reason in tehas's own words: the faults that git names, such as `denied to (rest hidden)`, or `its own words are not shown`. Before, the first line of git stood there, through the mask. A token that stands alone before the `@` of an address, or one that was cut off, could pass the mask, and whoever reaches the health page can read it. What git said to the start that found it out is on the host whole, in the `.preflight` log beside that cycle's log, until the cleaner takes it after seven days; a later check by the dispatcher takes its own log away when it ends.
+- A start is refused with 78 where the scratch that `TEHAS_SCRATCH_DIR` gives the issue is a workspace, lies in one, or has the workspaces or the factory's home in it. The end of a cycle and `tehasbot clean` leave such a folder alone and say so. Before, it was emptied, with work that was not pushed ([tehas-app/tehas-factory#6296](https://github.com/tehas-app/tehas-factory/issues/6296)).
+- The manual says what the fourth field of `console slice room` gives for a `TEHAS_CYCLE_RESERVE` that is no size.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.7`, then `sudo industry factory upgrade <project> --tag v2.3.6`. An industry takes no factory newer than the one that it carries, so stay on the version that you run until industry v2.3.7 is out. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From v2.3.4 or older, do what the page of v2.3.5 says as well: its step for the host's tree of Pi, and its search for lines that were written before. From a 2.2, do the steps on the page of v2.3.0 too, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.6`. The update starts the services anew by itself.
+
+**Look at `TEHAS_SCRATCH_DIR`** in the factory's `instance.env`, if it is set. When it is the folder of the workspaces, `~/tehas/work`, or a link to it, or when the path of the factory's home goes through a folder directly below it that is called like the project with a number, such as `widget-7`, give it a folder of its own that holds nothing else, such as `/mnt/scratch`. Until then no cycle of an issue that it concerns starts. If you stopped `tehas-clean.timer` as the page of v2.3.5 said, start it again: `systemctl --user start tehas-clean.timer`, then `tehas resume`.
+
+**Look whether git ever said a secret there.** It can have, if the address of the product checkout's `origin` has a token or a password in it. As the factory's user, where nobody else sees your screen, run
+
+```
+git -C ~/tehas/repos/<name> remote get-url origin
+grep -rE 'the sandbox cannot push: ' ~/tehas/logs
+```
+
+If the first shows a token or a password, or the second a line with one, make that secret anew where it was issued, and make the old one invalid there. A reason that an older version kept is on the health page until the next check of the push, ten minutes at most while something waits.
+
+### Known issues
+
+- The known issues on the page of v2.3.5 stand, but for the one about `TEHAS_SCRATCH_DIR`, which this release mends.
+
 ## v2.3.5 (2026-12-31)
 
 The fifth patch of tehas 2.3, a security fix: in many places tehas said the value of a setting that it refused or could not use, and a secret can stand there by mistake. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.

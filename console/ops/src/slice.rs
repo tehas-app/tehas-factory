@@ -25,10 +25,11 @@
 //! Always exits 0 and prints one line:
 //!   <room> <committed> <max> <reserve> [<why> [<note>]]
 //! The three in the middle are bytes, and <reserve> is the reserve in bytes or,
-//! when TEHAS_CYCLE_RESERVE is no size, a word for it: `nosize` when the name
-//! is not set at all, else that setting's own word with the spaces and quotes
-//! of it as '_'. room is 0 for it either way, and the note says
-//! `TEHAS_CYCLE_RESERVE=<v> is not a size`. The fourth field is never empty, so
+//! when TEHAS_CYCLE_RESERVE is no size, a word for it: that setting's own word
+//! where it is shorter than eight characters and plain, such as `2gg`, and
+//! `nosize` for any other and when the name is not set at all. room is 0 for it
+//! either way, and the note says `TEHAS_CYCLE_RESERVE=<v> is not a size`, or the
+//! name alone for a word that is not told. The fourth field is never empty, so
 //! the line keeps its five places.
 //! <why> is absent when there is room, else
 //! room (promised to the full), full (as many containers as their ceilings
