@@ -53,8 +53,9 @@
 # by its own name, `the names in platform files`. No
 # network, no sandbox image, no product checkout: except that cargo fetches the
 # workspace's crates the first time it builds it. The workspace's tests run at
-# the same time as the shell tests; each step's output is printed in the order
-# below. They run with cargo nextest, every test of every program in one pool,
+# the same time as the shell tests, and before them under 4 usable processors
+# (TEHAS_VERIFY_CPUS stands in for the count); each step's output is printed in
+# the order below. They run with cargo nextest, every test of every program in one pool,
 # where its version is the NEXTEST_VERSION of host/versions.env, and their
 # documentation tests, which nextest does not run, in a step of their own.
 # With another nextest or none, cargo test runs them, one program after the
@@ -618,9 +619,23 @@ watch_gate() { # a job's first step
   trap 'kill "$watcher" 2>/dev/null' EXIT
 }
 
+# The processors this run may use: the CPUs it may run on, capped by a
+# cgroup quota (a container's --cpus), which nproc does not see.
+# TEHAS_VERIFY_CPUS stands in for both.
+usable_cpus() {
+  local n q p
+  n=${TEHAS_VERIFY_CPUS:-$(nproc 2>/dev/null || echo 1)}
+  [ -z "${TEHAS_VERIFY_CPUS:-}" ] || { echo "$n"; return; }
+  if read -r q p </sys/fs/cgroup/cpu.max 2>/dev/null && [ "$q" != max ] && [ "${p:-0}" -gt 0 ]; then
+    q=$(((q + p - 1) / p))
+    [ "$q" -ge "$n" ] || n=$q
+  fi
+  echo "$n"
+}
+
 # The workspace's tests run with a TMPDIR of their own, which must be empty
 # after them.
-cargo_pid="" shell_pid="" cargo_tmp=$work/cargo-tmp
+cargo_pid="" shell_pid="" cargo_ended="" cargo_tmp=$work/cargo-tmp
 # A process group for each job: bash's job control gives it one.
 set -m
 if has cargo && [ "$cargo_wanted" = 1 ] && [ "$no_runner" = 0 ] && runs "$cargo_step"; then
@@ -628,6 +643,14 @@ if has cargo && [ "$cargo_wanted" = 1 ] && [ "$no_runner" = 0 ] && runs "$cargo_
   tests_job </dev/null &
   cargo_pid=$!
   groups+=("$cargo_pid") roots+=("$cargo_pid")
+fi
+# Under 4 processors the two jobs would share too few: the shell tests wait
+# for the workspace's.
+if [ -n "$cargo_pid" ] && [ "$(usable_cpus)" -lt 4 ]; then
+  cargo_ended=0
+  wait "$cargo_pid" || cargo_ended=$?
+  reaped "$cargo_pid"
+  [ "$stop" = 0 ] || [ "$(cat "$tmp/cargo.rc" 2>/dev/null)" = 0 ] || failed=1
 fi
 if [ "$changed" = 0 ] || [ "${#tests[@]}" -gt 0 ] || [ "${#paths[@]}" -gt 0 ]; then
   if runs "$shell_step"; then
@@ -678,9 +701,11 @@ if [ "$cargo_wanted" = 0 ]; then
 elif [ "$no_runner" = 1 ]; then
   echo "skip  $cargo_step (no pinned test runner, failed above)"
 elif [ -n "$cargo_pid" ]; then
-  ended=0
-  wait "$cargo_pid" || ended=$?
-  reaped "$cargo_pid"
+  ended=${cargo_ended:-0}
+  if [ -z "$cargo_ended" ]; then
+    wait "$cargo_pid" || ended=$?
+    reaped "$cargo_pid"
+  fi
   if [ ! -e "$tmp/cargo.rc" ]; then
     unfinished "$cargo_step" "$ended" "$tmp/cargo"
   else

@@ -99,4 +99,30 @@ t_run "$gate"
 t_eq "$t_rc" 1
 t_contains "$t_out" "FAIL  shellcheck and the shell tests"
 
+# The order the two test jobs ran in, from stubs that write it down.
+order() {
+  t_stub cargo '[ "$1" = test ] || exit 0; echo cargo >>"$T/order"; sleep 2; echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"; echo cargo-end >>"$T/order"; exit '"${1:-0}"
+  fresh
+  printf '%s\n' '#!/usr/bin/env bash' 'echo shell >>"$T/order"' >"$tree/scripts/test.sh"
+  rm -f "$T/order"
+}
+
+t_case "under 4 processors the shell tests start after the workspace's"
+order
+t_run "TEHAS_VERIFY_CPUS=2 && export TEHAS_VERIFY_CPUS && $gate"
+t_eq "$t_rc" 0
+t_eq "$(tr '\n' ' ' <"$T/order")" "cargo cargo-end shell "
+
+t_case "from 4 processors the two run side by side"
+order
+t_run "TEHAS_VERIFY_CPUS=4 && export TEHAS_VERIFY_CPUS && $gate"
+t_eq "$(tr '\n' ' ' <"$T/order")" "cargo shell cargo-end "
+
+t_case "under 4 processors a run that stops leaves the shell tests out after a failure"
+order 1
+t_run "TEHAS_VERIFY_CPUS=2 TEHAS_VERIFY_STOP=1 && export TEHAS_VERIFY_CPUS TEHAS_VERIFY_STOP && $gate"
+t_eq "$t_rc" 1
+t_eq "$(tr '\n' ' ' <"$T/order")" "cargo cargo-end "
+t_contains "$t_out" "not run: shellcheck and the shell tests"
+
 t_done
