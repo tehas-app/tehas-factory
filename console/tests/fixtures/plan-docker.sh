@@ -31,6 +31,10 @@ case " $* " in
   ws=$T/home/tehas/work/widget-plan-7
   cat "$ws/.tehas/brief.md" >"$T/calls/brief.seen" 2>/dev/null
   cat "$ws/.tehas/answer.md" >"$T/calls/answer.seen" 2>/dev/null
+  cat "$ws.layout/plan-template.md" >"$T/calls/template.seen" 2>/dev/null
+  cat "$ws.layout/original.md" >"$T/calls/original.seen" 2>/dev/null
+  cat "$ws/.tehas/plan-template.md" >"$T/calls/tracked-template.seen" 2>/dev/null
+  cat "$ws/.tehas/original.md" >"$T/calls/tracked-original.seen" 2>/dev/null
   @GIT@ -C "$ws" status --porcelain >"$T/calls/tree.status" 2>&1
   cp "$ws/.git/info/exclude" "$T/calls/exclude.seen" 2>/dev/null
   mkdir -p "$ws/.tehas/definition" && echo "{}" >"$ws/.tehas/definition/app.json"

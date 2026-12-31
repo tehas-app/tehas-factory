@@ -37,6 +37,26 @@ pub(super) enum Then {
     End(i32),
 }
 
+/// The request as it was approved, `body`, in a new file named as `brief`
+/// and `.original`, readable by the tehas user alone: where the turn looks
+/// for it beside its brief.
+fn beside(brief: &Path, body: &str) -> Option<PathBuf> {
+    let mut path = brief.as_os_str().to_owned();
+    path.push(".original");
+    let path = PathBuf::from(path);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .ok()?;
+    if f.write_all(body.as_bytes()).is_ok() {
+        return Some(path);
+    }
+    let _ = std::fs::remove_file(&path);
+    None
+}
+
 impl Writer {
     /// A new file of $TEHAS_HOME/tmp named for `what`, readable by the tehas
     /// user alone, as mktemp makes it.
@@ -173,6 +193,9 @@ impl Writer {
         // gives up before it raises nothing, and the next poll's turn
         // raises it once (T11.9).
         let mut pending: Option<tehas_ports::events::TicketActed> = None;
+        // The request as it was approved, a file of its own beside the brief:
+        // the planner keeps it whole, byte for byte, in the plan.
+        let mut original: Option<PathBuf> = None;
         if first {
             // plan_brief: the approved text, kept for the turn's unit.
             let brief = format!("# {}\n\n{}\n", text(a, "title"), text(a, "body"));
@@ -180,6 +203,14 @@ impl Writer {
                 log.push(format!("ERROR: could not write the brief of #{n}"));
                 return Then::End(1);
             };
+            // The brief's name and `.original`, where the turn looks for
+            // it: under the brief's own prefix, so the session's end takes it.
+            let Some(request) = beside(&file, text(a, "body")) else {
+                let _ = std::fs::remove_file(&file);
+                log.push(format!("ERROR: could not write the request of #{n}"));
+                return Then::End(1);
+            };
+            original = Some(request);
             if let Some(line) = a.get("log").and_then(Value::as_str) {
                 log.push(line.to_string());
             }
@@ -191,6 +222,9 @@ impl Writer {
                 epic: (a.get("rests_on").and_then(Value::as_u64)).filter(|on| *on != n),
             }) {
                 let _ = std::fs::remove_file(&file);
+                if let Some(o) = &original {
+                    let _ = std::fs::remove_file(o);
+                }
                 return self.go(Self::plan_refused(
                     n,
                     "its planning session could not begin",
@@ -214,6 +248,9 @@ impl Writer {
             if !self.plan_over_keep(n, text(a, "title"), text(a, "body")) {
                 self.put_back(n, &Verb::PlanBeginUndo { issue: n }, log);
                 let _ = std::fs::remove_file(&file);
+                if let Some(o) = &original {
+                    let _ = std::fs::remove_file(o);
+                }
                 log.push(format!(
                     "ERROR: could not keep which text the plan of #{n} is made from, not starting a turn"
                 ));
@@ -340,6 +377,9 @@ impl Writer {
             self.put_back(n, &undo, log);
             if first {
                 let _ = std::fs::remove_file(&input);
+                if let Some(o) = &original {
+                    let _ = std::fs::remove_file(o);
+                }
             }
             // It waits by design, and nothing is wrong: the poll goes on.
             if self.was_held {

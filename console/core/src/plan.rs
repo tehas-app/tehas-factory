@@ -113,9 +113,102 @@ pub fn text_of(v: Option<&Value>) -> String {
 pub struct Made {
     pub title: String,
     pub body: String,
+    /// What ends the session: `said`, then where the text it replaced is.
     pub text: String,
+    /// The text it replaced, quoted and folded: what the person is given
+    /// when the plan did not read back from the issue whole.
+    pub replaced: String,
     /// Whether `body` holds the whole plan ([`holds_whole`]).
     pub whole: bool,
+}
+
+/// What the comment that ends a session says when the plan keeps the
+/// request whole in its own block: where it is, instead of a second copy.
+pub const KEPT_IN_PLAN: &str = "The text it replaced is kept whole in this issue: unfold **The request as it was approved** at the top.";
+
+/// The words that open [`MASKED_SAID`]: what a reader of a turn's text looks
+/// for to keep the sentence.
+pub const MASKED_OPENS: &str = "Tehas masked a part of the request";
+
+/// What a turn says when the mask changed the request it handed over.
+pub const MASKED_SAID: &str = "Tehas masked a part of the request that looks like a secret before the planner was given it, so the request this plan keeps differs from the issue's text there. The masked value is not shown.";
+
+/// How an issue read back after a plan was written onto it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadBack {
+    /// It holds the plan as written, its contract and request block whole.
+    Holds,
+    /// It holds what was written, but its contract does not name the request
+    /// block it holds, or that block's text does not match its hash.
+    Broken,
+    /// It holds less than was written: the write was cut.
+    Cut,
+    /// It holds something else: somebody edited it after the write.
+    Changed,
+}
+
+/// The read of an issue after a plan's write: `written` is what the write
+/// sent, `read` what the issue says now, each a title and a text. Line ends
+/// and the white space at the end of a text are not compared. The one check
+/// of a plan an issue holds: asked after each write, and of an issue that
+/// holds the plan by its sum, block and all.
+pub fn read_back(written: (&str, &str), read: (&str, &str)) -> ReadBack {
+    let plain = |t: &str| t.replace('\r', "").trim_end().to_string();
+    let (wt, wb) = (written.0.trim().to_string(), plain(written.1));
+    let (rt, rb) = (read.0.trim().to_string(), plain(read.1));
+    if wt == rt && wb == rb {
+        return match request_kept(&rb, None) {
+            Kept::Broken => ReadBack::Broken,
+            _ => ReadBack::Holds,
+        };
+    }
+    if wt.starts_with(&rt) && wb.starts_with(&rb) {
+        return ReadBack::Cut;
+    }
+    ReadBack::Changed
+}
+
+/// What a plan's body keeps of the request it replaced.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Kept {
+    /// No request block, and no contract that names one.
+    None,
+    /// A request block whose hash holds, which the contract names, and which
+    /// holds the request asked about, where one was asked about.
+    Whole,
+    /// A request block whose hash holds, but the contract does not name it,
+    /// or it holds another text than the request asked about.
+    Other,
+    /// A request block that does not read whole or does not match its hash,
+    /// or a contract that names one the body does not hold so.
+    Broken,
+}
+
+/// The one comparison of a plan's body with its request block, for [`made`]
+/// and [`read_back`] alike: whether the block reads whole and matches its
+/// hash, whether the contract names it, and, given the issue's `request`,
+/// whether the block holds that text as the write of a plan gives it: masked,
+/// disarmed and with LF line ends.
+pub fn request_kept(body: &str, request: Option<&str>) -> Kept {
+    let labelled = !named_fences(body, original_label).is_empty();
+    let named = contract_names_original(body);
+    let block = original_block(body);
+    if named == Some(false) || (labelled && !block.as_ref().is_some_and(|o| o.verified)) {
+        return Kept::Broken;
+    }
+    let Some(block) = block else {
+        return Kept::None;
+    };
+    let lf = |t: &str| t.replace("\r\n", "\n").replace('\r', "\n");
+    let same = request.is_none_or(|r| {
+        let r = lf(&crate::text::disarm(&masked(r)));
+        block.text.trim_end_matches('\n') == r.trim_end_matches('\n')
+    });
+    if named == Some(true) && same {
+        Kept::Whole
+    } else {
+        Kept::Other
+    }
 }
 
 /// What [`made`] gives a person when the draft's text says nothing of the
@@ -685,16 +778,27 @@ pub fn made(draft: &Value, was: &Value, said: &str) -> Result<Made, Refused> {
         .map(|l| format!("> {l}"))
         .collect::<Vec<_>>()
         .join("\n");
+    // The old text is the issue's own, quoted, and `said` may carry the
+    // runner's words: neither writes a marker.
+    let replaced =
+        format!("<details><summary>The text it replaced</summary>\n\n{quoted}\n\n</details>");
+    // A plan that keeps the issue's own text in a block whose hash holds and
+    // that its contract names is pointed at, not quoted again; its old title,
+    // which no block keeps, is given beside it.
+    let was_title = text_of(was.get("title"));
+    let kept = match request_kept(&body, Some(&text_of(was.get("body")))) {
+        Kept::Whole => format!(
+            "{KEPT_IN_PLAN} Its title was:\n\n> {}",
+            clip(&was_title, "the title")
+        ),
+        _ => replaced.clone(),
+    };
     Ok(Made {
         whole: holds_whole(&body, &text_of(draft.get("spec"))),
         title,
+        text: crate::text::disarm(&format!("{said}\n\n{kept}")).into_owned(),
+        replaced: crate::text::disarm(&replaced).into_owned(),
         body,
-        // The old text is the issue's own, quoted, and `said` may carry the
-        // runner's words: neither writes a marker.
-        text: crate::text::disarm(&format!(
-            "{said}\n\n<details><summary>The text it replaced</summary>\n\n{quoted}\n\n</details>"
-        ))
-        .into_owned(),
     })
 }
 
@@ -812,6 +916,96 @@ mod tests {
 
     fn sha(text: &str) -> String {
         crate::sum::sha256_hex(text.as_bytes())
+    }
+
+    /// A body whose contract names its request block by id and hash.
+    fn named_body(text: &str, sha: &str) -> String {
+        format!(
+            "```pi-spec v1\n{{\"intent\":\"fast\",\"original\":{{\"id\":\"or-1\",\"sha256\":\"{sha}\"}}}}\n```\n\n````pi-original v1 id=or-1 sha256={sha}\n{text}\n````\n\n## Plan\n\nDo it."
+        )
+    }
+
+    /// A plan that keeps the request whole is pointed at; any other quotes
+    /// the text it replaced, and both keep the quote for a plan that is none.
+    #[test]
+    fn the_end_of_a_session_points_at_the_request_block_it_keeps() {
+        let was = json!({"title": "search", "body": "fast"});
+        let kept = named_body("fast", &sha("fast"));
+        let m = made(&json!({"title": "feat: fast", "spec": kept}), &was, "Said.").unwrap();
+        assert_eq!(
+            m.text,
+            format!("Said.\n\n{KEPT_IN_PLAN} Its title was:\n\n> search")
+        );
+        assert!(!m.text.contains("> fast"), "{}", m.text);
+        assert!(m.replaced.contains("> fast"), "{}", m.replaced);
+        // A block whose hash does not hold, or a contract that names another,
+        // is no request kept: the text is quoted as before.
+        for body in [
+            named_body("fast", &sha("slow")),
+            named_body("fast", &sha("fast")).replace("\"id\":\"or-1\"", "\"id\":\"or-2\""),
+        ] {
+            let m = made(&json!({"title": "feat: fast", "spec": body}), &was, "Said.").unwrap();
+            assert!(m.text.contains("> fast"), "{}", m.text);
+            assert!(!m.text.contains(KEPT_IN_PLAN), "{}", m.text);
+        }
+    }
+
+    /// A block whose hash holds but that holds another text than the issue's
+    /// is not called the text the plan replaced: that text is quoted.
+    #[test]
+    fn a_block_of_another_text_is_not_called_the_text_the_plan_replaced() {
+        let was = json!({"title": "search", "body": "fast"});
+        let other = named_body("something else", &sha("something else"));
+        let m = made(
+            &json!({"title": "feat: fast", "spec": other}),
+            &was,
+            "Said.",
+        )
+        .unwrap();
+        assert!(!m.text.contains(KEPT_IN_PLAN), "{}", m.text);
+    }
+
+    /// The block is compared with the issue's text as the write of a plan
+    /// gives it: masked and disarmed, with LF line ends; a text of its own
+    /// with a hash that holds is not the issue's.
+    #[test]
+    fn a_request_block_is_the_issues_text_as_a_plan_writes_it() {
+        let was = json!({"title": "search", "body": "fast\r\nnow"});
+        let kept = crate::text::disarm("fast\nnow").into_owned();
+        let body = named_body(&kept, &sha(&kept));
+        let m = made(&json!({"title": "feat: fast", "spec": body}), &was, "Said.").unwrap();
+        assert!(m.text.contains(KEPT_IN_PLAN), "{}", m.text);
+        assert_eq!(request_kept(&body, Some("fast\nnow")), Kept::Whole);
+        assert_eq!(request_kept(&body, Some("slow")), Kept::Other);
+        assert_eq!(request_kept(&body, None), Kept::Whole);
+        assert_eq!(request_kept("## Plan\n\nDo it.", Some("fast")), Kept::None);
+        let broken = named_body("fast", &sha("slow"));
+        assert_eq!(request_kept(&broken, Some("fast")), Kept::Broken);
+    }
+
+    #[test]
+    fn the_masked_sentence_opens_with_the_words_looked_for() {
+        assert!(MASKED_SAID.starts_with(MASKED_OPENS));
+    }
+
+    /// The read of an issue after its plan's write tells what it holds.
+    #[test]
+    fn a_read_back_tells_a_whole_plan_from_a_cut_a_change_and_a_broken_block() {
+        let body = named_body("fast", &sha("fast"));
+        let w = ("feat: fast", body.as_str());
+        assert_eq!(read_back(w, w), ReadBack::Holds);
+        let crlf = format!("{}\n\n", body.replace('\n', "\r\n"));
+        assert_eq!(read_back(w, ("feat: fast", &crlf)), ReadBack::Holds);
+        assert_eq!(read_back(w, ("feat: fast", &body[..40])), ReadBack::Cut);
+        let edited = format!("{body}\n\nMy own line.");
+        assert_eq!(read_back(w, ("feat: fast", &edited)), ReadBack::Changed);
+        assert_eq!(read_back(w, ("feat: mine", &body)), ReadBack::Changed);
+        let broken = named_body("fast", &sha("slow"));
+        let b = ("feat: fast", broken.as_str());
+        assert_eq!(read_back(b, b), ReadBack::Broken);
+        // A plan with no request block reads back whole as before.
+        let plain = ("t", "## Plan\n\nDo it.");
+        assert_eq!(read_back(plain, plain), ReadBack::Holds);
     }
 
     #[test]

@@ -120,6 +120,21 @@ esac
 struct Logged {
     dir: PathBuf,
     next: u64,
+    /// The world the reads answer from: an edit of an issue that is done is
+    /// made there too, so a read after it reads what was written.
+    mirror: Mirror,
+}
+
+/// The world a case's reads answer from, shared with its writes.
+type Mirror = Arc<Mutex<Option<tehas_ports::fake::World>>>;
+
+/// `w` made in `mirror`, as the site would hold it once written.
+fn mirrored(mirror: &Mirror, w: &tehas_ports::Write) {
+    let Some(world) = mirror.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return;
+    };
+    let mut h = site_handles(&tehas_ports::fake::FakeSite::new(&world));
+    let _ = h.writes.send(w, &tehas_ports::NoBlobs);
 }
 
 impl tehas_ports::Writes for Logged {
@@ -156,6 +171,9 @@ impl tehas_ports::Writes for Logged {
                 "signed-out" => Outcome::SignedOut,
                 _ => Outcome::Refused(Refusal::Invalid),
             });
+        }
+        if matches!(w, Write::EditTicket { .. }) {
+            mirrored(&self.mirror, w);
         }
         if !matches!(w, Write::TicketNote { .. }) {
             return Ok(Receipt::Done);
@@ -299,6 +317,7 @@ const MARK7: &str = r#""type":"Mark","value":{"ticket":{"Number":7}"#;
 /// The world's reads of the ports, from a fake holding `world`; its writes
 /// stay the recording ones.
 fn reads_from(t: &mut World, world: &tehas_ports::fake::World) {
+    *t.mirror.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.clone());
     let writes = t.w.ports.take().unwrap().writes;
     t.w.ports = Some(Handles {
         writes,
@@ -419,6 +438,8 @@ pub(super) struct World {
     pub(super) w: Writer,
     /// The lines the events' log listener wrote.
     heard: Arc<Mutex<Vec<String>>>,
+    /// The world the reads answer from, which the writes edit too.
+    mirror: Mirror,
 }
 
 pub(super) fn world() -> World {
@@ -460,6 +481,8 @@ pub(super) fn world() -> World {
     .unwrap();
     let s = |n: &str| dir.join(n).to_string_lossy().into_owned();
     let heard = Arc::new(Mutex::new(Vec::new()));
+    let reads = open_issues();
+    let mirror: Mirror = Arc::new(Mutex::new(Some(reads.clone())));
     let h = Arc::clone(&heard);
     let w = Writer {
         repo: "example-owner/example-product".into(),
@@ -540,8 +563,9 @@ pub(super) fn world() -> World {
             writes: Box::new(Logged {
                 dir: dir.path().to_path_buf(),
                 next: 4000,
+                mirror: mirror.clone(),
             }),
-            ..handles(&open_issues())
+            ..handles(&reads)
         }),
         mark_of: std::sync::Arc::new(mark_of_word),
         named_link: {
@@ -558,6 +582,7 @@ pub(super) fn world() -> World {
         _stub: held,
         w,
         heard,
+        mirror,
     }
 }
 
@@ -6776,6 +6801,32 @@ fn a_first_turn_writes_its_brief_begins_marks_says_and_starts_its_unit() {
     assert!(!unit.contains("--kind"));
 }
 
+/// The request as it was approved goes to the turn as a file of its own,
+/// beside the brief, where the turn looks for it: the body byte for byte,
+/// readable by tehas alone.
+#[test]
+fn a_first_turn_writes_the_approved_request_beside_its_brief() {
+    let mut t = world();
+    let body = "The body.  \r\n\r\n```pi-spec v1\n{}\n```\n\n";
+    let mut turn = first_turn(7);
+    turn["body"] = json!(body);
+    t.apply(json!([turn]));
+    let unit = fs::read_to_string(t.dir.join("calls.log")).unwrap();
+    let at = unit.find(" --brief ").unwrap_or_else(|| panic!("{unit}"));
+    let brief: String = unit[at + " --brief ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .trim_matches('\'')
+        .to_string();
+    assert!(brief.contains("/tmp/plan-7.brief."), "{brief}");
+    let path = format!("{brief}.original");
+    assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert!(!unit.contains("--original"), "{unit}");
+}
+
 /// The first turn begun on a person's label raises `ticket.acted` once,
 /// keyed on the moment the label event says (T11.9). A turn with no label
 /// event behind it is the factory asking and raises nothing.
@@ -8612,16 +8663,28 @@ fn a_plan_never_goes_over_a_persons_edit() {
     left_open(&t, json!([row]));
     site.add_comment(7, "alice", "A word.").unwrap();
     let mut log = Vec::new();
-    assert!(!t
-        .w
-        .plan_update(7, "New", "The plan.", "Done.", None, &mut log));
+    assert!(!t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log
+    ));
     assert_eq!(sent(&site), 0, "{log:?}");
     assert!(log[0].contains("may still land until"), "{log:?}");
 
     left_open(&t, json!([]));
     site.edit_elsewhere(&ticket_7(), "Old, and my own line.", "alice");
     let mut log = Vec::new();
-    t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
     assert_eq!(sent(&site), 0, "{log:?}");
     assert_eq!(text_of_7(&site), "Old, and my own line.");
     assert!(
@@ -8640,8 +8703,479 @@ fn a_plan_is_written_over_the_text_it_was_made_from() {
     assert!(t.w.plan_over_keep(7, "Old", "Old."));
     site.add_comment(7, "alice", "A word.").unwrap();
     let mut log = Vec::new();
-    t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
     assert_eq!(text_of_7(&site), "The plan.", "{log:?}");
+}
+
+/// The edits of issue 7 the site was sent.
+fn edits_of(site: &tehas_ports::fake::World) -> usize {
+    let all = site.wrote();
+    all.iter()
+        .filter(|w| matches!(w.what, Write::EditTicket { .. }))
+        .count()
+}
+
+/// The notes on issue 7, joined.
+fn notes_of(site: &tehas_ports::fake::World) -> String {
+    let all = site.wrote();
+    all.iter()
+        .filter_map(|w| match &w.what {
+            Write::TicketNote {
+                body: Body::Text(b),
+                ..
+            } => Some(b.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n---\n")
+}
+
+/// A plan written, and the issue read back after it through `faulty`, with a
+/// start kept for it: what the poll logged and whether issue 7 is ready.
+fn read_back_case(
+    faulty: tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
+    body: &str,
+) -> (World, Vec<String>) {
+    let mut t = world();
+    t.w.ports = Some(site_handles(&faulty));
+    assert!(t.w.plan_over_keep(7, "Old", "Old."));
+    let said = plan::Said {
+        text: "Done.",
+        replaced: "<details><summary>The text it replaced</summary>\n\n> Old.\n\n</details>",
+    };
+    let start = json!({"by": "alice", "sum": "s", "event": "e1"});
+    let mut log = Vec::new();
+    t.w.plan_update(7, "New", body, &said, Some(&start), &mut log);
+    (t, log)
+}
+
+fn is_ready(site: &tehas_ports::fake::World) -> bool {
+    let one = handles(site).tickets.several(&[ticket_7()]).pop().unwrap();
+    one.1.unwrap().marks.contains(&mark(READY))
+}
+
+/// A plan that reads back as it was written goes on to its start.
+#[test]
+fn a_plan_that_reads_back_whole_starts() {
+    use tehas_ports::fake::{FakeSite, Faulty};
+    let site = planned_site();
+    let (_t, log) = read_back_case(Faulty::new(FakeSite::new(&site)), "The plan.");
+    assert_eq!(text_of_7(&site), "The plan.", "{log:?}");
+    assert!(is_ready(&site), "{log:?}");
+    assert!(notes_of(&site).contains("Done."), "{log:?}");
+}
+
+/// A write the issue holds only part of is no plan: nothing starts, it is not
+/// written again, and the person is given the text it replaced.
+#[test]
+fn a_cut_write_is_no_plan_and_is_not_written_again() {
+    use tehas_ports::fake::{FakeSite, Faulty, Op, TicketsOp};
+    let site = planned_site();
+    let faulty = Faulty::new(FakeSite::new(&site)).when(
+        Op::Tickets(TicketsOp::Ticket),
+        2,
+        |w: &tehas_ports::fake::World| w.edit_elsewhere(&ticket_7(), "The pl", "alice"),
+    );
+    let (mut t, log) = read_back_case(faulty, "The plan.");
+    assert!(
+        log.iter().any(|l| l.contains("less than was written")),
+        "{log:?}"
+    );
+    assert!(!is_ready(&site), "{log:?}");
+    let notes = notes_of(&site);
+    assert!(notes.contains("the write was cut"), "{notes}");
+    assert!(notes.contains("> Old."), "{notes}");
+    assert_eq!(edits_of(&site), 1);
+    // A later poll of the same outcome writes nothing again.
+    let mut log = Vec::new();
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
+    assert_eq!(edits_of(&site), 1, "{log:?}");
+    assert_eq!(text_of_7(&site), "The pl");
+}
+
+/// A person who edits the issue between the write and its read-back is told
+/// apart from a cut write, and their text is never written over.
+#[test]
+fn an_edit_between_the_write_and_its_read_back_is_left_alone() {
+    use tehas_ports::fake::{FakeSite, Faulty, Op, TicketsOp};
+    let site = planned_site();
+    let faulty = Faulty::new(FakeSite::new(&site)).when(
+        Op::Tickets(TicketsOp::Ticket),
+        2,
+        |w: &tehas_ports::fake::World| {
+            w.edit_elsewhere(&ticket_7(), "The plan, and my own line.", "alice")
+        },
+    );
+    let (mut t, log) = read_back_case(faulty, "The plan.");
+    assert!(log.iter().any(|l| l.contains("edited between")), "{log:?}");
+    assert!(!log.iter().any(|l| l.contains("less than")), "{log:?}");
+    assert!(!is_ready(&site), "{log:?}");
+    let notes = notes_of(&site);
+    assert!(notes.contains("That edit is left as it is"), "{notes}");
+    assert!(!notes.contains("the write was cut"), "{notes}");
+    let mut log = Vec::new();
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
+    assert_eq!(edits_of(&site), 1, "{log:?}");
+    assert_eq!(text_of_7(&site), "The plan, and my own line.");
+}
+
+/// An issue that cannot be read after the write holds no plan anyone knows
+/// of: nothing starts, and the replaced text is given.
+#[test]
+fn an_issue_that_cannot_be_read_back_is_no_plan() {
+    use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+    let site = planned_site();
+    let faulty = Faulty::new(FakeSite::new(&site))
+        .on(Op::Tickets(TicketsOp::Ticket), Fault::Timeout)
+        .after(1);
+    let (_t, log) = read_back_case(faulty, "The plan.");
+    assert!(
+        log.iter().any(|l| l.contains("could not be read back")),
+        "{log:?}"
+    );
+    assert!(!is_ready(&site), "{log:?}");
+    let notes = notes_of(&site);
+    assert!(notes.contains("could not read the issue back"), "{notes}");
+    assert!(notes.contains("> Old."), "{notes}");
+    assert_eq!(edits_of(&site), 1);
+}
+
+/// A plan whose request block does not match its hash on the issue is no
+/// plan, though the issue holds it as written.
+#[test]
+fn a_request_block_that_does_not_hold_its_hash_is_no_plan() {
+    use tehas_ports::fake::{FakeSite, Faulty};
+    let site = planned_site();
+    let zeros = "0".repeat(64);
+    let body = format!("````pi-original v1 id=req-7-1 sha256={zeros}\nOld.\n````\n\nThe plan.");
+    let (_t, log) = read_back_case(Faulty::new(FakeSite::new(&site)), &body);
+    assert!(
+        log.iter().any(|l| l.contains("does not name it")),
+        "{log:?}"
+    );
+    assert!(!is_ready(&site), "{log:?}");
+    assert_eq!(edits_of(&site), 1);
+}
+
+/// A poll that stopped after the write, before its read-back was on record,
+/// never starts a cut plan: `.over` holds the plan's sum, the issue a cut of it.
+#[test]
+fn a_stop_before_the_read_back_never_starts_a_cut_plan() {
+    use tehas_ports::fake::{FakeSite, Faulty};
+    let site = planned_site();
+    let mut t = world();
+    t.w.ports = Some(site_handles(&Faulty::new(FakeSite::new(&site))));
+    site.edit_elsewhere(&ticket_7(), "The pl", "alice");
+    let sum = tehas_core::sum::sha256_hex("New\nThe plan.".as_bytes());
+    fs::write(t.w.st(7, ".over"), sum).unwrap();
+    let said = plan::Said {
+        text: "This issue now holds the plan.",
+        replaced: "> Old.",
+    };
+    let start = json!({"by": "alice", "sum": "s", "event": "e1"});
+    let mut log = Vec::new();
+    t.w.plan_update(7, "New", "The plan.", &said, Some(&start), &mut log);
+    assert!(!is_ready(&site), "READY: {log:?} {}", notes_of(&site));
+}
+
+/// A write that got no answer and landed whole, whose request block does not
+/// hold its hash, is read back like any other and never starts.
+#[test]
+fn a_landed_write_of_no_answer_with_a_broken_block_never_starts() {
+    use tehas_ports::fake::{FakeSite, Faulty};
+    let site = planned_site();
+    let mut t = world();
+    t.w.ports = Some(site_handles(&Faulty::new(FakeSite::new(&site))));
+    let zeros = "0".repeat(64);
+    let body = format!("````pi-original v1 id=req-7-1 sha256={zeros}\nOld.\n````\n\nThe plan.");
+    assert!(t.w.plan_over_keep(7, "Old", "Old."));
+    let kept = fs::read_to_string(t.w.st(7, ".over")).unwrap();
+    fs::write(t.w.st(7, ".over"), format!("{kept}\nsent")).unwrap();
+    // It landed, title and text, though nobody was told.
+    let mut h = site_handles(&FakeSite::new(&site));
+    let now = h
+        .tickets
+        .ticket(
+            &ticket_7(),
+            tehas_ports::Depth::Last {
+                notes: std::num::NonZeroU32::new(1).unwrap(),
+            },
+            None,
+        )
+        .unwrap();
+    h.writes
+        .send(
+            &Write::EditTicket {
+                ticket: ticket_7(),
+                title: Some("New".into()),
+                text: Some(Body::Text(body.clone())),
+                markers: tehas_ports::MarkerEdit::default(),
+                since: now.digest.revision.clone(),
+            },
+            &tehas_ports::NoBlobs,
+        )
+        .unwrap();
+    let start = json!({"by": "alice", "sum": "s", "event": "e1"});
+    let mut log = Vec::new();
+    t.w.plan_update(
+        7,
+        "New",
+        &body,
+        &plan::Said::of("Done."),
+        Some(&start),
+        &mut log,
+    );
+    assert!(!is_ready(&site), "READY: {log:?} {}", notes_of(&site));
+}
+
+/// A plan with no open points does not lose the sentence that the mask
+/// changed the request it was given.
+#[test]
+fn a_plan_with_no_open_points_keeps_the_sentence_that_the_mask_changed_the_request() {
+    let mut t = world();
+    clear_plan(&mut t, alices_session());
+    fs::write(Home::new(&t.w.home).plan_file(7, ".out"), json!({"session": "s-2", "text": "Drafted.\n\nTehas masked a part of the request.", "clear": true,
+        "question": {"question": "Tick.", "options": [{"label": TICK}]}}).to_string()).unwrap();
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.writes();
+    assert!(w.iter().any(|c| c.contains("no open points")), "{w:?}");
+    assert!(
+        w.iter().any(|c| c.contains("Tehas masked a part")),
+        "LOST: {w:?}"
+    );
+}
+
+/// The edit was done, and the read after it still gives the text from before
+/// the write: no person is named, the write is said not to be seen, nothing
+/// starts and nothing is written again; the person is told to plan anew from
+/// the issue as it is.
+#[test]
+fn a_read_back_that_still_gives_the_old_text_says_the_write_is_not_seen() {
+    let mut t = world();
+    reads_issue(&mut t, 7, |i| i.title("Old").text("Old."));
+    // The site's answer to the edit is done, and its reads do not see it.
+    *t.mirror.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    assert!(t.w.plan_over_keep(7, "Old", "Old."));
+    let said = plan::Said {
+        text: "Done.",
+        replaced: "> Old.",
+    };
+    let start = json!({"by": "alice", "sum": "s", "event": "e1"});
+    let mut log = Vec::new();
+    t.w.plan_update(7, "New", "The plan.", &said, Some(&start), &mut log);
+    assert!(
+        log.iter().any(|l| l.contains("from before the write")),
+        "{log:?}"
+    );
+    let w = t.writes();
+    let notes = w.join("\n");
+    assert!(notes.contains("the write is not seen"), "{w:?}");
+    assert!(!notes.contains("was changed before"), "{w:?}");
+    assert!(!notes.contains("put back"), "{w:?}");
+    assert!(
+        !log.iter().any(|l| l.contains("the plan starts")),
+        "{log:?}"
+    );
+    let mut log = Vec::new();
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
+    let edits = |w: &[String]| {
+        w.iter()
+            .filter(|c| edit_of(std::slice::from_ref(c), 7).is_some())
+            .count()
+    };
+    assert_eq!(edits(&t.writes()), 1, "{log:?}");
+}
+
+/// A plan that is none after a write that was cut tells the person to put
+/// their text back before they plan anew: the issue holds the plan's part.
+#[test]
+fn a_cut_plan_says_to_put_the_text_back_first() {
+    use tehas_ports::fake::{FakeSite, Faulty, Op, TicketsOp};
+    let site = planned_site();
+    let faulty = Faulty::new(FakeSite::new(&site)).when(
+        Op::Tickets(TicketsOp::Ticket),
+        2,
+        |w: &tehas_ports::fake::World| w.edit_elsewhere(&ticket_7(), "The pl", "alice"),
+    );
+    let (_t, log) = read_back_case(faulty, "The plan.");
+    let notes = notes_of(&site);
+    assert!(
+        notes.contains("put back the title and the text it replaced, quoted below"),
+        "{notes} {log:?}"
+    );
+    assert!(!notes.contains("are as they were left"), "{notes}");
+}
+
+/// An outcome kept by the release before this one has no `replaced`: a plan
+/// that is none still gives the person the text it replaced, from the
+/// outcome's own words.
+#[test]
+fn an_outcome_of_the_release_before_still_quotes_the_text_of_a_plan_that_is_none() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 2, "session": "s-1", "label": PLAN}));
+    let words = "This issue now holds the plan.\n\n<details><summary>The text it replaced</summary>\n\n> # an issue\n> \n> Mine, before.\n\n</details>";
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": words, "question": null,
+               "update": {"title": PLAN_TITLE, "body": PLAN_BODY}}),
+    );
+    let keep = t.dir.join("works/tehas-work-plan-7.keep");
+    fs::create_dir_all(&keep).unwrap();
+    fs::write(keep.join("draft.json"), plan_draft()).unwrap();
+    *t.mirror.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.writes();
+    assert!(
+        w.iter()
+            .any(|c| c.contains("not seen") && c.contains("Mine, before.")),
+        "{w:?}"
+    );
+}
+
+/// A begun write of a plan that is the text it was made from, word for word:
+/// the issue holds it, so it is read back and starts, and is not stuck as a
+/// write still to send.
+#[test]
+fn a_plan_that_is_its_own_text_is_read_back_after_a_begun_write() {
+    use tehas_ports::fake::{FakeSite, Faulty};
+    let site = planned_site();
+    let mut t = world();
+    t.w.ports = Some(site_handles(&Faulty::new(FakeSite::new(&site))));
+    assert!(t.w.plan_over_keep(7, "Old", "Old."));
+    let kept = fs::read_to_string(t.w.st(7, ".over")).unwrap();
+    fs::write(t.w.st(7, ".over"), format!("{kept}\nsent")).unwrap();
+    let start = json!({"by": "alice", "sum": "s", "event": "e1"});
+    let mut log = Vec::new();
+    t.w.plan_update(
+        7,
+        "Old",
+        "Old.",
+        &plan::Said::of("Done."),
+        Some(&start),
+        &mut log,
+    );
+    assert!(is_ready(&site), "{log:?}");
+    assert_eq!(edits_of(&site), 0, "{log:?}");
+}
+
+/// A plan that is its own text word for word, whose write got no answer, and
+/// a person's edit before the next poll: nobody knows whether the plan was
+/// there, so the session ends saying so, and the edit is left as it is. It
+/// is not held at "could not be written" poll after poll.
+#[test]
+fn a_plan_of_its_own_text_whose_write_got_no_answer_ends_under_an_edit() {
+    use tehas_ports::fake::{FakeSite, Faulty};
+    let site = planned_site();
+    let mut t = world();
+    t.w.ports = Some(site_handles(&Faulty::new(FakeSite::new(&site))));
+    assert!(t.w.plan_over_keep(7, "Old", "Old."));
+    let kept = fs::read_to_string(t.w.st(7, ".over")).unwrap();
+    fs::write(t.w.st(7, ".over"), format!("{kept}\nsent")).unwrap();
+    site.edit_elsewhere(&ticket_7(), "Mine.", "alice");
+    let start = json!({"by": "alice", "sum": "s", "event": "e1"});
+    let mut log = Vec::new();
+    t.w.plan_update(
+        7,
+        "Old",
+        "Old.",
+        &plan::Said::of("Done."),
+        Some(&start),
+        &mut log,
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("could not be written")),
+        "{log:?}"
+    );
+    let notes = notes_of(&site);
+    assert!(
+        notes.contains("It is not known whether Tehas wrote"),
+        "{notes} {log:?}"
+    );
+    assert_eq!(text_of_7(&site), "Mine.");
+    assert_eq!(edits_of(&site), 0);
+    assert!(!is_ready(&site), "{log:?}");
+}
+
+/// A plan that is its own text word for word, no write of it begun, and a
+/// person's edit before the first write: the person is told that Tehas did
+/// not write its plan, never that it did.
+#[test]
+fn a_plan_of_its_own_text_never_written_is_not_said_to_be_written() {
+    use tehas_ports::fake::{FakeSite, Faulty};
+    let site = planned_site();
+    let mut t = world();
+    t.w.ports = Some(site_handles(&Faulty::new(FakeSite::new(&site))));
+    assert!(t.w.plan_over_keep(7, "Old", "Old."));
+    site.edit_elsewhere(&ticket_7(), "Mine.", "alice");
+    let start = json!({"by": "alice", "sum": "s", "event": "e1"});
+    let mut log = Vec::new();
+    t.w.plan_update(
+        7,
+        "Old",
+        "Old.",
+        &plan::Said::of("Done."),
+        Some(&start),
+        &mut log,
+    );
+    let notes = notes_of(&site);
+    assert!(!notes.contains("Tehas wrote its plan"), "{notes} {log:?}");
+    assert!(
+        notes.contains("Tehas did not write its plan"),
+        "{notes} {log:?}"
+    );
+    assert_eq!(text_of_7(&site), "Mine.");
+    assert_eq!(edits_of(&site), 0);
+}
+
+/// A write whose read-back matched is noted so, and a later poll takes the
+/// note: a person's edit after it is their word on a written plan.
+#[test]
+fn a_matched_read_back_is_noted_behind_the_match() {
+    use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+    let site = planned_site();
+    // The end of the session fails, so its records stay to be looked at.
+    let faulty = Faulty::new(FakeSite::new(&site))
+        .on(Op::Tickets(TicketsOp::Unmark), Fault::Forbidden)
+        .times(1);
+    let (t, log) = read_back_case(faulty, "The plan.");
+    assert_eq!(text_of_7(&site), "The plan.", "{log:?}");
+    assert_eq!(
+        fs::read_to_string(t.w.st(7, ".readback")).unwrap(),
+        "holds",
+        "{log:?}"
+    );
+    let sum = tehas_core::sum::sha256_hex("New\nThe plan.".as_bytes());
+    assert_eq!(fs::read_to_string(t.w.st(7, ".over")).unwrap(), sum);
 }
 
 /// The words that bring the plan after one that was not written, in the log
@@ -8668,7 +9202,14 @@ fn an_edit_between_the_polls_read_and_the_turn_is_kept() {
     t.w.ports = Some(handles(&site));
     t.apply(json!([first_turn(7)]));
     let mut log = Vec::new();
-    t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
     assert_eq!(text_of_7(&site), "The body. And my own line.", "{log:?}");
     says_what_brings_the_plan(&site, &log);
 }
@@ -8691,7 +9232,14 @@ fn a_failed_read_as_the_turn_begins_gives_no_leave_to_overwrite() {
     site.edit_elsewhere(&ticket_7(), "The body. And my own line.", "alice");
     let mut log = Vec::new();
     for _ in 0..2 {
-        t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+        t.w.plan_update(
+            7,
+            "New",
+            "The plan.",
+            &plan::Said::of("Done."),
+            None,
+            &mut log,
+        );
     }
     assert_eq!(text_of_7(&site), "The body. And my own line.", "{log:?}");
 }
@@ -8704,7 +9252,14 @@ fn a_plan_of_an_unknown_text_is_not_written_and_says_so() {
     let mut t = world();
     t.w.ports = Some(handles(&site));
     let mut log = Vec::new();
-    t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
     assert_eq!(text_of_7(&site), "Old.", "{log:?}");
     assert!(log[0].contains("no record says which text"), "{log:?}");
     says_what_brings_the_plan(&site, &log);
@@ -8723,13 +9278,25 @@ fn a_written_plan_a_person_edits_is_not_said_to_be_unwritten() {
     t.w.ports = Some(site_handles(&faulty));
     assert!(t.w.plan_over_keep(7, "Old", "Old."));
     let mut log = Vec::new();
-    assert!(!t
-        .w
-        .plan_update(7, "New", "The plan.", "Done.", None, &mut log));
+    assert!(!t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log
+    ));
     assert_eq!(text_of_7(&site), "The plan.", "{log:?}");
     site.edit_elsewhere(&ticket_7(), "The plan. And mine.", "alice");
     let mut log = Vec::new();
-    t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
     assert_eq!(text_of_7(&site), "The plan. And mine.");
     assert!(!log.iter().any(|l| l.contains("not written")), "{log:?}");
     let all = format!("{:?}", site.wrote());
@@ -8754,12 +9321,24 @@ fn a_plan_of_an_unknown_end_under_a_persons_edit_is_said_to_be_unknown() {
         t.w.ports = Some(site_handles(&faulty));
         assert!(t.w.plan_over_keep(7, "Old", "Old."));
         let mut log = Vec::new();
-        assert!(!t
-            .w
-            .plan_update(7, "New", "The plan.", "Done.", None, &mut log));
+        assert!(!t.w.plan_update(
+            7,
+            "New",
+            "The plan.",
+            &plan::Said::of("Done."),
+            None,
+            &mut log
+        ));
         site.edit_elsewhere(&ticket_7(), "Mine.", "alice");
         let mut log = Vec::new();
-        t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+        t.w.plan_update(
+            7,
+            "New",
+            "The plan.",
+            &plan::Said::of("Done."),
+            None,
+            &mut log,
+        );
         assert_eq!(text_of_7(&site), "Mine.", "{log:?}");
         says_what_brings_the_plan(&site, &log);
         let all = format!("{:?}", site.wrote());
@@ -8781,9 +9360,23 @@ fn a_plan_the_site_refused_is_said_to_be_unwritten() {
     t.w.ports = Some(site_handles(&faulty));
     assert!(t.w.plan_over_keep(7, "Old", "Old."));
     let mut log = Vec::new();
-    t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
     site.edit_elsewhere(&ticket_7(), "Mine.", "alice");
-    t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
     let all = format!("{:?}", site.wrote());
     assert!(all.contains("did not write its plan"), "{all} {log:?}");
 }
@@ -8801,7 +9394,14 @@ fn a_text_with_markers_gets_its_plan() {
     turn["body"] = json!(raw);
     t.apply(json!([turn]));
     let mut log = Vec::new();
-    t.w.plan_update(7, "New", "The plan.", "Done.", None, &mut log);
+    t.w.plan_update(
+        7,
+        "New",
+        "The plan.",
+        &plan::Said::of("Done."),
+        None,
+        &mut log,
+    );
     assert_eq!(text_of_7(&site), "The plan.", "{log:?}");
 }
 

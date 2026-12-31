@@ -1782,6 +1782,36 @@ before the cycle starts, then apply `tehas:plan` again.
 A session files no issue of its own: its plan becomes this issue's text by
 **Update this issue**, or you copy it from the comment.
 
+When the planner of the sandbox image takes a layout and the original request
+(pi-rukas 3.2.0 and later), a session gives it both. The layout is built
+into tehas from `lib/plan-template.md` of its source, and is never read from
+your repository: the contract and your request as you approved it come first,
+each folded, then the plan in plain sentences. Your request goes in word for
+word, but for the invisible characters the mask drops, from a file the dispatcher writes when the session is approved, with a
+hash that the contract names. Both files stand in a folder of the turn's own
+beside its workspace, which the turn's container is given read-only, so files
+of the same names in your repository are left as they are. Where the mask of
+secrets changed your request, the turn says so, without the value, also when
+the plan has no open points; a dropped joiner inside an emoji is no secret. A request
+too long for the planner to keep is left out, and the layout still applies.
+When the planner refuses the layout, the session ends its turn with a comment
+that says so, and no plan is written; the layout and the image then do not
+match, so update both. With an older planner a session plans as before.
+
+After a plan is written onto the issue, tehas reads the issue back. The plan
+counts only when the issue holds it as it was written, with its request block
+matching its hash and named by the contract; tehas notes the plan as written
+only after that read, and a poll that stopped in between reads back first.
+Otherwise the issue holds no plan: nothing starts from it, tehas writes nothing
+more onto the issue, and the comment that ends the session says what was found,
+quotes the text the plan replaced and asks you to put it back before you apply
+`tehas:plan` again. When somebody edited the issue between the write and the
+read, that edit stays as it is and the comment says so. When the plan reads
+back whole and its request block holds your text, the comment that ends the
+session points at that block, with the old title, instead of quoting your text
+again. A plan with no request block reads back whole too; its comment quotes
+your text.
+
 ### An issue that is not one cycle's work
 
 A cycle that parks at explore as `intent-park` with the reason

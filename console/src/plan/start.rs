@@ -723,6 +723,10 @@ fn turn_of(
     // no container sees the keep directory.
     let images_given = format!("{tree}.images");
     let images_inside = format!("{repo}.images");
+    // tehas's layout and the approved request of a first turn: a folder of
+    // their own beside the workspace, never in the checkout, given read-only.
+    let layout_given = format!("{tree}.layout");
+    let layout_inside = format!("{repo}.layout");
 
     // Before the token, the keep directory and the workspace: a turn beside
     // another one of the issue touches nothing.
@@ -884,7 +888,26 @@ fn turn_of(
         } else {
             ""
         };
-        turn::first(&w.keep, &what, kind, named)
+        // tehas's own layout and the request as it was approved, when the
+        // runner takes both (pi-rukas 3.2.0 and later); an older one plans as
+        // before. The layout is the one built into this tehas, never a file
+        // of the host or of the planned repository.
+        let layout = if ["--template", "--original"]
+            .iter()
+            .all(|flag| tehas_cycle::caps::verb(&caps, "plan", flag))
+        {
+            // The request as it was approved, which the dispatcher wrote
+            // beside the brief; none from a dispatcher that wrote none.
+            let original = turn::original_beside(&w.brief);
+            let put = turn::put_layout(&layout_given, &layout_inside, &original, &w.keep);
+            let put =
+                put.map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
+            image_opts.extend(["-v".into(), format!("{layout_given}:{layout_inside}:ro")]);
+            Some(put)
+        } else {
+            None
+        };
+        turn::first(&w.keep, &what, kind, named, layout.as_ref())
     } else {
         turn::later(&w.session, &w.answer, &tree, &repo, &new)?
     };
@@ -932,6 +955,7 @@ fn turn_of(
         tree: &tree,
         state: &container,
         images: &images_given,
+        layout: &layout_given,
         log: &log,
     };
     // forge.sock, served from just before the container starts until it
