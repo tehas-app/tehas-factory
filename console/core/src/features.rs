@@ -212,7 +212,7 @@ pub fn release_entry_hosts() -> Result<Vec<String>, String> {
 }
 
 /// [`release_adapter_plugin`] over entries and a pin already read.
-pub(crate) fn adapter_plugin(
+pub fn adapter_plugin(
     read: &crate::entries::Defaults,
     pinned: &AdapterPin,
 ) -> Result<String, String> {

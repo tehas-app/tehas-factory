@@ -538,7 +538,7 @@ pub fn auth(key: &str) -> String {
 /// [`auth`] with the variable's value taken from `value`: for a caller
 /// that holds the environment itself, as [`used_from`] holds the
 /// variables.
-pub(crate) fn auth_from(key: &str, value: impl Fn(&str) -> String) -> String {
+pub fn auth_from(key: &str, value: impl Fn(&str) -> String) -> String {
     let name = variable(key);
     if name == key {
         return String::new();

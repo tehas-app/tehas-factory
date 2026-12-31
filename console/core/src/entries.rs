@@ -344,7 +344,7 @@ const VERSION_DIGITS_MAX: usize = 9;
 /// The ordering key of [`Version`] puts alpha below beta, beta below rc, and
 /// all three below a version that carries neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pre {
+pub enum Pre {
     Alpha(u32),
     Beta(u32),
     Rc(u32),
@@ -355,11 +355,11 @@ pub(crate) enum Pre {
 /// release, alpha below beta, beta below rc, and within a kind the number
 /// compares as a number, so rc.2 is below rc.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Version {
-    pub(crate) major: u32,
-    pub(crate) minor: u32,
-    pub(crate) patch: u32,
-    pub(crate) pre: Option<Pre>,
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+    pub pre: Option<Pre>,
 }
 
 impl Version {
@@ -396,7 +396,7 @@ impl PartialOrd for Version {
 /// no `+build` and no `v`, so a version is written one way only. The one
 /// reader of a version here: the entry's check, the release memory and the
 /// tag against the manifest all ask it.
-pub(crate) fn version_parts(s: &str) -> Option<Version> {
+pub fn version_parts(s: &str) -> Option<Version> {
     let (numbers, pre) = match s.split_once('-') {
         Some((v, p)) => (v, Some(p)),
         None => (s, None),
@@ -448,7 +448,7 @@ fn is_plugin_name(s: &str) -> bool {
 }
 
 /// `owner/name`.
-pub(crate) fn is_repo(s: &str) -> bool {
+pub fn is_repo(s: &str) -> bool {
     let Some((owner, name)) = s.split_once('/') else {
         return false;
     };
@@ -470,7 +470,7 @@ fn is_hex_shape(s: &str) -> bool {
 /// ([`crate::text::hidden`]) and none of `<`, `>`, `&`, `"` or the
 /// backtick: the label goes into people's words and onto pages, so it
 /// carries no markup a page would read and nothing a reader cannot see.
-pub(crate) fn is_label(s: &str) -> bool {
+pub fn is_label(s: &str) -> bool {
     (1..=24).contains(&s.chars().count())
         && !s.chars().any(|c| {
             c.is_control() || crate::text::hidden(c) || matches!(c, '<' | '>' | '&' | '"' | '`')
