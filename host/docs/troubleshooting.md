@@ -1108,11 +1108,14 @@ To take the work out by hand, see
 ### The sandbox cannot push
 
 While the sandbox cannot push, `tehas work` records the fault in
-`~/tehas/state/push-fault.json` with the time, the bot's login and git's line,
+`~/tehas/state/push-fault.json` with the time, the bot's login and the reason,
 and the poll holds every start and every refresh while the file stands. The log has one line,
-`holding: the sandbox cannot push: <git's line> (<login>)`, and `tehas status`
-prints `push      the sandbox cannot push: <git's line> (<login>)` while the
-file stands.
+`holding: the sandbox cannot push: <reason> (<login>)`, and `tehas status`
+prints `push      the sandbox cannot push: <reason> (<login>)` while the
+file stands. The health page shows the reason to everybody who reaches it, so it
+names only the faults that git's words hold, such as `denied to (rest hidden)`, or
+says `its own words are not shown`. What git said whole is on the host, in
+`~/tehas/logs/work-<issue>-<time>.jsonl.preflight` of the start that found it out.
 
 The start that found it out parks nothing and asks nothing. Its issue gets one
 comment: this host cannot push, and nothing is wrong with the issue.

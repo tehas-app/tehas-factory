@@ -358,7 +358,7 @@ pub fn mask_line(line: &str) -> String {
 }
 
 /// The record of a push fault: when it was found, the bot whose token was
-/// tried, and git's line, masked.
+/// tried, and why ([`push_refused`]).
 pub fn push_fault_record(line: &str, at: i64, login: &str) -> String {
     serde_json::json!({
         "at": crate::time::iso(at),
@@ -392,8 +392,8 @@ pub fn write_push_fault(home: &std::path::Path, line: &str, at: i64, login: &str
 
 /// What asking the sandbox whether it can push came to.
 ///
-/// `ok` is the answer: the check ran and the push was accepted. `line` is git's
-/// own first word of why it was not, masked, empty when the check passed. `ran`
+/// `ok` is the answer: the check ran and the push was accepted. `line` is why it was not,
+/// in our own words ([`push_refused`]), empty when the check passed. `ran`
 /// says whether the sandbox was asked at all: a host that could not write the
 /// log, could not start `timeout`, or could not start the container it was
 /// given learned nothing of the sandbox, and Part 1's rule says a check that
@@ -426,21 +426,37 @@ pub fn host_words(line: &str, rc: i32) -> bool {
         || line.contains("Cannot connect to the Docker daemon")
 }
 
-/// The first line of a probe's log: git's own words of why a push is refused,
-/// masked. An empty log says nothing.
-fn probe_line(text: &[u8]) -> String {
-    String::from_utf8_lossy(text)
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .map(mask_line)
-        .unwrap_or_default()
+fn first_line(text: &str) -> &str {
+    let mut lines = text.lines();
+    lines.find(|l| !l.trim().is_empty()).unwrap_or_default()
+}
+
+/// The first line of what a call said, where it is the host's own ([`host_words`]) and not
+/// git's: it decides as it came, and is given from the text that was masked whole.
+pub fn host_refused(text: &[u8], rc: i32) -> Option<String> {
+    let text = String::from_utf8_lossy(text);
+    host_words(first_line(&text), rc).then(|| first_line(&crate::text::masked(&text)).to_string())
+}
+
+/// Why a push check that ran was refused, by the log it left: `state/push-fault.json` has
+/// it, and the health page shows it to everybody who reaches the page. git spoke there,
+/// signed in and over the network, and can be stopped in the middle of a word, so nothing
+/// of its text is given: our own words alone ([`crate::broken_off`]).
+pub fn push_refused(text: &[u8], rc: i32, bound: std::time::Duration) -> String {
+    if matches!(rc, 124 | 137) {
+        format!("the push check did not end within {}s", bound.as_secs())
+    } else if text.trim_ascii().is_empty() {
+        format!("the push check ended with exit {rc} and said nothing")
+    } else {
+        crate::broken_off::told(text)
+    }
 }
 
 /// Ask the sandbox whether it can push, outside a cycle: `words` is the whole
 /// command, [`push_check`]'s on a host, and the bound `timeout -k` gives the
 /// cycle's own check. The docker client carries no GH_TOKEN: the check signs
 /// from the two files of [`ADAPTER_DIR`], not from a variable. What it prints
-/// goes to `log` and only its first line is kept.
+/// goes to `log`, and [`push_refused`] says what is kept of it.
 pub fn probe_push(
     words: &[String],
     bound: std::time::Duration,
@@ -490,8 +506,7 @@ pub fn probe_push(
         };
     }
     let text = std::fs::read(log).unwrap_or_default();
-    let mut line = probe_line(&text);
-    if host_words(&line, rc) {
+    if let Some(line) = host_refused(&text, rc) {
         // The host could not ask: the words are `timeout`'s or docker's, not
         // git's, and Part 1's rule leaves a check that never ran without a
         // fault. The caller re-owes the probe instead of holding for another
@@ -502,19 +517,10 @@ pub fn probe_push(
             line,
         };
     }
-    if line.is_empty() {
-        // A check that wrote nothing still refused the push: without a line of
-        // its own it would read as no check having run and clear the hold.
-        line = if rc == 124 || rc == 137 {
-            format!("the push check did not end within {}s", bound.as_secs())
-        } else {
-            format!("the sandbox could not be asked whether it can push (exit {rc})")
-        };
-    }
     ProbeOutcome {
         ran: true,
         ok: false,
-        line,
+        line: push_refused(&text, rc, bound),
     }
 }
 
@@ -1125,8 +1131,7 @@ fn image_asked_within(
             "the image did not answer the question of its {what} in time"
         ));
     };
-    let line = probe_line(ran.err.as_bytes());
-    if host_words(&line, rc) {
+    if let Some(line) = host_refused(ran.err.as_bytes(), rc) {
         return Err(if line.is_empty() {
             format!("the image could not be asked about its {what} (exit {rc})")
         } else {
@@ -1876,6 +1881,31 @@ mod tests {
         );
     }
 
+    /// git asks a code host with a token and can be stopped in the middle of it, where the
+    /// mask does not know it: the health page shows the line to everybody.
+    #[test]
+    fn a_refused_push_is_told_in_our_own_words_alone() {
+        let bound = std::time::Duration::from_secs(9);
+        let told = |text: &str, rc| push_refused(text.as_bytes(), rc, bound);
+        for cut in [
+            "fatal: unable to access 'https://ghs_kV7qm2Z",
+            "fatal: unable to access 'https://made0up2token@h/': Could not resolve host: h\n",
+            "\nfatal: sent hunter2hunter\nmore\n",
+        ] {
+            for rc in [1, 128, 143] {
+                let line = told(cut, rc);
+                assert!(crate::broken_off::is_ours(&line), "{rc}: {line}");
+            }
+            let late = "the push check did not end within 9s";
+            assert_eq!([told(cut, 124), told(cut, 137)], [late, late]);
+        }
+        let mute = "the push check ended with exit 128 and said nothing";
+        assert_eq!(told(" \n\n", 128), mute);
+        // The host's own line decides as it came.
+        assert_eq!(host_refused(b"fatal: docker: no\n", 1), None);
+        assert_eq!(host_refused(b"", 125), Some(String::new()));
+    }
+
     /// The fault's record: the time as the ISO of the second given, the login as
     /// given, and git's line with the host's secrets replaced.
     #[test]
@@ -2000,10 +2030,7 @@ mod tests {
             &log,
         );
         assert!(r.ran && !r.ok, "{:?}", r);
-        assert_eq!(
-            r.line,
-            "remote: Permission to acme/widget denied to tehas-bot"
-        );
+        assert_eq!(r.line, "denied to (rest hidden)");
         write_push_fault(home, &r.line, 1, "tehas-bot");
         let v: serde_json::Value =
             serde_json::from_slice(&fs::read(home.join(PUSH_FAULT)).unwrap()).unwrap();

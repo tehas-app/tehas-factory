@@ -175,6 +175,18 @@ pub struct Failure {
     pub why: String,
 }
 
+impl Failure {
+    /// The words of it that the issue is told.
+    fn told(&self) -> &'static str {
+        match self.word {
+            "absent" => "the checker is not installed",
+            "unreadable" => "the file could not be read",
+            "timeout" => "the checker gave no answer in time",
+            _ => "the checker gave no answer that reads",
+        }
+    }
+}
+
 /// What this module asks of the world.
 pub trait Net {
     /// Bring a listed attachment down into a file of at most `most` bytes:
@@ -581,8 +593,12 @@ impl Take<'_> {
     }
 
     fn sniff(&self, link: &str) -> Result<Sniffed, String> {
-        let why = |what: &str| format!("{link} could not be checked ({what})");
-        self.net.sniff(&self.part()).map_err(|f| why(&f.why))
+        self.net.sniff(&self.part()).map_err(|f| {
+            // The issue is told in fixed words: a path of the host stands in the others,
+            // which go to the cycle's log.
+            eprintln!("{link}: {}", f.why);
+            format!("{link} could not be checked ({})", f.told())
+        })
     }
 
     /// Move a checked file into the directory under the name made for it.

@@ -2085,9 +2085,9 @@ exits 78.
   refused leaves `~/tehas/state/push-fault.json` (see
   [the sandbox cannot push](/troubleshooting#the-sandbox-cannot-push)), and
   while that file stands the poll starts neither and logs
-  `holding: the sandbox cannot push: <git's line> (<login>)` once, so every
+  `holding: the sandbox cannot push: <reason> (<login>)` once, so every
   ready issue does not fail the same check in turn. `tehas status` says
-  `push      the sandbox cannot push: <git's line> (<login>)` and
+  `push      the sandbox cannot push: <reason> (<login>)` and
   `tehasbot health` fails the page with it, so the host says it without anyone
   reading the log.
   Once the file is ten minutes old the poll starts a push probe,
