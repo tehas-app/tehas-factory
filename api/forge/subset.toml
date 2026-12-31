@@ -87,6 +87,20 @@ count = 1
 port = "tickets.recent (the first N by state, with more)"
 phase = 1
 
+# The question pi-rukas asks before a cycle merges, from v3.2.0 on: an open
+# ticket with the label merge-paused stops the merge. Its places are those of
+# v3.2.0. Each label goes to the adapter as a filter, before the limit.
+[[line]]
+id = "issue-list-label"
+line = "issue list --label L... [--state S] --limit N --json FIELDS"
+group = "builders"
+builders = ["extension/src/forge-commands.ts:155"]
+driver = ["extension/src/merge-check/audit.ts:286"]
+prompts = []
+count = 2
+port = "tickets.recent (the first N by state that carry every label, with more); blueprints.blueprint for body"
+phase = 1
+
 [[line]]
 id = "issue-create"
 line = "issue create --title T --body-file F [--label L]..."

@@ -14,6 +14,7 @@ mod gh_change;
 mod gh_change_writes;
 mod gh_merge;
 mod gh_own_comments;
+mod gh_paused;
 mod gh_pr;
 mod gh_run;
 mod gh_writes;

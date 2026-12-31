@@ -44,3 +44,4 @@ field plugin-view-output.too_large.files
 field plugin-view-output.too_large.files[].bytes
 field plugin-view-output.too_large.files[].name
 field plugin-view-output.too_large.of
+flag gh issue list --label
