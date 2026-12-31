@@ -295,26 +295,20 @@ pub const SPEC_INFO: &str = "pi-spec v1";
 /// The one function both sides ask, so what an update keeps and what a poll
 /// refuses cannot disagree. The walk of the fences is tehas's own and follows
 /// CommonMark, as pi-rukas's reader does: at most three spaces of indent, a run
-/// of three or more backticks, and a closing run of the same character at least
-/// as long as its opener and with no info string of its own. Those two rules
-/// are what keep the quoted example honest - a four-backtick wrapper holds a
-/// three-backtick `pi-spec v1` line as prose, so it names no block - and
-/// pi-rukas renames a drafted `pi-spec v1` fence to `pi-spec-example v1` on the
-/// way into an example, which is what makes the exact info string safe to ask
-/// for. A fence line opens no block while one is already open, and one with no
-/// info string opens a block as a named one does, backticks or tildes alike: a
+/// of three or more backticks or tildes, and a closing run of the same
+/// character at least as long as its opener and with no info string of its
+/// own. Those two rules are what keep the quoted example honest - a
+/// four-backtick wrapper holds a three-backtick `pi-spec v1` line as prose, so
+/// it names no block - and pi-rukas renames a drafted `pi-spec v1` fence to
+/// `pi-spec-example v1` on the way into an example, which is what makes the
+/// exact info string safe to ask for. A fence line opens no block while one
+/// is already open, and one with no info string opens a block as a named one
+/// does, backticks or tildes alike: a
 /// `pi-spec v1` line inside a bare `~~~` or four-backtick wrapper is the
 /// wrapper's text and names no block here or to its reader.
 pub fn spec_block(body: &str) -> Option<String> {
+    let (_, open, close) = lone_block(body, |info| info == SPEC_INFO)?;
     let lines: Vec<&str> = body.lines().collect();
-    let closed: Vec<(usize, usize)> = spec_fences(body)
-        .into_iter()
-        .filter_map(|(open, close)| Some((open, close?)))
-        .collect();
-    // A second block named for it is no block at all.
-    let [(open, close)] = closed[..] else {
-        return None;
-    };
     let text = block_text(&lines[open + 1..close]);
     // Any one JSON document reads: the shape of it is lean's question, not
     // this one's.
@@ -329,6 +323,17 @@ pub fn spec_block(body: &str) -> Option<String> {
 /// of the body and has no closing line; it can only be the last. One that
 /// stands inside another fence is that fence's text and is not counted.
 pub fn spec_fences(body: &str) -> Vec<(usize, Option<usize>)> {
+    named_fences(body, |info| info == SPEC_INFO)
+        .into_iter()
+        .map(|(_, open, close)| (open, close))
+        .collect()
+}
+
+/// The top-level fences of a body whose info string `named` takes, by the walk
+/// [`spec_block`] describes: each one's info string, the index of its opening
+/// line and that of its closing line, none when it runs to the end of the
+/// body. The one walk every block of a plan body is found by.
+fn named_fences(body: &str, named: impl Fn(&str) -> bool) -> Vec<(String, usize, Option<usize>)> {
     let mut found = Vec::new();
     // The fence now open: its character, the length of its run, its info
     // string, and the line it opened on.
@@ -340,8 +345,8 @@ pub fn spec_fences(body: &str) -> Vec<(usize, Option<usize>)> {
             // string of its own: the line closes the open block.
             Some((ch, run, rest)) if rest.is_empty() => match open.take() {
                 Some((ch0, len, info, from)) if ch == ch0 && run >= len => {
-                    if info == SPEC_INFO {
-                        found.push((from, Some(at)));
+                    if named(&info) {
+                        found.push((info, from, Some(at)));
                     }
                 }
                 // A closing run that does not match the open fence is a line
@@ -359,11 +364,22 @@ pub fn spec_fences(body: &str) -> Vec<(usize, Option<usize>)> {
         }
     }
     if let Some((_, _, info, from)) = open {
-        if info == SPEC_INFO {
-            found.push((from, None));
+        if named(&info) {
+            found.push((info, from, None));
         }
     }
     found
+}
+
+/// The one closed fence of a body whose info string `named` takes, or nothing
+/// when there is none or more than one: two are none, not the first. It gives
+/// the info string and the indexes of the opening and closing lines.
+fn lone_block(body: &str, named: impl Fn(&str) -> bool) -> Option<(String, usize, usize)> {
+    let mut closed = named_fences(body, named)
+        .into_iter()
+        .filter_map(|(info, open, close)| Some((info, open, close?)));
+    let block = closed.next()?;
+    closed.next().is_none().then_some(block)
 }
 
 /// The JSON inside the block [`spec_block`] reads, without its fence.
@@ -371,6 +387,93 @@ pub(crate) fn spec_text(body: &str) -> Option<String> {
     let block = spec_block(body)?;
     let lines: Vec<&str> = block.lines().collect();
     Some(lines.get(1..lines.len().saturating_sub(1))?.join("\n"))
+}
+
+/// The info string a block of the person's original request opens with, as
+/// pi-rukas writes it: `pi-original v1 id=<id> sha256=<hex>`.
+pub const ORIGINAL_INFO: &str = "pi-original v1";
+
+/// The original request a body holds, as its `pi-original v1` block says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Original {
+    pub id: String,
+    /// The block's lines as they stand, joined by LF.
+    pub text: String,
+    /// The sha256 the info string names, as written there.
+    pub sha256: String,
+    /// Whether the sha256 of `text` (UTF-8) is the one the info string names.
+    pub verified: bool,
+}
+
+/// Whether a fence's info string opens the person's original request, as
+/// pi-rukas's `opensOriginalFence` reads it: [`ORIGINAL_INFO`] alone, or it
+/// and a space and more.
+fn original_label(info: &str) -> bool {
+    info.strip_prefix(ORIGINAL_INFO)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+/// Whether an id is one pi-rukas mints (its `ORIGINAL_ID`): 1 to 64 of
+/// `a-z`, `0-9` and the dash, which can stand in an info string and an HTML
+/// attribute.
+fn original_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether a hash is written as pi-rukas writes one: exactly 64 hex
+/// characters in lower case.
+fn original_sha256(sha: &str) -> bool {
+    sha.len() == 64
+        && sha
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The `id=` and `sha256=` of an original block's info string, or nothing
+/// unless it is exactly `pi-original v1 id=<id> sha256=<hex>`, single spaces,
+/// in that order and nothing else, each value in the shape pi-rukas writes it:
+/// what pi-rukas's `keptOriginalInfo` takes.
+fn original_info(info: &str) -> Option<(String, String)> {
+    let rest = info.strip_prefix(ORIGINAL_INFO)?.strip_prefix(" id=")?;
+    let (id, sha) = rest.split_once(" sha256=")?;
+    (original_id(id) && original_sha256(sha)).then(|| (id.to_string(), sha.to_string()))
+}
+
+/// The `pi-original v1` block of a body: found by the fence walk of
+/// [`spec_block`], one and only one (two are none, not the first), whose info
+/// string is exactly the one pi-rukas writes (see [`original_info`]).
+/// Nothing when the body holds none it can read. It reads the body as
+/// written: a caller passes it before any disarm or masking, which would
+/// change the text its hash was taken of.
+pub fn original_block(body: &str) -> Option<Original> {
+    let (info, open, close) = lone_block(body, original_label)?;
+    let (id, sha256) = original_info(&info)?;
+    let lines: Vec<&str> = body.lines().collect();
+    let text = lines[open + 1..close].join("\n");
+    let verified = crate::sum::sha256_hex(text.as_bytes()) == sha256;
+    Some(Original {
+        id,
+        text,
+        sha256,
+        verified,
+    })
+}
+
+/// Whether the contract of a body, its `pi-spec v1` block, names by its
+/// optional `original` field, `{id, sha256}`, the original the body holds:
+/// nothing when there is no contract or it has no such field, and false when
+/// it names one the body does not hold, or holds with another id or hash, or
+/// whose text does not match its hash.
+pub fn contract_names_original(body: &str) -> Option<bool> {
+    let spec: Value = serde_json::from_str(&spec_text(body)?).ok()?;
+    let field = spec.get("original")?;
+    let said = |key: &str| field.get(key).and_then(Value::as_str);
+    Some(original_block(body).is_some_and(|o| {
+        o.verified && said("id") == Some(o.id.as_str()) && said("sha256") == Some(o.sha256.as_str())
+    }))
 }
 
 /// The heading pi-rukas reads as the operator's acceptance criteria in a
@@ -693,6 +796,221 @@ mod tests {
         // question, not this one's.
         assert!(spec_block("```pi-spec v1\nnull\n```").is_some());
         assert!(spec_block("```pi-spec v1\n42\n```").is_some());
+    }
+
+    /// The request pi-rukas keeps: a heading and a fenced example of its own.
+    const REQUEST: &str = "## Ask\n\n```sh\nmake fast\n```\nKeep it.";
+
+    /// A body holding `text` in a four-backtick `pi-original v1` block whose
+    /// info string names `sha`.
+    fn original_body(text: &str, sha: &str) -> String {
+        format!(
+            "{}\n\n````pi-original v1 id=or-1 sha256={sha}\n{text}\n````\n\n## Plan",
+            spec_body("")
+        )
+    }
+
+    fn sha(text: &str) -> String {
+        crate::sum::sha256_hex(text.as_bytes())
+    }
+
+    #[test]
+    fn the_original_is_read_whole_with_the_fences_it_holds() {
+        let o = original_block(&original_body(REQUEST, &sha(REQUEST))).expect("a block");
+        assert_eq!(o.id, "or-1");
+        assert_eq!(o.text, REQUEST);
+        assert_eq!(o.sha256, sha(REQUEST));
+        assert!(o.verified);
+        // The spec beside it still reads, and the original's inner fence
+        // closes nothing.
+        assert!(spec_block(&original_body(REQUEST, &sha(REQUEST))).is_some());
+        // A wrapper of a longer run holds a `pi-original v1` line as prose.
+        let quoted = format!(
+            "`````markdown\n{}\n`````",
+            original_body(REQUEST, &sha(REQUEST))
+        );
+        assert_eq!(original_block(&quoted), None);
+    }
+
+    #[test]
+    fn an_original_whose_text_is_not_its_hash_says_so() {
+        let o = original_block(&original_body(REQUEST, &sha("another text"))).expect("a block");
+        assert!(!o.verified);
+        assert_eq!(o.text, REQUEST);
+    }
+
+    #[test]
+    fn an_original_with_a_malformed_id_is_none() {
+        let h = sha("x");
+        // The id pi-rukas mints: 1 to 64 of a-z, 0-9 and the dash, nothing else.
+        let long = "a".repeat(65);
+        for id in [
+            "",
+            "Req-1",
+            "req_1",
+            "req.1",
+            "r\u{e9}q",
+            "\"q\"",
+            long.as_str(),
+        ] {
+            let body = format!("```pi-original v1 id={id} sha256={h}\nx\n```");
+            assert_eq!(original_block(&body), None, "{body}");
+        }
+        let longest = "a".repeat(64);
+        let body = format!("```pi-original v1 id={longest} sha256={h}\nx\n```");
+        assert!(original_block(&body).expect("a block").verified);
+    }
+
+    #[test]
+    fn an_original_with_a_malformed_hash_is_none() {
+        let h = sha("x");
+        // Exactly 64 hex characters in lower case, as pi-rukas writes them.
+        for hash in [
+            h.to_uppercase(),
+            h[..63].to_string(),
+            format!("{h}0"),
+            format!("{}g", &h[..63]),
+            String::new(),
+        ] {
+            let body = format!("```pi-original v1 id=a sha256={hash}\nx\n```");
+            assert_eq!(original_block(&body), None, "{body}");
+        }
+        // The label is `pi-original v1` exactly, or it and a space and more.
+        for info in [
+            format!("pi-original  v1 id=a sha256={h}"),
+            format!("pi-original\tv1 id=a sha256={h}"),
+        ] {
+            let body = format!("```{info}\nx\n```");
+            assert_eq!(original_block(&body), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn an_original_quoted_inside_a_bare_wrapper_is_no_block() {
+        let block = original_body(REQUEST, &sha(REQUEST));
+        // A fence with no info string opens a block as a named one does, so
+        // the `pi-original v1` line inside it is the wrapper's text.
+        for wrapper in ["`````", "~~~"] {
+            let quoted = format!("{wrapper}\n{block}\n{wrapper}");
+            assert_eq!(original_block(&quoted), None, "{quoted}");
+        }
+        // A bare block that closes is passed, and the block after it reads.
+        let after = format!("```\nplain\n```\n\n{block}");
+        assert!(original_block(&after).expect("a block").verified);
+    }
+
+    #[test]
+    fn a_body_with_no_readable_original_has_none() {
+        assert_eq!(original_block(&spec_body("## Plan")), None);
+        assert_eq!(original_block(""), None);
+        let h = sha("x");
+        // Unclosed, wrong label, no id, no hash, an id named twice.
+        for body in [
+            format!("```pi-original v1 id=a sha256={h}\nx"),
+            format!("```pi-original v1x id=a sha256={h}\nx\n```"),
+            format!("```pi-original id=a sha256={h}\nx\n```"),
+            format!("```pi-original v1 sha256={h}\nx\n```"),
+            "```pi-original v1 id=a\nx\n```".to_string(),
+            format!("```pi-original v1 id=a id=b sha256={h}\nx\n```"),
+        ] {
+            assert_eq!(original_block(&body), None, "{body}");
+        }
+        // The info string is `pi-original v1 id=<id> sha256=<hex>` exactly, as
+        // pi-rukas's `keptOriginalInfo` takes it: another order, another
+        // space or another word is no block.
+        for info in [
+            format!("pi-original v1 sha256={h} id=a"),
+            format!("pi-original v1 id=a  sha256={h}"),
+            format!("pi-original v1 id=a\tsha256={h}"),
+            format!("pi-original v1 by=me id=a sha256={h}"),
+            format!("pi-original v1 id=a by=me sha256={h}"),
+            format!("pi-original v1 id=a sha256={h} by=me"),
+        ] {
+            let body = format!("```{info}\nx\n```");
+            assert_eq!(original_block(&body), None, "{body}");
+        }
+        let o = original_block(&format!("```pi-original v1 id=a sha256={h}\nx\n```")).unwrap();
+        assert!(o.verified && o.id == "a");
+    }
+
+    #[test]
+    fn two_original_blocks_are_none_not_the_first() {
+        let one = original_body(REQUEST, &sha(REQUEST));
+        let two = format!(
+            "{one}\n\n```pi-original v1 id=or-2 sha256={}\nx\n```",
+            sha("x")
+        );
+        assert_eq!(original_block(&two), None);
+        // One that names no hash still counts as a second.
+        let half = format!("{one}\n\n```pi-original v1 id=or-2\nx\n```");
+        assert_eq!(original_block(&half), None);
+    }
+
+    #[test]
+    fn a_crlf_original_reads_as_its_lines_joined_by_lf() {
+        let body = original_body(REQUEST, &sha(REQUEST)).replace('\n', "\r\n");
+        let o = original_block(&body).expect("a block");
+        assert_eq!(o.text, REQUEST);
+        assert!(o.verified);
+        // The hash of the text as sent, with its CRs, is not the text's.
+        let sent = REQUEST.replace('\n', "\r\n");
+        let body = original_body(REQUEST, &sha(&sent)).replace('\n', "\r\n");
+        assert!(!original_block(&body).expect("a block").verified);
+    }
+
+    #[test]
+    fn a_tilde_original_holds_backtick_fences_and_closes_only_on_tildes() {
+        let body = format!(
+            "~~~~pi-original v1 id=t sha256={}\n{REQUEST}\n~~~~",
+            sha(REQUEST)
+        );
+        let o = original_block(&body).expect("a block");
+        assert_eq!((o.id.as_str(), o.text.as_str()), ("t", REQUEST));
+        assert!(o.verified);
+        // A backtick run cannot close a tilde block, nor a shorter tilde run.
+        let h = sha("x");
+        for body in [
+            format!("~~~pi-original v1 id=t sha256={h}\nx\n```"),
+            format!("~~~~pi-original v1 id=t sha256={h}\nx\n~~~"),
+        ] {
+            assert_eq!(original_block(&body), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn the_contract_names_the_original_it_holds_or_says_no() {
+        let original = format!(
+            "````pi-original v1 id=or-1 sha256={}\n{REQUEST}\n````",
+            sha(REQUEST)
+        );
+        let body = |field: &str, original: &str| {
+            format!("```pi-spec v1\n{{\"intent\":\"x\"{field}}}\n```\n\n{original}")
+        };
+        let named =
+            |id: &str, sha: &str| format!(",\"original\":{{\"id\":\"{id}\",\"sha256\":\"{sha}\"}}");
+        let held = named("or-1", &sha(REQUEST));
+        assert_eq!(contract_names_original(&body("", &original)), None);
+        assert_eq!(contract_names_original(&original), None);
+        assert_eq!(contract_names_original(&body(&held, &original)), Some(true));
+        assert_eq!(contract_names_original(&body(&held, "")), Some(false));
+        let other_id = named("or-2", &sha(REQUEST));
+        assert_eq!(
+            contract_names_original(&body(&other_id, &original)),
+            Some(false)
+        );
+        let other_sha = named("or-1", &sha("x"));
+        assert_eq!(
+            contract_names_original(&body(&other_sha, &original)),
+            Some(false)
+        );
+        let empty = ",\"original\":{}";
+        assert_eq!(
+            contract_names_original(&body(empty, &original)),
+            Some(false)
+        );
+        // A block whose text is not its hash is named by nothing.
+        let changed = original.replace("make fast", "make slow");
+        assert_eq!(contract_names_original(&body(&held, &changed)), Some(false));
     }
 
     #[test]
