@@ -25,10 +25,8 @@ fresh() {
   cp "$T_ROOT/scripts/test.sh" "$T_ROOT/scripts/verify.sh" "$repo/scripts/"
   printf '#!/usr/bin/env bash\nexec "%s" select-tests --root "$(cd "$(dirname "$0")/.." && pwd)" "$@"\n' "$T_XTASK" >"$repo/scripts/select-tests.sh"
   chmod +x "$repo/scripts/select-tests.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/check-generic.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/check-bash-lines.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/check-test-lines.sh"
-  chmod +x "$repo/scripts/check-generic.sh" "$repo/scripts/check-bash-lines.sh" "$repo/scripts/check-test-lines.sh"
+  for s in check-generic check-bash-lines check-test-lines; do printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/$s.sh" && chmod +x "$repo/scripts/$s.sh"; done
+  : >"$repo/scripts/architecture.py"
   : >"$repo/test/lib.sh"
   t_stub shellcheck 'exit 0'
   rm -f "$T/bin/cargo" "$T/cargo-args" "$T/cargo-fails"
@@ -319,10 +317,10 @@ t_contains "$t_out" "note  the full gate: test/lib.sh is part of the gate itself
 t_contains "$t_out" "ok    shellcheck and the shell tests"
 [ -e "$T/ran-a_test.sh" ] && [ -e "$T/ran-b_test.sh" ] || t_bad "not every test file ran"
 
-t_case "verify.sh --changed without origin/main runs the whole suite"
+t_case "verify.sh --changed without origin/main runs the whole suite, and its architecture test fails"
 gitrepo
-t_run "cd '$repo' && git update-ref -d refs/remotes/origin/main && bash scripts/verify.sh --changed"
-t_contains "$t_out" "note  the full gate: there is no merge base with origin/main"
+t_run "cd '$repo' && git update-ref -d refs/remotes/origin/main && TEHAS_VERIFY_STOP=0 bash scripts/verify.sh --changed"
+t_contains "$t_out" "note  the full gate: there is no merge base with origin/main"; t_contains "$t_out" "FAIL  the architecture test"
 [ -e "$T/ran-b_test.sh" ] || t_bad "b_test.sh did not run"
 
 t_case "verify.sh --changed names the heavy files it leaves to the full gate"

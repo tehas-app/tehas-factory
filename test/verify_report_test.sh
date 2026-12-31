@@ -10,11 +10,9 @@ tree=$T/tree
 g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
 fresh() {
   rm -rf "$tree" "$T/logs"
-  mkdir -p "$tree/scripts"
+  mkdir -p "$tree/scripts" && : >"$tree/scripts/architecture.py"
   cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/check-generic.sh"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/check-bash-lines.sh"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/check-test-lines.sh"
+  for s in check-generic check-bash-lines check-test-lines; do printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/$s.sh"; done
   printf '%s\n' '#!/usr/bin/env bash' 'echo "test test/a_test.sh"' >"$tree/scripts/select-tests.sh"
   printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/test.sh"
   chmod +x "$tree/scripts/"*.sh

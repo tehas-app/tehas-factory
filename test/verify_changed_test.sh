@@ -10,7 +10,7 @@ tree=$T/tree
 g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
 fresh() { # the exit status of the stub test.sh
   rm -rf "$tree" "$T/test-args"
-  mkdir -p "$tree/scripts"
+  mkdir -p "$tree/scripts" && : >"$tree/scripts/architecture.py"
   cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/"
   for s in check-generic check-bash-lines check-test-lines select-tests; do
     printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/$s.sh"
@@ -27,8 +27,7 @@ t_stub cargo 'exit 0'
 t_stub node 'exit 0'
 
 t_case "paths with nothing to test or lint are a skip line, not ok"
-fresh 3
-echo note >"$tree/notes.md"
+fresh 3 && echo note >"$tree/notes.md"
 t_run "$gate"
 t_eq "$t_rc" 0
 t_eq "$(cat "$T/test-args")" "notes.md"
@@ -43,16 +42,14 @@ t_eq "$(test -e "$T/test-args" && echo ran)" ""
 t_contains "$t_out" "skip  shellcheck and the shell tests (no test file or shell script among the change)"
 
 t_case "paths that ran a check are ok"
-fresh 0
-echo note >"$tree/notes.md"
+fresh 0 && echo note >"$tree/notes.md"
 t_run "$gate"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    shellcheck and the shell tests of the change"
 t_lacks "$t_out" "skip  shellcheck"
 
 t_case "a failed check fails the gate"
-fresh 1
-echo note >"$tree/notes.md"
+fresh 1 && echo note >"$tree/notes.md"
 t_run "$gate"
 t_eq "$t_rc" 1
 t_contains "$t_out" "FAIL  shellcheck and the shell tests of the change"
@@ -72,5 +69,17 @@ fresh 3
 t_run "cd '$tree' && TEHAS_VERIFY_FRESH=1 TEHAS_VERIFY_LOGS='$T/logs' scripts/verify.sh"
 t_eq "$t_rc" 1
 t_contains "$t_out" "FAIL  shellcheck and the shell tests"
+
+# The real script over a standard of one check, R1's /api/ at 0: no network.
+std() { cp "$T_ROOT/scripts/architecture.py" "$tree/scripts/" && mkdir -p "$tree/src" && printf '[standard]\nurl = "https://github.com/tehas-app/tehas-standard"\nversion = "%s"\n' "$1" >"$tree/tehas.toml" && printf '%s\n' 'version = 1' '[[check]]' 'id = "routes"' 'rule = "R1"' 'what = "no route"' "pattern = '/api/'" 'files = ["src/**"]' 'max = 0' >"$tree/architecture.toml" && echo 'fn a() {}' >"$tree/src/a.rs" && g add -A && g commit -q -m std && g update-ref refs/remotes/origin/main HEAD; }
+arch() { local m w=FAIL; [ "$1" = 1 ] || w="ok  "; for m in --changed ''; do t_run "export ${3:-T_X=}; cd '$tree' && TEHAS_VERIFY_FRESH=1 TEHAS_VERIFY_LOGS='$T/logs' scripts/verify.sh $m"; [ -z "$m" ] || t_eq "$t_rc" "$1"; t_contains "$t_out" "$w  the architecture test (scripts/architecture.py)"; t_contains "$t_out" "$2"; done; } # rc words [environment]: --changed and the whole run
+t_case "the architecture test passes a clean change"; fresh 0 && std v2 && echo note >"$tree/notes.md" && arch 0 "ok    the architecture test"
+t_case "a planted breach, untracked yet, fails the architecture test"; fresh 0 && std v2 && echo 'call("/api/x")' >"$tree/src/b.rs" && arch 1 "routes (R1): 1 places, 0 allowed"
+t_case "a base that is not here fails the architecture test, never passes it"; fresh 0 && std v2 && arch 1 "no merge base of HEAD with origin/gone here" TEHAS_VERIFY_BASE=origin/gone
+t_case "a standard neither fetched nor cached fails the architecture test"; fresh 0 && std std5 && arch 1 "cannot read the line's head" "XDG_CACHE_HOME='$T/c' TEHAS_STANDARD_FROM='$T/none'"
+t_case "a tree without the script fails the architecture test"; fresh 0 && rm "$tree/scripts/architecture.py" && arch 1 "can't open file"
+t_case "a fetch of the standard that hangs ends at its bound and fails"; fresh 0 && std std5 && arch 1 "did not end within 2 s: the fetch of the standard hangs" "XDG_CACHE_HOME='$T/c2' TEHAS_VERIFY_STANDARD_SECONDS=2 TEHAS_STANDARD_FROM=ssh://h/r GIT_SSH_VARIANT=simple GIT_SSH_COMMAND='sleep 20;:'"
+t_case "a run at a cached standard passes, says so on a note line, and is not kept"; fresh 0 && echo 'print("Warning: s could not be reached; the checks ran at the last resolution of v4, cached at c.")' >"$tree/scripts/architecture.py" && arch 0 $'ok    the architecture test (scripts/architecture.py)\nnote  Warning: s could not be reached; the checks ran at the last resolution of v4'
+t_run "cd '$tree' && TEHAS_VERIFY_LOGS='$T/logs' scripts/verify.sh --changed && scripts/verify.sh --changed"; t_eq "$t_rc" 0; t_lacks "$t_out" "this tree passed already"
 
 t_done
