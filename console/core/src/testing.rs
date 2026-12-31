@@ -338,12 +338,14 @@ pub fn share_exes(run: &mut Command, dir: &crate::testdir::TestDir) {
 }
 
 /// The one copy of `from` in `dir`, made by the first that asks: the others wait for it.
+/// Nobody may write in it: a test that wrote over its link in place would change the
+/// program of every test beside it, and is refused here instead.
 fn one_copy(from: &Path, dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let shared = dir.join(from.to_string_lossy().replace('/', "%"));
     let _held = crate::lock::Held::take(fs::File::create(dir.join(".lock"))?)?;
     if !shared.is_file() {
-        install(from, &shared)?;
+        install_as("0555", from, &shared)?;
     }
     Ok(shared)
 }
@@ -357,9 +359,13 @@ fn beside(path: &Path) -> PathBuf {
 }
 
 fn install(from: &Path, to: &Path) -> io::Result<()> {
+    install_as("0755", from, to)
+}
+
+fn install_as(mode: &str, from: &Path, to: &Path) -> io::Result<()> {
     let out = Command::new("install")
         .arg("-m")
-        .arg("0755")
+        .arg(mode)
         .arg(from)
         .arg(to)
         .output()?;
@@ -883,6 +889,19 @@ mod tests {
         };
         assert_eq!(run(&a), "one\n");
         assert_eq!(run(&b), "two\n");
+    }
+
+    #[test]
+    fn a_shared_program_runs_and_takes_no_write_in_place() {
+        let d = TestDir::new("shared-exe-write");
+        let (src, link) = (d.join("src"), d.join("link"));
+        write_exe(&src, "#!/bin/sh\necho one\n").unwrap();
+        let shared = one_copy(&src, &d.join("shared")).unwrap();
+        fs::hard_link(&shared, &link).unwrap();
+        let wrote = fs::write(&link, "#!/bin/sh\necho two\n").map_err(|e| e.kind());
+        assert_eq!(wrote, Err(io::ErrorKind::PermissionDenied));
+        let out = Command::new(&link).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "one\n");
     }
 
     /// Set where this test runs itself: the source of the copy.
