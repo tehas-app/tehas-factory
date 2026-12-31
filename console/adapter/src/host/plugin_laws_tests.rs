@@ -926,12 +926,12 @@ fn an_origin_the_shipped_entry_does_not_grant_is_refused_at_load() {
 /// The vetted entry the release ships for the adapter's plugin, read from
 /// `api/plugins-default` by the pin as the host reads it: the plugin's
 /// table loads against its documents and its reach, never a fixture's.
-fn shipped_entry() -> tehas_core::plugin::vetted::Entry {
+fn shipped_entry() -> tehas_core::entries::Entry {
     let pin = tehas_core::features::AdapterPin::parse(super::Release::SHIPPED.pin)
         .expect("the release's pin parses");
-    let defaults = tehas_core::plugin::vetted::parse_defaults(super::Release::SHIPPED.defaults)
+    let defaults = tehas_core::entries::parse_defaults(super::Release::SHIPPED.defaults)
         .expect("the release's defaults parse");
-    tehas_core::plugin::vetted::default_adapter(&defaults, &pin)
+    tehas_core::entries::default_adapter(&defaults, &pin)
         .expect("the release names its default adapter")
         .entry
         .clone()

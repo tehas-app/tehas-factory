@@ -508,9 +508,9 @@ fn every_routed_method_keeps_its_ground() {
 fn the_replay_fixture_is_the_table_the_release_ships() {
     let pin = tehas_core::features::AdapterPin::parse(Release::SHIPPED.pin)
         .expect("the release's pin parses");
-    let defaults = tehas_core::plugin::vetted::parse_defaults(Release::SHIPPED.defaults)
+    let defaults = tehas_core::entries::parse_defaults(Release::SHIPPED.defaults)
         .expect("the release's defaults parse");
-    let one = tehas_core::plugin::vetted::default_adapter(&defaults, &pin)
+    let one = tehas_core::entries::default_adapter(&defaults, &pin)
         .expect("the release names its default adapter");
     assert_eq!(
         tehas_core::sum::sha256_hex(ROUTES.as_bytes()),

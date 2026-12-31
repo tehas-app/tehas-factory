@@ -2076,7 +2076,7 @@ fn settle(
 /// An absent file or a refusal says which one.
 pub fn plugin_lists(defaults: Option<&[u8]>, blessed: Option<&str>) -> Result<(), String> {
     let defaults = defaults.ok_or("the head has no api/plugins-default")?;
-    tehas_core::plugin::vetted::parse_defaults(defaults)
+    tehas_core::entries::parse_defaults(defaults)
         .map_err(|e| format!("api/plugins-default: {e}"))?;
     let blessed = blessed.ok_or("the head has no api/plugins-blessed")?;
     tehas_core::plugin::vetted::Blessing::from_list(blessed)
@@ -2112,7 +2112,7 @@ fn plugin_release_is_frozen(root: &Path, head: &str, is_final: bool) -> Result<(
     }
     let defaults = head_file(root, head, "api/plugins-default")
         .ok_or("the head has no api/plugins-default")?;
-    let read = tehas_core::plugin::vetted::parse_defaults(&defaults)
+    let read = tehas_core::entries::parse_defaults(&defaults)
         .map_err(|e| format!("api/plugins-default: {e}"))?;
     for d in read.entries {
         if matches!(

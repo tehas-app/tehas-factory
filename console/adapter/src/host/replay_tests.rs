@@ -97,13 +97,13 @@ where
 /// grant them: the hosts the table asks, which the entry of these laws
 /// grants id for id and host for host (H12). An origin of no credential
 /// asks none.
-pub(super) fn provider_origins(text: &str) -> Vec<tehas_core::plugin::vetted::Origin> {
+pub(super) fn provider_origins(text: &str) -> Vec<tehas_core::entries::Origin> {
     let all = json(text, tehas_core::call::store_failed);
     all["origins"]
         .as_array()
         .expect("a list of origins")
         .iter()
-        .map(|o| tehas_core::plugin::vetted::Origin {
+        .map(|o| tehas_core::entries::Origin {
             id: o["id"].as_str().expect("an id").to_string(),
             host: o["host"].as_str().expect("a host").to_string(),
             credential: o["credential"].as_str() != Some("none"),
@@ -112,7 +112,7 @@ pub(super) fn provider_origins(text: &str) -> Vec<tehas_core::plugin::vetted::Or
 }
 
 /// The origins of the recorded route table.
-pub(super) fn replay_origins() -> Vec<tehas_core::plugin::vetted::Origin> {
+pub(super) fn replay_origins() -> Vec<tehas_core::entries::Origin> {
     provider_origins(ROUTES)
 }
 
@@ -159,9 +159,9 @@ pub(super) fn replay_reach() -> tehas_ports::Reach {
 fn entry_rows() -> Vec<tehas_ports::Exact> {
     let pin = tehas_core::features::AdapterPin::parse(super::Release::SHIPPED.pin)
         .expect("the release's pin parses");
-    let defaults = tehas_core::plugin::vetted::parse_defaults(super::Release::SHIPPED.defaults)
+    let defaults = tehas_core::entries::parse_defaults(super::Release::SHIPPED.defaults)
         .expect("the release's defaults parse");
-    let one = tehas_core::plugin::vetted::default_adapter(&defaults, &pin)
+    let one = tehas_core::entries::default_adapter(&defaults, &pin)
         .expect("the release names its default adapter");
     one.entry
         .reach

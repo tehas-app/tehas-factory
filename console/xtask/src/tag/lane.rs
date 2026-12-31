@@ -991,7 +991,7 @@ echo Avail; echo $((free * 1048576))"#,
     fn the_release_ships_one_default_entry_for_the_github_adapter() {
         let bytes = std::fs::read(repo_root().join("api/plugins-default"))
             .expect("the release carries api/plugins-default");
-        let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
+        let d = tehas_core::entries::parse_defaults(&bytes)
             .expect("the release's default entries parse");
         assert_eq!(d.api, 1);
         assert_eq!(d.entries.len(), 1, "the release ships one entry");
@@ -1051,7 +1051,7 @@ echo Avail; echo $((free * 1048576))"#,
         );
         let bytes = std::fs::read(repo_root().join("api/plugins-default"))
             .expect("the release carries api/plugins-default");
-        let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
+        let d = tehas_core::entries::parse_defaults(&bytes)
             .expect("the release's default entries parse");
         let e = &d
             .entries
@@ -1088,7 +1088,7 @@ echo Avail; echo $((free * 1048576))"#,
         }
         let bytes = std::fs::read(repo_root().join("api/plugins-default"))
             .expect("the release carries api/plugins-default");
-        let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
+        let d = tehas_core::entries::parse_defaults(&bytes)
             .expect("the release's default entries parse");
         let d = d
             .entries
@@ -1136,7 +1136,7 @@ echo Avail; echo $((free * 1048576))"#,
     fn the_release_fetches_the_default_entry_from_the_repository_it_names() {
         let bytes = std::fs::read(repo_root().join("api/plugins-default"))
             .expect("the release carries api/plugins-default");
-        let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
+        let d = tehas_core::entries::parse_defaults(&bytes)
             .expect("the release's default entries parse");
         assert!(!d.entries.is_empty(), "the release ships a default entry");
         let repo = &d.entries[0].entry.repo;

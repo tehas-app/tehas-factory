@@ -895,9 +895,12 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         let Ok(defaults) = fs::read_to_string(at(DEFAULTS)) else {
             return fail(1, format!("{DEFAULTS} is missing from {rd}"));
         };
-        let (want, _) =
-            tehas_core::features::release_routes_sha256(&text, defaults.as_bytes(), &hash)
-                .or_else(|why| fail(1, format!("{rd}/{DEFAULTS}: {why}")))?;
+        let (want, _) = tehas_core::plugin::release_entry::release_routes_sha256(
+            &text,
+            defaults.as_bytes(),
+            &hash,
+        )
+        .or_else(|why| fail(1, format!("{rd}/{DEFAULTS}: {why}")))?;
         let Ok(routes) = fs::read(at(&a.routes)) else {
             return fail(1, format!("cannot read {}", a.routes));
         };
@@ -919,9 +922,10 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         }
         // The kit the entry names is held to the entry as the component is to
         // the pin; an entry of no kit packs none, the entry being neutral.
-        let kit_want = tehas_core::features::release_entry(&text, defaults.as_bytes(), &hash)
-            .or_else(|why| fail(1, format!("{rd}/{DEFAULTS}: {why}")))?
-            .kit_sha256;
+        let kit_want =
+            tehas_core::plugin::release_entry::release_entry(&text, defaults.as_bytes(), &hash)
+                .or_else(|why| fail(1, format!("{rd}/{DEFAULTS}: {why}")))?
+                .kit_sha256;
         match (kit_want, a.kit.is_empty()) {
             (Some(want), false) => {
                 let Ok(bytes) = fs::read(at(&a.kit).join("kit.json")) else {

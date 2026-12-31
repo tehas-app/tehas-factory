@@ -28,13 +28,14 @@
 //! - Nothing falls back to a project: a setting with no generic default stays
 //!   unset until a command requires it.
 
-use super::renamed;
 use super::rules::{self, When, HOST, ROLES, SWITCH_WORDS, TABLE};
+use super::{plugins, renamed};
 use crate::features;
 use crate::home::State;
 use crate::kept::{self, Folder, Kept};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use tehas_plugin_manifest::caps;
 
 /// The names of the two families the environment may give: the home, the
 /// instance directory, the tests' hooks, the poll's word to tehasbot status
@@ -1119,7 +1120,7 @@ fn workarounds(vars: &Vars, file: &str) -> Result<(), String> {
 /// Each grants line of the family TEHAS_PLUGIN_GRANTS_<NAME> against its
 /// rule. An empty line is not a setting: the name goes.
 fn plugin_grants(vars: &mut Vars, file: &str) -> Result<(), String> {
-    for name in vars.prefixed(crate::plugin::GRANTS) {
+    for name in vars.prefixed(caps::GRANTS) {
         if !has(vars, &name) {
             vars.unset(name.as_bytes());
             continue;
@@ -1145,14 +1146,13 @@ fn plugin_origins(vars: &mut Vars, file: &str) -> Result<(), String> {
 /// The plugin settings that mean something only together. Each line has
 /// passed its rule.
 fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
-    let pins =
-        crate::plugin::entries_of(&vars.text("TEHAS_PLUGINS"), usize::MAX).unwrap_or_default();
+    let pins = plugins::entries_of(&vars.text("TEHAS_PLUGINS"), usize::MAX).unwrap_or_default();
     // The bound of the count is the instance's: at TEHAS_PLUGINS_MAX the
     // lines load, one over them they do not, and the reason names the setting.
     let max = vars
         .text("TEHAS_PLUGINS_MAX")
         .parse()
-        .unwrap_or(crate::plugin::MAX_DEFAULT);
+        .unwrap_or(plugins::MAX_DEFAULT);
     if pins.len() > max {
         return Err(format!(
             "TEHAS_PLUGINS names {} plugins, more than the {max} of TEHAS_PLUGINS_MAX (see {file})",
@@ -1161,7 +1161,7 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
     }
     // A disabled name must be a plugin of the pins: turning off a thing the
     // factory does not have is a line an operator meant for another name.
-    for name in crate::plugin::off_list(&vars.text("TEHAS_PLUGINS_OFF")).unwrap_or_default() {
+    for name in plugins::off_list(&vars.text("TEHAS_PLUGINS_OFF")).unwrap_or_default() {
         if !pins.iter().any(|p| p.name == name) {
             return Err(format!(
                 "TEHAS_PLUGINS_OFF names {name}, which TEHAS_PLUGINS does not name: take the name out of TEHAS_PLUGINS_OFF or add the plugin to TEHAS_PLUGINS (see {file})"
@@ -1169,21 +1169,18 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
         }
     }
     let mut web: Option<(String, String)> = None;
-    for name in vars.prefixed(crate::plugin::GRANTS) {
-        let Some(pin) = pins
-            .iter()
-            .find(|p| crate::plugin::grants_setting(&p.name) == name)
-        else {
+    for name in vars.prefixed(caps::GRANTS) {
+        let Some(pin) = pins.iter().find(|p| caps::grants_setting(&p.name) == name) else {
             return Err(format!(
                 "{name} names no plugin of TEHAS_PLUGINS: a grants line is TEHAS_PLUGIN_GRANTS_ and the plugin's name in upper case (see {file})"
             ));
         };
-        let grants = crate::plugin::grants(&vars.text(&name))
+        let grants = caps::grants(&vars.text(&name))
             .map_err(|why| format!("{name} is not valid: {why} (see {file})"))?;
         let shown = grants
             .caps
             .iter()
-            .find(|c| matches!(c, crate::plugin::Cap::View | crate::plugin::Cap::Action(_)));
+            .find(|c| matches!(c, caps::Cap::View | caps::Cap::Action(_)));
         if let (None, Some(cap)) = (&web, shown) {
             web = Some((pin.name.clone(), cap.ask()));
         }
@@ -1203,8 +1200,8 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
         ));
     }
     let one_level = vars.text("TEHAS_EDGE_ONE_LEVEL") == "1";
-    let names = crate::plugin::edge_names(&pins, &domain, one_level);
-    if let Some(name) = crate::plugin::twice(&names) {
+    let names = plugins::edge_names(&pins, &domain, one_level);
+    if let Some(name) = plugins::twice(&names) {
         return Err(format!(
             "two plugins would be served at {name}: rename one in TEHAS_PLUGINS (see {file})"
         ));
@@ -3976,8 +3973,8 @@ mod tests {
                 let role = ["PI_ENSEMBLE_MODEL_", "PI_ENSEMBLE_PROVIDER_"]
                     .iter()
                     .any(|p| name.strip_prefix(p).is_some_and(|r| ROLES.contains(&r)));
-                let family = name.starts_with(crate::plugin::GRANTS)
-                    || name.starts_with(rules::PLUGIN_ORIGINS);
+                let family =
+                    name.starts_with(caps::GRANTS) || name.starts_with(rules::PLUGIN_ORIGINS);
                 !(in_table(name) || role || family || RULED_ELSEWHERE.contains(&name.as_str()))
             })
             .collect();

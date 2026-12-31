@@ -215,8 +215,8 @@ const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../api/plugins-default");
 /// `git_root` of the release's default adapter entry, its trailing slash
 /// removed, as the helper of [`CREDENTIAL_HELPER`] takes it. The light
 /// read: the pin through [`crate::features::AdapterPin::parse`], the
-/// default entries through [`crate::plugin::vetted::parse_defaults`], and
-/// the entry through [`crate::plugin::vetted::default_adapter`]. A pin
+/// default entries through [`crate::entries::parse_defaults`], and
+/// the entry through [`crate::entries::default_adapter`]. A pin
 /// that does not read, entries that do not take, and an entry that names
 /// no git root each hold the start of the cycle with the cause named:
 /// git never runs with no origin. The helper line of a container reads it
@@ -239,8 +239,8 @@ pub fn settle_seconds() -> u64 {
 fn settle_seconds_of(pin: &str, defaults: &[u8]) -> u64 {
     let entry = || {
         let pinned = crate::features::AdapterPin::parse(pin).ok()?;
-        let read = crate::plugin::vetted::parse_defaults(defaults).ok()?;
-        let one = crate::plugin::vetted::default_adapter(&read, &pinned).ok()?;
+        let read = crate::entries::parse_defaults(defaults).ok()?;
+        let one = crate::entries::default_adapter(&read, &pinned).ok()?;
         one.entry.settle_seconds
     };
     entry().unwrap_or(tehas_plugin_manifest::shapes::SETTLE_SECONDS_MOST)
@@ -251,9 +251,9 @@ fn settle_seconds_of(pin: &str, defaults: &[u8]) -> u64 {
 fn origin_of(pin: &str, defaults: &[u8]) -> Result<String, String> {
     let pinned = crate::features::AdapterPin::parse(pin)
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
-    let read = crate::plugin::vetted::parse_defaults(defaults)
+    let read = crate::entries::parse_defaults(defaults)
         .map_err(|why| format!("the release's default entries do not read: {why}"))?;
-    let one = crate::plugin::vetted::default_adapter(&read, &pinned)
+    let one = crate::entries::default_adapter(&read, &pinned)
         .map_err(|why| format!("the release's adapter entry is held: {why}"))?;
     one.entry
         .git_root

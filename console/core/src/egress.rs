@@ -110,7 +110,7 @@ const DEFAULTS: &[u8] = include_bytes!("../../../api/plugins-default");
 /// a gate that cannot be read lets nothing through. The words go to
 /// [`listed`], which holds them to its own shape.
 pub fn shipped_hosts() -> Vec<String> {
-    match crate::plugin::vetted::parse_defaults(DEFAULTS) {
+    match crate::entries::parse_defaults(DEFAULTS) {
         Ok(read) => read
             .entries
             .iter()
@@ -135,7 +135,7 @@ fn entry_pairs(hosts: &[String]) -> Vec<String> {
     }
     hosts
         .iter()
-        .filter(|h| crate::plugin::vetted::is_container_host(h))
+        .filter(|h| tehas_plugin_manifest::shapes::is_container_host(h))
         .map(|h| format!("{h}:443"))
         .collect()
 }
@@ -637,7 +637,7 @@ mod tests {
 
     #[test]
     fn the_shipped_entry_gives_a_container_no_host_2_1_did_not() {
-        crate::plugin::vetted::parse_defaults(DEFAULTS).expect("the shipped default entries read");
+        crate::entries::parse_defaults(DEFAULTS).expect("the shipped default entries read");
         let pairs = listed("", &shipped_hosts());
         for pair in &pairs {
             let (host, port) = pair.rsplit_once(':').expect("a pair");
@@ -715,7 +715,7 @@ mod tests {
                 .remove("container_hosts");
         }
         let bytes = serde_json::to_vec(&table).expect("the table goes back to json");
-        let read = crate::plugin::vetted::parse_defaults(&bytes).expect("the entries read");
+        let read = crate::entries::parse_defaults(&bytes).expect("the entries read");
         assert!(read
             .entries
             .iter()

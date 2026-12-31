@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 pub mod load;
+pub mod plugins;
 pub mod renamed;
 pub mod rules;
 pub mod unruled;

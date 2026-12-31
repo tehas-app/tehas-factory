@@ -5,10 +5,11 @@
 //! The parse is compiled-neutral: [`Kit::check_program`] reads a
 //! program's bytes, [`Kit::check_names`] the entry's `kit_names`.
 
-use super::vetted::is_kit_name;
-use super::{is_url, shown};
+use super::shown;
 use crate::grammar::is_hex;
+use crate::settings::plugins::is_url;
 use serde::Deserialize;
+use tehas_plugin_manifest::shapes::is_kit_name;
 
 /// The most bytes `kit.json` may be.
 const FILE_MAX: usize = 16 * 1024;

@@ -2391,8 +2391,8 @@ fn table_beside(
     // label, its reach and its operations are held at the acceptance of
     // the entry; the load reads these and nothing else beside the files.
     let pin = AdapterPin::parse(release.pin).map_err(refused)?;
-    let defaults = tehas_core::plugin::vetted::parse_defaults(release.defaults).map_err(refused)?;
-    let one = tehas_core::plugin::vetted::default_adapter(&defaults, &pin).map_err(refused)?;
+    let defaults = tehas_core::entries::parse_defaults(release.defaults).map_err(refused)?;
+    let one = tehas_core::entries::default_adapter(&defaults, &pin).map_err(refused)?;
     let (vetted, _) =
         release_routes_sha256(release.pin, release.defaults, component_sha).map_err(refused)?;
     if tehas_core::sum::sha256_hex(&routes) != vetted {

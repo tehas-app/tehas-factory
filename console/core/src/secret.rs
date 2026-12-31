@@ -5,12 +5,12 @@
 //! too, for the same reason.
 //!
 //! The prefixes of the code host's tokens come from the adapter's entry among
-//! the release's default entries (crate::plugin::token_shapes). The shapes
+//! the release's default entries (crate::entries::token_shapes). The shapes
 //! that are no adapter's are written here, and so is where a token that holds
 //! a JWT ends: an entry may add to what is hidden, never take from it.
 
-use crate::plugin::token_shapes;
-use crate::plugin::vetted::{TokenRest, TokenShape};
+use crate::entries::token_shapes;
+use tehas_plugin_manifest::shapes::{TokenRest, TokenShape};
 
 /// The words a setting's name holds, in any case, when its value is a secret.
 pub const NAME_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL"];
@@ -886,8 +886,7 @@ fn hide_with(s: &str, entry: Option<&[TokenShape]>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin::token_shapes_of;
-    use crate::plugin::vetted::TokenRest;
+    use crate::entries::token_shapes_of;
 
     const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
 

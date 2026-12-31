@@ -30,8 +30,8 @@ pub mod modelcall;
 pub mod narrow;
 #[cfg(feature = "parsers")]
 pub mod page;
+pub mod release_entry;
 pub mod requires;
-pub mod run;
 #[cfg(test)]
 mod schema;
 pub mod skill;
@@ -42,290 +42,22 @@ pub mod verdict;
 pub mod version_pin;
 pub mod vetted;
 
-use std::sync::OnceLock;
+pub use crate::entries::adapter_label;
+pub use crate::run_word as run;
+pub use crate::settings::plugins::{
+    edge_names, entries_of, off_list, pinned_of, repo_spelling, twice, At, Entry, Pin, Pinned,
+    MAX_DEFAULT, SECRET_WORDS,
+};
 pub use tehas_plugin_manifest::caps::*;
 #[cfg(test)]
 use tehas_plugin_manifest::shown::unruly;
 use tehas_plugin_manifest::shown::{is_key, printed, quoted, shown, Keep};
 pub use tehas_plugin_manifest::{grant, hosts, manifest, needs, params, review, uses};
 
-/// The default of TEHAS_PLUGINS_MAX: how many plugins a factory may have.
-pub const MAX_DEFAULT: usize = 42;
 /// The files of the GitHub App's client beside its key in ~/.config/tehas,
 /// mode 600: `tehas setup` writes them, the gate's sign-in reads them.
 pub const CLIENT_ID_FILE: &str = crate::kept::CLIENT_ID.name();
 pub const CLIENT_SECRET_FILE: &str = crate::kept::CLIENT_SECRET.name();
-
-/// The words tehas-industry refuses as a part of a variable's name, since it
-/// takes such a variable for a secret when it pushes an instance. A plugin's
-/// name is one part of its grants setting's name.
-pub const SECRET_WORDS: [&str; 12] = [
-    "key",
-    "keys",
-    "token",
-    "tokens",
-    "secret",
-    "secrets",
-    "private",
-    "privates",
-    "password",
-    "passwords",
-    "passwd",
-    "passwds",
-];
-
-/// What an entry of TEHAS_PLUGINS is pinned at.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum At {
-    /// The whole commit.
-    Commit(String),
-    /// The tag of a version, with its `v`.
-    Version(String),
-}
-
-/// One entry of TEHAS_PLUGINS, as the setting says it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub name: String,
-    pub url: String,
-    pub at: At,
-}
-
-impl Entry {
-    /// What runs: the entry at its own commit or, of a version, at the one
-    /// `granted` names, the commit its grants line starts with. None: a
-    /// version that nobody has granted yet, which names no commit to run.
-    pub fn pin(&self, granted: Option<&str>) -> Option<Pin> {
-        let commit = match &self.at {
-            At::Commit(commit) => commit,
-            At::Version(_) => granted?,
-        };
-        Some(Pin {
-            name: self.name.clone(),
-            url: self.url.clone(),
-            commit: commit.to_string(),
-        })
-    }
-}
-
-/// A plugin at the commit that runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pin {
-    pub name: String,
-    pub url: String,
-    pub commit: String,
-}
-
-/// An https address of a repository: a host, then a path of the ordinary
-/// characters of a URL. No user, password, query or fragment.
-fn is_url(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix("https://") else {
-        return false;
-    };
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let (name, port) = host.split_once(':').unwrap_or((host, ""));
-    let host_ok = !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && (port.is_empty() == !host.contains(':'));
-    host_ok
-        && path
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
-}
-
-/// An entry with what runs of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pinned {
-    pub entry: Entry,
-    /// None: a version that no grants line names a commit for.
-    pub pin: Option<Pin>,
-}
-
-impl Pinned {
-    /// The tag the entry is pinned at. None: it is pinned at a commit.
-    pub fn version(&self) -> Option<&str> {
-        match &self.entry.at {
-            At::Version(tag) => Some(tag),
-            At::Commit(_) => None,
-        }
-    }
-
-    /// Why nothing of it runs while no grants line names a commit.
-    pub fn not_granted(&self) -> String {
-        format!(
-            "{} is not granted yet: run tehas plugin review {}",
-            self.version().unwrap_or("its pin"),
-            self.entry.name
-        )
-    }
-}
-
-/// The plugins of the settings `get` gives, each with what runs of it: the
-/// one place where an entry and its grants line become a pin.
-pub fn pinned_of(get: &dyn Fn(&str) -> String, max: usize) -> Result<Vec<Pinned>, String> {
-    let with_pin = |entry: Entry| {
-        let granted = grants(&get(&grants_setting(&entry.name))).ok();
-        let pin = entry.pin(granted.as_ref().map(|g| g.commit.as_str()));
-        Pinned { entry, pin }
-    };
-    let entries = entries_of(&get("TEHAS_PLUGINS"), max)?;
-    Ok(entries.into_iter().map(with_pin).collect())
-}
-
-/// The address to write in place of `url`, an address by [`is_url`], when
-/// its path has a `.`, `..` or empty part: git asks the host for another
-/// path than the one read for the first two, and the host says what the last
-/// names. None: the path is plain. One slash at the end is, as git drops it.
-/// Some(None): nothing is left of the path, so it names no repository.
-fn plain_url(url: &str) -> Option<Option<String>> {
-    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
-    if path.is_empty() {
-        return None;
-    }
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let odd = |part: &str| matches!(part, "" | "." | "..");
-    if !path.split('/').any(odd) {
-        return None;
-    }
-    // An empty part counts for a `..` after it, as it does for git.
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "." => {}
-            ".." => {
-                parts.pop();
-            }
-            _ => parts.push(part),
-        }
-    }
-    parts.retain(|part| !part.is_empty());
-    Some((!parts.is_empty()).then(|| format!("https://{host}/{}", parts.join("/"))))
-}
-
-/// The one spelling of the address of a repository, for what is kept under
-/// it. None: no address that [`entries_of`] takes.
-///
-/// Two spellings are one address only where that is sure whatever the host:
-/// the case of the host's name, https's own port and one slash at the end.
-/// All else is another address, the case of the path and an ending `.git`
-/// among it. A host may read those as one, and then a plugin whose pin is
-/// written the other way starts with nothing kept. The other way round, one
-/// repository's plugin would read what another's left.
-pub fn repo_spelling(url: &str) -> Option<String> {
-    if !is_url(url) || plain_url(url).is_some() {
-        return None;
-    }
-    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
-    let host = host.strip_suffix(":443").unwrap_or(host);
-    let path = path.strip_suffix('/').unwrap_or(path);
-    (!path.is_empty()).then(|| format!("https://{}/{path}", host.to_ascii_lowercase()))
-}
-
-/// TEHAS_PLUGINS: `<name>=<url>@<commit>` entries one space apart, or with a
-/// version's tag in place of the commit, `v<major>.<minor>.<patch>` and an
-/// optional pre-release part (tehas-app/tehas-factory#5803). At `max` of
-/// them the value reads, one over it is refused with the bound in the
-/// reason. The empty value is no plugin. Err is why, as the load says it.
-pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
-    if value.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut entries: Vec<Entry> = Vec::new();
-    for entry in value.split(' ') {
-        let shape = entry
-            .split_once('=')
-            .and_then(|(name, rest)| rest.rsplit_once('@').map(|(u, c)| (name, u, c)));
-        let Some((name, url, pinned)) = shape else {
-            return Err(
-                "expected <name>=<url>@<commit> entries separated by single spaces".to_string(),
-            );
-        };
-        if !is_name(name) {
-            return Err(format!(
-                "{name:?} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
-            ));
-        }
-        if SECRET_WORDS.contains(&name) {
-            return Err(format!(
-                "{name} is a word tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}: choose another name",
-                name.to_ascii_uppercase()
-            ));
-        }
-        if !is_url(url) {
-            return Err(format!(
-                "{name}: expected an https:// address with no user, password, query or fragment"
-            ));
-        }
-        if let Some(plain) = plain_url(url) {
-            let odd = format!("{name}: the path of {url} has an empty, . or .. part");
-            return Err(match plain {
-                Some(plain) => format!(
-                    "{odd}, so it can name another repository than it reads as: write {plain}"
-                ),
-                None => format!("{odd} and names no repository"),
-            });
-        }
-        let at = if crate::grammar::commit_id(pinned) {
-            At::Commit(pinned.to_string())
-        } else if version_pin::is_tag(pinned) {
-            At::Version(pinned.to_string())
-        } else {
-            return Err(format!(
-                "{name}: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>"
-            ));
-        };
-        if entries.iter().any(|e| e.name == name) {
-            return Err(format!("{name} is named twice"));
-        }
-        entries.push(Entry {
-            name: name.to_string(),
-            url: url.to_string(),
-            at,
-        });
-    }
-    if entries.len() > max {
-        return Err(format!("at most {max} plugins"));
-    }
-    Ok(entries)
-}
-
-/// TEHAS_PLUGINS_OFF: the plugins the host keeps, names one space apart,
-/// held to the same name grammar as [`entries_of`]. A disabled plugin is listed
-/// and not served; the state of it is [`state`](state) and
-/// [`enablement`](enablement). The empty value disables nothing, and no name
-/// may stand twice.
-pub fn off_list(value: &str) -> Result<Vec<String>, String> {
-    let mut names: Vec<String> = Vec::new();
-    if value.is_empty() {
-        return Ok(names);
-    }
-    for name in value.split(' ') {
-        if !is_name(name) {
-            return Err(format!(
-                "{name:?} is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
-            ));
-        }
-        if names.iter().any(|n| n == name) {
-            return Err(format!("{name} is named twice"));
-        }
-        names.push(name.to_string());
-    }
-    Ok(names)
-}
-
-/// The names of the edge the plugins of `pins` take under `domain`: each
-/// view's, then the sign-in's. `one_level` is TEHAS_EDGE_ONE_LEVEL.
-pub fn edge_names(entries: &[Entry], domain: &str, one_level: bool) -> Vec<String> {
-    let mut names: Vec<String> = entries
-        .iter()
-        .map(|p| crate::settings::edge_name(&format!("plugin-{}", p.name), domain, one_level))
-        .collect();
-    names.push(crate::settings::edge_name("plugins", domain, one_level));
-    names
-}
 
 /// A value of the App's client, the one line of its file: printable ASCII
 /// with no space, up to 255 characters.
@@ -348,66 +80,6 @@ pub fn callback_url(domain: &str, one_level: bool) -> String {
         "https://{}/_auth/callback",
         crate::settings::edge_name("plugins", domain, one_level)
     )
-}
-
-/// The first name of `names` that is there twice.
-pub fn twice(names: &[String]) -> Option<&str> {
-    names
-        .iter()
-        .enumerate()
-        .find(|(i, n)| names[..*i].contains(n))
-        .map(|(_, n)| n.as_str())
-}
-
-/// The release's own default entries, `api/plugins-default`, compiled
-/// in: install.sh installs no api/, so a program has no copy of them
-/// to read.
-const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../api/plugins-default");
-
-/// The name of the release's adapter plugin as a person knows it: the
-/// `label` of the release's default entry, compiled in, so it answers
-/// before any host runs. The answer is the entry's own label under the
-/// reader's rule, held on first call: this file keeps no word of its
-/// own and asks no host and no socket, so it is there in setup, in a
-/// failure and on a page. It is a name, never a comparison: nothing
-/// branches on its value. An entry with no usable label answers
-/// nothing: the call is refused with the reader's reason words, since
-/// the host's take and the vetting tool refuse such an entry and no
-/// fallback word stands in.
-pub fn adapter_label() -> &'static str {
-    static LABEL: OnceLock<String> = OnceLock::new();
-    LABEL
-        .get_or_init(|| {
-            vetted::default_adapter_label(DEFAULT_ENTRIES).unwrap_or_else(|why| panic!("{why}"))
-        })
-        .as_str()
-}
-
-/// The shapes of the adapters' tokens in the release's default entries,
-/// held on first call. None where the entries cannot be read, which a
-/// reader takes as "any text may hold one", never as "no shapes". It does
-/// not panic as [`adapter_label`] does: the mask asks it, and a mask that
-/// panicked once would panic on every line after.
-pub(crate) fn token_shapes() -> Option<&'static [vetted::TokenShape]> {
-    static SHAPES: OnceLock<Option<Vec<vetted::TokenShape>>> = OnceLock::new();
-    SHAPES
-        .get_or_init(|| token_shapes_of(DEFAULT_ENTRIES))
-        .as_deref()
-}
-
-/// The token shapes of every adapter entry in `bytes`, whatever its state
-/// or its pin: a token outlives both. None when the entries do not parse,
-/// when none is an adapter's, or when an adapter's names no shapes.
-pub(crate) fn token_shapes_of(bytes: &[u8]) -> Option<Vec<vetted::TokenShape>> {
-    let shapes = vetted::parse_defaults(bytes)
-        .ok()?
-        .entries
-        .into_iter()
-        .filter(|d| vetted::policy_is_adapter(&d.entry.policy))
-        .map(|d| d.entry.token_shapes)
-        .collect::<Option<Vec<_>>>()?
-        .concat();
-    (!shapes.is_empty()).then_some(shapes)
 }
 
 #[cfg(test)]
@@ -741,40 +413,5 @@ mod tests {
         assert_eq!(twice(&edge_names(&p, "demo.example.org", true)), None);
         let same = ["a".to_string(), "b".to_string(), "a".to_string()];
         assert_eq!(twice(&same), Some("a"));
-    }
-
-    /// The adapter's label for people's words is the compiled default
-    /// entry's own label and nothing else: the answer is read over the
-    /// compiled bytes, so it is the entry's label when the entry names
-    /// a usable one, and the reader's own refusal, naming the entry,
-    /// when it names none. There is no word of this file in the answer.
-    #[test]
-    fn the_label_is_the_shipped_entry_s() {
-        let read =
-            vetted::parse_defaults(DEFAULT_ENTRIES).expect("the shipped default entries read");
-        let entries: Vec<&vetted::DefaultEntry> = read
-            .entries
-            .iter()
-            .filter(|d| vetted::policy_is_adapter(&d.entry.policy))
-            .collect();
-        assert_eq!(
-            entries.len(),
-            1,
-            "the compiled file gives one adapter entry"
-        );
-        match vetted::default_adapter_label(DEFAULT_ENTRIES) {
-            Ok(label) => assert_eq!(
-                Some(label.as_str()),
-                entries[0].entry.label.as_deref(),
-                "the answer is the compiled entry's own label"
-            ),
-            Err(why) => {
-                assert!(
-                    entries[0].entry.label.is_none(),
-                    "only an entry with no label is refused: {why}"
-                );
-                assert!(why.contains("names no label"), "{why}");
-            }
-        }
     }
 }
