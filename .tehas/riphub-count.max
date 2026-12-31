@@ -24,7 +24,7 @@
   "console/ports": 246,
   "console/src": 428,
   "console/store": 73,
-  "console/tests": 753,
+  "console/tests": 765,
   "console/xtask": 642,
   "docs": 103,
   "docs/adr": 16,
@@ -48,10 +48,10 @@
   "gh_call": 1970,
   "gh_ident": 1108,
   "graphql": 5191,
-  "host": 2087,
-  "name": 5201,
+  "host": 2088,
+  "name": 5213,
   "path": 7,
   "token": 1076,
-  "total": 14423
+  "total": 14435
  }
 }
