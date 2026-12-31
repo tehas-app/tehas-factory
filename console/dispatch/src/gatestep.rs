@@ -27,8 +27,8 @@
 //! was killed or could not start holds everything. The manifest is read
 //! first: a plugin whose readable manifest names no hook at the point
 //! is passed over with its line before its readiness is asked, while a plugin that
-//! names the hook and is not ready holds. A lift that stands is honoured,
-//! and spent, on every path that holds. The poll reads each gated manifest from the
+//! names the hook and is not ready holds. A lift that stands is honoured on
+//! every path that holds, and spent where its start has claimed the issue. The poll reads each gated manifest from the
 //! plugin's own `repo.git` at its pinned commit, asks the door of the start
 //! on that plugin's behalf with the hook's own component, and applies what
 //! came back: an allow lets the start through, a refusal drops it as the
@@ -166,9 +166,9 @@ pub struct GateStep {
     /// The starts the plugin's own answer refused: the action's index and
     /// the text of the refusal.
     pub refused: Vec<(usize, String)>,
-    /// The issues whose start went because the person's lift stood for it:
-    /// the kept book spends each lift once it has carried a start.
-    pub spent: Vec<u64>,
+    /// The issues whose start goes by because the person's lift stands for
+    /// it: the start spends the lift once it has claimed the issue ([`spend`]).
+    pub lifted: Vec<u64>,
     /// The words of every plugin the poll skipped, each naming the plugin
     /// and the reason: kept off, serving nothing, not yet fetched at its
     /// pin, or holding no hook at the point. Every skip writes a line here,
@@ -190,8 +190,8 @@ impl GateStep {
 /// nothing stands gated or kept, so each start stands held, named for the
 /// setting that could not be read, until it can be. The person's lifts
 /// that stand are honoured first, as they are on the asking path: a
-/// lifted start goes by on its lift and the lift is spent there, and what
-/// no lift stands for keeps holding. The skip lines the loop has already
+/// lifted start goes by on its lift, and what no lift stands for keeps
+/// holding. The skip lines the loop has already
 /// earned ride along: a hold answers nothing of them, and a skip the poll
 /// already made keeps its line in the poll's log.
 fn held_all(
@@ -225,7 +225,7 @@ fn held_all(
             })
             .collect(),
         refused: Vec::new(),
-        spent: honoured,
+        lifted: honoured,
         skipped,
     }
 }
@@ -264,26 +264,30 @@ fn lifted_standing(entries: &[gate::HeldEntry], start_issues: &[u64]) -> Vec<u64
         .collect()
 }
 
-/// Honour the standing lifts of these starts: spend each in a copy of
-/// the kept book and write the book once. A lift is honoured only once
-/// its spend stands in the book: a start carried by a lift alone stands
-/// on nothing else, so a spend the book could not record honours no
-/// lift, and every lift stands on for a later tick whose book can be
-/// written. A path that proceeds holds nothing and asks for no lift:
-/// nothing is spent there.
+/// Honour the standing lifts of these starts, where the kept book can be
+/// written: it is written back as it stands, for a lift that cannot be
+/// spent would carry every later start too. With a book that takes no
+/// write no lift is honoured, and each stands on for a later tick. A path
+/// that proceeds holds nothing and asks for no lift.
 fn honour_lifts(home: &Path, entries: &[gate::HeldEntry], wanted: &[u64]) -> Vec<u64> {
     if wanted.is_empty() {
         return Vec::new();
     }
-    let mut book = entries.to_vec();
-    for issue in wanted {
-        gate::spend_lifted(&mut book, *issue);
-    }
-    if gate::write_book(home, &book).is_ok() {
+    if gate::write_book(home, entries).is_ok() {
         wanted.to_vec()
     } else {
         Vec::new()
     }
+}
+
+/// Spend the lift that carried the issue's start, in the book as it stands
+/// now: a start that stops before its claim leaves the lift for the next poll.
+pub fn spend(home: &Path, issue: u64) -> std::io::Result<()> {
+    let mut entries = gate::read_book_file(home).1;
+    if gate::spend_lifted(&mut entries, issue) {
+        gate::write_book(home, &entries)?;
+    }
+    Ok(())
 }
 
 /// Whether a commit of the plugin was brought here before: its repository
@@ -301,7 +305,7 @@ fn was_here(home: &Path, name: &str) -> bool {
 /// and [`commit_fetched`] opens it only when the fetch's own record and
 /// the repository's checks all answer clean that nothing was fetched at
 /// the pin — then the plugin is passed over with its line and nothing is
-/// held or spent. When an answer cannot be made at all, no window opens:
+/// held. When an answer cannot be made at all, no window opens:
 /// every start stands held with the why of the read and the answer's own
 /// reason, the lifts that stand notwithstanding.
 fn window_or_hold(
@@ -389,14 +393,13 @@ pub fn poll_the_gate_with(
             proceed: starts.iter().map(|(i, _)| *i).collect(),
             held: Vec::new(),
             refused: Vec::new(),
-            spent: Vec::new(),
+            lifted: Vec::new(),
             skipped: Vec::new(),
         };
     }
     // The person's lifts that stand in the kept book, read once for the
-    // tick: a lift is honoured, and spent, on every path that holds a
-    // start — a path that proceeds holds nothing, so nothing is spent
-    // there.
+    // tick: a lift is honoured on every path that holds a start — a path
+    // that proceeds holds nothing, so no start goes by on a lift there.
     let entries = gate::read_book_file(home).1;
     // The plugins pinned for this instance, with the bound the instance
     // itself names, read the way the plugins' own load reads it. Pins
@@ -590,7 +593,7 @@ pub fn poll_the_gate_with(
             proceed: starts.iter().map(|(i, _)| *i).collect(),
             held: Vec::new(),
             refused: Vec::new(),
-            spent: Vec::new(),
+            lifted: Vec::new(),
             skipped,
         };
     }
@@ -614,7 +617,7 @@ pub fn poll_the_gate_with(
     for (i, issue) in &starts {
         if honoured.contains(issue) {
             step.proceed.push(*i);
-            step.spent.push(*issue);
+            step.lifted.push(*issue);
             continue;
         }
         let mut held: Option<(String, String)> = None;
@@ -1255,9 +1258,6 @@ pub fn book_report(d: &mut Decision, step: &GateStep) {
 /// issue again books nothing new.
 pub fn keep(home: &Path, step: &GateStep) {
     let (mut held, mut entries) = gate::read_book_file(home);
-    for issue in &step.spent {
-        gate::spend_lifted(&mut entries, *issue);
-    }
     for h in &step.held {
         gate::keep(&mut held, &mut entries, h.issue, &h.plugin, &h.text);
     }

@@ -505,6 +505,7 @@ fn writer(
         assignee: None,
         credits: None,
         ready_off: Vec::new(),
+        lifted: Vec::new(),
     }
 }
 
@@ -1076,6 +1077,7 @@ fn body(
         crate::gatestep::keep(home, &gate);
         crate::gatestep::book_report(&mut d, &gate);
     }
+    w.lifted = gate.lifted.clone();
     end.tidy = d.tidy;
     w.host.bot = d.bot.clone();
     write_demand_file(home, &d);

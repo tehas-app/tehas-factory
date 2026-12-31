@@ -150,6 +150,9 @@ pub struct Writer {
     /// label off: a refused plan's start record goes only after that
     /// (ruling-38).
     pub ready_off: Vec<u64>,
+    /// The issues whose start goes by a person's lift of a gate hold: the start
+    /// spends it.
+    pub lifted: Vec<u64>,
     /// Lets go of the host link of the poll's own site (`Wiring::let_go`),
     /// before each run of the poll it starts: the run rides the
     /// dispatcher's socket on its own one link, and the poll holds none

@@ -2,7 +2,8 @@
 //! of the same choice ticked by its account, and takes away one it cannot
 //! take. The answers are given through the real store, as the command gives
 //! them; the site answers from the ports' fake, served as the operator's
-//! site.
+//! site. A person's lift of a gate's hold is spent where an answer is, and is
+//! tried here on the same stops.
 
 mod common;
 
@@ -785,6 +786,26 @@ struct Stop {
     clear: fn(&common::World),
 }
 
+/// A plugin with a gate, pinned and served here, whose record of the fetch is damaged:
+/// it holds every start.
+fn gate_shut(w: &common::World, s: &common::Stand) {
+    let guard = w.home.join("plugins/guard");
+    fs::create_dir_all(guard.join("repo.git")).unwrap();
+    let on = tehas_core::plugin::enablement::Enablement::on().json();
+    fs::write(guard.join("enablement.json"), on).unwrap();
+    fs::write(guard.join("state.json"), "damaged").unwrap();
+    let mut lines = common::slot_lines(&s.world, w);
+    lines.push("TEHAS_PLUGIN=on".into());
+    let pin = format!(
+        "TEHAS_PLUGINS=guard=https://law.example/guard@{}",
+        "a".repeat(40)
+    );
+    lines.push(pin);
+    w.slots(1, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+const SHUT: &str = "a gate that cannot be asked";
+
 fn stops() -> Vec<Stop> {
     use tehas_core::home::{Home, State};
     use tehas_ports::fake::Fault;
@@ -801,26 +822,9 @@ fn stops() -> Vec<Stop> {
         clear: |_| {},
     };
     vec![
-        stop(
-            "a gate that cannot be asked",
-            |w, s| {
-                // Pinned and served here, and its record of the fetch is damaged.
-                let guard = w.home.join("plugins/guard");
-                fs::create_dir_all(guard.join("repo.git")).unwrap();
-                let on = tehas_core::plugin::enablement::Enablement::on().json();
-                fs::write(guard.join("enablement.json"), on).unwrap();
-                fs::write(guard.join("state.json"), "damaged").unwrap();
-                let mut lines = common::slot_lines(&s.world, w);
-                lines.push("TEHAS_PLUGIN=on".into());
-                let pin = format!(
-                    "TEHAS_PLUGINS=guard=https://law.example/guard@{}",
-                    "a".repeat(40)
-                );
-                lines.push(pin);
-                w.slots(1, &lines.iter().map(String::as_str).collect::<Vec<_>>());
-            },
-            |w| fs::remove_file(w.home.join("plugins/guard/enablement.json")).unwrap(),
-        ),
+        stop(SHUT, gate_shut, |w| {
+            fs::remove_file(w.home.join("plugins/guard/enablement.json")).unwrap()
+        }),
         stop(
             "an image that an update owes",
             |w, _| fs::write(Home::new(&w.home).state(State::UpdatePending), "sandbox\n").unwrap(),
@@ -911,6 +915,60 @@ fn an_answer_outlasts_every_stop_before_the_claim_and_starts_one_cycle() {
             assert_eq!(state, once, "{}, poll {poll}: {out}", stop.what);
         }
     }
+}
+
+/// The person's lift of the gate's hold of #7, as `tehas phase lift` writes it.
+fn lifted(w: &common::World) {
+    use tehas_core::plugin::gate;
+    let (_, mut book) = gate::read_book_file(&w.home);
+    assert!(gate::lift(&mut book, 7), "#7 is held: {book:?}");
+    gate::write_book(&w.home, &book).unwrap();
+}
+
+/// What the gate's book has of #7: whether its hold is lifted, or nothing.
+fn hold_of_7(w: &common::World) -> Option<bool> {
+    let (_, book) = tehas_core::plugin::gate::read_book_file(&w.home);
+    book.iter().find(|e| e.issue == 7).map(|e| e.lifted)
+}
+
+/// A gate that holds #7 for good, and a person's lift of it: every other stop of a start
+/// before its claim leaves the lift, and the first poll with nothing in its way starts #7
+/// by it, once.
+fn a_lift_outlasts(stops: impl Iterator<Item = Stop>) {
+    for stop in stops.filter(|s| s.what != SHUT) {
+        let (w, s) = answered_on("lift-stops", stop.claim);
+        gate_shut(&w, &s);
+        let out = w.poll().out;
+        let state = (started(&w), hold_of_7(&w));
+        assert_eq!(state, (String::new(), Some(false)), "{}: {out}", stop.what);
+        lifted(&w);
+        (stop.set)(&w, &s);
+        let out = w.poll().out;
+        let state = (started(&w), hold_of_7(&w));
+        assert_eq!(state, (String::new(), Some(true)), "{}: {out}", stop.what);
+        (stop.clear)(&w);
+        for poll in 1..=3 {
+            let out = w.poll().out;
+            let state = (started(&w), hold_of_7(&w));
+            assert_eq!(
+                state,
+                ("7".into(), None),
+                "{}, poll {poll}: {out}",
+                stop.what
+            );
+        }
+    }
+}
+
+// Every stop, in two halves that run side by side.
+#[test]
+fn a_lift_outlasts_every_stop_before_the_claim_and_starts_one_cycle() {
+    a_lift_outlasts(stops().into_iter().step_by(2));
+}
+
+#[test]
+fn a_lift_outlasts_every_other_stop_before_the_claim_and_starts_one_cycle() {
+    a_lift_outlasts(stops().into_iter().skip(1).step_by(2));
 }
 
 /// Four polls of #7, each of which has started `starts` cycles of it since the first.
