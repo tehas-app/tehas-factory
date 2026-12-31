@@ -11,6 +11,8 @@ use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
 use tehas_core::settings::rules;
+use tehas_core::testdir::TestDir;
+use tehas_core::testing::share_exes;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
 
 /// Every published setting, one of each that ends in a name.
@@ -124,15 +126,16 @@ fn over_all(name: &str, serve: impl Fn(&str) -> (common::World, Served)) {
     if let Ok(part) = std::env::var(PART) {
         return asked(part.parse().unwrap(), serve);
     }
+    let programs = TestDir::new("ssp-programs");
     let runs: Vec<_> = (0..PARTS)
         .map(|part| {
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", name, "--nocapture"])
+            let mut run = Command::new(std::env::current_exe().unwrap());
+            run.args(["--exact", name, "--nocapture"])
                 .env(PART, part.to_string())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap()
+                .stderr(Stdio::piped());
+            share_exes(&mut run, &programs);
+            run.spawn().unwrap()
         })
         .collect();
     let (mut found, mut polls) = (Vec::new(), 0);

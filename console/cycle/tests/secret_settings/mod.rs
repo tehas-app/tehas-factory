@@ -4,6 +4,8 @@
 use std::fs;
 use std::process::{Command, Stdio};
 use tehas_core::settings::rules;
+use tehas_core::testdir::TestDir;
+use tehas_core::testing::share_exes;
 
 pub const SECRET: &str = "hunter2hunter";
 /// Which part of the settings a run of this program asks, for the test that began it.
@@ -65,10 +67,12 @@ pub fn over_all(name: &str, posted: impl Fn(&str, &str) -> String) {
         tehas_core::outln!("ASKED {asked}");
         return;
     }
+    let programs = TestDir::new("ssc-programs");
     let me = std::env::current_exe().unwrap();
     let begin = |part: usize| {
-        Command::new(&me)
-            .args(["--exact", name, "--nocapture"])
+        let mut run = Command::new(&me);
+        share_exes(&mut run, &programs);
+        run.args(["--exact", name, "--nocapture"])
             .env(PART, part.to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
