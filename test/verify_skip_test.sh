@@ -99,4 +99,51 @@ t_run "$gate"
 t_eq "$t_rc" 1
 t_contains "$t_out" "FAIL  shellcheck and the shell tests"
 
+# The order the two test jobs ran in, from stubs that write it down. With
+# $T/side, the workspace's job ends only once the shell job has written, or
+# after 20 seconds: side by side, the shell line comes before cargo-end.
+order() {
+  t_stub cargo '[ "$1" = test ] || exit 0; echo cargo >>"$T/order"
+for _ in $(seq 200); do [ -e "$T/side" ] && ! grep -qx shell "$T/order" || break; sleep 0.1; done
+echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"; echo cargo-end >>"$T/order"; exit '"${1:-0}"
+  fresh
+  printf '%s\n' '#!/usr/bin/env bash' 'echo shell >>"$T/order"' >"$tree/scripts/test.sh"
+  rm -f "$T/order" "$T/side"
+}
+
+t_case "under 4 processors the shell tests start after the workspace's"
+order
+t_run "TEHAS_VERIFY_CPUS=2 && export TEHAS_VERIFY_CPUS && $gate"
+t_eq "$t_rc" 0
+t_eq "$(tr '\n' ' ' <"$T/order")" "cargo cargo-end shell "
+
+t_case "from 4 processors the two run side by side"
+order
+touch "$T/side"
+t_run "TEHAS_VERIFY_CPUS=4 && export TEHAS_VERIFY_CPUS && $gate"
+t_eq "$t_rc" 0
+t_eq "$(grep -cx shell "$T/order")" 1
+t_eq "$(tail -n 1 "$T/order")" cargo-end
+
+t_case "a cgroup quota of this run's own cgroup counts, not only the host's CPUs"
+order
+group=$(sed -n 's/^0:://p' /proc/self/cgroup)
+mkdir -p "$T/cg$group" && echo "150000 100000" >"$T/cg$group/cpu.max"
+t_run "TEHAS_VERIFY_CGROUP='$T/cg' && export TEHAS_VERIFY_CGROUP && $gate"
+t_eq "$t_rc" 0
+t_eq "$(tr '\n' ' ' <"$T/order")" "cargo cargo-end shell "
+
+t_case "a count that is not a number is a note, and the processors are counted"
+order
+t_run "TEHAS_VERIFY_CPUS=two && export TEHAS_VERIFY_CPUS && $gate"
+t_eq "$t_rc" 0
+t_contains "$t_out" "TEHAS_VERIFY_CPUS is not a number (two)"
+
+t_case "under 4 processors a run that stops leaves the shell tests out after a failure"
+order 1
+t_run "TEHAS_VERIFY_CPUS=2 TEHAS_VERIFY_STOP=1 && export TEHAS_VERIFY_CPUS TEHAS_VERIFY_STOP && $gate"
+t_eq "$t_rc" 1
+t_eq "$(tr '\n' ' ' <"$T/order")" "cargo cargo-end "
+t_contains "$t_out" "not run: shellcheck and the shell tests"
+
 t_done
