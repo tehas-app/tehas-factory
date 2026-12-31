@@ -9,7 +9,7 @@ use super::run::{has_commits, issue_branch_of, Why, REFUSED_REMOTE};
 use super::scratch::Scratch;
 use super::sender::{plain, Sandbox};
 use super::{finish, Finished, Ports};
-use crate::finish::cmd::{asked, asked_of_git, within, Done, Live};
+use crate::finish::cmd::{asked, asked_of_git, missing, stoppable, within, Done, Live, GROWN};
 use crate::finish::Host;
 use crate::host_git::{Call, Limit, Read, Room};
 use std::collections::BTreeMap;
@@ -17,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::accounts::Accounts;
+use tehas_core::broken_off;
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{write_exe, GIT_BIN};
 use tehas_ports::fake::{
@@ -452,6 +453,7 @@ fn nobody() -> Done {
         status: Some(0),
         out: String::new(),
         err: String::new(),
+        ours: None,
     }
 }
 
@@ -514,6 +516,7 @@ impl Host for Case {
                 status: None,
                 out: String::new(),
                 err: "a call of git was asked without the pins".to_string(),
+                ours: None,
             };
         }
         let program = match program {
@@ -523,6 +526,7 @@ impl Host for Case {
                     status: None,
                     out: String::new(),
                     err: format!("{other} is no program of a case"),
+                    ours: None,
                 }
             }
         };
@@ -535,6 +539,7 @@ impl Host for Case {
                 status: Some(0),
                 out: String::new(),
                 err: format!("{} is no directory", dir.display()),
+                ours: None,
             };
         }
         if program == "git"
@@ -550,6 +555,7 @@ impl Host for Case {
                 status: Some(0),
                 out: String::new(),
                 err: format!("{} holds no repository", dir.display()),
+                ours: None,
             };
         }
         let out = Command::new(program)
@@ -581,6 +587,7 @@ impl Host for Case {
             status: out.status.code(),
             out: String::from_utf8_lossy(&out.stdout).into_owned(),
             err: String::from_utf8_lossy(&out.stderr).into_owned(),
+            ours: None,
         }
     }
 
@@ -1155,8 +1162,8 @@ fn a_rebase_that_conflicts_leaves_no_tree_and_no_branch() {
     let mut h = w.host();
     let got = finish(&w.plan(), &mut h, &mut w.ports());
     assert_eq!(got.why, "the rebase onto origin/main conflicts");
-    // git quotes the cycle's commit subject: the log keeps it, the rule does not.
-    assert!(got.said.contains("the change"), "{}", got.said);
+    // git quotes the cycle's commit subject: neither the rule nor the log keeps it.
+    assert_eq!(got.said, broken_off::NOT_SHOWN);
     assert_eq!(got.url, "");
     assert!(!w.remote_has("finish/issue-7"), "nothing was pushed");
     assert_eq!(
@@ -1644,21 +1651,19 @@ fn a_count_of_commits_names_commits_and_nothing_else() {
     }
 }
 
+/// The issue is told the rule, and the log what a person may read of the command: neither
+/// has its words. Whether the code host failed is decided by them as they came.
 #[test]
-fn a_refusal_names_the_rule_and_one_line_of_what_the_command_said() {
+fn a_refusal_names_the_rule_and_none_of_what_the_command_said() {
     let said = |err: &str, out: &str| Done {
         status: Some(1),
         out: out.to_string(),
         err: err.to_string(),
+        ours: None,
     };
-    // The command's own words come after the rule's, and only its first line.
-    let d = said("first line\nsecond line\n", "");
-    assert_eq!(d.said().as_deref(), Some("first line"));
+    assert_eq!(said("", " \n").said(), None);
     let quiet = said("", "  \nonly output\n");
-    assert_eq!(quiet.said().as_deref(), Some("only output"));
-    assert_eq!(said("", "").said(), None);
-    // The rule takes only the fixed words of what the command said; the rest
-    // is kept for the log, cut to 300 characters.
+    assert_eq!(quiet.said().as_deref(), Some(broken_off::NOT_SHOWN));
     let why = Why::new("finish/issue-7 could not be pushed").said(&said(
         "@alice error: The requested URL returned error: 502\n",
         "",
@@ -1667,17 +1672,46 @@ fn a_refusal_names_the_rule_and_one_line_of_what_the_command_said() {
         why.why,
         "finish/issue-7 could not be pushed (returned error: 502)"
     );
-    assert!(why.said.starts_with("@alice error:"), "{}", why.said);
-    let plain = Why::new("the rebase onto origin/main conflicts").said(&said(
-        &format!("error: could not apply 1a2b... @alice {}", "x".repeat(500)),
-        "",
-    ));
+    assert_eq!(why.said, "returned error: 502 (rest hidden)");
+    // Words that are not on the fixed list still say that the code host failed.
+    let limit = Why::new("no").said(&said("You have hit a secondary rate limit\n", ""));
+    assert_eq!(limit.why, "no (secondary rate limit)");
+    assert_eq!(limit.said, broken_off::NOT_SHOWN);
+    let plain = Why::new("the rebase onto origin/main conflicts")
+        .said(&said("error: could not apply 1a2b... @alice", ""));
     assert_eq!(plain.why, "the rebase onto origin/main conflicts");
-    assert_eq!(plain.said.chars().count(), 300);
-    // One across the cut is masked whole before it. Made up.
-    let secret = format!("ghp_{}", "Q".repeat(36));
-    let across = Why::new("no").said(&said(&format!("{} {secret}", "x".repeat(285)), ""));
-    assert!(across.said.ends_with(" ghp_***"), "{}", across.said);
+    assert_eq!(plain.said, broken_off::NOT_SHOWN);
+}
+
+/// However a call ended, and also where its words have every sign of being whole. What they
+/// decide goes by all that came.
+#[test]
+fn a_call_is_told_by_the_run_or_by_our_own_words() {
+    let dir = root("told");
+    let moment = std::time::Duration::from_secs(20);
+    let of = |line: &str| within("sh", &["-c".into(), line.into()], &dir, moment, moment);
+    let named = Some("Connection refused (rest hidden)".to_string());
+    for end in [
+        "exit 1",
+        "exit 124",
+        "kill -KILL $$",
+        "printf half >&2; exit 1",
+    ] {
+        let got = of(&format!("echo 'first: Connection refused' >&2; {end}"));
+        assert_eq!(got.said(), named, "{end}");
+        assert!(got.err.starts_with("first: "), "{end}: {}", got.err);
+    }
+    let soon = std::time::Duration::from_millis(300);
+    let slow = ["-c", "echo madeUp01 >&2; exec sleep 60"].map(String::from);
+    let late = within("sh", &slow, &dir, soon, moment);
+    let line = "sh did not end within 0 s and was stopped";
+    assert_eq!(late.said().as_deref(), Some(line));
+    // A program that says a line of the run's is not taken for the run.
+    for own in [GROWN, "git did not end within 9 s and was stopped"] {
+        let says = of(&format!("echo '{own}' >&2; kill -KILL $$"));
+        assert_eq!((says.status, says.late(), &says.ours), (None, None, &None));
+        assert_eq!(says.said().as_deref(), Some(broken_off::NOT_SHOWN));
+    }
 }
 
 /// The asker's reason is masked in the draft, a marker in it broken and its
@@ -1880,6 +1914,7 @@ fn a_call_that_ran_out_of_its_time_says_so() {
     // What a program says itself is no such word.
     let own = Done {
         status: Some(1),
+        ours: None,
         ..slow
     };
     let why = Why::new("the branch could not be checked out")
@@ -2023,8 +2058,7 @@ sleep 300
 #[test]
 fn a_call_killed_by_a_signal_before_its_bound_does_not_say_it_was_stopped() {
     // A program that dies of a signal has no exit code either, but it ended on
-    // its own and long before the bound. Its own last words are what a refusal
-    // quotes, and nothing claims the run stopped it.
+    // its own and long before the bound, and nothing claims the run stopped it.
     let dir = root("signalled");
     let stub = dir.join("stub");
     write_exe(
@@ -2046,11 +2080,8 @@ kill -KILL $$
     let took = began.elapsed();
     assert!(took.as_secs() < 60, "the call waited {took:?}: {got:?}");
     assert_eq!(got.status, None, "{got:?}");
-    assert_eq!(
-        got.said().as_deref(),
-        Some("fatal: the last word"),
-        "{got:?}"
-    );
+    assert_eq!(got.err, "fatal: the last word\n");
+    assert_eq!(got.said().as_deref(), Some(broken_off::NOT_SHOWN));
     assert!(!got.err.contains("did not end within"), "{got:?}");
 }
 
@@ -2402,6 +2433,101 @@ fn a_byte_that_is_not_utf8_does_not_empty_what_a_program_printed() {
     );
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "main\u{fffd}\n", "{got:?}");
+}
+
+/// A program can end as one that prlimit could not start, and say what it likes behind it.
+#[test]
+fn the_words_of_a_program_that_did_not_start_are_not_the_runs_own() {
+    let dir = root("notstarted");
+    let moment = std::time::Duration::from_secs(20);
+    for rc in [126, 127] {
+        let line = format!("printf 'prlimit: failed to execute x\\nfatal: no https://robot:madeUp01@git.example\\n' >&2; exit {rc}");
+        let got = within("sh", &["-c".into(), line], &dir, moment, moment);
+        let ours = format!("sh could not be run: {}", broken_off::NOT_SHOWN);
+        assert_eq!(got.said().as_deref(), Some(&*ours), "{rc}");
+        assert!(!format!("{got:?}").contains("madeUp"), "{got:?}");
+    }
+}
+
+/// What it left behind is the run's own line only where the program itself said nothing, and
+/// it is no call that ended at its bound.
+#[test]
+fn a_program_that_said_nothing_and_left_a_process_is_told_by_the_runs_own_line() {
+    let dir = root("leftbehind");
+    let moment = std::time::Duration::from_secs(20);
+    let grace = std::time::Duration::from_millis(500);
+    let ask = |line: &str| within("sh", &["-c".into(), line.into()], &dir, moment, grace);
+    let left = "sh left a process that held its output open; it was not waited for";
+    // It holds both of its streams, or one of them.
+    for held in ["", ">/dev/null", "2>/dev/null"] {
+        let got = ask(&format!("setsid sleep 5 {held} & exit 1"));
+        assert_eq!((got.status, got.late()), (Some(1), None), "{held}");
+        assert_eq!(got.said().as_deref(), Some(left), "{held}");
+    }
+    for says in ["echo madeUp01", "echo madeUp01 >&2"] {
+        let got = ask(&format!("setsid sleep 5 & {says}; exit 1"));
+        assert_eq!(got.said().as_deref(), Some(broken_off::NOT_SHOWN), "{says}");
+    }
+}
+
+/// The two faults of docker that a person meets most, as docker says them.
+#[test]
+fn a_docker_that_does_not_answer_or_let_in_is_named() {
+    let of = |err: &str| Done {
+        status: Some(1),
+        out: String::new(),
+        err: err.into(),
+        ours: None,
+    };
+    let away = of("Cannot connect to the Docker daemon at unix:///madeUp01.sock. Is it running?");
+    let shut = of("docker: permission denied while trying to connect to /madeUp01.sock");
+    assert_eq!(
+        away.said().unwrap(),
+        "connect to the Docker daemon (rest hidden)"
+    );
+    assert_eq!(shut.said().unwrap(), "permission denied (rest hidden)");
+}
+
+/// The run's own line names a program by its path, and a folder can have a value in its name.
+#[test]
+fn the_runs_own_line_is_masked() {
+    let token = format!("ghs_{}", "madeUp01".repeat(5));
+    let done = missing(&format!("/h/{token}/git could not be run: x"));
+    let said = done.said().unwrap();
+    assert!(
+        said.contains("could not be run") && !said.contains(&token),
+        "{said}"
+    );
+}
+
+/// A call that is under way when the run stops, and one that is not begun.
+#[test]
+fn a_call_of_a_run_that_stops_says_so() {
+    let dir = root("stopped");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let moment = std::time::Duration::from_secs(20);
+    let ask = || {
+        stoppable(
+            "sh",
+            &["-c".into(), "echo madeUp01; sleep 60".into()],
+            &dir,
+            moment,
+            &stop,
+        )
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let got = ask();
+        assert_eq!(
+            (got.status, got.said().as_deref()),
+            (None, Some("the finish was stopped"))
+        );
+        assert_eq!(got.late(), None);
+    });
+    assert_eq!(ask().said().as_deref(), Some("the finish was stopped"));
 }
 
 /// What a branch may bring: the attributes, the sizes and the pointers in it.

@@ -928,7 +928,7 @@ fn the_line_of_a_call_names_the_tool_and_no_argument() {
     assert!(!log.contains(secret) && !log.contains("queued"), "{log}");
 
     // A name the server does not have is logged as ?.
-    let body = call("factory_delete", json!({"issue": 987}));
+    let body = call("factory_delete", json!({"issue": 987654}));
     let (status, _) = s.raw(
         &post_raw(
             "POST",
@@ -942,7 +942,7 @@ fn the_line_of_a_call_names_the_tool_and_no_argument() {
     assert_eq!(status, 200);
     let log = s.log_line();
     assert_eq!(shaped(&log), "POST 200 <ms>ms key=<fp> scope=full tool=?");
-    assert!(!log.contains("987"), "{log}");
+    assert!(!log.contains("987654"), "{log}");
 
     // A name that is not text is logged as -, so a client that sends a
     // malformed request is told from one probing a tool the server has not.
@@ -950,7 +950,7 @@ fn the_line_of_a_call_names_the_tool_and_no_argument() {
     // `Mcp-Name` whose text equals the body's name, and no text equals a
     // number, so the modern mirror answers 400 for it (see tests/rpc.rs).
     let malformed = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": 7, "arguments": {"issue": 987}}})
+        "params": {"name": 7, "arguments": {"issue": 987654}}})
     .to_string();
     let (status, _) = s.raw(
         &post_raw("POST", "/mcp", Some(&auth), &legacy_headers(), &malformed),
@@ -959,7 +959,7 @@ fn the_line_of_a_call_names_the_tool_and_no_argument() {
     assert_eq!(status, 200, "the answer before the line");
     let log = s.log_line();
     assert_eq!(shaped(&log), "POST 200 <ms>ms key=<fp> scope=full tool=-");
-    assert!(!log.contains("987"), "{log}");
+    assert!(!log.contains("987654"), "{log}");
 
     // A request that is not a call logs no tool, and neither does one refused
     // before its body is read.

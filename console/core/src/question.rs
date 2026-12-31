@@ -1045,7 +1045,7 @@ mod tests {
         }
     }
 
-    const TWO: &str = "first-half-4417\nsecond-half-9026";
+    const TWO: &str = "first-half-4q17\nsecond-half-9z26";
 
     /// One longer than the small bounds of a question, with no white space.
     fn long() -> String {
@@ -1072,7 +1072,7 @@ mod tests {
     }
 
     fn holds_no_secret(said: &str) {
-        for piece in ["first", "4417", "second", "9026", "bolt"] {
+        for piece in ["first", "4q17", "second", "9z26", "bolt"] {
             assert!(!said.contains(piece), "{piece} is in {said}");
         }
     }

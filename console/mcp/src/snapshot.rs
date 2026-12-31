@@ -266,6 +266,7 @@ pub struct Session {
     roles: Option<Vec<Fields>>,
     filed: Option<Vec<Fields>>,
     resume: Option<SearchResume>,
+    running: bool,
 }
 
 impl Session {
@@ -398,7 +399,13 @@ impl Session {
             roles: None,
             filed: None,
             resume: None,
+            running: true,
         }
+    }
+
+    /// Whether it is a cycle that still runs.
+    pub(crate) fn is_running(&self) -> bool {
+        self.running
     }
 }
 

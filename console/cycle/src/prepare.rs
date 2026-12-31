@@ -1483,6 +1483,24 @@ fn end_outlived(docker: &str, issue: u64, works: &Path, wait: u64) -> Result<(),
     }
 }
 
+/// Writes down what the workspace starts from, before a container can write in it: the
+/// tip that was cloned, and the head of the pull request that a refresh goes on with.
+/// The cleaner asks it which files are the project's. Without it no build output of this
+/// workspace is removed, so a start does not stop for it.
+fn keep_start(home: &Path, set: &Starting, continues: Option<&str>) {
+    let (folders, tree) = (&set.folders, &set.clone);
+    let tip = git_out(
+        &tree.display().to_string(),
+        &["rev-parse", "-q", "--verify", "HEAD"],
+    );
+    let head = continues.filter(|h| is_commit(h));
+    let commits: Vec<&str> = head.into_iter().chain([tip.trim()]).collect();
+    if let Err(why) = tehas_core::started_from::keep(home, folders, tree, &commits) {
+        let issue = folders.issue();
+        eprintln!("tehas work: the start commit of #{issue} is not on record ({why}): the build output of this workspace stays until the workspace goes");
+    }
+}
+
 /// The second step. Its exit status. All of it is done in the clone of `set`.
 pub fn tree(home: &Path, t: &Tree, set: &Starting) -> i32 {
     let Some(mut state) = read_state(&t.file) else {
@@ -1526,6 +1544,7 @@ pub fn tree(home: &Path, t: &Tree, set: &Starting) -> i32 {
     if let Some(rc) = continued(&state, &tree, &t.branch, depth) {
         return rc;
     }
+    keep_start(home, set, state["continues"]["head"].as_str());
     if let Some(rc) = refresh_conflict(home, t, &state, &tree) {
         return rc;
     }
@@ -2560,6 +2579,14 @@ pub(crate) mod tests {
                 1,
                 "Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
             ),
+            (
+                1,
+                "failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct",
+            ),
+            (
+                1,
+                "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock",
+            ),
             (124, "timeout: failed to run command 'docker'"),
         ] {
             assert_eq!(could_not_run(rc, line.as_bytes()), Some(78), "{rc} {line}");
@@ -2570,6 +2597,8 @@ pub(crate) mod tests {
                 1,
                 "remote: Permission to acme/widget denied to acme-app[bot].",
             ),
+            // git's own words of a refusal that names docker further on.
+            (1, "fatal: failed to connect to the docker API at h"),
             (124, ""),
             (137, ""),
             (3, ""),

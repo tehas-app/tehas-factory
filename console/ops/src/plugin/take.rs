@@ -123,25 +123,27 @@ fn bounded(x: &mut dyn Exec, until: Instant, repo: &Path, args: &[&str]) -> Resu
     if left == 0 {
         return Err(Stop::Late);
     }
-    let done = x.run(&Cmd {
+    let cmd = Cmd {
         git: Git::Local,
         ..Cmd::new(
             "timeout",
             fetch::bounded(left, &repo.display().to_string(), args),
         )
-    });
+    };
+    let done = x.run(&cmd).without_command();
+    // The host's own reason is no answer of git: it could not be run, or not read.
+    if done.why.is_some() && done.over.is_none() {
+        return Err(Stop::Host(format!("git could not be run: {}", done.told())));
+    }
     // A program that could not start the next one names itself first, in its
     // one line. What git says of a pack can be cut to begin so, but it ends
     // with a line of its own.
     let before = ["timeout: ", "env: ", "prlimit: "];
-    let alone = done.words().lines().count() == 1;
-    if (alone && before.iter().any(|p| done.words().starts_with(p)))
+    let alone = done.words_as_said().lines().count() == 1;
+    if (alone && before.iter().any(|p| done.words_as_said().starts_with(p)))
         || matches!(done.exit, Some(125..=127))
     {
-        return Err(Stop::Host(format!(
-            "git could not be run: {}",
-            super::quoted_to(&done.err, SAID)
-        )));
+        return Err(Stop::Host(format!("git could not be run: {}", done.told())));
     }
     if done.exit == Some(124) {
         return Err(Stop::Late);
@@ -161,9 +163,6 @@ fn bounded(x: &mut dyn Exec, until: Instant, repo: &Path, args: &[&str]) -> Resu
 /// SIGABRT, SIGBUS and SIGSEGV.
 const BROKE: [i32; 3] = [6, 7, 11];
 
-/// The room for what git says: a name of an object alone takes 40.
-const SAID: usize = 200;
-
 /// What git says when the host failed it, with LC_ALL=C.
 const HOSTS: [&str; 4] = [
     "No space left on device",
@@ -175,36 +174,20 @@ const HOSTS: [&str; 4] = [
 /// How the host failed git, where git says so. Only its last line is git's
 /// own: one before it can hold words of the pack.
 fn failed(done: &Done) -> Option<String> {
-    let last = done.words().lines().last().filter(|_| !done.ok)?;
+    let last = done.words_as_said().lines().last().filter(|_| !done.ok)?;
     HOSTS
         .iter()
         .find(|h| last.starts_with("fatal: ") && last.ends_with(*h))
         .map(|h| format!("git could not work: {h}"))
 }
 
-/// Why git does not take the pack: the first whole thing it says of what is
-/// kept, without the name of the object. git ended by its memory limit was
-/// ended by the pack.
+/// Why git does not take the pack. git ended by its memory limit was ended by the pack.
 fn judged(done: &Done) -> Stop {
-    let own = |l: &'_ str| ["error: ", "fatal: "].iter().any(|p| l.starts_with(p));
-    let mut lines = done.err.lines();
-    let first = lines.clone().find(|l| own(l)).or_else(|| lines.next());
-    let first = first.unwrap_or("it was ended");
-    let said = ["error: ", "fatal: "]
-        .iter()
-        .find_map(|p| first.strip_prefix(p))
-        .unwrap_or(first);
-    let said = match said
-        .strip_prefix("object ")
-        .and_then(|s| s.split_once(": "))
-    {
-        Some((_, why)) => why,
-        None => said,
+    let why = match done.signal {
+        Some(_) => "it was ended".to_string(),
+        None => done.told(),
     };
-    Stop::Refused(format!(
-        "git does not take the pack: {}",
-        super::quoted_to(said, SAID)
-    ))
+    Stop::Refused(format!("git does not take the pack: {why}"))
 }
 
 /// How many objects of `commit` the repository holds. None: not all of them,
@@ -443,8 +426,10 @@ fn keep(x: &mut dyn Exec, (repo, commit): (&Path, &str), until: Instant) -> Resu
     let args = ["update-ref", &fetch::keep_ref(commit), commit];
     let done = bounded(x, until, repo, &args)?;
     if !done.ok {
-        let why = super::quoted_to(&done.err, SAID);
-        return Err(Stop::Host(format!("the commit could not be kept: {why}")));
+        return Err(Stop::Host(format!(
+            "the commit could not be kept: {}",
+            done.told()
+        )));
     }
     Ok(())
 }
@@ -529,7 +514,7 @@ mod tests {
         let at = ["-C".to_string(), repo.display().to_string()];
         let all = who.iter().chain(args).map(|a| a.to_string());
         let done = Host.run(&Cmd::git(Git::Local, at.into_iter().chain(all).collect()));
-        assert!(done.ok, "{args:?}: {}", done.err);
+        assert!(done.ok, "{args:?}: {}", done.told());
         done.text()
     }
 
@@ -631,7 +616,10 @@ mod tests {
 
         fn refused(&self, pack: &[u8], says: &str) {
             match self.take(pack) {
-                Err(Stop::Refused(why)) => assert!(why.contains(says), "{why}"),
+                Err(Stop::Refused(why)) => {
+                    // No command is named: the pack is gone by then.
+                    assert!(why.contains(says) && !why.contains("by hand"), "{why}");
+                }
                 other => panic!("{says}: {other:?}"),
             }
             self.nothing_kept();
@@ -769,7 +757,7 @@ mod tests {
     /// The commit is the attacker's here: a word of it neither reaches the
     /// line as it is nor passes for the host's failure.
     #[test]
-    fn a_text_of_the_pack_is_shown_escaped_and_decides_no_status() {
+    fn a_text_of_the_pack_is_not_shown_and_decides_no_status() {
         let mut w = world("take-words");
         let trick =
             "[submodule \"x\"]\n\tpath = sub\n\turl = \"-\u{1b}[31m\u{9b}31mNo space left on device\"\n";
@@ -779,12 +767,10 @@ mod tests {
         w.commit = git(&w.src, &["commit-tree", "-m", "x", &tree]);
         let pack = packed(&w.src, &w.commit, "--revs");
         w.refused(&pack, "disallowed submodule url");
-        // git itself shows the first control character as a question mark, and
-        // the second as it is.
-        w.refused(&pack, "?[31m\\u{9b}31mNo space");
     }
 
-    /// git names each line of a file it refuses, a hundred bytes for six.
+    /// git names each line of a file it refuses, a hundred bytes for six. More of it than
+    /// is held is not shown.
     #[test]
     fn a_pack_that_makes_git_say_much_is_refused_with_one_reason() {
         let mut w = world("take-much");
@@ -796,7 +782,7 @@ mod tests {
         let pack = packed(&w.src, &w.commit, "--revs");
         w.refused(
             &pack,
-            "git does not take the pack: \"gitmodulesUrl: disallowed submodule url: -\"",
+            "git does not take the pack: fsck error, disallowed submodule url (rest hidden)",
         );
     }
 
@@ -843,7 +829,7 @@ mod tests {
                 Done {
                     exit: self.0,
                     signal: self.1,
-                    err: self.2.into(),
+                    said: crate::plugin::exec::fake::said(self.2),
                     ..Done::default()
                 }
             }
@@ -866,7 +852,6 @@ mod tests {
                 Some(1),
                 "prlimit: failed to set the AS resource limit: Operation not permitted",
             ),
-            (None, "timeout: No such file or directory (os error 2)"),
             (Some(128), "x\nfatal: write error: No space left on device"),
         ] {
             let got = run(exit, err);
@@ -889,31 +874,48 @@ mod tests {
             let done = run(exit, err).unwrap();
             assert!(matches!(judged(&done), Stop::Refused(_)), "{err}");
         }
-        // The host's fault is seen where the mask hides something in the words.
-        let hidden = crate::plugin::exec::fake::hides(
-            "error: robot@host.example\nfatal: write error: No space left on device",
-        );
-        assert!(failed(&hidden).is_some_and(|why| why.contains("No space left")));
-        // So is a program that did not start.
-        struct Hides;
-        impl Exec for Hides {
-            fn run(&mut self, _: &Cmd) -> Done {
-                crate::plugin::exec::fake::hides("timeout: failed to run robot@host.example")
-            }
-        }
-        let until = Instant::now() + std::time::Duration::from_secs(60);
-        let got = bounded(&mut Hides, until, Path::new("/nonexistent"), &["gc"]);
-        assert!(
-            matches!(got, Err(Stop::Host(_))),
-            "a program that did not start is taken for an answer: {got:?}"
-        );
-        let long = format!("error: object {}: badTree: why\nfatal: x", "a".repeat(40));
-        let done = Done {
-            err: long,
-            ..Done::default()
-        };
-        let why = "git does not take the pack: \"badTree: why\"";
+        // Of git's words a person reads those of the fixed list alone.
+        let done = run(
+            Some(1),
+            "error: object robot@host.example: badTree\nfatal: fsck error",
+        )
+        .unwrap();
+        let why = "git does not take the pack: fsck error (rest hidden)";
         assert_eq!(judged(&done), Stop::Refused(why.into()));
+    }
+
+    /// The real host, whose `timeout` the kernel does not start for one of git's commands.
+    struct NoStart(&'static str);
+    impl Exec for NoStart {
+        fn run(&mut self, cmd: &Cmd) -> Done {
+            let mut cmd = cmd.clone();
+            if cmd.program == "timeout" && cmd.args.iter().any(|a| a == self.0) {
+                cmd.args.push("x".repeat(4 << 20));
+            }
+            Host.run(&cmd)
+        }
+    }
+
+    /// Harm: a good pack was refused, as one that does not hold its commit.
+    #[test]
+    fn a_git_that_the_host_cannot_start_is_the_hosts_failure() {
+        for what in ["index-pack", "rev-list", "update-ref"] {
+            let w = world("take-no-start");
+            let at = (NAME, w.commit.as_str());
+            let mut x = NoStart(what);
+            let got = take(
+                &mut x,
+                &w.home,
+                at,
+                &mut &w.pack[..],
+                &pack::LIMITS,
+                plenty(),
+            );
+            let Err(Stop::Host(why)) = got else {
+                panic!("{what}: {got:?}");
+            };
+            assert!(why.contains("Argument list too long"), "{what}: {why}");
+        }
     }
 
     #[test]

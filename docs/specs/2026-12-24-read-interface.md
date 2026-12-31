@@ -280,7 +280,7 @@ the surface lists. The differences are these:
 | `/v1/runs` | `days`, `stale`, `runs`, `next`, `leftOut` | the list is `runs`, not `sessions` |
 | `/v1/runs/{id}` | `stale`, `run` | the object is `run`, not `session` |
 | `/v1/issues/{n}/stop` | all of `factory_park` | the field `provider` is `providerOutage`, as in a run. It stands under `provider` too, always the same, deprecated and gone in 3.0: v2.4.0-alpha.3 had that name |
-| `/v1/runs/{id}/logs/{file}` | `id`, `file`, `size`, `offset`, `next`, `text` | `gzipBytes` and the compressed form are left out. `bytes` may be 0 |
+| `/v1/runs/{id}/logs/{file}` | `id`, `file`, `size`, `offset`, `next`, `text`, `unfinished` | `gzipBytes` and the compressed form are left out. `bytes` may be 0 |
 
 "Run" is the word the routes use, so the answers use it too. Everything inside
 a run keeps its name.
@@ -374,7 +374,7 @@ masked log at that moment. With `bytes=0` the answer has `size` and an empty
 circle. No route of its own is needed for the size. `HEAD` is not served.
 
 The server still reads and masks the whole file to learn the size, because the
-mask changes the length (`masked_upto` in `console/mcp/src/logs.rs`). So the size costs the
+mask changes the length (`Masked` in `console/mcp/src/logs.rs`). So the size costs the
 factory as much as a part does. It costs the network nothing. For the same reason
 a reader takes the largest part it can: a log of 16 MiB is masked 16 times when
 read in parts of 1 MiB, and 256 times in parts of 64 KiB.
@@ -384,7 +384,7 @@ read in parts of 1 MiB, and 256 times in parts of 64 KiB.
 refusal carries the `size`.
 
 **A log that still grows.** The mask looks at the whole file, and a new line can
-make it hide more of the lines before it (`masked_upto` in `console/mcp/src/logs.rs`). The
+make it hide more of the lines before it (`Masked` in `console/mcp/src/logs.rs`). The
 masked text can then get shorter, and an `offset` from an earlier answer can point
 at another place. The join of the parts is then wrong, and no answer says so. What
 a reader may rely on:
@@ -392,6 +392,11 @@ a reader may rely on:
 - The parts put together equal the masked log only when the log did not grow while
   they were read.
 - Each single part is right for the moment it was read.
+- The last line of a log that is still written is left out while it has no end:
+  a line is masked whole. `unfinished` says so, and a later read has the line. The
+  logs of a running cycle are such, and every `dispatch`, which each cycle of its
+  issue goes on with. In the log of a cycle that ended, a last line without an end is
+  given as `***`, so `size` and the offsets hold.
 - Parts of a growing log are for watching, not for keeping. A reader that needs the
   whole text reads it again from `offset=0` when the run has ended.
 

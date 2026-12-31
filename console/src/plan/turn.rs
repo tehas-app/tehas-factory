@@ -1261,9 +1261,9 @@ mod tests {
     /// wherever the cut falls.
     #[test]
     fn the_why_of_a_failed_turn_is_masked_before_it_is_cut() {
-        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
         let clean = |text: &str| {
-            for piece in ["first-h", "4417", "second-h", "9026"] {
+            for piece in ["first-h", "4q17", "second-h", "9z26"] {
                 assert!(!text.contains(piece), "{piece} is in {text}");
             }
         };

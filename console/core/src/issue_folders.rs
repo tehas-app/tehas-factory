@@ -59,14 +59,14 @@ pub struct Aside {
 /// A folder, told from every other one: an inode is given out again once its folder is
 /// gone, with another time of birth.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Tree {
+pub(crate) struct Tree {
     inode: u64,
     /// In nanoseconds.
     born: String,
 }
 
 /// The folder at `path`. None where the file system has no time of birth.
-fn tree_at(path: &Path) -> Option<Tree> {
+pub(crate) fn tree_at(path: &Path) -> Option<Tree> {
     let m = fs::symlink_metadata(path).ok().filter(|m| m.is_dir())?;
     let born = m.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(Tree {
@@ -170,6 +170,19 @@ impl Folders {
             scratch: (!scratch_dir.is_empty())
                 .then(|| Path::new(scratch_dir).join(format!("{base}-{issue}"))),
         }
+    }
+
+    pub fn issue(&self) -> u64 {
+        self.issue
+    }
+
+    /// Each tree of the issue that may be there: the workspace, those set aside, and the
+    /// clones in preparation.
+    pub(crate) fn trees(&self) -> io::Result<Vec<PathBuf>> {
+        let mut all = vec![self.workspace.clone()];
+        all.extend(self.aside()?.into_iter().map(|a| a.path));
+        all.extend(self.starting()?);
+        Ok(all)
     }
 
     pub fn workspace(&self) -> &Path {

@@ -592,7 +592,7 @@ mod tests {
         );
         assert_eq!(ask("err", 0), err(Fault::Missing));
         let path = dirs.logs.join(name);
-        std::fs::write(&path, "0123456789").unwrap();
+        std::fs::write(&path, "012345678\n").unwrap();
         assert_eq!(ask("err", 11), ReadError::PastEnd { size: 10 });
         std::fs::File::create(&path)
             .and_then(|f| f.set_len(logs::LOG_MAX + 1))

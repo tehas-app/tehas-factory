@@ -647,9 +647,9 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
     }
 }
 
-/// What the command that refused said, from the line `tehas-cycle finish`
+/// What is told of the command that refused, from the line `tehas-cycle finish`
 /// prints before its refusal, as a line for the poll's log. The issue is told
-/// only the refusal: this line can quote what the cycle wrote.
+/// only the refusal.
 pub fn said(n: u64, ran: &Ran) -> Option<String> {
     let lead = format!("tehas-cycle: finish: #{n}: the command said: ");
     ran.err

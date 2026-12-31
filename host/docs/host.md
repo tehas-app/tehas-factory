@@ -59,7 +59,8 @@ a path inside a checkout, whose files change with each merge.
 what the host can make again once nothing has touched it for
 `TEHAS_CLEAN_AFTER` hours (24 unless the instance says otherwise): the build
 output of a kept workspace - every directory anywhere under it whose name is one
-of `TEHAS_CLEAN_DIRS`, the toolchain names listed in [Commands](/tools) - and the
+of `TEHAS_CLEAN_DIRS`, the toolchain names listed in [Commands](/tools), when git
+ignores all that is in it - and the
 cycle's `cache`, its copy of the code index. The same step walks the trees beside
 the workspace that hold build output of their own: `tehas-<issue>.before-retry.<time>`,
 the workspaces that retries set aside, and the worktrees of a cycle under either - a
@@ -1793,7 +1794,12 @@ few seconds, bare or, from pi-rukas 1.0, inside a `log` line, the run ends there
 such line, or a result that says its runner crashed, is refused and the build
 exits 1. A refused platform image leaves the uid tag where it was. A refused
 instance layer, like a layer that does not build, leaves it on this build's
-platform image, without the layer, and the build's last line says so. After a started turn the smoke run adds a memory with vipune and
+platform image, without the layer, and the build's last line says so. On a disk that
+stands still docker can make the container and not start it within those 40 seconds. Such
+a run says nothing of the image: the container is removed and the run made once more, and
+where docker does not start that one either the build refuses the image with
+`docker did not start its container`. A container that docker does not remove while the
+disk stands still is named, to be removed by hand if it stays. Build again when the disk answers. After a started turn the smoke run adds a memory with vipune and
 searches it back, in a second container with no network, as the build's uid,
 on one CPU of a cpuset (`--cpuset-cpus`, the highest CPU the build may run
 on). dockerd checks that CPU against the list it read when it started, so in

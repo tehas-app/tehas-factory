@@ -124,12 +124,7 @@ const SCOPES: &[Scope] = &[
                     (
                         "console/ops/src/update/checkout.rs",
                         "pull",
-                        "checkout: ~ status failed in",
-                    ),
-                    (
-                        "console/ops/src/update/push.rs",
-                        "prove_of",
-                        "~ push --dry-run (exit {rc})",
+                        "checkout: ~ status {why} in",
                     ),
                     (
                         "console/ops/src/update/root.rs",

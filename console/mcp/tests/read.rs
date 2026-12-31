@@ -400,7 +400,7 @@ fn both_doors_mask_the_same_words_of_the_host() {
     let file = "work-7-261029-085206.jsonl.result.json";
     let result = json!({"issues": [{"issue": 7, "causeReason": bare, "userAction": bare,
         "failure": {"message": bare, "evidence": format!("FAIL: {bare}")}}]});
-    std::fs::write(logs.join(file), result.to_string()).unwrap();
+    std::fs::write(logs.join(file), format!("{result}\n")).unwrap();
     let head = json!({"api": 1, "days": 30, "generatedAt": t, "sessions": SESSIONS_SHAPE});
     let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7, "started": t,
         "outcome": "parked", "lastStep": "develop", "parkReason": bare,

@@ -121,6 +121,34 @@ fn json(out: &Output, schema: &str) -> Answer {
     serde_json::from_str(&line).unwrap()
 }
 
+/// The harm: a person gives a key with a right that shows more than they think, and
+/// nobody told them.
+#[test]
+fn make_says_what_the_rights_of_the_key_show_and_leaves_its_answer_alone() {
+    let h = Host::new("read-key-shows");
+    let make = |rights: &str, json: &[&str]| {
+        let words = ["read-key", "make", "--name", "north", "--rights", rights];
+        let out = h.tehas(&[], &[&words[..], json].concat());
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        (text(&out.stdout), text(&out.stderr))
+    };
+    let of = |right: &str| format!("tehas read-key: {right} shows ");
+    let mask = "the mask does not know a password";
+    for json in [&[][..], &["--json"]] {
+        let (_, said) = make("status", json);
+        assert!(!said.contains(" shows ") && !said.contains(mask), "{said}");
+        for given in ["events", "runs", "logs", "status,events,runs,logs"] {
+            let (answer, said) = make(given, json);
+            for right in ["events", "runs", "logs"] {
+                let is_given = given.contains(right);
+                assert_eq!(said.contains(&of(right)), is_given, "{given}: {said}");
+            }
+            assert_eq!(said.matches(mask).count(), 1, "{given}: {said}");
+            assert!(!answer.contains(" shows ") && !answer.contains(mask));
+        }
+    }
+}
+
 const MAKE: [&str; 6] = ["read-key", "make", "--name", "north", "--rights", "logs"];
 
 /// The commands work before the interface was ever there and whatever its

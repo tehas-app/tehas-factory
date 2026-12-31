@@ -462,7 +462,7 @@ impl Fetch<'_> {
                 let url = manifest::upstream_url(u, file, tehas_core::plugin::hosts::shipped())?;
                 let d = self.x.run(&curl(&url));
                 if !d.ok {
-                    return Err(d.err);
+                    return Err(d.told());
                 }
                 Ok(d.out)
             }
@@ -478,7 +478,7 @@ impl Fetch<'_> {
                     None => {
                         let d = self.x.run(&curl(tarball));
                         if !d.ok {
-                            return Err(format!("{tarball}: {}", d.err));
+                            return Err(format!("{tarball}: {}", d.told()));
                         }
                         self.npm.insert(tarball.to_string(), d.out.clone());
                         d.out
@@ -501,7 +501,8 @@ impl Fetch<'_> {
                 ));
                 std::fs::remove_file(&to).ok();
                 if !t.ok {
-                    return Err(format!("{file} is not in the tarball: {}", t.err));
+                    let why = t.without_command().told();
+                    return Err(format!("{file} is not in the tarball: {why}"));
                 }
                 Ok(t.out)
             }
@@ -1445,7 +1446,10 @@ mod tests {
             vetted: None,
         };
         let why = review(&mut x, &g, &pin(C), C).unwrap_err();
-        assert_eq!(why, format!("the fetch of {C} failed: \"offline\""));
+        assert_eq!(
+            why,
+            format!("the fetch of {C} failed: its own words are not shown")
+        );
     }
 
     fn reviewed(name: &str, files: &[(&str, &str)]) -> Review {

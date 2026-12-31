@@ -551,6 +551,7 @@ pub(super) fn world() -> World {
         assignee: None,
         credits: Some(credits()),
         ready_off: Vec::new(),
+        lifted: Vec::new(),
         let_go: std::sync::Arc::new(|| {}),
     };
     World {
@@ -2294,6 +2295,70 @@ fn a_store_that_cannot_be_used_ends_the_poll_with_78_before_any_mark() {
     ));
     assert!(a.printed.is_empty());
     assert!(!Home::new(&t.w.home).state(State::BranchCheck).exists());
+}
+
+/// A world whose gate book has #7 and #8, both lifted, and whose poll let #7 go by its lift.
+fn by_a_lift() -> World {
+    let mut t = world();
+    let entry = |issue| tehas_core::plugin::gate::HeldEntry {
+        issue,
+        plugin: "guard".into(),
+        text: "held".into(),
+        lifted: true,
+    };
+    tehas_core::plugin::gate::write_book(&t.w.home, &[entry(7), entry(8)]).unwrap();
+    t.w.lifted = vec![7];
+    t
+}
+
+/// The issues whose lift stands in the gate's book.
+fn lifts(t: &World) -> Vec<u64> {
+    let (_, book) = tehas_core::plugin::gate::read_book_file(&t.w.home);
+    book.iter().filter(|e| e.lifted).map(|e| e.issue).collect()
+}
+
+/// A start spends the lift it went by behind its claim, and no other one: not that of
+/// another issue, nor its own where the gate let it go without. A claim that fails
+/// spends none.
+#[test]
+fn a_start_spends_the_lift_it_went_by_once_it_has_the_issue() {
+    let mut t = by_a_lift();
+    let a = t.apply(json!([start_of(7, "approved")]));
+    assert!(!a.log.iter().any(|l| l.contains("lift")), "{:?}", a.log);
+    assert_eq!(lifts(&t), [8]);
+
+    let mut t = by_a_lift();
+    t.w.lifted.clear();
+    t.apply(json!([start_of(7, "approved")]));
+    assert!(t.calls().iter().any(|c| c == "start 7"));
+    assert_eq!(lifts(&t), [7, 8]);
+
+    let mut t = by_a_lift();
+    t.fail("send", r#""type":"Mark""#);
+    t.apply(json!([start_of(7, "approved")]));
+    assert!(!t.calls().iter().any(|c| c == "start 7"));
+    assert_eq!(lifts(&t), [7, 8]);
+}
+
+/// A lift that cannot be spent behind the claim is said, and the start goes on: the issue
+/// is marked running by then.
+#[test]
+fn a_lift_that_cannot_be_spent_behind_the_claim_is_said() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = by_a_lift();
+    let state = tehas_core::home::Home::new(&t.w.home).state_dir();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).unwrap();
+    let a = t.apply(json!([start_of(7, "approved")]));
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let said = "WARN: #7: the lift of its gate hold could not be spent";
+    assert_eq!(
+        a.log.iter().filter(|l| l.starts_with(said)).count(),
+        1,
+        "{:?}",
+        a.log
+    );
+    assert!(t.calls().iter().any(|c| c == "start 7"));
+    assert_eq!(lifts(&t), [7, 8]);
 }
 
 /// B5: the claim's parts in order, the owner assigned last; an assign the
@@ -4687,7 +4752,7 @@ fn the_reason_of_a_failed_turn_is_scrubbed_before_the_comment() {
     assert!(said.contains("<\\!--"));
 }
 
-const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+const TWO_LINES: &str = "first-half-4q17\nsecond-half-9z26";
 
 /// Whether this process has the made-up secret. One that has not runs the case
 /// again in a process of its own that does: the mask reads the environment once
@@ -4707,7 +4772,7 @@ fn has_two_lines(name: &str) -> bool {
 }
 
 fn holds_no_secret(said: &str) {
-    for piece in ["first-h", "4417", "second-h", "9026"] {
+    for piece in ["first-h", "4q17", "second-h", "9z26"] {
         assert!(!said.contains(piece), "{piece} is in {said}");
     }
 }

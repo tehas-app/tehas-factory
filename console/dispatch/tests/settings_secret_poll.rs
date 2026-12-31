@@ -101,9 +101,8 @@ const PARTS: usize = 12;
 enum Reads {
     /// Everything that it says, writes and posts.
     All,
-    /// What it posts alone, of two values of a setting but every one of the branch. What git
-    /// says of a branch that is not there stands in the log of the host.
-    Posts,
+    /// The same, of two values of a setting but every one of the branch.
+    Few,
 }
 
 /// What a poll says and writes of each setting of one part, on the site that `serve` makes.
@@ -133,7 +132,7 @@ fn asked(part: usize, reads: Reads, serve: impl Fn(&str) -> Host) {
                 at.push(format!("POSTED: {}", near.take(320).collect::<String>()));
             }
             // A path is told in a log, where a person has to go to it.
-            if value.starts_with('/') || reads == Reads::Posts {
+            if value.starts_with('/') {
                 at.retain(|l| l.starts_with("POSTED: "));
             } else {
                 holding(w.t(), secret, &mut at);
@@ -358,13 +357,13 @@ fn finish_by_the_poll(name: &str) -> Host {
 #[test]
 fn a_finish_that_a_person_asks_for_posts_no_secret_that_a_rule_takes() {
     let name = "a_finish_that_a_person_asks_for_posts_no_secret_that_a_rule_takes";
-    over_all(name, Reads::Posts, finish_asked);
+    over_all(name, Reads::Few, finish_asked);
 }
 
 #[test]
 fn a_finish_of_the_poll_itself_posts_no_secret_that_a_rule_takes() {
     let name = "a_finish_of_the_poll_itself_posts_no_secret_that_a_rule_takes";
-    over_all(name, Reads::Posts, finish_by_the_poll);
+    over_all(name, Reads::Few, finish_by_the_poll);
 }
 
 /// The two laws above walk the whole road: with the branch that is there the finish comes to

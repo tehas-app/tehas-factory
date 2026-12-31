@@ -684,7 +684,7 @@ mod tests {
     /// block over it. A plan that is not cut stays as its draft has it.
     #[test]
     fn a_plan_is_masked_before_it_is_cut() {
-        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
         // The mask reads the environment once for a process, so the case runs
         // in one of its own that has the secret.
         if std::env::var("MADEUP_SECRET").is_err() {
@@ -717,7 +717,7 @@ mod tests {
                 }
                 for body in cuts {
                     assert!(body.ends_with(NOTE), "{cut} {before}");
-                    for piece in ["first-h", "4417", "second-h", "9026"] {
+                    for piece in ["first-h", "4q17", "second-h", "9z26"] {
                         assert!(!body.contains(piece), "{piece} at {before} of {cut}");
                     }
                 }
