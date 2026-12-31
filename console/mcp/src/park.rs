@@ -333,6 +333,23 @@ fn held_word(s: &Session, key: &str) -> Option<Scalar> {
     }
 }
 
+/// The signature of a park, by the words as the answer shows them: each goes through the
+/// mask before the signature is made.
+fn sig_of(s: &Session) -> String {
+    let word = |k: &str| s.text(k).map(mask).unwrap_or_default();
+    let step = match word("lastStep") {
+        w if w.is_empty() => "-".to_string(),
+        w => w,
+    };
+    park_sig(
+        &step,
+        &word("cap"),
+        &word("parkReason"),
+        &word("failureKind"),
+        &word("failureCause"),
+    )
+}
+
 pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<ParkAnswer, ReadError> {
     let issue = asked.issue;
     let snap = Snapshot::open(&dirs.sessions, tools::now())?;
@@ -359,18 +376,7 @@ pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<ParkAnswer, ReadErro
     let days = snap.days;
     let s = stop.ok_or_else(|| runs.lacks(Absent::Stop { issue, days }))?;
 
-    let word = |k: &str| s.text(k).unwrap_or("");
-    let step = match word("lastStep") {
-        "" => "-",
-        w => w,
-    };
-    let sig = park_sig(
-        step,
-        word("cap"),
-        word("parkReason"),
-        word("failureKind"),
-        word("failureCause"),
-    );
+    let sig = sig_of(&s);
 
     let mut answer = ParkAnswer {
         days: snap.days,
@@ -460,5 +466,19 @@ mod tests {
         ] {
             assert!(!CHECK.is_match(l), "{l}");
         }
+    }
+
+    /// The signature goes by the word that the answer shows.
+    #[test]
+    fn a_signature_is_of_the_words_that_are_shown() {
+        let of = |cap: &str| {
+            let line = json!({"lastStep": "develop", "cap": cap, "failureKind": "verify"});
+            sig_of(&Session::from_line(line.to_string().as_bytes()).unwrap())
+        };
+        let plain = "verify-failed:develop";
+        assert_eq!(of(plain), park_sig("develop", plain, "", "verify", ""));
+        let token = |n: &str| format!("verify-failed:ghp_{}", n.repeat(36));
+        assert_eq!(of(&token("a")), of(&token("b")));
+        assert_ne!(of(&token("a")), of(plain));
     }
 }

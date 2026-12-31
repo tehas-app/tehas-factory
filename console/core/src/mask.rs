@@ -57,6 +57,8 @@ mod shape_tests;
 mod short_tests;
 #[cfg(test)]
 mod shown_tests;
+#[cfg(test)]
+mod window_tests;
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a pattern of the mask is not a regular expression")
@@ -1209,7 +1211,37 @@ fn mask_lines_by(lines: &[String], mask: &dyn Fn(&str) -> String) -> (Vec<String
     } else {
         None
     };
+    for i in lines_of_values(&ENV_SECRETS.whole, SUMS.get(), &lines) {
+        out[i] = "***".to_string();
+    }
     (out, tail)
+}
+
+// The lines of a window on which a value that has a line end stands, its first and its last
+// among them. Such a value is looked for by the text of all its lines, as they stand one
+// behind the other in the window.
+fn lines_of_values(
+    values: &Values,
+    sums: Option<&sums::Sums>,
+    lines: &[String],
+) -> std::collections::BTreeSet<usize> {
+    let text = lines.join("\n");
+    let mut spans = form_spans(values, sums, &text, false);
+    if let Values::Steps(steps) = values {
+        let given = steps.iter().filter(|step| !step.is_form());
+        spans.extend(given.flat_map(|step| step.spans(&text)));
+    }
+    spans.extend(sums.iter().flat_map(|sums| sums.spans(&text, false)));
+    spans.retain(|span| text[span.clone()].contains('\n'));
+    if spans.is_empty() {
+        return Default::default();
+    }
+    // By the lengths of the lines: one that was given with a line end in it is one line.
+    let next = |at: &mut usize, line: &String| Some(std::mem::replace(at, *at + line.len() + 1));
+    let starts: Vec<usize> = lines.iter().scan(0, next).collect();
+    let line_at = |at: usize| starts.partition_point(|start| *start <= at) - 1;
+    let touched = spans.iter().map(|r| line_at(r.start)..=line_at(r.end - 1));
+    touched.flatten().collect()
 }
 
 // A blank line: nothing but white space, the CR of a CRLF file included.
