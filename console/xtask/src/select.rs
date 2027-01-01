@@ -519,5 +519,123 @@ pub fn select(
     lines
 }
 
+/// What a step of the gate reads, for `xtask cached-step` (src/cached_step.rs):
+/// the paths, the tools and the settings whose change makes a kept pass of it
+/// stale. The other way round from `select`, which says what steps a path
+/// feeds, and wider: a path left out here is a pass kept for a tree it was
+/// never run on, one put in too many only a run that was not needed.
+pub(crate) struct Step {
+    /// git pathspecs, from the root of the checkout. A plain path that git
+    /// ignores, the names list, is read as a file.
+    pub(crate) inputs: Vec<String>,
+    /// Each run with --version; the words a command line splits into.
+    pub(crate) tools: &'static [&'static str],
+    pub(crate) env: &'static [&'static str],
+    /// Why a pass of it is never kept, or None.
+    pub(crate) never: Option<&'static str>,
+    /// A nextest filter of the tests of the step that are never kept, which
+    /// the caller runs apart.
+    pub(crate) apart: Option<&'static str>,
+}
+
+/// The file nobody commits that the gate reads when it is there.
+const NAMES: &str = "scripts/check-generic.names";
+
+/// The laws that use this host's own service manager, which say SKIPPED where
+/// there is none: what they pass on says nothing of the next run. The same
+/// filter stands in console/.config/nextest.toml, which a test holds to this.
+const HOST_LAWS: &str = "(package(tehas-operator) & binary(gate_real_laws)) \
+    | (package(tehas-adapter) & test(=child_tests::a_fenced_child_writes_its_served_call_to_the_record))";
+
+const CARGO_TOOLS: &[&str] = &["cargo", "rustc", "cargo nextest", "git"];
+const CARGO_ENV: &[&str] = &[
+    "CI",
+    "TEHAS_USER_UNITS_REQUIRED",
+    "TEHAS_TEST_SPEED",
+    "RUSTFLAGS",
+    "RUSTDOCFLAGS",
+];
+
+/// Whether a shell test file reads the other test files, by the words that
+/// find them. What it reads that way is among its inputs.
+fn reads_tests(text: &str, own: &str) -> bool {
+    let text = text.replace(own, "");
+    [
+        "_test.", "ls-files", "test/*", "test/\"", "/test\"", "/test/$", "\"test\"",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
+}
+
+/// The step called `name`, or None for a name this knows nothing of:
+///
+///   workspace-tests, documentation-tests  the workspace's tests: the whole
+///       tree, for some of them read every tracked file (console/tests/repo_name.rs)
+///   test/<file>_test.sh  one shell test file: the whole tree but the other
+///       test files, unless it reads them; the heavy files are never kept
+///   front-page-tests  the node tests: test/ without the shell tests, and
+///       what they load, host/, api/, the gate's page of console/plugin and
+///       the fuzz corpora
+pub(crate) fn step(root: &Path, name: &str) -> Option<Step> {
+    let whole = || vec![".".to_string(), NAMES.to_string()];
+    let step = |inputs, tools, env| Step {
+        inputs,
+        tools,
+        env,
+        never: None,
+        apart: None,
+    };
+    match name {
+        "workspace-tests" => Some(Step {
+            apart: Some(HOST_LAWS),
+            ..step(whole(), CARGO_TOOLS, CARGO_ENV)
+        }),
+        "documentation-tests" => Some(step(whole(), CARGO_TOOLS, CARGO_ENV)),
+        "front-page-tests" => Some(step(
+            ["test/", ":(exclude,glob)test/*_test.sh", "host/", "api/"]
+                .into_iter()
+                .chain(["console/plugin/", "fuzz/corpora/"])
+                .map(String::from)
+                .collect(),
+            &["node"],
+            &["CI"],
+        )),
+        _ if name.starts_with("test/")
+            && name.ends_with("_test.sh")
+            && !name[5..].contains('/') =>
+        {
+            let text = fs::read_to_string(root.join(name)).ok()?;
+            let mut inputs = whole();
+            if !reads_tests(&text, base_name(name)) {
+                let others = Suite::new(root).tests;
+                inputs.extend(
+                    others
+                        .into_iter()
+                        .filter(|t| t != name)
+                        .map(|t| format!(":(exclude,literal){t}")),
+                );
+            }
+            let tools = &[
+                "bash",
+                "git",
+                "jq",
+                "shellcheck",
+                "cargo",
+                "rustc",
+                "node",
+                "python3",
+            ];
+            let env = &["CI", "TEHAS_TEST_STRICT", "TEHAS_USER_UNITS_REQUIRED"];
+            let never = heavy(name)
+                .then_some("a heavy file, which installs, updates or bootstraps: it always runs");
+            Some(Step {
+                never,
+                ..step(inputs, tools, env)
+            })
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests;

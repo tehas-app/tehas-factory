@@ -816,3 +816,73 @@ fn in_the_real_workspace_a_change_of_a_program_selects_every_crate_whose_tests_r
         );
     }
 }
+
+#[test]
+fn a_shell_test_reads_the_whole_tree_but_the_other_test_files() {
+    let t = Tree::new();
+    t.fake("one_test.sh", "plain")
+        .fake("two_test.sh", "plain")
+        .fake("page_test.mjs", "plain")
+        .fake("install_x_test.sh", "plain");
+    let one = super::step(t.0.path(), "test/one_test.sh").unwrap();
+    assert!(one.never.is_none() && one.apart.is_none());
+    assert_eq!(&one.inputs[..2], [".", "scripts/check-generic.names"]);
+    let left: Vec<&str> = one.inputs[2..].iter().map(String::as_str).collect();
+    assert_eq!(
+        left,
+        [
+            ":(exclude,literal)test/install_x_test.sh",
+            ":(exclude,literal)test/page_test.mjs",
+            ":(exclude,literal)test/two_test.sh",
+        ]
+    );
+    let heavy = super::step(t.0.path(), "test/install_x_test.sh").unwrap();
+    assert!(heavy.never.is_some());
+    assert!(super::step(t.0.path(), "test/gone_test.sh").is_none());
+    assert!(super::step(t.0.path(), "test/sub/one_test.sh").is_none());
+    assert!(super::step(t.0.path(), "a-step-of-no-one").is_none());
+}
+
+#[test]
+fn a_shell_test_that_reads_the_other_test_files_has_them_among_its_inputs() {
+    for text in [
+        "for f in \"$T_ROOT\"/test/*_test.sh; do",
+        "git ls-files test",
+        "grep -l x \"$T_ROOT/test\"",
+        "runs two_test.sh",
+    ] {
+        let t = Tree::new();
+        t.fake("one_test.sh", text).fake("two_test.sh", "plain");
+        let one = super::step(t.0.path(), "test/one_test.sh").unwrap();
+        assert_eq!(one.inputs, [".", "scripts/check-generic.names"], "{text}");
+    }
+}
+
+#[test]
+fn the_workspace_tests_leave_the_laws_of_the_host_to_a_run_apart() {
+    let t = Tree::new();
+    let ws = super::step(t.0.path(), "workspace-tests").unwrap();
+    assert_eq!(ws.apart, Some(super::HOST_LAWS));
+    assert!(ws.inputs.iter().any(|i| i == "."));
+    let doc = super::step(t.0.path(), "documentation-tests").unwrap();
+    assert!(doc.apart.is_none() && doc.inputs.iter().any(|i| i == "."));
+    let page = super::step(t.0.path(), "front-page-tests").unwrap();
+    assert!(page.inputs.iter().any(|i| i == "test/"));
+    assert!(!page.inputs.iter().any(|i| i == "."));
+}
+
+/// The laws nextest lets say SKIPPED are the laws the gate never keeps.
+#[test]
+fn the_laws_of_the_host_are_the_ones_nextest_lets_say_skipped() {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.config/nextest.toml");
+    let text = fs::read_to_string(at).unwrap();
+    let toml: toml::Table = toml::from_str(&text).unwrap();
+    let overrides = toml["profile"]["default"]["overrides"].as_array().unwrap();
+    let skipping: Vec<String> = overrides
+        .iter()
+        .filter(|o| o.get("success-output").and_then(|s| s.as_str()) == Some("immediate"))
+        .map(|o| words(o["filter"].as_str().unwrap()))
+        .collect();
+    assert_eq!(skipping, [words(super::HOST_LAWS)]);
+}

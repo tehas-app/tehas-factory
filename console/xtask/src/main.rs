@@ -28,6 +28,8 @@
 //!   xtask gen-text-fixtures --out <fixtures dir>
 //!   xtask engine-check --wit <dir> --listing <file> --engine <file>
 //!   xtask resolver-check [nextest argument...]
+//!   xtask cached-step --name <step> [--inputs <pathspec>]... [--tool <cmd>]...
+//!         [--env <VAR>]... -- <command>...
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
 //! pack-release is scripts/pack-release.sh, whose header (the --script) is its
@@ -71,7 +73,9 @@
 //! .github/workflows/engine.yml runs on the plugin engine it built:
 //! src/engine.rs. resolver-check runs the workspace's tests under strace
 //! and names each test that asked the machine's resolver or reached a host
-//! off the machine: src/resolver.rs.
+//! off the machine: src/resolver.rs. cached-step runs a step of the gate, or
+//! replays the pass it had on the same inputs: src/cached_step.rs, the inputs
+//! of each step in src/select.rs.
 //!
 //! Exit: what the task says; 64 a task or an argument it does not know;
 //! kani-shard 65 a list or a shard it refuses, kani-ran 65 those and a run that
@@ -85,6 +89,7 @@ mod adapter_fetch;
 mod adapter_vet;
 mod adapter_wit;
 mod api_changes;
+mod cached_step;
 mod changelog;
 mod deploy;
 mod engine;
@@ -138,6 +143,7 @@ fn main() -> ExitCode {
         Some("gen-text-fixtures") => gen::run(&args[1..]),
         Some("engine-check") => engine_check(&args[1..]),
         Some("resolver-check") => resolver::run(&args[1..]),
+        Some("cached-step") => ExitCode::from(cached_step::run(&args[1..])),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
             eprintln!("       xtask pack-release --script <path> <argument>...");
