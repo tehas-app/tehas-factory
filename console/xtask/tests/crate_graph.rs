@@ -18,6 +18,7 @@ const LAYERS: &[&[&str]] = &[
     &["tehas-ports"],
     &["tehas-plugin-manifest", "tehas-adapter-api"],
     &["tehas-core"],
+    &["tehas-plugin-host"],
     &["attach", "tehas-forge-supervise", "tehas-plugin-api"],
     &[
         "store",
