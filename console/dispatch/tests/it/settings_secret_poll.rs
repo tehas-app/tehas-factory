@@ -159,8 +159,9 @@ fn over_all(name: &str, reads: Reads, serve: impl Fn(&str) -> Host) {
     let programs = TestDir::new("ssp-programs");
     let runs: Vec<_> = (0..PARTS)
         .map(|part| {
+            let law = format!("settings_secret_poll::{name}");
             let mut run = Command::new(std::env::current_exe().unwrap());
-            run.args(["--exact", &format!("settings_secret_poll::{name}"), "--nocapture"])
+            run.args(["--exact", &law, "--nocapture"])
                 .env(PART, part.to_string())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());

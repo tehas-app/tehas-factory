@@ -156,8 +156,10 @@ fn upgraded(w: &World) {
     }
     let c = rusqlite::Connection::open(state.join("tehas.db")).unwrap();
     c.pragma_update(None, "journal_mode", "WAL").unwrap();
-    c.execute_batch(include_str!("../../../store/tests/fixtures/store-v1.4.0.sql"))
-        .unwrap();
+    c.execute_batch(include_str!(
+        "../../../store/tests/fixtures/store-v1.4.0.sql"
+    ))
+    .unwrap();
     c.execute_batch(include_str!(
         "../../../store/tests/fixtures/store-v1.4.0-open.sql"
     ))

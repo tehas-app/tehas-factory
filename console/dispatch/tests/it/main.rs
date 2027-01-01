@@ -30,7 +30,6 @@ mod dispatch_limit;
 mod dispatch_lost;
 mod dispatch_millwright;
 mod dispatch_park;
-mod dispatch_park_hold;
 mod dispatch_park_record;
 mod dispatch_pause_label;
 mod dispatch_person_marks;

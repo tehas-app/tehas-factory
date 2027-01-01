@@ -30,7 +30,7 @@ pub fn refreshing_mark() -> Mark {
 /// fake behind it, and the head commit of pull request 50.
 pub struct Case {
     pub w: World,
-    pub served: Served,
+    pub _served: Served,
     pub world: Site,
     pub head: String,
 }
@@ -109,7 +109,7 @@ pub fn host(name: &str, world: &Site, more: &[&str]) -> Case {
         .unwrap_or_default();
     Case {
         w,
-        served,
+        _served: served,
         world: world.clone(),
         head,
     }

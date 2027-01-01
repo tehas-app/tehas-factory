@@ -1274,22 +1274,6 @@ impl World {
         })
     }
 
-    /// The edits of issue `n`'s own text or state the site was sent.
-    pub fn patched(&self, n: u64) -> Vec<Patched> {
-        fs::read_to_string(self.t.join(format!("calls/patched-{n}")))
-            .unwrap_or_default()
-            .split('\0')
-            .filter_map(|b| serde_json::from_str::<Value>(b).ok())
-            .map(|v| {
-                let field = |k: &str| v[k].as_str().map(str::to_string);
-                Patched {
-                    title: field("title"),
-                    body: field("body"),
-                }
-            })
-            .collect()
-    }
-
     /// Whether the poll changed no issue: no mark, no edit of a text.
     pub fn untouched(&self) -> bool {
         let edited = fs::read_dir(self.t.join("calls")).is_ok_and(|d| {
@@ -1297,22 +1281,6 @@ impl World {
                 .any(|e| e.file_name().to_string_lossy().starts_with("patched-"))
         });
         self.marks(None) == 0 && !edited
-    }
-
-    /// Whether issue `n` was written with `title` and a text that starts
-    /// with `text`.
-    pub fn wrote(&self, n: u64, title: Option<&str>, text: &str) -> bool {
-        self.patched(n).iter().any(|p| {
-            p.title.as_deref() == title && p.body.as_deref().is_some_and(|b| b.starts_with(text))
-        })
-    }
-
-    /// Whether the poll closed issue `n` as not planned.
-    pub fn closed(&self, n: u64) -> bool {
-        self.writes_of(n).contains(&tehas_ports::Write::Close {
-            ticket: tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap()),
-            reason: tehas_ports::CloseReason::NotPlanned,
-        })
     }
 
     /// Whether the poll assigned issue `n` to anyone, as a write of the
@@ -1703,17 +1671,6 @@ impl World {
         );
     }
 
-    /// The texts the code host's adapter sent as comment `id`'s edits, in
-    /// their order.
-    pub fn edited(&self, id: u64) -> Vec<String> {
-        fs::read_to_string(self.t.join(format!("calls/edited-{id}")))
-            .unwrap_or_default()
-            .split('\0')
-            .filter(|b| !b.is_empty())
-            .map(str::to_string)
-            .collect()
-    }
-
     /// The park of #7's current cycle on record, Null without one.
     pub fn park_of(&self) -> Value {
         self.row(&["park-show", "7"])["park"].clone()
@@ -1997,14 +1954,6 @@ impl World {
         let mut v: Vec<(usize, String)> = counts.into_iter().map(|(p, n)| (n, p)).collect();
         v.sort_by(|a, b| b.cmp(a));
         v
-    }
-
-    /// The writes the host's shim of gh logged.
-    pub fn writes(&self) -> usize {
-        self.read_home(Home::new(&self.home).state(State::AdapterWrites))
-            .lines()
-            .filter(|l| !l.is_empty())
-            .count()
     }
 
     /// The names of the files in a directory, sorted.
