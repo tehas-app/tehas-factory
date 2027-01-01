@@ -34,7 +34,7 @@ use tehas_plugin_api::grant::{Grant, Grants};
 use tehas_plugin_api::host::Host;
 use wasmtime::component::Component;
 
-mod clone_git;
+use crate::clone_git;
 #[path = "git_laws/programs.rs"]
 mod programs;
 #[path = "git_laws/status.rs"]
@@ -72,7 +72,7 @@ fn run_with<R>(
     body: impl FnOnce(&mut Probe<'_>) -> wasmtime::Result<R>,
 ) -> Result<R, Ended> {
     let operator = Operator::new(1).expect("an operator");
-    let component = Component::new(operator.engine(), include_str!("git_laws/probe.wat"))
+    let component = Component::new(operator.engine(), include_str!("../git_laws/probe.wat"))
         .expect("the probe compiles");
     let mut imports = Imports::new(&operator);
     add_git(&mut imports).expect("the git functions link");

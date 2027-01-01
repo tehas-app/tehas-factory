@@ -57,7 +57,7 @@ fn run<R>(
     tokens: u32,
     body: impl FnOnce(&mut Probe<'_>) -> wasmtime::Result<R>,
 ) -> (Budget, Result<R, Ended>) {
-    let component = Component::new(operator.engine(), include_str!("model_laws/probe.wat"))
+    let component = Component::new(operator.engine(), include_str!("../model_laws/probe.wat"))
         .expect("the probe compiles");
     let mut imports = Imports::new(operator);
     add_model(&mut imports).expect("the model function links");

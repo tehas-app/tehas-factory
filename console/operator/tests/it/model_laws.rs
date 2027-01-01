@@ -48,7 +48,7 @@ fn run<R>(
     body: impl FnOnce(&mut Probe<'_>) -> wasmtime::Result<R>,
 ) -> Result<R, Ended> {
     let operator = Operator::new(1).expect("an operator");
-    let component = Component::new(operator.engine(), include_str!("model_laws/probe.wat"))
+    let component = Component::new(operator.engine(), include_str!("../model_laws/probe.wat"))
         .expect("the probe compiles");
     let mut imports = Imports::new(&operator);
     add_model(&mut imports).expect("the model function links");
@@ -86,7 +86,7 @@ fn held_run(
     time: Duration,
     body: impl FnOnce(&mut Probe<'_>) -> wasmtime::Result<()>,
 ) -> (Budget, Result<(), Ended>) {
-    let component = Component::new(operator.engine(), include_str!("model_laws/probe.wat"))
+    let component = Component::new(operator.engine(), include_str!("../model_laws/probe.wat"))
         .expect("the probe compiles");
     let mut imports = Imports::new(operator);
     add_model(&mut imports).expect("the model function links");
@@ -1000,7 +1000,7 @@ fn the_credential_and_the_endpoint_never_ride_the_channel() {
 /// The two-row probe: `git.head` and `model.chat`, so one run can hold
 /// its host-call places with abandoned `git` calls and then make a model
 /// call, as the law of the deadline below asks.
-const BOTH_PROBE: &str = include_str!("model_laws/both.wat");
+const BOTH_PROBE: &str = include_str!("../model_laws/both.wat");
 
 /// Law: a model call that never started gives back its whole reservation
 /// and sends no frame: with the run's four host calls holding its places

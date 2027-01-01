@@ -5,7 +5,7 @@
 //! table stands in a test binary of its own: a law of another file must
 //! never answer while the walk is forced, and none may race the switch.
 
-mod links;
+use crate::links;
 
 use std::fs;
 

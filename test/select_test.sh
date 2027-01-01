@@ -220,8 +220,8 @@ own_health=$T_ROOT/console/ops/src/supervise.rs; t_contains "$(grep -A1 current_
 own_ahead=$T_ROOT/console/ops/src/update/ahead.rs; t_contains "$(grep -A4 current_exe "$own_ahead")" 'update::ahead::tests::the_child_that_updates'
 own_engine=$T_ROOT/console/operator/src/main.rs
 t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").join("engine.wasm")'
-own_units=$T_ROOT/console/operator/tests/user_units/mod.rs
-t_eq "$(grep -A1 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args(["--exact", "with_no_program_installed_nothing_listens"])'
+own_units=$T_ROOT/console/operator/tests/it/user_units/mod.rs
+t_eq "$(grep -A3 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args([\n "--exact",\n "gate_real_laws::with_no_program_installed_nothing_listens",'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
   grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_rukas" -e "$own_holds" -e "$own_health" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_apart_git" -e "$own_reader" -e "$own_apart" -e "$own_kinds" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_ahead" -e "$own_cause" -e "$own_panic" -e "$own_engine" -e "$own_units" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}

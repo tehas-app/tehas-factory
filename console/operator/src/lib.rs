@@ -39,13 +39,13 @@
 //!   ending becomes a gate's reading, and the asker's side of the door's
 //!   wire.
 //!
-//! The laws are in `tests/limits.rs`, `tests/fs_laws.rs`,
-//! `tests/log_laws.rs`, `tests/git_laws.rs` and `tests/model_laws.rs`, on
-//! WAT components, in `tests/vet_laws.rs`, in `tests/nofollow_laws.rs`
-//! and `tests/walk_laws.rs` for the opens that follow no link (the
+//! The laws are in `tests/it/limits.rs`, `tests/it/fs_laws.rs`,
+//! `tests/it/log_laws.rs`, `tests/it/git_laws.rs` and `tests/it/model_laws.rs`, on
+//! WAT components, in `tests/it/vet_laws.rs`, in `tests/it/nofollow_laws.rs`
+//! and `tests/it/walk_laws.rs` for the opens that follow no link (the
 //! fallback walk stands in a binary of its own, its switch being one of
-//! the whole process), in `tests/rundir_laws.rs` for the run directories
-//! the door places, and in `tests/service_laws.rs` and `tests/ask_laws.rs`
+//! the whole process), in `tests/it/rundir_laws.rs` for the run directories
+//! the door places, and in `tests/it/service_laws.rs` and `tests/it/ask_laws.rs`
 //! for the door and the gate's reading of one ask.
 
 // The chain names these of core's door from one place; today only the

@@ -14,7 +14,7 @@ use wasm_encoder::{
     Component, EntityType, ImportSection, Module, NameSection, TypeSection, ValType,
 };
 
-mod padded;
+use crate::padded;
 
 use padded::pad;
 
@@ -184,7 +184,7 @@ const GATE: &str = "hook:before:cycle.started";
 /// of the plugin world, committed compiled beside these laws, the way a
 /// componentize-js build stands at a plugin's hook entry.
 fn component() -> Vec<u8> {
-    include_bytes!("service_laws/probe.wasm").to_vec()
+    include_bytes!("../service_laws/probe.wasm").to_vec()
 }
 
 /// The manifest of a gated plugin: its hook at the point names `entry`,

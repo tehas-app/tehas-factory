@@ -409,7 +409,7 @@ checkout alone while the gate runs, or run it again. It fails with git's own
 words where git could not read the checkout when the run began, and is skipped
 only where there is no git checkout at all.
 
-Four laws in `console/operator/tests/gate_real_laws.rs` stand the operator's
+Four laws in `console/operator/tests/it/gate_real_laws.rs` stand the operator's
 units under your user's own service manager. The three that start the
 operator's service need a manager that can hide the homes from a unit and give
 it private devices: a host that keeps user namespaces from ordinary programs
@@ -424,7 +424,7 @@ once at the same commit on a host that can, from `console/`, with a short
 a law that cannot run fail with its reason, as any value but 0 does:
 
 ```
-TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test gate_real_laws
+TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test it gate_real_laws::
 ```
 
 `.pi/verify-cmd-fast` is `scripts/verify.sh --changed`, for the classic driver

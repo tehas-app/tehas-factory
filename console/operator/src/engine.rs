@@ -8,7 +8,7 @@
 //! wall clock and a steady clock. The steady clock is a counter that moves
 //! 10 ms each time it is read, so what the engine's collector does, and the
 //! memory a run takes, depend on the run and not on how busy the host is.
-//! There are no timers. The law `tests/engine_memory_laws.rs` lowers this
+//! There are no timers. The law `tests/it/engine_memory_laws.rs` lowers this
 //! step for its runs, as the node harness's L43 and L44 of
 //! `tools/engine/laws.mjs` do for its own face.
 

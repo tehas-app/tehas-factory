@@ -115,8 +115,8 @@ fn the_hoststats_plugin_copies_its_feed() {
         return;
     };
     let code = driver(&[
-        ("main.js", include_str!("engine_laws/hoststats/main.js")),
-        ("host.js", include_str!("engine_laws/hoststats/host.js")),
+        ("main.js", include_str!("../engine_laws/hoststats/main.js")),
+        ("host.js", include_str!("../engine_laws/hoststats/host.js")),
     ]);
     let feed = tempfile::tempdir().expect("the feeds");
     fs::write(feed.path().join("host.json"), "{\"load\":1}").expect("the feed stands");
@@ -145,14 +145,14 @@ fn the_example_plugin_greets() {
         return;
     };
     let code = driver(&[
-        ("main.js", include_str!("engine_laws/example/main.js")),
-        ("hello.js", include_str!("engine_laws/example/hello.js")),
+        ("main.js", include_str!("../engine_laws/example/main.js")),
+        ("hello.js", include_str!("../engine_laws/example/hello.js")),
         (
             "identity.js",
-            include_str!("engine_laws/example/identity.js"),
+            include_str!("../engine_laws/example/identity.js"),
         ),
-        ("nota.js", include_str!("engine_laws/example/nota.js")),
-        ("score.js", include_str!("engine_laws/example/score.js")),
+        ("nota.js", include_str!("../engine_laws/example/nota.js")),
+        ("score.js", include_str!("../engine_laws/example/score.js")),
     ]);
     let got = returned(ask(service, "example", code.clone(), |_| ()));
     assert_eq!(got["message"], "Hello, world");

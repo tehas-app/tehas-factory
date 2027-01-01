@@ -1,5 +1,5 @@
 ;; Grows what counts in a run's memory: a linear memory of one core
-;; instance, one of a second core instance, and a table (tests/limits.rs).
+;; instance, one of a second core instance, and a table (tests/it/limits.rs).
 ;; Each export answers what memory.grow or table.grow answers.
 
 (component

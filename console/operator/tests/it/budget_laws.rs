@@ -31,7 +31,7 @@ use tehas_plugin_api::host::Host;
 use tehas_plugin_api::port::{Fs, Git, Log};
 use wasmtime::component::Component;
 
-mod clone_git;
+use crate::clone_git;
 
 use clone_git::git;
 
@@ -112,7 +112,7 @@ fn run<R>(
     body: impl FnOnce(&mut Exports<'_, Host<Ports>>, &Ports) -> wasmtime::Result<R>,
 ) -> (Result<R, tehas_operator::Ended>, Ports) {
     let operator = Operator::new(1).expect("an operator");
-    let component = Component::new(operator.engine(), include_str!("fs_laws/probe.wat"))
+    let component = Component::new(operator.engine(), include_str!("../fs_laws/probe.wat"))
         .expect("the probe compiles");
     let ports = Ports {
         files: Files::new(roots, budget.clone()),
