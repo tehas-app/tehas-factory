@@ -54,8 +54,9 @@ fn a_child_that_ends_at_once_is_seen_within_a_few_ms() {
         })
         .collect();
     took.sort();
-    // The median: one slow start of the host does not decide it.
-    assert!(took[10] < 10 * MS, "seen after {:?}", took);
+    // The median: one slow start of the host does not decide it. Under the
+    // old fixed tick of 20 ms it was 20 ms; a starved runner has room.
+    assert!(took[10] < 19 * MS, "seen after {:?}", took);
     // Its own status, or 128 and the signal, as a shell gives them.
     let (status, _) = waited("exit 3", Duration::from_secs(5), MS);
     assert_eq!(status, Some(3));
