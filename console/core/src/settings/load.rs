@@ -116,6 +116,9 @@ pub(super) const KEPT: &[&str] = &[
     // The tests' resolver (adapter-api/src/names.rs), which only a build with
     // debug assertions reads, so a program a test runs asks no real resolver.
     "TEHAS_TEST_RESOLVER",
+    // The dispatcher's test clock (dispatch/src/clock.rs), which only a build
+    // with debug assertions reads, so a test's poll runs at its time.
+    "TEHAS_DISPATCH_TEST_NOW",
     // The live run's record of served calls (adapter-api/src/record.rs), so a
     // record switched on for a command stays on for what it runs. Unset or
     // empty is off.

@@ -69,6 +69,7 @@ pub const UNRULED: &[(&str, &str)] = &[
         "read by the installer inside the release: the base it makes the release's root's-alone staging place under",
     ),
     ("TEHAS_FLAGS_TEST_NOW", "a test's clock"),
+    ("TEHAS_DISPATCH_TEST_NOW", "a test's clock"),
     ("TEHAS_STORE_TEST_NOW", "a test's clock"),
     (
         "TEHAS_STORE_TEST_BUSY_REPORT",
