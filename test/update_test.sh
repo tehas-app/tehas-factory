@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for libexec/update, the bash that asks the console whether it answers
 # and then execs it. What the console's update does is tested in Rust, in
-# console/tests/update*.rs.
+# console/tests/it/update*.rs.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1

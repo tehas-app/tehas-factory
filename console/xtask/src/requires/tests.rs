@@ -10,7 +10,7 @@ fn told(tag: &str, industry: &str, first: &str) -> Result<Option<String>, String
     held(tag, Some(&file(industry)), Some(&file(first)))
 }
 
-/// What the reader refuses the schema refuses too: console/tests/json_contract.rs.
+/// What the reader refuses the schema refuses too: console/tests/it/json_contract.rs.
 #[test]
 fn the_shipped_file_reads_and_another_shape_does_not() {
     let api = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api");

@@ -2,7 +2,7 @@
 //! the ports' fake: the mark on the issue, who took it off, and an answer
 //! which cannot be read decide (AGENTS.md rule 5). The one-shot gate, the
 //! flag the carry writes and the words it says are proven end to end in
-//! console/tests/update_carry.rs. The fake answers over the console's own
+//! console/tests/it/update_carry.rs. The fake answers over the console's own
 //! caller socket, as the console takes its ports from the operator.
 
 use std::sync::Arc;

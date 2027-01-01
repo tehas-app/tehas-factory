@@ -2,7 +2,7 @@
 # Tests for the follow-up steps: what the files of host/ and install.sh's own
 # table must agree on with the console's. Which sources ask for which step, what
 # counts as a step line, their order and the record are the Rust tests of
-# console/ops/src/update/steps.rs and console/tests/update.rs.
+# console/ops/src/update/steps.rs and console/tests/it/update.rs.
 # shellcheck disable=SC2016  # snippets are expanded by the shell under test
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1

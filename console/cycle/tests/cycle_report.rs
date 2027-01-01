@@ -1,6 +1,6 @@
 //! What a report goes by: the settings its cycle started with, and the issue
 //! when the store is gone. What it says for each end is the other cycle_*
-//! tests; the console in front of it is console/tests/cycle_front.rs.
+//! tests; the console in front of it is console/tests/it/cycle_front.rs.
 
 mod common;
 

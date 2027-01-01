@@ -6,8 +6,8 @@
 # tests), so the documented security options have one home in the tests: the
 # literal below. It is not read from
 # console/core/src/sandbox.rs, which is the code under test. The manual
-# session and the planning turn are tested in Rust now (console/tests/dev.rs
-# and console/tests/plan_turns.rs), against the same literal of
+# session and the planning turn are tested in Rust now (console/tests/it/dev.rs
+# and console/tests/it/plan_turns.rs), against the same literal of
 # console/cycle/tests/docker_args/.
 #
 # Every helper reads the arguments of one docker call on standard input, one

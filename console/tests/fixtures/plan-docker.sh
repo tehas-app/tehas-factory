@@ -1,4 +1,4 @@
-# The docker stub of the plan suites, console/tests/plan.rs and
+# The docker stub of the plan suites, console/tests/it/plan.rs and
 # plan_turns.rs: it answers `info` and
 # `--capabilities` from the case's files, records each call under calls/,
 # and plays the container of a planning turn. @GIT@ is replaced by the

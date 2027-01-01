@@ -1,7 +1,7 @@
 //! `console preview choose`: which open pull requests get a preview. These are
 //! the rules of the header of src/preview.rs, run on the choice itself. What
 //! the process prints for a page it cannot read and for a wrong argument is in
-//! console/tests/preview_choose.rs.
+//! console/tests/it/preview_choose.rs.
 
 use super::{choose, lines_of, read_pages};
 use serde_json::{json, Value};

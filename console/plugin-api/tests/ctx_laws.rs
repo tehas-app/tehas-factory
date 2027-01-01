@@ -320,7 +320,7 @@ fn login_table() -> Vec<String> {
 
 /// The ways `value` breaks api/plugin-ctx.schema.json, as the repo's
 /// checker test/schema.jq prints them: "" when it fits. Called the way
-/// `schema_errors` in console/tests/common/mod.rs calls it.
+/// `schema_errors` in console/tests/it/common/mod.rs calls it.
 fn checker_errors(value: &str) -> String {
     let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
     let out = std::process::Command::new("jq")

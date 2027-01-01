@@ -797,7 +797,7 @@ mod tests {
                         }
                     } else if word.starts_with("--") {
                         // A flag's own building mark is the surface's to read
-                        // (console/tests/surface.rs); the flag is documented
+                        // (console/tests/it/surface.rs); the flag is documented
                         // all the same.
                         let flag = word.split_once(":building=").map_or(word, |(f, _)| f);
                         assert!(row.flags.insert(flag.into()), "{l}");
@@ -913,7 +913,7 @@ mod tests {
     fn a_command_of_a_building_feature_is_marked_and_only_while_it_builds() {
         use tehas_core::features::{Stage, FEATURES};
         // A shipped feature's command stays marked while it is on the open
-        // list of console/tests/surface.rs, which owns that list.
+        // list of console/tests/it/surface.rs, which owns that list.
         let open = include_str!("../tests/surface.rs");
         let pinned = pinned();
         let mut marked: Vec<(&str, &str)> = Vec::new();

@@ -292,7 +292,7 @@ fn a_crate_whose_tests_run_the_stores_program_selects_the_store_and_no_more() {
         "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch"
     );
     assert_eq!(
-        t.pick_ws(&["console/tests/console.rs"]),
+        t.pick_ws(&["console/tests/it/console.rs"]),
         "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch"
     );
 }

@@ -100,7 +100,7 @@ fn items_lines(text: &str) -> usize {
 /// tests of its one file stand once and last, and this file, for its samples.
 const MAY: [&str; 3] = [
     "console/core/src/testing.rs",
-    "console/tests/store_paths.rs",
+    "console/tests/it/store_paths.rs",
     "console/xtask/tests/product_code.rs",
 ];
 
