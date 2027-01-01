@@ -1,7 +1,7 @@
 {
   "schemaVersion": 5,
-  "version": "3.3.0",
-  "commit": "418ba75d16de02ea2fb215f38697a3f8f6285cbe",
+  "version": "3.4.0",
+  "commit": "f0d93eb55b8976f707771608d6543d96f929fbdc",
   "contracts": {
     "exitCodes": {
       "version": 3,
