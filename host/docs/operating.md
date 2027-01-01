@@ -853,53 +853,16 @@ The shadow that decided beside the bash report is gone with it.
 ## 4. Review and merge
 
 The pull request comes from the bot (the factory's app or bot account) against the product's default
-branch (in the example, `main`). It has passed the product's fast gate, its
-full gate, its smoke command and pi-rukas's six-pass review, but none of those
-is a human reading the diff. Nothing merges on its own.
+branch (in the example, `main`). One whose issue is in `tehas:awaiting-merge` has passed the project's
+gate, lean's review and the checks of the pull request, but none of those is a human reading the diff.
+Merging by itself is off unless you switch it on.
 
-Each finding of the six-pass review has a severity: CRITICAL, HIGH, MEDIUM or
-LOW. Which severity stops a cycle is the product's decision, not the reviewer's
-and not pi-rukas's. pi-rukas reads it from the product repository's doctrine
-(`AGENTS.md`, or `CLAUDE.md` when the product has one), at the commit the cycle
-started from, so a cycle cannot lower its own bar mid-run. Where the doctrine
-states none, pi-rukas takes its own default, which is HIGH from v0.14.50 and was
-MEDIUM up to v0.14.49. This repository's `AGENTS.md` states no bar, because rule
-7 gives that file to a person, so a cycle here blocks at HIGH: pi-rukas's
-default is what applies today. The bar the platform repository decided is
-recorded in `docs/adr/0002-review-severity-policy.md`, a record in the source
-rather than a file on a host; the ADR still names MEDIUM, the bar of the
-pi-rukas release that defaulted to it, so a person updating it to HIGH and
-adding the sentence below to `AGENTS.md` is what makes the decided bar the one a
-cycle reads. A finding at the bar or above sends the change
-back to a fix step and the review runs again, up to two rounds from pi-rukas
-v0.14.49 (three before it). Only LOW findings may be
-deferred: they are notes on the pull request and start no fix round. A CRITICAL
-finding blocks whatever the bar says.
-
-The sentence `AGENTS.md` has to carry is one pi-rukas can read: one sentence
-that names the bar with a relation, `This repository blocks at HIGH severity and
-above.` pi-rukas takes
-the severity out of the sentence the judge quotes and checks that sentence
-against the file word for word, so a paraphrase that names the severities
-without the relation is a silent no-op and the cycle takes the default again.
-While the sentence is missing a cycle's log records the verdict as `unstated`.
-
-An instance can set the bar itself with `PI_ENSEMBLE_REVIEW_THRESHOLD`, which
-wins over what the product says (see [Commands](/tools#instance-settings)).
-tehas passes that line through without checking it, and pi-rukas honours it only
-when it reads as one of the four severities: a value that is not one of them is
-ignored, not refused with 78. With neither, pi-rukas's default: MEDIUM up to
-v0.14.49, HIGH from v0.14.50. Because the default moved, the
-[`runs` table](/analytics#runs) keeps the pi-rukas version of each run,
-so runs of the two bars can be told apart.
-
-Two rounds is the most a review takes from pi-rukas v0.14.49, three before it.
-A CRITICAL finding parks the cycle. A round cap reached with only MEDIUM and
-HIGH findings left, an approving
-adversarial review, and those findings posted as a comment on the pull request,
-carries on to the gate with the findings named on the pull request instead of
-parking; a post that fails parks. A review that runs out of its time budget
-parks whatever the findings are.
+Read the list of findings before you merge. Which findings the review mends, which hold a pull request
+back and which it only lists is told under [Choosing the driver](#choosing-the-driver), in "What a lean
+run does". Only findings of grade CRITICAL and HIGH can hold one back, and only when a check proved
+them. That is fixed in pi-rukas: no sentence of `AGENTS.md` and no setting of an instance moves it
+for a cycle. What `PI_ENSEMBLE_REVIEW_THRESHOLD` still does stands in
+[Commands](/tools#instance-settings).
 
 A pull request that waits while other work merges may start to conflict with
 the branch. Where the instance turns [refreshes](#refreshes) on, the factory
@@ -2213,7 +2176,7 @@ exits 78.
   every slot can be used while two pull requests wait. Unreviewed pull
   requests are the queue you control.
 - A self-hosted model endpoint has few real slots per model, so a cycle takes
-  a while; the six-pass review is the slowest part.
+  a while.
 
 - No new cycle while the branch is red, when the instance sets
   `TEHAS_BRANCH_CHECK`: each poll asks the adapter for that check on the head
@@ -2281,8 +2244,8 @@ cycle ends one step later:
 Reckon it before you set them. With 21600 seconds and a gate that starts 90 minutes into the cycle,
 all runs together have 119 minutes and one run of the roster has 59. A roster of 45 minutes, at the change
 and at its base, a `verify.fast` of 5 and a `verify.full` of 45 make 140, and are cut, though
-each is far below its own bound. A red gate can also bring one more round of work and the whole gate
-once more.
+each is far below its own bound. A red gate, or a fault that the review proved, can also bring up to
+three more rounds of work, each with the whole gate once more.
 
 When the roster's run was green and was the same command as `verify.full`, or ran the whole tree
 with the same runner, the gate after the build does not run `verify.full` as well.

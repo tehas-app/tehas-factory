@@ -241,7 +241,7 @@ the check out in silence (see [What a poll costs](/operating#what-a-poll-costs))
 | `TEHAS_PLAN_MAX_TURNS`          | `20`                                     | Turns a planning session may take before it is ended. A whole number of at least 1, at most 9 digits. The poll reads it again by the same rule and stops with 78 on a value it cannot read |
 | `TEHAS_PLAN_TIMEOUT`            | `7200`                                   | Seconds before one planning turn is given up. At most 7200, 2 hours: the unit of a turn runs to that limit plus a quarter of an hour (see [the host manual](/host#time-limits)) |
 | `PI_ENSEMBLE_HOST_ALIASES`      | empty                                    | `name:address` pairs the sandbox must resolve, comma separated, such as `models.example:192.0.2.10`. A name is letters, digits, `.` and `-`; an address is an IPv4 or IPv6 address, the IPv6 one bare or in brackets, or `host-gateway`. Docker's `name=address` form is taken too. Anything else stops every command with 78, and no container is started with it |
-| `PI_ENSEMBLE_REVIEW_THRESHOLD`  | unset                                    | Optional. The code-review severity that blocks a change in a cycle: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`. Read by pi-rukas, not by tehas, and it wins over the severity the product's doctrine (`AGENTS.md` or `CLAUDE.md`) states. Unset, or anything other than those four words: pi-rukas ignores it and uses the severity that doctrine states, and when it states none pi-rukas's default: MEDIUM up to v0.14.49, HIGH from v0.14.50. tehas does not check this value and does not stop with 78 over it. A `CRITICAL` finding blocks whatever this says |
+| `PI_ENSEMBLE_REVIEW_THRESHOLD`  | unset                                    | Since 2.4 it changes nothing of how a cycle is judged: see [Review and merge](/operating#4-review-and-merge). A host whose `instance.env` still has the line starts cycles as before. Only the code review that a person asks for in a session of `tehas dev` goes by it: the severity that blocks there, `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`. Read by pi-rukas; tehas does not check the value |
 | `PI_ENSEMBLE_IMAGE`             | `tehas/pi-rukas:uid<uid>`                | The sandbox image. Only its tag is the instance's to change: `sandbox/build.sh` tags what it builds under the default repository, and `tehasbot clean` takes the dated tags of that name, so a setting with another repository leaves the build's dated tags uncleaned |
 
 Beside the two in the table, `TEHAS_GITHUB_APP_KEY` is read as
@@ -319,8 +319,7 @@ polyfill adds an input, it does not open one the runner keeps to itself. The
 labels are read only when the runner's answer lacks an input, and the run log
 says each input a polyfill took. Unlike a
 `TEHAS_*` setting, a malformed value here is not refused with 78: it reaches
-pi-rukas and pi-rukas decides what to do with it, which for
-`PI_ENSEMBLE_REVIEW_THRESHOLD` is to ignore it. The channel also carries
+pi-rukas and pi-rukas decides what to do with it. The channel also carries
 pi-rukas levers that loosen a cycle's own guards, `PI_ENSEMBLE_PROTECTED_PATHS`
 and `PI_ENSEMBLE_POLICY_JUDGE` among them. tehas sets neither, and setting one
 is a person's decision on the instance, never something a cycle can do for

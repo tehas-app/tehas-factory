@@ -123,7 +123,7 @@ fn the_runner_of_v300_takes_a_cycle_and_names_the_settings_it_dropped() {
 }
 
 /// The runner of 3.4 publishes the exit codes as version 3, which adds the code
-/// of its verb merge-audit alone, and takes what a cycle gives one of 3.0.
+/// of its verbs merge-check and merge-audit, and takes what a cycle gives one of 3.0.
 #[test]
 fn the_runner_of_v340_takes_a_cycle_as_the_one_of_v300_does() {
     let given = format!(

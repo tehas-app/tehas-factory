@@ -53,14 +53,13 @@ repositories.
    the dispatcher takes it off the issue, says so in a comment, and logs it.
 3. The dispatcher polls the queue every two minutes, picks the issue and labels
    it `tehas:running`.
-4. Pi starts in the sandbox and pi-rukas runs the cycle: explore, plan, a
-   worktree for each workstream, develop.
-5. The project's own gates run: the commands in `.pi/verify-cmd`,
-   `.pi/verify-cmd-full` and `.pi/smoke-cmd`.
-6. A second agent attacks the patch before anything is committed.
-7. The cycle commits, opens a pull request and reviews it in six passes:
-   security, error handling, type safety, performance, architecture and
-   simplicity.
+4. Pi starts in the sandbox and pi-rukas runs the cycle with lean: one agent
+   builds the change and another one finishes it.
+5. The project's own gate runs, as `.pi/work.json` names it.
+6. Two reviewers read the whole change against the issue, and one more session
+   mends what it can of their findings.
+7. The cycle opens a pull request. A reviewer writes a check for each finding,
+   and the checks are run.
 8. The dispatcher labels the issue `tehas:awaiting-merge`, comments the link
    and posts token usage for each agent role on the pull request.
 9. A person reviews and merges. Tehas never merges, deploys or touches

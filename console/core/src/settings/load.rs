@@ -3928,11 +3928,9 @@ mod tests {
 
     /// Settings the example instance names whose rule lives with the program
     /// that reads them, not in the table.
-    const RULED_ELSEWHERE: [&str; 4] = [
+    const RULED_ELSEWHERE: [&str; 3] = [
         // A default of this load: the sandbox image.
         "PI_ENSEMBLE_IMAGE",
-        // pi-rukas reads it in the container.
-        "PI_ENSEMBLE_REVIEW_THRESHOLD",
         // A pin of versions.env, read by core/src/rukas.rs.
         "PI_RUKAS_IMAGE_DIGEST",
         // A knob of a run, read before the load (ops/src/update/wait.rs).
