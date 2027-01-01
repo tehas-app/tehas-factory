@@ -1457,7 +1457,7 @@ fn a_versions_env_with_no_pi_rukas_follow_leaves_the_image_alone() {
 /// and the manual of this version speaks of another: the update says so.
 #[test]
 fn an_update_says_that_the_host_s_own_line_keeps_an_older_pi_rukas() {
-    const SAID: &str = "pi-rukas: PI_RUKAS_FOLLOW=release:3.0 in instance.env keeps this host on pi-rukas 3.0, while the manual speaks of 3.4: before 3.3 lean takes back the test files that a run writes. Take the line out to follow 3.4, and run tehas update again";
+    const SAID: &str = "pi-rukas: PI_RUKAS_FOLLOW=release:3.0 in instance.env keeps this host on pi-rukas 3.0, while the manual speaks of 3.4: before 3.3 lean takes back the test files that a run writes, and before 3.2 no merge-paused ticket stops a merge. Take the line out to follow 3.4, and run tehas update again";
     let now = format!("PI_RUKAS_FOLLOW={}", tehas_core::rukas::LINES.follow);
     for (line, said) in [("PI_RUKAS_FOLLOW=release:3.0", true), (now.as_str(), false)] {
         let mut h = host("stays", 0, "");

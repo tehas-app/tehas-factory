@@ -534,7 +534,7 @@ impl Run<'_> {
 /// pi-rukas line `line`, older than the one this version follows.
 fn stays_line(line: &str) -> String {
     let now = LINES.follow.trim_start_matches("release:");
-    format!("pi-rukas: PI_RUKAS_FOLLOW=release:{line} in instance.env keeps this host on pi-rukas {line}, while the manual speaks of {now}: before 3.3 lean takes back the test files that a run writes. Take the line out to follow {now}, and run tehas update again")
+    format!("pi-rukas: PI_RUKAS_FOLLOW=release:{line} in instance.env keeps this host on pi-rukas {line}, while the manual speaks of {now}: before 3.3 lean takes back the test files that a run writes, and before 3.2 no merge-paused ticket stops a merge. Take the line out to follow {now}, and run tehas update again")
 }
 
 /// The status of a run install.sh did not finish. In check mode nothing was

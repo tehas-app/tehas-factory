@@ -217,8 +217,8 @@ below says.
   `instance.env`. Without either, a green run waits in `tehas:awaiting-merge`
   for a person. Protect the branch first:
   [before a cycle may merge](#before-a-cycle-may-merge).
-  To pause the merges of every cycle of the product, open a ticket in its
-  repository with the label `merge-paused`, spelt so, in small letters. No
+  To pause the merges of every cycle of the product, with pi-rukas 3.2 or later,
+  open a ticket in its repository with the label `merge-paused`, spelt so, in small letters. No
   cycle merges once GitHub lists that ticket: each green pull request waits for
   a person. Close the ticket, or take the label off, and cycles merge again.
   GitHub can take a while to list a label that was just put on, so a cycle that
