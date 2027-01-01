@@ -1279,7 +1279,7 @@ Without `--json`, one line each, oldest first.
 `api/history.schema.json` in the source says what the object holds, with
 `api/history.sample.json` and `api/history.empty.json` beside it: a listing of
 three ends of two issues and an empty listing. The two are what the command
-prints, so `console/tests/json_contract.rs` keeps them in step with it, and a
+prints, so `console/tests/it/json_contract.rs` keeps them in step with it, and a
 program can copy them into its own tests. One schema of `runs` covers both
 kinds of line, so a field only one kind prints is optional there and `kind`
 says which line it belongs to. The table gives every field of the schema as the
@@ -2120,7 +2120,7 @@ events is 2.1.
 
 `api/event.schema.json` says what it holds, and checks `data` by `event` and
 `when`. `api/event-page.schema.json` is the envelope a page takes: `when`
-`after` alone. `console/tests/events_contract.rs` holds the samples to both.
+`after` alone. `console/tests/it/events_contract.rs` holds the samples to both.
 
 | Field | Meaning |
 | --- | --- |

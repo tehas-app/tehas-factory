@@ -286,7 +286,7 @@ mod tests {
     }
 
     // The script is run by the integration tests
-    // (console/tests/check_product.rs): a test here that spawns a process
+    // (console/tests/it/check_product.rs): a test here that spawns a process
     // would hold the descriptors of the tests beside it across a fork, a lock
     // among them.
     #[test]

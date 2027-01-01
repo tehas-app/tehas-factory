@@ -2,7 +2,7 @@
 # Tests for lib/adapter-app.sh and the bash around the app's token: the settings
 # that name the app, tehas_github_app_env and env.sh. The token
 # itself, tehasbot adapter-token, tehas adapter check and console ids record are
-# tested in Rust (console/tests/adapter_app.rs).
+# tested in Rust (console/tests/it/adapter_app.rs).
 # openssl and curl are stubs: no key is read, no network is asked.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh

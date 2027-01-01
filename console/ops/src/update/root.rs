@@ -367,7 +367,7 @@ fn on_this_machine(project: &str) -> Stands {
 /// The unit tests of this crate word the step for a machine with no copy, and
 /// not for the one they run on: the work image of a cycle has a folder there.
 /// A test of another copy hands it in; that a program asks its machine is held
-/// by the whole runs of console/tests/update.rs.
+/// by the whole runs of console/tests/it/update.rs.
 #[cfg(test)]
 fn on_this_machine(_: &str) -> Stands {
     Stands::Nothing

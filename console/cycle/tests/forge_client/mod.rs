@@ -1,6 +1,6 @@
 //! tehas-forge itself, the container's client of forge.sock, run in the
 //! test's own process on the socket the supervisor of a cycle, a turn or a
-//! session serves (console/tests/forge/mod.rs takes this module too).
+//! session serves (console/tests/it/forge/mod.rs takes this module too).
 
 use std::ffi::OsString;
 use std::path::Path;

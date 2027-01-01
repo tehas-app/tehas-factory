@@ -230,7 +230,7 @@ fn a_status_with_a_part_left_out_is_its_sample() {
     let whole = read(include_str!("../../../../../api/read-status.empty.json"));
     let put = |file: &str, v: Value| std::fs::write(live(file), v.to_string()).unwrap();
     put("status.json", whole.clone());
-    // What the health run says of itself is held in console/tests/read_status.rs.
+    // What the health run says of itself is held in console/tests/it/read_status.rs.
     let health = |said: &Value, unread: &str, queue: &Value| {
         let mut health = whole.clone();
         health["status"] = said["status"].clone();
@@ -1244,7 +1244,7 @@ fn the_samples_of_a_factory_with_nothing_to_tell_are_its_answers() {
 }
 
 // The full samples of the other routes, but for the runs' below, are what
-// their tools print (console/tests/read_contract.rs).
+// their tools print (console/tests/it/read_contract.rs).
 #[test]
 fn the_full_sample_of_the_events_is_what_the_route_answers() {
     let world = World::new("events");

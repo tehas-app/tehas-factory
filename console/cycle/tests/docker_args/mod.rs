@@ -1,6 +1,6 @@
 //! The readers of a container's docker words, shared by the Rust tests of
 //! the containers an agent runs in: the cycle's (console/cycle/tests/work/)
-//! and the manual session's (console/tests/dev.rs). The documented security
+//! and the manual session's (console/tests/it/dev.rs). The documented security
 //! options have one home in the Rust tests: the literal below, as
 //! test/docker_args.sh is theirs in the shell. It is not read from
 //! console/core/src/sandbox.rs, which is the code under test.

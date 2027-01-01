@@ -1,12 +1,12 @@
 // The JSON Schema check the tests of api/ share: the keywords the schemas
 // of plugins use, and no other. Taken in with include! by schema.rs and by
-// console/tests/plugin_list.rs, which holds what `tehas plugin --json`
+// console/tests/it/plugin_list.rs, which holds what `tehas plugin --json`
 // prints to it, so there is one check; each brings serde_json's json and
 // Value into scope.
 
 /// Whether `v` fits `s`. A keyword this does not know fails the test, so
 /// none is passed over. `$ref` names another file of api/, which
-/// console/tests/events_contract.rs resolves: here it adds nothing.
+/// console/tests/it/events_contract.rs resolves: here it adds nothing.
 pub fn fits(v: &Value, s: &Value) -> bool {
     let s = s.as_object().unwrap();
     let known = [

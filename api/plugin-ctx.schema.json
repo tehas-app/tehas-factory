@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-ctx.schema.json",
   "title": "The ctx of driver.run",
-  "description": "What a plugin's driver is told when it runs: the string ctx that driver.run of the tehas:plugin world (api/wit/plugin.wit) is called with, as JSON. Plugins are a feature still being built, so this is not contract until the release that ships them. trigger is always there; every other member is left out when it is unknown or does not apply, and is never null. Its members only ever grow: a driver ignores a member it does not know, and reads a trigger word it does not know as unknown. No host builds a ctx yet. console/tests/json_contract.rs holds the samples beside this file to it, and a ctx with a work order of another UUID version is refused.",
+  "description": "What a plugin's driver is told when it runs: the string ctx that driver.run of the tehas:plugin world (api/wit/plugin.wit) is called with, as JSON. Plugins are a feature still being built, so this is not contract until the release that ships them. trigger is always there; every other member is left out when it is unknown or does not apply, and is never null. Its members only ever grow: a driver ignores a member it does not know, and reads a trigger word it does not know as unknown. No host builds a ctx yet. console/tests/it/json_contract.rs holds the samples beside this file to it, and a ctx with a work order of another UUID version is refused.",
   "type": "object",
   "required": ["trigger"],
   "additionalProperties": false,

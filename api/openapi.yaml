@@ -4,7 +4,7 @@
 # x-right is the right a key must have. x-kinds are the kinds of refusal that
 # a status can be, and x-refusals is the list of them all.
 #
-# console/tests/read_contract.rs holds this file to the schemas beside it, to
+# console/tests/it/read_contract.rs holds this file to the schemas beside it, to
 # the MCP tools with the same facts and to the names in api/surface-2.4.txt.
 openapi: "3.1.0"
 info:

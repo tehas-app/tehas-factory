@@ -2309,7 +2309,7 @@ impl SetupRun {
     /// stub, which runs the real `console ids record` as the install
     /// does, writes the record's status to `install-rcs` and goes on.
     /// Whether the real install.sh goes on after that status is the law
-    /// of console/tests/setup_first_install.rs, which runs it. The home's
+    /// of console/tests/it/setup_first_install.rs, which runs it. The home's
     /// adapter program stands, as a release install puts it: the record
     /// asks the mint before it starts the program, so this one is never
     /// started.
@@ -3772,7 +3772,7 @@ fn the_same_client_in_another_letter_case_is_no_difference() {
 /// pin afresh, and records it, ending 0. The law checks that refusal
 /// minute alone: the install here is a stub. That the real install.sh
 /// goes on after both records is the law of
-/// console/tests/setup_first_install.rs.
+/// console/tests/it/setup_first_install.rs.
 #[test]
 fn the_setup_run_forgets_the_refusal_of_its_installs_before_the_pin() {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());

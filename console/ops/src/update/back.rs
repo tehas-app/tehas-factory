@@ -159,7 +159,7 @@ mod tests {
 
     /// The harm: an ordinary update switches the read interface off, or one
     /// is refused on a host that never had it. The rest is in
-    /// console/tests/update.rs, with a stub of systemd.
+    /// console/tests/it/update.rs, with a stub of systemd.
     #[test]
     fn a_version_with_the_unit_and_an_account_without_it_ask_systemd_nothing() {
         let d = dir("back");

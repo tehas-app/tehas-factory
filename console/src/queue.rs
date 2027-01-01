@@ -2082,7 +2082,7 @@ mod tests {
 
     /// The links are the site's page answers, kept whole; a page the site
     /// answers None stands as null. (The answers of the served site are the
-    /// case of console/tests/status.rs.)
+    /// case of console/tests/it/status.rs.)
     #[test]
     fn the_links_stand_in_the_object_as_the_pages_answered_them() {
         let mut f = facts(&[], Vec::new());

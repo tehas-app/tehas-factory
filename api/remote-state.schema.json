@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/remote-state.schema.json",
   "title": "tehas remote result --json and tehas remote stopped --json",
-  "description": "What tehas remote result --json and tehas remote stopped --json print, version 1: the attempt's final state. Part of the feature remote-runner, still being built: no command prints or reads it yet, and a building feature's commands stop with 78. Its shape is frozen at 2.1.0 and only added to after it. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/remote_contract.rs checks the samples beside this file against it and reads each through its type in console/ports/src/remote.rs.",
+  "description": "What tehas remote result --json and tehas remote stopped --json print, version 1: the attempt's final state. Part of the feature remote-runner, still being built: no command prints or reads it yet, and a building feature's commands stop with 78. Its shape is frozen at 2.1.0 and only added to after it. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/it/remote_contract.rs checks the samples beside this file against it and reads each through its type in console/ports/src/remote.rs.",
   "type": "object",
   "required": [
     "api",

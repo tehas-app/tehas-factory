@@ -315,7 +315,7 @@ fn a_file_of_tests_is_known_by_whole_names() {
         assert!(!test_source(file), "{file}");
     }
     for file in [
-        "console/tests/mask_kept.rs",
+        "console/tests/it/mask_kept.rs",
         "console/core/src/kept/tests.rs",
         "console/core/src/mask/kept_tests.rs",
         "console/dispatch/src/apply_tests/owed.rs",

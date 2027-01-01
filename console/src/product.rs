@@ -593,7 +593,7 @@ fn container(
     argv
 }
 
-// The arguments of the gates' container. console/tests/check_product.rs pins
+// The arguments of the gates' container. console/tests/it/check_product.rs pins
 // them in order, and table() reads this file's rows of the table of runs off
 // them.
 // <dir> holds the clone and the worktree of it the gates run in, as a cycle has

@@ -7,7 +7,7 @@
 //! its requests is written down here ([`keeper`]).
 //!
 //! The container is a security boundary: every argument of it is [`run_args`]
-//! and pinned below and in console/tests/read_serve.rs.
+//! and pinned below and in console/tests/it/read_serve.rs.
 //!
 //! The port opens on a state that a look calls good ([`look`]). It is looked at
 //! each minute, and a bad state closes the port. So does the setting once it is

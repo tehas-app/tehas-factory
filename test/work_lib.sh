@@ -314,7 +314,7 @@ push_fault_store() {
   chmod 755 "$bin"
 }
 # Whether the word of the end is on the record of the issue, read straight from
-# the database of <home> and read-only, as console/tests/state.rs does: no read
+# the database of <home> and read-only, as console/tests/it/state.rs does: no read
 # verb gives the word. `cycles.end_reason` keeps a word it does not name as
 # `unknown`, while `endings.status` holds the word itself.
 push_fault_ended() { # <home> <issue>
