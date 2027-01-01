@@ -1079,10 +1079,21 @@ impl World {
     }
 
     /// The dispatcher's time at the next run: a second after the last run's,
-    /// and never behind the host's clock. A change a test makes at this time
-    /// is newer than every run before it.
+    /// never behind the host's clock and at most `MOST_AHEAD` ahead of it
+    /// (`clock_step`). A change a test makes at this time is newer than every
+    /// run before it. When the lead is used up it waits for the host's next
+    /// second.
     pub fn now(&self) -> i64 {
-        (self.clock.get() + 1).max(tehas_core::time::now())
+        loop {
+            if let Some(at) = clock_step(self.clock.get(), tehas_core::time::now()) {
+                return at;
+            }
+            let into = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_millis();
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(1001 - into)));
+        }
     }
 
     /// Moves the dispatcher's clock to the next run's time.
@@ -3625,6 +3636,58 @@ fn names(w: &tehas_ports::Write, n: u64) -> bool {
         | W::Merge { no, .. } => no.get() == n,
         _ => false,
     }
+}
+
+/// How far the tests' clock may lead the host's. The dispatcher compares its
+/// time with stamps of the host's clock (the store's, the fake site's) in
+/// windows of `CALL_WHOLE`, 60 s: a lead past that would read a fresh stamp as
+/// an old one. 30 s leaves half the window.
+pub const MOST_AHEAD: i64 = 30;
+const _: () = assert!(MOST_AHEAD < tehas_core::journal::settle::CALL_WHOLE);
+
+/// The run after one at `last`, with the host's clock at `host`: a second on,
+/// never behind the host and never more than `MOST_AHEAD` ahead of it. None
+/// when the lead is used up: the caller waits for the host's next second, so
+/// the times stay strictly increasing and the cap holds both at once.
+pub fn clock_step(last: i64, host: i64) -> Option<i64> {
+    let next = (last + 1).max(host);
+    (next <= host + MOST_AHEAD).then_some(next)
+}
+
+/// Many runs in a few host seconds: every step is a second on and within the
+/// cap, and a run waits only once the lead is used up.
+#[test]
+fn the_test_clock_steps_on_and_never_leads_the_host_by_more_than_the_cap() {
+    let mut host = 1_800_000_000;
+    let mut last = 0;
+    let mut waits = 0;
+    for run in 0..1000 {
+        let at = loop {
+            match clock_step(last, host) {
+                Some(at) => break at,
+                None => {
+                    assert_eq!(last, host + MOST_AHEAD, "a wait before the lead is used up");
+                    waits += 1;
+                    host += 1;
+                }
+            }
+        };
+        assert!(at > last, "run {run}: {at} after {last}");
+        assert!(
+            host <= at && at <= host + MOST_AHEAD,
+            "run {run}: {at} at {host}"
+        );
+        last = at;
+        if run % 10 == 0 {
+            host += 1;
+        }
+    }
+    assert!(waits > 0, "the cap was never reached");
+    assert_eq!(
+        clock_step(0, host),
+        Some(host),
+        "behind the host it takes the host's"
+    );
 }
 
 // The laws of the seam itself: what a served stand answers, records and
