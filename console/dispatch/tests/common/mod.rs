@@ -1096,6 +1096,15 @@ impl World {
         }
     }
 
+    /// Waits until the host's clock has reached the last run's time. A
+    /// command that reads the host's clock, as `tehas status` does, skips a
+    /// stamp from its future: after this it sees what the runs stamped.
+    pub fn host_caught_up(&self) {
+        while tehas_core::time::now() < self.clock.get() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     /// Moves the dispatcher's clock to the next run's time.
     fn tick(&self) -> i64 {
         let at = self.now();
