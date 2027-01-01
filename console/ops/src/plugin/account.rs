@@ -99,12 +99,13 @@ fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>, cmd: &Cmd) ->
     let Some((repo, without)) = asked else {
         // Another host's words stay git's own, but for the one end that has a
         // cure and that a cut would hide.
-        if let Some(url) = cmd.asks.as_deref().filter(|_| moved(done.words())) {
-            done.told(elsewhere(url));
+        if let Some(url) = cmd.asks.as_deref().filter(|_| moved(done.words_as_said())) {
+            done.why = Some(elsewhere(url));
         }
         return done;
     };
-    done.why = why(&done, &repo, without);
+    // Where git gave no end the host says why, and holds nothing of git's words.
+    done.why = why(&done, &repo, without).or(done.why);
     if done.why.is_none() && without.is_none() {
         let end = done
             .exit
@@ -112,9 +113,6 @@ fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>, cmd: &Cmd) ->
         done.why = Some(format!(
             "git ended with {end}, asked with the account of the adapter's app"
         ));
-    }
-    if let Some(why) = done.why.take() {
-        done.told(why);
     }
     done
 }
@@ -135,7 +133,7 @@ fn why(done: &Done, repo: &str, without: Option<NoReader>) -> Option<String> {
         return Some("it did not end in its time".to_string());
     }
     // The repository's own name is none of git's words.
-    let words = done.words().replace(repo, "");
+    let words = done.words_as_said().replace(repo, "");
     let said = |all: &[&str]| all.iter().any(|w| words.contains(w));
     if said(&["not our ref", "couldn't find remote ref"]) {
         return Some(format!("{repo} has no such commit"));
@@ -258,10 +256,9 @@ mod tests {
         Ok(("test-u".to_string(), Secret::new(format!("test-{repo}"))))
     }
 
-    /// What git said decides as it came, where the mask hides something in it too.
+    /// What git said decides as it came, and none of it is told.
     #[test]
     fn words_that_are_not_shown_still_say_what_failed() {
-        use super::super::exec::fake::hides;
         for (said, want) in [
             (
                 "fatal: robot@host.example: upload-pack: not our ref 01",
@@ -280,7 +277,7 @@ mod tests {
                 "is private or is not there",
             ),
         ] {
-            let done = hides(said);
+            let done = exited(1, "", said);
             let why = why(&done, "a/b", Some(NoReader::NotInstalled)).unwrap_or_default();
             assert!(
                 why.contains(want) && !why.contains("robot"),
@@ -430,8 +427,8 @@ mod tests {
             let done = with.run(&asks("https://code.example/a/b"));
             let why = done.why.unwrap_or_default();
             assert!(why.contains(want), "{want}: {why}");
-            assert!(!why.contains("SECRET") && done.err.is_empty(), "{why}");
-            // Another host's words stay as they are, but for a redirect.
+            assert!(!why.contains("SECRET"), "{why}");
+            // Of another host nothing is known but a redirect.
             let other = with.run(&asks("https://h.example/a/b"));
             if err.contains("error: 301") {
                 let why = other.why.unwrap_or_default();
@@ -440,9 +437,23 @@ mod tests {
                     "{why}"
                 );
             } else {
-                assert_eq!((other.err.as_str(), other.why), (err, None));
+                assert_eq!((other.words_as_said(), &other.why), (err, &None));
             }
         }
+    }
+
+    /// Where git gave no end, the host's own word for it is told.
+    #[test]
+    fn an_end_that_the_host_knows_is_told_by_the_host() {
+        let held = Done {
+            why: Some("timeout: held".to_string()),
+            ..Done::default()
+        };
+        let mut x = Seen(Vec::new(), held);
+        let reader = |_: &str| token("a/b");
+        let mut with = WithAccount::new(&mut x, Some(ORIGIN.to_string()), &reader);
+        let done = with.run(&asks("https://code.example/a/b"));
+        assert_eq!(done.told(), "timeout: held");
     }
 
     #[test]
@@ -452,7 +463,7 @@ mod tests {
             let mut x = Seen(Vec::new(), exited(128, "", err));
             let mut with = WithAccount::new(&mut x, Some(ORIGIN.to_string()), &none);
             let done = with.run(&asks("https://code.example/a/connection-pool"));
-            assert_eq!((done.err.as_str(), done.why), (err, None));
+            assert_eq!((done.words_as_said(), &done.why), (err, &None));
         }
     }
 

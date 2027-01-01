@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The docker stub of the plan suites, console/tests/plan.rs and
 # plan_turns.rs: it answers `info` and
 # `--capabilities` from the case's files, records each call under calls/,
@@ -7,6 +8,22 @@
 # never covered console/tests/fixtures either way.
 if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
 case " $* " in *" --capabilities "*) cat "$T/caps.json" 2>/dev/null; exit ;; esac
+# The containers there are: the names in fx/left. fx/left.mute gives no answer, and
+# fx/left.stays keeps them. A container's folder is that of the turn of #7, or fx/left.of.
+case $1 in ps | inspect | rm) printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env" ;; esac
+case $1 in
+  ps) [ ! -e "$T/fx/left.mute" ] || exit 1
+    cat "$T/fx/left" 2>/dev/null
+    exit 0 ;;
+  inspect)
+    echo "id-of-${!#}"
+    cat "$T/fx/left.of" 2>/dev/null || echo "$T/home/tehas/work/widget-plan-7"
+    exit 0 ;;
+  rm)
+    [ ! -e "$T/home/tehas/work/widget-plan-7/at-work" ] || : >"$T/calls/tree.at-rm"
+    [ -e "$T/fx/left.stays" ] || rm -f "$T/fx/left"
+    exit 0 ;;
+esac
 n=0
 [ -e "$T/docker.n" ] && n=$(<"$T/docker.n")
 n=$((n + 1))
@@ -20,7 +37,7 @@ printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env"
 # makes the image answer that it lacks the file (tehas-app/tehas-factory#5087).
 case " $* " in
   *"-x /usr/local/bin/tehas-git-credential "*)
-    [ ! -e "$T/fx/helper.absent" ] || exit 1
+    [ ! -e "$T/fx/helper.absent" ] || exit 3
     exit 0 ;;
   # What gh is in the image: the answer in fx/image.gh, no switch without one.
   *" -c [ -x /opt/tehas/forge/cli-switch "*) exit "$(cat "$T/fx/image.gh" 2>/dev/null || echo 3)" ;;
@@ -43,7 +60,9 @@ case " $* " in
   cat "$ws.images/manifest.json" >"$T/calls/manifest.seen" 2>/dev/null
   (cd "$ws/.git/pi-plan-sessions" 2>/dev/null && find . -type f | LC_ALL=C sort) >"$T/calls/sessions.given"
   cat "$ws/.git/pi-plan-sessions/abc-123/session.json" >"$T/calls/sessions.first" 2>/dev/null
+  # shellcheck source=/dev/null
   [ ! -e "$T/fx/keeps" ] || . "$T/fx/keeps"
+  # shellcheck source=/dev/null
   [ ! -e "$T/fx/live" ] || . "$T/fx/live"
   cat "$T/fx/doc.json" 2>/dev/null
   exit "$(cat "$T/fx/doc.rc" 2>/dev/null || echo 11)" ;;

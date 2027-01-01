@@ -1,9 +1,8 @@
-//! What a person is told of a text that is not known to be whole, or that nobody can know
-//! to be: a program was stopped or was still speaking, or git spoke with a helper of its
-//! own over the network, which can break off in the middle of a word and leave no trace.
-//! Such a text can end anywhere in a value, and the mask knows a value only whole. So
-//! nothing of it is shown, and only what stands in [`FAULTS`] is said of it: this
-//! program's own words, no part of which comes from the text.
+//! What a person is told of the words of another program: nothing of them but what stands
+//! in [`FAULTS`]. A program can cut its own words, or it or a helper of it can break off in
+//! the middle of one, and leave no trace of it. The mask knows a value only whole, so it
+//! hides no part of one, and nobody can say of such a text that it is whole. What is said
+//! of it is this program's own, and no part of it comes from the text.
 
 /// What is said of such a text where it names none of [`FAULTS`].
 pub const NOT_SHOWN: &str = "its own words are not shown";
@@ -11,18 +10,20 @@ pub const NOT_SHOWN: &str = "its own words are not shown";
 /// What stands behind those that it names.
 const REST: &str = " (rest hidden)";
 
-/// What git, ssh, the code host and the system say of a fault that a person can do something about, with
-/// `LC_ALL=C`. None has a part that varies, as a name or an address would.
-pub const FAULTS: [&str; 43] = [
+/// What git, ssh, curl, tar, the code host and the system say of a fault that a person can do something
+/// about, with `LC_ALL=C`. None has a part that varies, as a name or an address would.
+pub const FAULTS: [&str; 59] = [
     "Could not resolve host",
     "Could not resolve proxy",
     "Failed to connect",
     "Connection refused",
+    "connect to the Docker daemon",
     "Connection reset",
     "Connection timed out",
     "Operation timed out",
     "Host key verification failed",
     "Permission denied",
+    "permission denied",
     "Authentication failed",
     "could not read Username",
     "could not read Password",
@@ -57,11 +58,24 @@ pub const FAULTS: [&str; 43] = [
     "Disk quota exceeded",
     "Read-only file system",
     "Input/output error",
+    "Operation not permitted",
+    "Out of memory",
+    "Unsupported proxy syntax",
+    "not a git repository",
+    "cannot lock ref",
+    "bad object",
+    "early EOF",
+    "unresolved delta",
+    "did not receive expected object",
+    "fsck error",
+    "disallowed submodule url",
+    "not in gzip format",
+    "Not found in archive",
+    "Unexpected EOF in archive",
 ];
 
 /// What a person is told of `text`: each of [`FAULTS`] that stands in it, or [`NOT_SHOWN`].
-/// Never nothing, also where the text is empty: that a program had nothing to say is an
-/// answer too, and nobody knows it here. One fault with what stands behind it has at most
+/// Never nothing, also where the text is empty. One fault with what stands behind it has at most
 /// 48 characters, so a caller that keeps so many of a reason keeps all of it.
 pub fn told(text: &[u8]) -> String {
     let stands = |fault: &&&str| {
@@ -81,6 +95,62 @@ pub fn told(text: &[u8]) -> String {
     format!("{}{REST}", faults.join(", "))
 }
 
+/// What a program said, looked at and never shown.
+///
+/// No text for a person is made of it but by [`Said::told`], and by [`Said::told_as_ours`]
+/// for a program that is tehas itself. curl holds a message in 256 bytes and git in 4096, and
+/// each ends the line itself.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    words: String,
+    /// Whether what it wrote to was read to its end.
+    ended: bool,
+}
+
+impl std::fmt::Debug for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+
+impl Said {
+    pub fn of(words: &[u8], ended: bool) -> Said {
+        Said {
+            words: String::from_utf8_lossy(words).into_owned(),
+            ended,
+        }
+    }
+
+    /// For a caller that decides by the words and shows none of them.
+    pub fn words_as_said(&self) -> &str {
+        self.words.trim_end()
+    }
+
+    /// Whether it is known to have said nothing: a program that it left running may still.
+    pub fn silent(&self) -> bool {
+        self.ended && self.words_as_said().is_empty()
+    }
+
+    /// What a person is told of the words of another program.
+    pub fn told(&self) -> String {
+        told(self.words.as_bytes())
+    }
+
+    /// What a person is told of tehas's own program, which starts others that write where it
+    /// writes: its own whole lines, masked, and behind them of all the rest what [`told`]
+    /// says. Its own begin with one of `begins`; one that was begun and not ended is none.
+    pub fn told_as_ours(&self, begins: &[&str]) -> String {
+        let ours = |line: &&str| line.ends_with('\n') && begins.iter().any(|b| line.starts_with(b));
+        let lines = self.words.split_inclusive('\n');
+        let (ours, rest): (String, String) = lines.partition(ours);
+        let ours = crate::text::masked(&ours);
+        if self.ended && !ours.is_empty() && rest.trim().is_empty() {
+            return ours;
+        }
+        format!("{ours}{}", told(rest.as_bytes()))
+    }
+}
+
 /// Whether `told` is made of this module's own words alone.
 #[cfg(any(test, feature = "testing"))]
 pub fn is_ours(told: &str) -> bool {
@@ -92,6 +162,26 @@ pub fn is_ours(told: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// openssl, cargo and docker speak between the lines of a program of ours, and can break
+    /// off there.
+    #[test]
+    fn of_our_own_program_its_own_lines_alone_are_shown() {
+        let begins = &["tehas: ", "build: "][..];
+        let of = |words: &str| Said::of(words.as_bytes(), true);
+        let words = "error: no madeUp01\ntehas: x did not build\nConnection refused madeUp02\n\
+                     madeUp03tehas: y\nbuild: https://robot:madeUp04@git.example\ntehas: madeUp05";
+        let ours = "tehas: x did not build\nbuild: https://robot:***@git.example\n";
+        let named = "Connection refused (rest hidden)";
+        assert_eq!(of(words).told(), named);
+        assert_eq!(of(words).told_as_ours(begins), format!("{ours}{named}"));
+        assert_eq!(of("tehas: x\n").told_as_ours(begins), "tehas: x\n");
+        for none in ["", "\n", "madeUp01\n", "tehas: madeUp01"] {
+            assert_eq!(of(none).told_as_ours(begins), NOT_SHOWN, "{none:?}");
+        }
+        let held = Said::of(b"tehas: x\n", false).told_as_ours(begins);
+        assert_eq!(held, format!("tehas: x\n{NOT_SHOWN}"));
+    }
 
     #[test]
     fn a_text_that_is_not_shown_is_told_by_our_own_words_alone() {

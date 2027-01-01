@@ -1,6 +1,7 @@
 use super::*;
 use crate::text::body_sha256;
 use serde_json::json;
+use tehas_core::text::masked;
 
 const AT: &str = "2026-11-01T10:00:00Z";
 const BODY: &str = "Do the thing.";

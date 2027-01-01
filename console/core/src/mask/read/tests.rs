@@ -89,7 +89,7 @@ fn a_text_read_in_pieces_is_masked_as_the_whole_text() {
         let (values, reach) = held(models);
         assert!(reach < usize::MAX);
         for _ in 0..1500 {
-            let n = 1 + numbers.below(60);
+            let n = 1 + numbers.below(200);
             let text = text_of(&mut numbers, n);
             let masked = whole(&values, &text);
             for least in [1, 7, 64] {
@@ -150,8 +150,8 @@ fn past_the_most_a_key_block_hides_to_its_footer_and_the_rest_to_the_end() {
     let (one, none) = held(&[ONE]);
     let long = format!("before\n{}\n{token} after\n", "y".repeat(600));
     assert_eq!(read(&one, none, 16, 256, &long), "before\n***");
-    let chain = format!("before\n{}\n{ONE}\n", SPREAD.repeat(40));
-    assert_eq!(read(&values, reach, 16, 1024, &chain), "before\n***");
+    let chain = format!("before\n{}\n{ONE}\n", SPREAD.repeat(160));
+    assert_eq!(read(&values, reach, 16, 4096, &chain), "before\n***");
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn a_value_of_several_lines_is_read_far_enough_past_an_end() {
     };
     let steps = steps.iter().filter(|step| !step.is_form()).count();
     let pass = SPREAD.len() * (SPREAD.len().div_ceil(3) + 1);
-    assert_eq!(reach, SPREAD.len() + steps * pass);
+    assert_eq!(reach, 36 * SPREAD.len() + steps * pass);
     assert_eq!(held(&["two lines\nwith a * in"]).1, usize::MAX);
 }
 
@@ -209,7 +209,7 @@ fn a_text_with_returns_read_in_pieces_is_masked_as_the_whole_text() {
         let (values, reach) = held(models);
         assert!(reach < usize::MAX);
         for round in 0..600 {
-            let n = 1 + numbers.below(60);
+            let n = 1 + numbers.below(200);
             let mut text = String::new();
             for part in text_of(&mut numbers, n).split_inclusive('\n') {
                 match part.strip_suffix('\n') {

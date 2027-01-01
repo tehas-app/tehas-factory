@@ -150,6 +150,9 @@ pub struct Writer {
     /// label off: a refused plan's start record goes only after that
     /// (ruling-38).
     pub ready_off: Vec<u64>,
+    /// The issues whose start goes by a person's lift of a gate hold: the start
+    /// spends it.
+    pub lifted: Vec<u64>,
     /// Lets go of the host link of the poll's own site (`Wiring::let_go`),
     /// before each run of the poll it starts: the run rides the
     /// dispatcher's socket on its own one link, and the poll holds none
@@ -802,8 +805,11 @@ impl Writer {
             },
             None => None,
         };
-        // The issue is marked as running here, and a container of its name may be another
-        // factory's all the same.
+        self.reap_ours(n, name, why, log);
+    }
+
+    /// `reap` for who holds the lock: a container of its name may be another factory's.
+    fn reap_ours(&mut self, n: u64, name: &str, why: &str, log: &mut Vec<String>) {
         let works = Path::new(&self.host.work_dir).parent();
         let works = works.unwrap_or(Path::new(""));
         if let Ok(id) = tehas_core::left_containers::ours(&self.docker, name, n, works) {
@@ -811,7 +817,7 @@ impl Writer {
         }
     }
 
-    /// The container `name` ended by its `id`, which may be its name.
+    /// The container `name` ended by its `id`.
     fn reap(&mut self, name: &str, id: &str, why: &str, log: &mut Vec<String>) {
         let r = run(
             &self.docker,

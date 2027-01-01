@@ -59,7 +59,7 @@ printf "%s\n" "$@" >"$T/calls/docker.args.$n"
 printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env"
 case " $* " in
   *"-x /usr/local/bin/tehas-git-credential "*)
-    [ ! -e "$T/fx/helper.absent" ] || exit 1
+    [ ! -e "$T/fx/helper.absent" ] || exit 3
     exit 0 ;;
 esac"#;
     format!("{DOCKER_HEAD}{body}")
@@ -90,7 +90,7 @@ printf "%s\n" "$@" >"$T/calls/docker.args.$n"
 printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env"
 case " $* " in
   *"-x /usr/local/bin/tehas-git-credential "*)
-    [ ! -e "$T/fx/helper.absent" ] || exit 1
+    [ ! -e "$T/fx/helper.absent" ] || exit 3
     exit 0 ;;
 esac"#;
     format!("{DOCKER_HEAD}{body}")
@@ -477,13 +477,13 @@ exit $?"#,
             .collect()
     }
 
-    /// Whether this recorded docker call is the start's `test -x` question
+    /// Whether this recorded docker call is the start's question
     /// to the image about its credential helper: no mounts, no variables,
-    /// the helper path asked as one word (tehas-app/tehas-factory#5087).
+    /// the helper path in one word (tehas-app/tehas-factory#5087).
     fn is_helper_ask(&self, path: &std::path::Path) -> bool {
         let text = read(path);
-        let lines: Vec<&str> = text.lines().collect();
-        lines.contains(&"-x") && lines.contains(&tehas_core::sandbox::CREDENTIAL_HELPER)
+        let ask = format!("[ -x {} ]", tehas_core::sandbox::CREDENTIAL_HELPER);
+        text.lines().any(|line| line.starts_with(&ask))
     }
 
     /// The words of the docker calls that asked the image about its

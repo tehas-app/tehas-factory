@@ -1,8 +1,10 @@
 //! The mask of a text read in pieces, as `console --mask` reads its input:
 //! what is written is what mask() writes for the whole text, until MOST or
-//! more is left uncut. Less than twice MOST bytes of the input are
-//! held at once: less than MOST is kept from one piece to the next, and one
-//! line of at most MOST is read before the reader looks again.
+//! more is left uncut. Only where mask() cannot tell the line of a value with
+//! escapes, and leaves out the whole text, is it the piece that is left out.
+//! Less than twice MOST bytes of the input are held at once: less than MOST is
+//! kept from one piece to the next, and one line of at most MOST is read before
+//! the reader looks again.
 //!
 //! A piece ends only at a line end the mask holds nothing open across: no
 //! key block runs over it, no secret value hidden is cut by it, and no kept
@@ -21,8 +23,8 @@
 //! MOST is hidden whole.
 
 use super::{
-    apart, form_spans, guard_markers, hide_in_turn, key_blocks, mask_by, sums, trace::Trace,
-    without_format, Held, Values, ENV_SECRETS, MARKER_GAP, PRIVATE, SUMS, UNBUILT,
+    apart, escapes, form_spans, guard_markers, hide_in_turn, key_blocks, mask_by, sums,
+    trace::Trace, without_format, Held, Values, ENV_SECRETS, MARKER_GAP, PRIVATE, SUMS, UNBUILT,
 };
 use std::io::{self, BufRead, Write};
 
@@ -298,6 +300,15 @@ fn open_ends(values: &Values, values_asked: bool, text: &str) -> Vec<bool> {
         from = end;
     }
     piece(&text[from..], &mut open[first..]);
+    if values_asked {
+        match escapes::places(values, None, text, false) {
+            Some(places) => {
+                let places = places.iter().map(|p| p.start as usize..p.end as usize);
+                hold_ends(text, &places.collect::<Vec<_>>(), &mut open);
+            }
+            None => open.fill(true),
+        }
+    }
     open
 }
 
@@ -319,7 +330,8 @@ fn hold_ends(s: &str, found: &[std::ops::Range<usize>], held: &mut [bool]) {
 /// may each stand for a value of the longest. A value of several lines that
 /// holds a `*` may be met in the stars of a value before it, and a gap
 /// stands for a marker of any length: with either, never far enough. The
-/// forms of the values are found in the text as it came, so they add no pass.
+/// forms of the values are found in the text as it came, so they add no pass. A value
+/// with escapes takes [`escapes::ESCAPED`] times its length at most.
 pub(super) fn reach(list: &Held, values: &Values) -> usize {
     let all = || list.whole.iter().chain(&list.forms).chain(&list.in_files);
     let several = all().filter(|v| v.contains('\n')).map(String::len);
@@ -336,7 +348,8 @@ pub(super) fn reach(list: &Held, values: &Values) -> usize {
         Values::Unbuilt => 0,
     };
     let pass = longest.saturating_mul(longest.div_ceil(3) + 1);
-    longest_lines.saturating_add(passes.saturating_mul(pass))
+    let written = longest_lines.saturating_mul(escapes::ESCAPED);
+    written.saturating_add(passes.saturating_mul(pass))
 }
 
 /// The text read a few bytes at a time and written in pieces, each end cut

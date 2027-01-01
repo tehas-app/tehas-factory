@@ -286,10 +286,15 @@ pub const LEAN_REFUSED: &str = "lean-refused";
 /// `step` keeps ASCII alphanumerics, `_`, `.` and `-`; `cap` keeps those and
 /// `:`; `park_reason` and `kind` keep `a-z` and `-`; `cause` keeps the set of
 /// `cap`.
+///
+/// Each goes through the mask before that, for the marker is read by everybody and a hash
+/// answers whoever has a guess. The mask is first, as it knows no value that was cut: a
+/// record holds its fields cut, so a value that was cut there gives another hash than the
+/// marker has.
 pub fn park_sig(step: &str, cap: &str, park_reason: &str, kind: &str, cause: &str) -> String {
     /// The characters of `keep`, then the first `max` bytes of them.
     fn word(keep: fn(u8) -> bool, max: usize, given: &str) -> String {
-        let mut v: String = given
+        let mut v: String = crate::mask::mask(given)
             .chars()
             .filter(|c| c.is_ascii() && keep(*c as u8))
             .collect();
@@ -336,13 +341,20 @@ pub fn turn_text(text: &str) -> String {
 
 /// An agent's words as [`q_clean`] masks them, enough of them for `max`
 /// characters of a comment. A caller that joins the lines of a text masks it
-/// with this first: a secret of several lines is not found in the one line.
+/// with this first: a secret of several lines is not found in the one line. Where a
+/// line of it is left out nothing of the text is given: joined, the next line would
+/// stand without the name before it that tells its secret.
 pub fn masked(text: &str, max: usize) -> String {
+    crate::mask::text_whole(text, read_for(text, max), &|_| true)
+}
+
+/// How many characters of a text are asked for a comment of `max`.
+fn read_for(text: &str, max: usize) -> usize {
     // What a comment leaves out of the text does not count for its cut. And no
     // small `max` makes the mask read less than a turn's text.
     let out = |c: &char| matches!(c, '\r' | '\n') || crate::text::hidden(*c);
     let more = text.chars().filter(out).take(max).count();
-    crate::mask::text(text, max.max(TURN_TEXT_MAX) + more)
+    max.max(TURN_TEXT_MAX) + more
 }
 
 /// q_clean: an agent's words, safe to post on a public issue, cut at `max`
@@ -351,7 +363,12 @@ pub fn masked(text: &str, max: usize) -> String {
 /// here are a comment's own: a comment marker, a task box and a mention.
 /// Line by line, as sed reads them.
 pub fn q_clean(text: &str, max: usize) -> String {
-    disarmed(&masked(text, max), max)
+    let (masked, to_cut) = crate::mask::text_to_cut(text, read_for(text, max));
+    let said = disarmed(&masked, max);
+    if masked == to_cut {
+        return said;
+    }
+    crate::mask::within(&said, &disarmed(&to_cut, max))
 }
 
 /// The most characters of a question its comment shows ([`q_render`]).
@@ -364,7 +381,7 @@ pub fn question_fits(question: &str) -> bool {
 }
 
 /// A masked text by the rules of a comment, cut at `max` characters.
-fn disarmed(masked: &str, max: usize) -> String {
+fn disarmed(text: &str, max: usize) -> String {
     static BOX: OnceLock<Regex> = OnceLock::new();
     let boxed = BOX.get_or_init(|| {
         Regex::new(r"^([[:space:]>]*(?:(?:[-*+]|[0-9]+[.)])[[:space:]>]+)+)\[([ xX])\]").unwrap()
@@ -372,7 +389,7 @@ fn disarmed(masked: &str, max: usize) -> String {
     static AT: OnceLock<Regex> = OnceLock::new();
     let at = AT.get_or_init(|| Regex::new(r"@([A-Za-z0-9])").unwrap());
     // jq -r adds the line end the text is then read with.
-    let whole = format!("{}\n", crate::text::shown(masked)).replace('\r', "");
+    let whole = format!("{}\n", crate::text::shown(text)).replace('\r', "");
     let lines: Vec<String> = whole
         .split('\n')
         .map(|l| {
@@ -1045,7 +1062,7 @@ mod tests {
         }
     }
 
-    const TWO: &str = "first-half-4417\nsecond-half-9026";
+    const TWO: &str = "first-half-4q17\nsecond-half-9z26";
 
     /// One longer than the small bounds of a question, with no white space.
     fn long() -> String {
@@ -1063,6 +1080,7 @@ mod tests {
             .args(["--exact", &format!("question::tests::{name}")])
             .env("MADEUP_SECRET", TWO)
             .env("MADEUP_KEY", long())
+            .env("MADEUP_WIDE_TOKEN", "wide\u{1f600}part-2210")
             .env("HOME", "/nonexistent")
             .output()
             .unwrap();
@@ -1071,8 +1089,29 @@ mod tests {
         false
     }
 
+    /// The name at the end of a line that is left out tells the secret of the next.
+    #[test]
+    fn a_text_whose_lines_are_joined_is_given_whole_or_not_at_all() {
+        let name = "a_text_whose_lines_are_joined_is_given_whole_or_not_at_all";
+        if !has_secrets(name) {
+            return;
+        }
+        let token = "madeUp0123456789madeUp0123456789";
+        // Written by its numbers, which only the reading of every escape tells.
+        let shown = format!("wide\\ud83d\\ude00part-2210 Bearer \n{token}");
+        for text in [&shown, &format!("one\n{shown}\ntwo")] {
+            let joined = masked(text, 300).replace('\n', " ");
+            assert!(!joined.contains("madeUp"), "{joined}");
+            let joined = crate::mask::mask_to_join(text).replace('\n', " ");
+            assert!(!joined.contains("madeUp"), "{joined}");
+        }
+        // Where nothing is left out the text is given.
+        assert_eq!(masked("one\ntwo \\n three", 300), "one\ntwo \\n three");
+        assert_eq!(crate::mask::mask_to_join("one\ntwo"), "one\ntwo");
+    }
+
     fn holds_no_secret(said: &str) {
-        for piece in ["first", "4417", "second", "9026", "bolt"] {
+        for piece in ["first", "4q17", "second", "9z26", "bolt"] {
             assert!(!said.contains(piece), "{piece} is in {said}");
         }
     }
@@ -1179,7 +1218,7 @@ mod tests {
         for text in texts(&words, 3000) {
             let said = q_clean(&text, 60_000);
             holds_no_secret(&said);
-            let plain = disarmed(&crate::mask::mask(&text), 60_000);
+            let plain = disarmed(&crate::mask::mask_between(&text), 60_000);
             for word in said.split(|c: char| !c.is_alphanumeric()) {
                 assert!(plain.contains(word), "{word} of {text:?}\n{said}\n{plain}");
             }

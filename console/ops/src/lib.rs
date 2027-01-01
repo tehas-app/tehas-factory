@@ -17,6 +17,7 @@ pub mod ids;
 mod instance_file;
 pub mod mcp;
 pub mod operator;
+mod own_files;
 pub mod plugin;
 pub mod poll_timer;
 pub mod read_cert;

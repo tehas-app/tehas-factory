@@ -90,11 +90,7 @@ const PLACES_OF_THE_CONSOLE: &[(&str, usize, &str)] = &[
     ),
     ("src/export.rs", 1, "the folder of an export"),
     ("src/login_token.rs", 1, "a login's token"),
-    (
-        "src/plan/start.rs",
-        2,
-        "a planning session's own tree and images",
-    ),
+    ("src/plan/start.rs", 1, "a planning session's own images"),
     ("src/plan/turn.rs", 1, "a planning session's own folders"),
     ("src/product.rs", 2, "its own scratch"),
     (
@@ -208,6 +204,29 @@ fn nothing_else_removes_or_moves_a_folder_of_an_issue() {
     stand_in(RENAMES, &every, &["fs::rename("]);
 }
 
+/// The end of a turn has a way of its own to remove what a session keeps. The harm: it
+/// takes the tree by it, with no question whether a container works there.
+#[test]
+fn a_turn_removes_by_its_own_way_what_a_session_keeps_alone() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plan/turn.rs");
+    let own = product_code(&fs::read_to_string(file).unwrap());
+    let code = own.lines().filter(|l| !l.trim_start().starts_with("//"));
+    let own_way = |l: &&str| {
+        let l = l.replace("right.remove(", "").replace("env_remove(", "");
+        l.contains("remove(") || l.contains("(remove)")
+    };
+    let what: Vec<&str> = code.filter(own_way).map(str::trim).collect();
+    let known = [
+        "fn remove(path: &str) -> io::Result<()> {",
+        "let _ = remove(keep);",
+        "remove(&new)?;",
+        "remove(&new)?;",
+        "if let Err(e) = copied.and_then(|()| remove(to)) {",
+        "let _ = remove(&new);",
+    ];
+    assert_eq!(what, known);
+}
+
 /// Whose tree a workspace is, is asked in one place, of the record. Who removes one says
 /// on what ground and is told what became of it.
 #[test]
@@ -256,22 +275,30 @@ fn a_container_of_an_issue_is_ended_by_the_id_that_shows_whose_it_is() {
     let every = ["core", "cycle", "ops", "dispatch", "."];
     let ends = [
         ("core/src/egress.rs", 1, "the egress relay"),
-        ("core/src/left_containers.rs", 1, "by its id: the poll"),
+        (
+            "core/src/left_containers.rs",
+            1,
+            "by its id: the poll, and a planning turn",
+        ),
         ("cycle/src/attended.rs", 1, "its own run of the merge"),
         ("cycle/src/finish/cmd.rs", 1, "its own reader"),
         ("cycle/src/index.rs", 1, "the run of the code index"),
         ("cycle/src/prepare.rs", 1, "by its id: a start"),
         (
+            "cycle/src/sandbox.rs",
+            1,
+            "its own smoke run, by its name, that docker did not start",
+        ),
+        (
             "dispatch/src/apply.rs",
             1,
-            "by its id: of an issue marked as running; and a planning turn's",
+            "by its id: of an issue marked as running, or a turn that was cut off",
         ),
         ("ops/src/mcp.rs", 1, "the MCP server"),
         ("ops/src/read_serve.rs", 3, "the reads' door"),
         ("ops/src/stop.rs", 1, "by its id: tehas stop"),
         ("ops/src/update/release.rs", 1, "an image"),
         ("src/dev.rs", 1, "a session"),
-        ("src/plan/turn.rs", 1, "a planning turn"),
         ("src/preview/build.rs", 6, "previews and their images"),
         ("src/preview/run.rs", 2, "previews and their images"),
         ("src/preview/sweep.rs", 4, "previews and their images"),
@@ -286,20 +313,24 @@ fn a_container_of_an_issue_is_ended_by_the_id_that_shows_whose_it_is() {
     let asks = [
         (
             "core/src/left_containers.rs",
-            3,
-            "itself, the poll, and a dry one",
+            4,
+            "itself, the poll, a dry one, and a planning turn",
         ),
         ("cycle/src/prepare.rs", 1, "a start"),
-        ("dispatch/src/apply.rs", 1, "of an issue marked as running"),
+        (
+            "dispatch/src/apply.rs",
+            1,
+            "of an issue marked as running, or a turn that was cut off",
+        ),
         ("ops/src/stop.rs", 1, "tehas stop"),
     ];
     stand_in(&asks, &every, &[" ours(docker", "left_containers::ours("]);
 }
 
-/// Four rules make a start, and each asks first whether it would wait for a container:
-/// one that did not would hold the place of another issue poll after poll.
+/// Four rules make a start, and each asks first whether it would wait for a container or
+/// for the gate: one that did not would hold the place of another issue poll after poll.
 #[test]
-fn every_rule_that_makes_a_start_asks_for_its_container() {
+fn every_rule_that_makes_a_start_asks_what_it_waits_for() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("dispatch/src/decide");
     let mut all = vec![root.with_extension("rs")];
     sources(&root, &mut all);
@@ -313,7 +344,7 @@ fn every_rule_that_makes_a_start_asks_for_its_container() {
     {
         let name = f.split('(').next().unwrap().trim().to_string();
         if f.contains("Some(Start {") || f.contains(" = Start {") {
-            assert!(f.contains("waits_for_container("), "{name}");
+            assert!(f.contains("waits_outside("), "{name}");
             makers.push(name);
         }
     }

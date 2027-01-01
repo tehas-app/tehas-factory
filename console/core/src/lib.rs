@@ -96,6 +96,7 @@ pub mod size;
 pub mod slice;
 pub mod snapshot;
 pub mod stack;
+pub mod started_from;
 pub mod starts;
 pub mod sum;
 pub mod tail;

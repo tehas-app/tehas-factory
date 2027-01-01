@@ -149,7 +149,7 @@ fn the_question_for_the_gitdir_of_a_worktree_is_pinned_and_has_an_environment_of
     let h = Host::new("wt-asked");
     h.workspace(7);
     let wt = h.worktree("", "");
-    let from = h.th("/work/.clean-fixture-7");
+    let from = h.ws("-7");
     h.git(&from, &["config", "hook.a=b.event", "post-checkout"]);
     age(&[h.ws("-7")]);
     let asked = h.t("/asked");
@@ -165,7 +165,8 @@ fn the_question_for_the_gitdir_of_a_worktree_is_pinned_and_has_an_environment_of
     rc(&r, 0);
     gone(format!("{wt}/console/target"));
     let said = std::fs::read_to_string(&asked).unwrap();
-    let calls: Vec<&str> = said.lines().filter(|l| l.contains(&wt)).collect();
+    let of_wt = format!("asked -C {wt} ");
+    let calls: Vec<&str> = said.lines().filter(|l| l.starts_with(&of_wt)).collect();
     let last = calls.last().unwrap();
     let pins = tehas_core::git_pins::PINS.join(" ");
     let off = "--config-env=hook.a=b.enabled=TEHAS_HOOK_OFF";
@@ -173,15 +174,18 @@ fn the_question_for_the_gitdir_of_a_worktree_is_pinned_and_has_an_environment_of
         *last,
         format!("asked -C {wt} {pins} {off} rev-parse --absolute-git-dir")
     );
-    // From the first call on the worktree to the environment of the last.
-    let from = said.find(&format!("asked -C {wt}")).unwrap();
-    let names: std::collections::BTreeSet<&str> = said[from..]
-        .lines()
-        .filter_map(|l| l.strip_prefix("env ")?.split_once('='))
-        .map(|(name, _)| name)
-        // The shell of the stub sets these for itself.
-        .filter(|name| !["PWD", "SHLVL", "OLDPWD", "_"].contains(name))
-        .collect();
+    // What stands in the environment of the calls that begin so.
+    let names = |begin: &str| {
+        let calls = said.split("asked ").filter(|c| c.starts_with(begin));
+        let set: std::collections::BTreeSet<&str> = calls
+            .flat_map(str::lines)
+            .filter_map(|l| l.strip_prefix("env ")?.split_once('='))
+            .map(|(name, _)| name)
+            // The shell of the stub sets these for itself.
+            .filter(|name| !["PWD", "SHLVL", "OLDPWD", "_"].contains(name))
+            .collect();
+        set.into_iter().collect::<Vec<_>>()
+    };
     let own = [
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_GLOBAL",
@@ -190,7 +194,20 @@ fn the_question_for_the_gitdir_of_a_worktree_is_pinned_and_has_an_environment_of
         "PATH",
         "TEHAS_HOOK_OFF",
     ];
-    assert_eq!(names.into_iter().collect::<Vec<_>>(), own);
+    assert_eq!(names(&format!("-C {wt} ")), own);
+    // What the tree has of its own is asked in an empty repository: no hook that the
+    // tree's settings name is known there, and its index is the one thing told.
+    let asked = format!("{pins} --work-tree {wt} ls-files -z --exclude-standard");
+    for which in ["--cached --others", "--others --ignored --directory"] {
+        let asked = format!("{asked} {which}");
+        let own_files = said.lines().filter(|l| l.ends_with(&asked));
+        assert_eq!(own_files.count(), 1, "{said}");
+    }
+    assert!(!said.contains(&format!("-C {wt} ls-files")), "{said}");
+    let mut told = own.to_vec();
+    told.retain(|name| *name != "TEHAS_HOOK_OFF");
+    told.insert(3, "GIT_INDEX_FILE");
+    assert_eq!(names("--git-dir "), told);
 }
 
 /// A git that `PATH` finds by a path of the folder the cleaner stands in is not
@@ -538,16 +555,19 @@ fn a_worktree_whose_git_names_the_containers_path_is_dated_by_its_own_workspace(
     has(&r.out, &format!("removed {wt}/target: build output of #7"));
 }
 
+/// The record has the worktree's index. Without it nobody can say which of its files
+/// git tracks, so its folder stays, and the workspace's own goes.
 #[test]
-fn a_worktree_whose_git_names_the_containers_path_and_has_no_record_is_cleaned() {
+fn a_worktree_whose_git_names_the_containers_path_and_has_no_record_keeps_its_build_output() {
     let h = Host::new("ct-none");
     h.workspace(7);
     let wt = h.container_worktree(Gitdir::None);
     let r = h.clean(&[]);
     rc(&r, 0);
-    gone(format!("{wt}/target"));
+    there(format!("{wt}/target"));
+    gone(h.ws("-7/target"));
     lacks(&r.out, "git could not name the gitdir");
-    has(&r.out, &format!("removed {wt}/target: build output of #7"));
+    has(&r.out, &format!("kept {wt}/target: nobody can say"));
 }
 
 #[test]

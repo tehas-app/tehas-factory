@@ -19,7 +19,7 @@
 use crate::apply::start::Host;
 use crate::apply::Writer;
 use crate::clock::iso_now;
-use crate::decide::{decide_held, iso, root_goes, Action, Halt, LabelChange, PlanStep};
+use crate::decide::{decide_held, iso, root_goes, Action, Halt, HeldIssue, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
 use crate::read::host::{hostname, push_fault_aged_out};
 use crate::read::run::Calls;
@@ -32,7 +32,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tehas_core::credit::Credits;
 use tehas_core::hold::{Held, Report, HELD_TEXT_MAX};
 use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds};
@@ -505,6 +505,7 @@ fn writer(
         assignee: None,
         credits: None,
         ready_off: Vec::new(),
+        lifted: Vec::new(),
     }
 }
 
@@ -1037,34 +1038,60 @@ fn body(
     // read last, once the decision would begin it.
     let mut held = Vec::new();
     let mut holds = Holds::new(now);
-    let mut d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
-    loop {
-        if !fill(&src, &mut snap, &d.needs) {
-            if d.hold_asks.is_empty() {
-                break;
+    // The issues whose retry the gate stopped: the decision ended on each before it came to
+    // the others, so the rest is decided again without it.
+    let mut stopped = BTreeSet::new();
+    let mut gate = crate::gatestep::GateStep::default();
+    let mut gate_begun = None;
+    let mut d = loop {
+        let mut d = decide_without(
+            Snapshot::parse(&snap),
+            &stopped,
+            settings,
+            &credits,
+            dry,
+            &mut held,
+        );
+        loop {
+            if !fill(&src, &mut snap, &d.needs) {
+                if d.hold_asks.is_empty() {
+                    break;
+                }
+                read_holds(
+                    &mut src,
+                    &d.hold_asks,
+                    &d.hold_order,
+                    &mut holds,
+                    &mut credits,
+                    || identity(w.port_calls.clone()),
+                );
             }
-            read_holds(
-                &mut src,
-                &d.hold_asks,
-                &d.hold_order,
-                &mut holds,
-                &mut credits,
-                || identity(w.port_calls.clone()),
+            d = decide_without(
+                Snapshot::parse(&snap),
+                &stopped,
+                settings,
+                &credits,
+                dry,
+                &mut held,
             );
         }
-        d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
-    }
-    w.credits = Some(credits.clone());
-    // The gate of a cycle start (part 1.2): before any start is applied, a
-    // plugin holding the point `hook:before:cycle.started` is asked once at
-    // the door for each issue it gates, and a start with no answer starts
-    // nothing. A dry poll applies nothing, so it asks nothing either: the
-    // door would run the plugin's code for a poll that decides no write.
-    let gate = if dry {
-        crate::gatestep::GateStep::default()
-    } else {
-        crate::gatestep::poll_the_gate(home, settings, &d, now)
+        // The gate of a cycle start (part 1.2): before any start is applied, a
+        // plugin holding the point `hook:before:cycle.started` is asked once at
+        // the door for each issue it gates, and a start with no answer starts
+        // nothing. A dry poll applies nothing, so it asks nothing either: the
+        // door would run the plugin's code for a poll that decides no write.
+        if dry {
+            break d;
+        }
+        let begun = *gate_begun.get_or_insert_with(Instant::now);
+        let step = crate::gatestep::poll_the_gate(home, settings, &d, now, begun);
+        let again = step.stopped_retry(&d);
+        gate = step.behind(gate);
+        if !again.is_some_and(|n| stopped.insert(n)) {
+            break d;
+        }
     };
+    w.credits = Some(credits.clone());
     for l in crate::gatestep::said(&gate) {
         say(&l);
     }
@@ -1076,6 +1103,7 @@ fn body(
         crate::gatestep::keep(home, &gate);
         crate::gatestep::book_report(&mut d, &gate);
     }
+    w.lifted = gate.lifted.clone();
     end.tidy = d.tidy;
     w.host.bot = d.bot.clone();
     write_demand_file(home, &d);
@@ -1239,6 +1267,19 @@ fn body(
         return 1;
     }
     d.exit
+}
+
+/// [`decide_held`] on `s`, where the retries of `stopped` wait for the gate.
+fn decide_without(
+    mut s: Snapshot,
+    stopped: &BTreeSet<u64>,
+    settings: &Settings,
+    credits: &Credits,
+    dry: bool,
+    held: &mut Vec<HeldIssue>,
+) -> crate::Decision {
+    s.gate_stopped.clone_from(stopped);
+    decide_held(&s, settings, credits, dry, held)
 }
 
 /// Read what `asks` need for a hold into `credits`, within what the poll's

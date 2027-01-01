@@ -798,12 +798,12 @@ fn clean(s: &str, max: usize) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    cut(&mask::mask(&s), max)
+    mask::mask_cut(&s, max)
 }
 
 /// Text of many lines: masked and cut.
 fn text(s: &str, max: usize) -> String {
-    cut(&mask::mask(s), max)
+    mask::mask_cut(s, max)
 }
 
 fn cut(s: &str, max: usize) -> String {

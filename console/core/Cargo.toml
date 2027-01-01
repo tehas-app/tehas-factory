@@ -129,6 +129,8 @@ sigstore-merkle = { version = "=0.18.0", default-features = false, optional = tr
 sigstore-crypto = { version = "=0.18.0", default-features = false, features = ["aws-lc-rs"], optional = true }
 
 [dev-dependencies]
+# A pipe with room for all that a program says (src/plugin/exec.rs).
+rustix = { version = "1", default-features = false, features = ["pipe"] }
 # The rule of a copied text, which each reader's tests hold it to.
 tehas-plugin-manifest = { path = "../plugin-manifest", features = ["testing"] }
 # A second reader of CommonMark, which the skill's tests hold the text a

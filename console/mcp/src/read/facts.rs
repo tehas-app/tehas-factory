@@ -10,11 +10,13 @@ use crate::tools::{self, Call, Dirs, Output};
 use serde_json::json;
 
 /// The body of the answer, whole. `turn` gives the turn to read and mask the
-/// log that was found, and is asked for the log route alone.
-pub(crate) fn answer<T>(
+/// log that was found, and is asked for the log route alone. `turn_for_size` gives
+/// one for the size of a log, and is asked for a run alone.
+pub(crate) fn answer<T, S>(
     dirs: &Dirs,
     asked: &Asked,
     turn: impl FnOnce(&logs::Log) -> Result<T, Refusal>,
+    turn_for_size: impl FnMut() -> Result<S, Refusal>,
 ) -> Result<Vec<u8>, Refusal> {
     let route = asked.route();
     // To the tools, a folder of logs that is away is one with no log yet.
@@ -23,6 +25,7 @@ pub(crate) fn answer<T>(
     }
     let output = match asked.call() {
         Call::Log(log) => log_of(dirs, log, turn)?,
+        run @ Call::ReadSession(_) => tools::answer_in_turn(dirs, run, turn_for_size)?.0,
         call => match tools::answer(dirs, call) {
             Ok((output, _)) => output,
             // The dispatcher writes its log at its first poll.

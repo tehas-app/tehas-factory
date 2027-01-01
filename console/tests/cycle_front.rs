@@ -8,8 +8,9 @@ mod common;
 use common::{built, has, root, Run, Stand, World, DOCKER_BIN, SYSTEMCTL_BIN};
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
+use tehas_core::home::Home;
 use tehas_core::testing::{copy_exe, write_exe};
 
 /// The tehas-cycle of this build (T_CYCLE).
@@ -80,6 +81,32 @@ fn nothing_ran(w: &World, s: &Stand) {
     assert!(s.writes().is_empty(), "the run wrote: {:?}", s.writes());
 }
 
+/// The workspace of #7 as a clone of the project that ignores `target`, on record with
+/// the commit it started from: only then is `target` build output.
+fn ignored_target(w: &World, workspace: &Path) {
+    let git = |words: &[&str]| {
+        let mut git = tehas_core::testing::git();
+        git.env("EMAIL", tehas_core::testing::EMAIL);
+        let out = git.arg("-C").arg(workspace).args(words).output().unwrap();
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    fs::write(workspace.join(".gitignore"), "target/\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", ".gitignore"]);
+    git(&["-c", "user.name=t", "commit", "-qm", "one"]);
+    let checkout = w.home.join("repos/widget");
+    if !checkout.exists() {
+        git(&["clone", "-q", ".", &checkout.display().to_string()]);
+    }
+    let start = git(&["rev-parse", "HEAD"]);
+    fs::create_dir_all(Home::new(&w.home).cycles_dir()).unwrap();
+    let work = workspace.display().to_string();
+    let work = work.strip_suffix("-7").unwrap();
+    let folders = tehas_core::issue_folders::Folders::of(work, "", 7);
+    tehas_core::started_from::keep(&w.home, &folders, workspace, &[start.trim()]).unwrap();
+}
+
 /// The whole end of a cycle through the real programs: the report, and the real
 /// console that cleans after it. A container of the issue may be at work in all of
 /// this, so none of it goes until docker says that the container is gone. The start
@@ -112,6 +139,7 @@ fn all_that_an_issue_left_stays_at_the_end_until_docker_says_that_its_container_
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
                 fs::write(file, "x").unwrap();
             }
+            ignored_target(&w, &works.join("widget-7"));
             // A tree that a start set aside goes by its age and by no end.
             let aside = works.join("widget-7.before-retry.5/only-copy");
             fs::create_dir_all(aside.parent().unwrap()).unwrap();

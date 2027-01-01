@@ -676,7 +676,7 @@ fn a_log_that_is_not_served() {
     both("err is over 16 MiB and is not served");
     w.put(&at, "\n".repeat(1_000_001));
     both("err has over 1,000,000 lines and is not served");
-    w.put(&at, "0123456789");
+    w.put(&at, "012345678\n");
     w.says(
         "factory_log",
         json!({"id": "work-7-1792485967", "file": "err", "offset": 11}),

@@ -775,6 +775,9 @@ impl Writer {
         if let Some(question) = question {
             self.park_unask(n, question, log);
         }
+        if self.lifted.contains(&n) {
+            self.lift_spend(n, log);
+        }
         if let Some(key) = super::ticket(n) {
             self.claim_rest(n, &key, &removed, assign, log);
         }
@@ -1435,6 +1438,17 @@ impl Writer {
                 word(&f)
             )),
             _ => {}
+        }
+    }
+
+    /// The person's lift of the gate's hold that this start went by, off the kept
+    /// book, right behind the claim: a start that stops before it leaves the lift, and
+    /// the next poll starts by it.
+    fn lift_spend(&self, n: u64, log: &mut Vec<String>) {
+        if let Err(e) = crate::gatestep::spend(&self.home, n) {
+            log.push(format!(
+                "WARN: #{n}: the lift of its gate hold could not be spent ({e}); it carries one more start"
+            ));
         }
     }
 

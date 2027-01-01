@@ -174,8 +174,8 @@ printf '%s\n' "remote: Write access to repository not granted." \
 t_run "$install --check"
 t_eq "$t_rc" 1
 t_contains "$t_out" "Cycle token:  CANNOT PUSH (tehas-bot[bot] was refused a dry-run push to origin)"
-t_contains "$t_out" "    remote: Write access to repository not granted."
-t_contains "$t_out" "The requested URL returned error: 403"
+t_contains "$t_out" "    returned error: 403, access to repository not granted (rest hidden)"
+t_lacks "$t_out" "The requested URL"
 rm -rf "$product" "$T/push-refused" "$T/push-token" "$T/bin/git" "$th/state"/github*
 
 t_case "a second install makes no labels and enables nothing"

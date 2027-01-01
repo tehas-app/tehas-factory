@@ -247,6 +247,7 @@ fn a_workspace_a_container_still_has_is_not_read() {
         status: Some(1),
         out: String::new(),
         err: "Cannot connect to the Docker daemon".to_string(),
+        ours: None,
     };
     refused(&w, &mut h, "docker could not say");
 }
@@ -555,13 +556,15 @@ fn the_folder_stays_until_docker_says_that_the_container_is_gone() {
 fn a_container_that_does_not_start_is_told_from_a_folder_that_is_no_repository() {
     let (w, ..) = beside("reach-start");
     let mut h = w.host();
-    h.sender = "echo 'docker: Error response from daemon: no space' >&2; false".into();
+    h.sender =
+        "echo 'docker: Error response from daemon: No space left on device' >&2; false".into();
     let got = finish(&w.plan(), &mut h, &mut w.ports());
     assert_eq!(
         got.why,
         "the container that reads its workspace could not be started"
     );
-    assert_eq!(got.said, "docker: Error response from daemon: no space");
+    // Not what git says behind it, that it could not read from the remote repository.
+    assert_eq!(got.said, "No space left on device (rest hidden)");
     assert_eq!(h.ended, 1);
 }
 

@@ -3172,7 +3172,7 @@ mod tests {
         );
         for (answer, says) in [
             (ok(&format!("{PIN}\tHEAD\n")), "has no tag v1.2.0"),
-            (fails("no route"), "no route"),
+            (fails("no route"), tehas_core::broken_off::NOT_SHOWN),
         ] {
             let mut x = Fake::new();
             x.on("ls-remote", answer);

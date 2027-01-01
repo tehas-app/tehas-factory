@@ -77,6 +77,17 @@ pub fn masked_seen(text: &str) -> String {
     "***".to_string()
 }
 
+/// What the callers of [`posted`] refuse a text for.
+fn is_refused(text: &str) -> bool {
+    has_marker(text) || crate::approval::used_mark_of(text.trim_start()).is_some()
+}
+
+/// Whether `text` was to be refused for what stands in it, and `posted`, what [`posted`]
+/// made of it, tells so no more: nothing of it was given.
+pub fn is_refused_unseen(text: &str, posted: &str) -> bool {
+    posted == "***" && is_refused(text)
+}
+
 /// The address of a git remote as a person is shown it: without the account and the
 /// password that can stand in it, and through the mask. The other form of a remote,
 /// `git@host:path`, has no place for a password.
@@ -90,9 +101,10 @@ pub fn address(url: &str) -> String {
 
 /// A title or a body that an agent wrote, as the host posts it: [`masked`],
 /// and with every mention broken, so its text notifies nobody. What is looked
-/// for in a posted text, such as a marker, is looked for in what this gives.
+/// for in a posted text, such as a marker, is looked for in what this gives: where the
+/// mask leaves out a line of a text with a marker, nothing of the text is given.
 pub fn posted(text: &str) -> String {
-    let masked = masked(text);
+    let masked = crate::mask::text_whole(text, usize::MAX, &is_refused);
     let mut out = String::with_capacity(masked.len());
     let mut chars = masked.chars().peekable();
     while let Some(c) = chars.next() {

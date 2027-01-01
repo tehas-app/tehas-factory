@@ -193,25 +193,23 @@ impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Many<T> {
     }
 }
 
-/// One log a session's line lists: the word `factory_log` takes, the one
-/// file name the line holds for it, and its size in bytes. A word that is no
-/// word, a name that is no name and a size that is no whole number read as
-/// nothing, as every reader of them has always read them.
+/// One log a session's line lists: the word `factory_log` takes and the one
+/// file name the line holds for it. A word that is no word and a name that is no
+/// name read as nothing, as every reader of them has always read them. The line's
+/// size is that of the file, not of what is served, so it is not read.
 #[derive(Debug, Clone, Default)]
 pub struct LogRow {
     word: Loose<String>,
     name: Loose<String>,
-    bytes: Loose<u64>,
 }
 
 impl LogRow {
     /// A log found on disk by its stamps, as a running cycle has them: the
-    /// word, the name the stamp rule built, and the size.
-    pub(crate) fn found(word: String, name: String, bytes: u64) -> LogRow {
+    /// word, and the name the stamp rule built.
+    pub(crate) fn found(word: String, name: String) -> LogRow {
         LogRow {
             word: Loose(Some(word)),
             name: Loose(Some(name)),
-            bytes: Loose(Some(bytes)),
         }
     }
 
@@ -221,10 +219,6 @@ impl LogRow {
 
     pub fn name(&self) -> Option<&str> {
         self.name.get().map(String::as_str)
-    }
-
-    pub fn bytes(&self) -> Option<u64> {
-        Some(*self.bytes.get()?)
     }
 }
 
@@ -266,6 +260,7 @@ pub struct Session {
     roles: Option<Vec<Fields>>,
     filed: Option<Vec<Fields>>,
     resume: Option<SearchResume>,
+    running: bool,
 }
 
 impl Session {
@@ -304,7 +299,6 @@ impl Session {
                         .map(|l| LogRow {
                             word: Loose(l["word"].as_str().map(str::to_string)),
                             name: Loose(l["name"].as_str().map(str::to_string)),
-                            bytes: Loose(l["bytes"].as_u64()),
                         })
                         .collect();
                 }
@@ -398,7 +392,13 @@ impl Session {
             roles: None,
             filed: None,
             resume: None,
+            running: true,
         }
+    }
+
+    /// Whether it is a cycle that still runs.
+    pub(crate) fn is_running(&self) -> bool {
+        self.running
     }
 }
 

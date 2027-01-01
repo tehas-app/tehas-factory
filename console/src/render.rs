@@ -106,11 +106,14 @@ fn clip(s: &str, chars: usize, lines: usize) -> String {
 // would be written. The file's key state masks it, so a key printed over
 // several entries is masked in each.
 fn start(keys: &mut KeyState, s: &str, chars: usize, lines: usize) -> String {
-    let masked = keys.mask_entry(s);
     // Behind the mask, which knows its values by the text as it was, and before the
     // cut, which would leave a piece of a name. The mask took the returns out.
-    let named = |folders: &Folders| folders.in_shape(&masked);
-    let text = clip(&FOLDERS.get().map_or(masked.clone(), named), chars, lines);
+    let made = |masked: &str| {
+        let named = |folders: &Folders| folders.in_shape(masked);
+        let text = FOLDERS.get().map_or(masked.to_string(), named);
+        clip(&text, chars, lines)
+    };
+    let text = keys.mask_entry_made(s, &made);
     if text.ends_with("[...]") {
         // The cut gives the file a line the mask never read: the state is
         // moved past it too, so a later seed counts every file line.

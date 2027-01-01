@@ -516,28 +516,32 @@ fn a_start_beside_a_container_of_another_factory_ends_nothing_and_touches_nothin
     );
 }
 
-/// A scratch that would be the workspace, or a folder on the way to all of them, is
-/// refused, and the last work stands.
+/// A scratch that would be the workspace, or a folder on the way to all of them, or to the
+/// home alone, whose workspaces are on another disk, is refused, and the last work stands.
 #[test]
 fn a_scratch_that_would_take_the_workspace_with_it_is_refused() {
-    for on_the_way in [false, true] {
+    for layout in ["the workspaces", "above", "above the home alone"] {
         let w = world("folders-scratch", Before::Work);
         docker(&w, Docker::Runs);
         let above = w.path("above");
         fs::create_dir_all(&above).unwrap();
         std::os::unix::fs::symlink(w.path("home"), above.join("widget-7")).unwrap();
-        let dir = match on_the_way {
-            true => above,
-            false => w.home.join("work"),
+        let dir = match layout {
+            "the workspaces" => w.home.join("work"),
+            _ => above,
         };
+        if layout == "above the home alone" {
+            fs::rename(w.home.join("work"), w.path("disk")).unwrap();
+            std::os::unix::fs::symlink(w.path("disk"), w.home.join("work")).unwrap();
+        }
         w.minimal(&[&format!("TEHAS_SCRATCH_DIR={}", dir.display())]);
         let before = standing(&w);
         w.answered();
         w.marked(&[Is::Running]);
         w.approve(7, "alice", "approved", epoch("2026-10-01T00:00:00Z"), &[]);
         let r = w.work7();
-        assert_eq!(r.rc, 78, "{}", r.out);
-        assert!(r.out.contains("a folder of its own"), "{}", r.out);
-        assert_eq!(standing(&w), before);
+        assert_eq!(r.rc, 78, "{layout}: {}", r.out);
+        assert!(r.out.contains("a folder of its own"), "{layout}: {}", r.out);
+        assert_eq!(standing(&w), before, "{layout}");
     }
 }

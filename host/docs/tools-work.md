@@ -224,8 +224,9 @@ one without a record, such as one of an older version, or on a file system that 
 time of birth.
 
 The one thing that goes sooner is build output: a directory named in
-`TEHAS_CLEAN_DIRS` goes at the end of a cycle wherever it lies in the tree, with
-what is not committed in it.
+`TEHAS_CLEAN_DIRS` goes at the end of a cycle only when git ignores all that is in it and
+nothing of it was tracked when the cycle started
+([tehasbot clean](/tools-clean#tehasbot-clean)).
 
 What is bound here is the body and the title: the record carries the hash of
 each, and a start is refused when either is not the approved one. The

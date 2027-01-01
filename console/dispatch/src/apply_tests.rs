@@ -91,7 +91,7 @@ case "$name $1" in
   "store plan-note") echo "{\"api\":1,\"verb\":\"plan-note\",\"ok\":true,\"said\":$(cat "$d/said" 2>/dev/null || echo true)}" ;;
   "store "*) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
   "docker rm") echo "$3" ;;
-  "docker inspect") n=${!#}; i=${n#tehas-*-}; echo "$n"; cat "$d/folder" 2>/dev/null || echo "$d/works/tehas-work-${i%%-*}" ;;
+  "docker inspect") n=${!#}; i=${n#tehas-*-}; cat "$d/id" 2>/dev/null || echo "$n"; cat "$d/folder" 2>/dev/null || echo "$d/works/tehas-work-${i%%-*}" ;;
   "docker ps") cat "$d/containers" 2>/dev/null; true ;;
   "git -C") case " $* " in
       *" --version "*) echo "git version 2.53.0" ;;
@@ -575,6 +575,7 @@ pub(super) fn world() -> World {
         assignee: None,
         credits: Some(credits()),
         ready_off: Vec::new(),
+        lifted: Vec::new(),
         let_go: std::sync::Arc::new(|| {}),
     };
     World {
@@ -2319,6 +2320,70 @@ fn a_store_that_cannot_be_used_ends_the_poll_with_78_before_any_mark() {
     ));
     assert!(a.printed.is_empty());
     assert!(!Home::new(&t.w.home).state(State::BranchCheck).exists());
+}
+
+/// A world whose gate book has #7 and #8, both lifted, and whose poll let #7 go by its lift.
+fn by_a_lift() -> World {
+    let mut t = world();
+    let entry = |issue| tehas_core::plugin::gate::HeldEntry {
+        issue,
+        plugin: "guard".into(),
+        text: "held".into(),
+        lifted: true,
+    };
+    tehas_core::plugin::gate::write_book(&t.w.home, &[entry(7), entry(8)]).unwrap();
+    t.w.lifted = vec![7];
+    t
+}
+
+/// The issues whose lift stands in the gate's book.
+fn lifts(t: &World) -> Vec<u64> {
+    let (_, book) = tehas_core::plugin::gate::read_book_file(&t.w.home);
+    book.iter().filter(|e| e.lifted).map(|e| e.issue).collect()
+}
+
+/// A start spends the lift it went by behind its claim, and no other one: not that of
+/// another issue, nor its own where the gate let it go without. A claim that fails
+/// spends none.
+#[test]
+fn a_start_spends_the_lift_it_went_by_once_it_has_the_issue() {
+    let mut t = by_a_lift();
+    let a = t.apply(json!([start_of(7, "approved")]));
+    assert!(!a.log.iter().any(|l| l.contains("lift")), "{:?}", a.log);
+    assert_eq!(lifts(&t), [8]);
+
+    let mut t = by_a_lift();
+    t.w.lifted.clear();
+    t.apply(json!([start_of(7, "approved")]));
+    assert!(t.calls().iter().any(|c| c == "start 7"));
+    assert_eq!(lifts(&t), [7, 8]);
+
+    let mut t = by_a_lift();
+    t.fail("send", r#""type":"Mark""#);
+    t.apply(json!([start_of(7, "approved")]));
+    assert!(!t.calls().iter().any(|c| c == "start 7"));
+    assert_eq!(lifts(&t), [7, 8]);
+}
+
+/// A lift that cannot be spent behind the claim is said, and the start goes on: the issue
+/// is marked running by then.
+#[test]
+fn a_lift_that_cannot_be_spent_behind_the_claim_is_said() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = by_a_lift();
+    let state = tehas_core::home::Home::new(&t.w.home).state_dir();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).unwrap();
+    let a = t.apply(json!([start_of(7, "approved")]));
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let said = "WARN: #7: the lift of its gate hold could not be spent";
+    assert_eq!(
+        a.log.iter().filter(|l| l.starts_with(said)).count(),
+        1,
+        "{:?}",
+        a.log
+    );
+    assert!(t.calls().iter().any(|c| c == "start 7"));
+    assert_eq!(lifts(&t), [7, 8]);
 }
 
 /// B5: the claim's parts in order, the owner assigned last; an assign the
@@ -4712,7 +4777,7 @@ fn the_reason_of_a_failed_turn_is_scrubbed_before_the_comment() {
     assert!(said.contains("<\\!--"));
 }
 
-const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+const TWO_LINES: &str = "first-half-4q17\nsecond-half-9z26";
 
 /// Whether this process has the made-up secret. One that has not runs the case
 /// again in a process of its own that does: the mask reads the environment once
@@ -4732,7 +4797,7 @@ fn has_two_lines(name: &str) -> bool {
 }
 
 fn holds_no_secret(said: &str) {
-    for piece in ["first-h", "4417", "second-h", "9026"] {
+    for piece in ["first-h", "4q17", "second-h", "9z26"] {
         assert!(!said.contains(piece), "{piece} is in {said}");
     }
 }
@@ -4999,6 +5064,32 @@ fn a_turn_cut_off_is_reaped_and_finished_as_interrupted() {
         .writes()
         .iter()
         .any(|c| c.starts_with("store plan-end 7 --turn 2 --outcome interrupted --session s-1")));
+}
+
+/// The container of a turn that was cut off goes by its id, and one of another factory
+/// under the same name is left alone.
+#[test]
+fn a_turn_cut_off_has_its_own_container_reaped_and_no_other() {
+    for (folder, reaped) in [
+        ("widget-plan-7", true),
+        ("/other/work/widget-plan-7", false),
+    ] {
+        let mut t = world();
+        plan_row(
+            &t,
+            json!({"turns": 1, "session": "s-1", "label": crate::read::queue_shapes::PLAN}),
+        );
+        let folder = t.dir.join("works").join(folder);
+        fs::write(t.dir.join("folder"), format!("{}\n", folder.display())).unwrap();
+        fs::write(t.dir.join("id"), "0a1b\n").unwrap();
+        let a = t.apply(json!([{"plan_collect": 7}]));
+        let calls = t.calls();
+        assert_eq!(calls.iter().any(|c| c.ends_with(" rm -f 0a1b")), reaped);
+        assert!(!calls.iter().any(|c| c.ends_with(" rm -f tehas-plan-7")));
+        assert_eq!(a.log[0].starts_with("removed the container"), reaped);
+        let done = "done planning #7 turn=2 rc=interrupted";
+        assert_eq!(a.log.last().unwrap(), done);
+    }
 }
 
 /// A turn by hand has its container under the name of the one that was cut

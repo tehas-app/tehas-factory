@@ -77,10 +77,7 @@ fn steps(dir: &Path) -> Done {
     let git = |args: &[&str]| git_call::run(dir, args, BOUND);
     let fail = |what: &str, ran: &call::Ran| {
         let said = ran.err.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        let line: String = mask::mask(&format!("{what}: {said}"))
-            .chars()
-            .take(ERROR_MAX)
-            .collect();
+        let line = mask::mask_cut(&format!("{what}: {said}"), ERROR_MAX);
         Done::Failed(line.trim_end_matches([':', ' ']).to_string())
     };
     let ran = git(&["fetch", "--quiet", "--prune", "origin"]);
