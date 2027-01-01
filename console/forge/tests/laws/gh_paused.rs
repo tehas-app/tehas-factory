@@ -180,6 +180,35 @@ fn the_label_is_a_filter_and_a_row_without_it_is_refused() {
     assert!(err.contains("unread inconsistent"), "{err}");
 }
 
+/// Each `--label` of a line is asked of the adapter, in the line's order: an
+/// issue has to carry them all.
+#[test]
+fn every_label_of_a_line_is_asked() {
+    let filter = p::Filter {
+        open: Some(true),
+        carrying: vec![paused(), Mark::Project(MarkName::new("later").unwrap())],
+        ..p::Filter::default()
+    };
+    let line = [
+        "issue",
+        "list",
+        "--label",
+        "merge-paused",
+        "--label",
+        "later",
+        "--limit",
+        "100",
+        "--json",
+        "number",
+    ];
+    let limit = std::num::NonZeroU32::new(100).unwrap();
+    first(
+        &line,
+        good(Took::<p::TicketDigest>::default()),
+        (Port::Tickets, "recent", (filter, limit)),
+    );
+}
+
 /// pi-rukas 3.4.0's own question, through the gh of a cycle: taken, and
 /// answered with every field it reads.
 #[test]
