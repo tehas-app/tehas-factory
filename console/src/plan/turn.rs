@@ -103,7 +103,7 @@ use tehas_core::file::{held, open_below, write_below};
 use tehas_core::git_call::{self, At};
 use tehas_core::issue_folders::Right;
 use tehas_core::left_containers::NoRight;
-use tehas_core::plan::{criteria_directive, WHY_MAX};
+use tehas_core::plan::{criteria_directive, Handed, WHY_MAX};
 
 /// `find ! -size +1024k`: a carried file is at most this long.
 const CARRIED: u64 = tehas_core::file::READ_BOUND;
@@ -473,6 +473,9 @@ const LAYOUT: &str = "plan-template.md";
 const ORIGINAL: &str = "original.md";
 /// The keep's note that the mask changed the request, for the turn to say.
 pub(super) const MASKED: &str = "original.masked";
+/// The keep's note of the request handed over: the id and hash the planner
+/// names its block by, which the check of each draft skips and nothing else.
+pub(super) const HANDED: &str = "original.handed";
 
 /// Where the runner reads tehas's layout and the approved request, as the
 /// container sees the layout folder. No `original` when there is none or it
@@ -486,13 +489,15 @@ pub(super) struct Layout {
 /// a folder of the turn's own beside the checkout, never in it, which the
 /// container is given read-only at `inside`. `original` is the file the
 /// dispatcher wrote at approval, "" for none. pi-rukas reads both files on
-/// the first turn alone: the session keeps them.
+/// the first turn alone: the session keeps them. `issue` is the issue the
+/// runner is given, "" for none: the planner mints the block's id from it.
 pub(super) fn put_layout(
     right: &Right,
     folder: &str,
     inside: &str,
     original: &str,
     keep: &str,
+    issue: &str,
 ) -> Result<Layout, String> {
     let request = if original.is_empty() {
         None
@@ -532,6 +537,13 @@ pub(super) fn put_layout(
                 .try_for_each(|path| fs::set_permissions(path, fs::Permissions::from_mode(0o644)))
         });
     made.map_err(|e| format!("could not put the plan layout into {folder}: {e}"))?;
+    // What the planner will name the block it places by. Without the issue
+    // the planner mints the id from something tehas does not hand it, so no
+    // note is kept and the check reads the block as text.
+    let handed = keeps
+        .zip(issue.parse::<u64>().ok())
+        .map(|((sent, _), n)| Handed::of(n, sent));
+    note_handed(keep, handed.as_ref())?;
     if request.is_some() && keeps.is_none() {
         say("tehas plan: the request is too long for the planner to keep whole, it plans in tehas's layout without it");
     }
@@ -543,6 +555,31 @@ pub(super) fn put_layout(
         template: format!("{inside}/{LAYOUT}"),
         original: keeps.map(|_| format!("{inside}/{ORIGINAL}")),
     })
+}
+
+/// Keeps the note of the request handed over in the keep, or takes away the
+/// one an earlier session left, so a draft is never checked against a
+/// request this session did not hand over.
+pub(super) fn note_handed(keep: &str, handed: Option<&Handed>) -> Result<(), String> {
+    let note = Path::new(keep).join(HANDED);
+    let done = match handed {
+        Some(h) => fs::write(&note, format!("{}\n", json!(h))),
+        None => match fs::remove_file(&note) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            gone => gone,
+        },
+    };
+    done.map_err(|e| format!("could not keep the note of the request in {keep}: {e}"))
+}
+
+/// The note of the request a first turn handed over, as the keep holds it:
+/// written by tehas alone, as no container sees the keep. None when there
+/// is none or it does not read.
+pub(super) fn handed(keep: &Path) -> Option<Handed> {
+    let text = fs::read_to_string(keep.join(HANDED)).ok()?;
+    serde_json::from_str::<Handed>(&text)
+        .ok()
+        .filter(Handed::in_shape)
 }
 
 /// The file of the approved request the dispatcher writes beside a first
@@ -1344,6 +1381,7 @@ mod tests {
                 "/w.layout",
                 &s.at("request"),
                 &s.at("keep"),
+                "",
             );
             let put = put.expect("the layout is put");
             assert_eq!(put.template, "/w.layout/plan-template.md");
@@ -1369,15 +1407,74 @@ mod tests {
             "/w.layout",
             &s.at("request"),
             &s.at("keep"),
+            "",
         )
         .unwrap();
         let kept = s.read("widget-plan-7.layout/original.md");
         assert_eq!(kept, tehas_core::text::disarm(&marked));
         assert_ne!(kept, marked);
         // No request: the layout alone.
-        let put = put_layout(&right, &s.at(LAID), "/w.layout", "", &s.at("keep")).unwrap();
+        let put = put_layout(&right, &s.at(LAID), "/w.layout", "", &s.at("keep"), "").unwrap();
         assert_eq!(put.original, None);
         assert!(!s.has("widget-plan-7.layout/original.md"));
+    }
+
+    /// The request handed over with its issue is noted in the keep by the id
+    /// and hash the planner names its block by; no request, no issue or a
+    /// request left out leaves no note, also none an earlier turn left.
+    #[test]
+    fn the_request_handed_over_is_noted_by_the_id_and_hash_the_planner_names() {
+        let s = Scratch::new("original-handed");
+        let right = right(&s).unwrap();
+        fs::create_dir_all(s.0.join("keep")).unwrap();
+        let keep = s.0.join("keep");
+        let body = "Line one\r\nline two\n";
+        s.write("request", body);
+        let put = |request: &str, issue: &str| {
+            put_layout(
+                &right,
+                &s.at(LAID),
+                "/w.layout",
+                request,
+                &s.at("keep"),
+                issue,
+            )
+            .unwrap()
+        };
+        put(&s.at("request"), "6212");
+        let h = handed(&keep).expect("a note");
+        assert_eq!(h.id, "req-6212-1");
+        assert_eq!(
+            h.sha256,
+            tehas_core::sum::sha256_hex(b"Line one\nline two\n")
+        );
+        // The hash is of the text as handed: disarmed, as the file holds it.
+        let marked = format!(
+            "See {} here.\n",
+            tehas_core::question::question_marker("plan", 7, 2)
+        );
+        s.write("request", &marked);
+        put(&s.at("request"), "7");
+        assert_eq!(
+            handed(&keep),
+            Some(Handed::of(7, &s.read("widget-plan-7.layout/original.md")))
+        );
+        assert_ne!(handed(&keep), Some(Handed::of(7, &marked)));
+        for (request, issue) in [(s.at("request"), ""), (String::new(), "7")] {
+            put(&s.at("request"), "7");
+            assert!(handed(&keep).is_some());
+            put(&request, issue);
+            assert_eq!(handed(&keep), None, "{request:?} {issue:?}");
+            assert!(!s.has(&format!("keep/{HANDED}")));
+        }
+        s.write("request", &"x".repeat(20_000));
+        put(&s.at("request"), "7");
+        assert_eq!(handed(&keep), None);
+        // A turn with no layout takes an earlier note away too.
+        s.write("request", body);
+        put(&s.at("request"), "7");
+        note_handed(&s.at("keep"), None).unwrap();
+        assert_eq!(handed(&keep), None);
     }
 
     /// A request the mask changed goes over masked, and the keep notes it
@@ -1395,6 +1492,7 @@ mod tests {
             "/w.layout",
             &s.at("request"),
             &s.at("keep"),
+            "",
         )
         .unwrap();
         let kept = s.read("widget-plan-7.layout/original.md");
@@ -1426,6 +1524,7 @@ mod tests {
             "/w.layout",
             &s.at("request"),
             &s.at("keep"),
+            "",
         )
         .unwrap();
         assert!(!s.has(&format!("keep/{MASKED}")));
@@ -1453,6 +1552,7 @@ mod tests {
             "/w.layout",
             &s.at("request"),
             &s.at("keep"),
+            "",
         )
         .unwrap();
         assert_eq!(put.original, None);
