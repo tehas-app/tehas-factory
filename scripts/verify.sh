@@ -843,6 +843,8 @@ if [ -n "$shell_pid" ]; then
       echo "skip  shellcheck and the shell tests (no test file or shell script among the change)"
     else
       report "$shell_step" "$rc" "$tmp/shell" "$(report_skip shell "$tmp/shell")"
+      # The run's own line, its last: a test may print one like it before.
+      [ "$rc" != 0 ] || sed -n 's/^test\.sh: passed: /note  the shell tests that passed, with their cases: /p' "$tmp/shell" | tail -n 1
     fi
   fi
 elif [ "$changed" = 1 ] && [ "${#tests[@]}" = 0 ] && [ "${#paths[@]}" = 0 ]; then

@@ -70,6 +70,13 @@ fn run(
     )
 }
 
+#[test]
+fn a_run_names_each_file_that_passed_on_one_line_with_its_cases() {
+    let (said, _) = run("load-passed", Some("0-15"), "0.00", Some("3"), false);
+    let line = "test.sh: passed: test/a_test.sh (1), test/b_test.sh (1), test/c_test.sh (1)";
+    assert_eq!(said.lines().filter(|l| *l == line).count(), 1, "{said}");
+}
+
 const ONE_BY_ONE: [&str; 6] = ["start", "end", "start", "end", "start", "end"];
 
 #[test]

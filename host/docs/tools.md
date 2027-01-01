@@ -758,7 +758,9 @@ failed and whether the shell scripts were among them. Exit 0 when every check
 passed, 1 when one failed, 2 when nothing could
 be checked. `scripts/verify.sh` prints what a step wrote only for a step that
 failed, so a run that ends with checks not run shows them in the gate only when
-something else failed too.
+something else failed too. Of a green run it prints one line more, `note  the
+shell tests that passed, with their cases:`, and behind it each test file with
+the number of its cases, so the log of a check says by name what ran.
 
 `scripts/check-bash-lines.sh` is the ceiling on the factory's bash: the lines
 of `bin/`, `lib/*.sh` and `libexec/` whose first line names bash may not grow

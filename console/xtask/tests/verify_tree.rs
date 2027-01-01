@@ -292,3 +292,27 @@ fn a_named_branch_without_a_common_commit_asks_for_the_whole_gate() {
     let whole = "note  the full gate: there is no merge base with origin/v2.4\n";
     assert!(said.contains(whole), "{said}");
 }
+
+/// A green gate names the shell tests that passed, from the last such line of
+/// the run: one that a test printed before it is not taken. A red one names
+/// none, for its block says what failed.
+#[test]
+fn a_green_gate_names_the_shell_tests_that_passed() {
+    let lines = "echo 'test.sh: passed: test/forged_test.sh (9)'\necho 'test.sh: passed: test/a_test.sh (3), test/b_test.sh (12)'";
+    let note = "note  the shell tests that passed, with their cases: ";
+    for mode in [&[][..], &["--changed"]] {
+        let (d, tree) = checkout("names", lines);
+        let (rc, said, err) = run(&d, &tree, mode);
+        assert_eq!(rc, Some(0), "{mode:?}: {said}{err}");
+        let named: Vec<&str> = said.lines().filter_map(|l| l.strip_prefix(note)).collect();
+        assert_eq!(
+            named,
+            ["test/a_test.sh (3), test/b_test.sh (12)"],
+            "{mode:?}"
+        );
+    }
+    let (d, tree) = checkout("names-red", &format!("{lines}\nexit 1"));
+    let (rc, said, err) = run(&d, &tree, &[]);
+    assert_eq!(rc, Some(1), "{said}{err}");
+    assert!(!said.contains(note), "{said}");
+}

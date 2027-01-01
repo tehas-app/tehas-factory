@@ -237,6 +237,18 @@ fn the_cases_are_the_last_count_line_of_a_log() {
 }
 
 #[test]
+fn the_files_that_passed_stand_on_one_line_whatever_their_names_hold() {
+    let files = [
+        ("test/a_test.sh".into(), 3),
+        ("test/b\n_test.sh".into(), 12),
+    ];
+    assert_eq!(
+        passed(&files),
+        "test.sh: passed: test/a_test.sh (3), test/b?_test.sh (12)"
+    );
+}
+
+#[test]
 fn the_first_fail_line_is_trimmed_and_an_empty_one_is_none() {
     assert_eq!(
         first_fail(b"ran\nFAIL: the first one\nFAIL: the second\n"),
