@@ -179,11 +179,10 @@ pub fn outcome(rc: i64, session: &str, keep: &Path, doc: &str) -> Result<String,
         .join("\n\n");
     let said = text_of(d.get("text"));
     // From pi-rukas 3.4 on a title that is only a word for a kind of work ends
-    // the turn: it says so as its status, or as its failure alone.
-    let no_title = [d.get("status"), d.pointer("/failure/reason")]
-        .into_iter()
-        .flatten()
-        .any(|v| v == "stub-title");
+    // the turn, with a text beside its failure or with the failure alone.
+    let no_title = d
+        .pointer("/failure/reason")
+        .is_some_and(|v| v == "stub-title");
     let ask = |q: String| json!({"question": q, "options": []});
     let mut filed = Vec::new();
     let mut more = "";
@@ -709,7 +708,7 @@ mod tests {
         let k = keep();
         for doc in [
             r#"{"exitCode":11,"status":"stub-title","text":"The descriptor produced only a type-word title.","questions":[],"failure":{"reason":"stub-title","detail":"the descriptor \"Bug\" produced a stub title; nothing was filed"}}"#,
-            r#"{"exitCode":11,"filed":false,"failure":{"reason":"stub-title"}}"#,
+            r#"{"exitCode":11,"status":"stub-title","filed":false,"failure":{"reason":"stub-title"}}"#,
         ] {
             let v = parsed(&outcome(11, "s", &k, doc).unwrap());
             assert_eq!(v["question"]["question"], no_name(), "{doc}");
