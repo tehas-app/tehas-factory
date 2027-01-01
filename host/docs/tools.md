@@ -475,6 +475,30 @@ keeps no new log. CI sets `TEHAS_VERIFY_FRESH=1` and runs every step: a
 runner keeps its checkout between jobs, and a pass one job kept there is not
 trusted by the next.
 
+### The kept steps
+
+A tree that changed still replays the long steps whose inputs did not: the
+workspace's tests, the documentation tests, each shell test file and the front
+page's tests. `xtask cached-step` (`console/xtask/src/cached_step.rs`) runs
+such a step, or prints `kept: passed at <time> on the same inputs` and what the
+step printed when it passed, and its `ok` line says `(kept: ...)`. The key is
+the step's name, its command line, the files of its inputs as git would commit
+them now (changed and untracked files included), the first line of
+`--version` of its tools, the settings it reads and the host's name. The
+inputs of each step are in `console/xtask/src/select.rs`: the whole tree for
+the workspace's tests, since some of them read every tracked file; the whole
+tree but the other test files for a shell test file that does not read them;
+`test/` without the shell tests, `host/`, `api/`, `console/plugin/` and
+`fuzz/corpora/` for the front page's tests. A pass is kept only when the step
+exited 0, printed no line that starts with `SKIPPED`, and its inputs were the
+same after it as before. The pool is `tehas-verify/steps/` in the clone's git
+directory, shared by its worktrees and not by hosts, and an entry older than
+7 days goes. Never kept: the heavy shell files (`install_*`, `update_*`,
+`bootstrap_*`, `pack_release_test.sh`), and the laws of this host
+(`gate_real_laws` and the fenced child law of `tehas-adapter`), which run
+apart after the kept part of the workspace's tests, every time.
+`TEHAS_VERIFY_FRESH=1` keeps and replays nothing, so CI never reads the pool.
+
 `--changed` takes the paths changed since the merge base with `origin/main`,
 uncommitted and untracked files included, and hands them to
 `scripts/select-tests.sh`, which runs the selection in the workspace's
@@ -610,7 +634,10 @@ target's `runner/`, taken with `flock` under cargo's locks of `target/debug`
 (#2502); `TEHAS_XTASK` names a build to use instead. So the runner needs
 cargo, as the gate does. Each check of the pool
 is an `xtask test-task` process that runs it under the timeout and records its
-status and time when it ends.
+status and time when it ends. A test file runs through `xtask cached-step`,
+which replays the pass the file had on the same inputs instead of running it
+again (see [the kept steps](#the-kept-steps)); the run's last kept line says
+how many files it replayed.
 
 A test file never reads the caller's stdin: `test/lib.sh` points it at
 `/dev/null`. A run of a case is `bash -c` under `env -i`, which leaves no
