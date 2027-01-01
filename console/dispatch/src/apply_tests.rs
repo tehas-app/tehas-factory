@@ -3213,6 +3213,12 @@ fn a_comments_retry_leaves_out_what_does_not_count() {
                 7,
                 "tehas-bot[bot]",
                 fake_at("2026-10-26T09:00:00Z"),
+                "The review found these. None of them holds the change.",
+            )
+            .review(
+                8,
+                "tehas-bot[bot]",
+                fake_at("2026-10-26T09:00:00Z"),
                 "the bot's",
             )
         })

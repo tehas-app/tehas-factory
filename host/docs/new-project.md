@@ -144,15 +144,18 @@ size from the prose around it.
 - `scope`, optional: `paths` the run may touch and `out` paths it must not.
 - `size`: `S` or `M`. `L` is refused: split the issue.
 
-The driver takes back what a run writes in a test file: one in a folder
-`test/`, `tests/`, `__tests__/`, `spec/` or `specs/`, or one whose name
-says test or spec. So a criterion asks for no test there, and `paths` names no such
-file. It says what can be seen to happen, or asks for a test beside the source, in the
-source file itself or in one like `src/parse_laws.rs`. Changes to such a file
-are taken back too: where the issue cannot be done without them, it ends with a
-person. Tehas says so of a block, in the question under a drafted plan and in
-the comment of a cycle's start, with the criterion's `id`. It says the same of
-a `manual` criterion and of the size `L`. It refuses nothing for it.
+A criterion may ask for a test, and the test goes where the project keeps its
+tests: what a run writes there ships with its change. Say what the test shows,
+with a case that tells the change from the code of today. A missing test holds
+nothing back by itself, so look for it before you merge. A run that takes out an
+existing test, or leaves fewer checks in it, can end as a draft for a person.
+A host that stays on a pi-rukas before 3.3 by its own `PI_RUKAS_FOLLOW` is
+different: there the driver takes back what a run writes in a test file, so ask
+for a test beside the source, in the source file itself.
+
+Tehas says of a block what the driver cannot deliver: a `manual` criterion, by
+its `id`, and the size `L`. It says so in the question under a drafted plan and in
+the comment of a cycle's start, and refuses nothing for it.
 
 A `manual` criterion, or a `command` one the gate could not run, keeps the pull
 request a draft, and a draft never waits for a merge. An example, for an issue
@@ -214,6 +217,10 @@ below says.
   `instance.env`. Without either, a green run waits in `tehas:awaiting-merge`
   for a person. Protect the branch first:
   [before a cycle may merge](#before-a-cycle-may-merge).
+  To pause the merges of every cycle of the product, open a ticket in its
+  repository with the label `merge-paused`, spelt so, in small letters. No
+  cycle merges while that ticket is open: each green pull request waits for a
+  person. Close the ticket, or take the label off, and cycles merge again.
 - `verify.fast` and `verify.full` are shell commands run from the repository
   root, fast first. With the file there, lean does not read `.pi/verify-cmd`.
   `tehas work` still asks for `.pi/verify-cmd`, `package.json` or `Cargo.toml`
@@ -233,6 +240,13 @@ below says.
   another runner sets it. Name a test the same in any checkout: lean matches
   head and base by `classname::name`.
 - `budgets` sets the turns, tokens and minutes of each step.
+- `lean.protectedPaths` is a list of path patterns that a run may not change. Lean
+  puts back what a run changed there, tells its developers the list, and names
+  in the pull request what it took back. Put into it what decides how your
+  tests run: the settings of the test runner, files that tests load by
+  themselves such as `conftest.py`, and the scripts of your gate. A run keeps
+  the test files it writes, and a file like these can lower what its own gate
+  tests.
 
 A file that does not parse, or holds a field lean refuses, stops the run: it is
 not defaulted. The full reference is pi-rukas's `docs/configuration.md`.

@@ -1219,20 +1219,20 @@ mod tests {
         assert_eq!(tehas_core::plan::spec_block(body).unwrap(), RUNNER_BLOCK);
     }
 
-    const ASKS_A_TEST: &str =
-        r#"{"criteria": [{"id": "AC1", "text": "A test in a/tests/b.rs shows it."}]}"#;
+    const A_MANUAL_ONE: &str =
+        r#"{"criteria": [{"id": "AC1", "text": "It looks right.", "verify": "manual"}]}"#;
 
     /// What lean cannot deliver of the block stands in the question, before a
     /// person takes the plan, and the plan is offered as ever.
     #[test]
-    fn a_drafted_block_that_asks_for_a_test_lean_takes_back_is_said_with_the_offer() {
+    fn a_drafted_block_with_a_criterion_no_run_can_check_is_said_with_the_offer() {
         let k = keep();
         let spec =
-            assembled("## Outcome\n\nFast.").replace("{\n  \"problem\": \"fast\"\n}", ASKS_A_TEST);
+            assembled("## Outcome\n\nFast.").replace("{\n  \"problem\": \"fast\"\n}", A_MANUAL_ONE);
         let v = parsed(&outcome(12, "abc", &k, &shown(&spec)).unwrap());
         let asked = v["question"]["question"].as_str().unwrap();
         assert!(
-            asked.starts_with("The lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 asks for a test at `a/tests/b.rs`."),
+            asked.starts_with("The lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 is `manual`: "),
             "{asked}"
         );
         assert!(
@@ -1249,17 +1249,13 @@ mod tests {
         );
     }
 
-    /// The comment of a question whose block asks for five tests lean takes
-    /// back, or for none, with an open point of `more` characters at its end.
-    fn asked_with(tests: bool, more: usize) -> (String, String) {
+    /// The comment of a question whose block has five `manual` criteria, or
+    /// none, with an open point of `more` characters at its end.
+    fn asked_with(manual: bool, more: usize) -> (String, String) {
         let k = keep();
-        let text = if tests {
-            "A test in console/dispatch/tests/dispatch_lean.rs shows it."
-        } else {
-            "It is so."
-        };
+        let verify = if manual { "manual" } else { "test" };
         let criteria: Vec<Value> = (1..=5)
-            .map(|i| json!({"id": format!("AC{i}"), "text": text, "verify": "test"}))
+            .map(|i| json!({"id": format!("AC{i}"), "text": "It is so.", "verify": verify}))
             .collect();
         let block = json!({ "criteria": criteria }).to_string();
         let spec =
@@ -1280,8 +1276,8 @@ mod tests {
     /// sentence, then with no warning.
     #[test]
     fn a_warning_never_pushes_an_open_point_out_of_the_question() {
-        let size = |tests| {
-            question::q_clean(&asked_with(tests, 1).0, 40_000)
+        let size = |manual| {
+            question::q_clean(&asked_with(manual, 1).0, 40_000)
                 .chars()
                 .count()
                 - 1
@@ -1292,7 +1288,7 @@ mod tests {
         );
         let bare = size(false);
         let edges = [
-            (size(true), "- AC5 asks for a test at "),
+            (size(true), "- AC5 is `manual`: "),
             (bare + short.chars().count(), tehas_core::lean_says::SHORT),
             (bare, "Open points, "),
         ];
@@ -1318,15 +1314,12 @@ mod tests {
         let k = keep();
         std::fs::write(
             k.join("brief.md"),
-            format!("# Fast\n\n```pi-spec v1\n{ASKS_A_TEST}\n```\n"),
+            format!("# Fast\n\n```pi-spec v1\n{A_MANUAL_ONE}\n```\n"),
         )
         .unwrap();
         let v = parsed(&outcome(12, "abc", &k, CLEAR).unwrap());
         let asked = v["question"]["question"].as_str().unwrap();
-        assert!(
-            asked.contains("- AC1 asks for a test at `a/tests/b.rs`."),
-            "{asked}"
-        );
+        assert!(asked.contains("- AC1 is `manual`: "), "{asked}");
     }
 
     /// A `pi-spec v1` fence in the drafted prose below the runner's block is

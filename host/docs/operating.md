@@ -91,9 +91,8 @@ for the rest. Give it:
 - one outcome, small enough for one pull request,
 - a `## Acceptance criteria` section with checkable items,
 - the files or area involved, if you know them,
-- the manual page the change will touch, and a test only beside the source: the
-  lean driver [takes back](/new-project#the-spec-block-lean-needs) what a run
-  writes in a test file,
+- the manual page the change will touch, and the
+  [tests](/new-project#the-spec-block-lean-needs) you want to see,
 - an `Out of scope` section naming the nearby files it must not touch.
 
 Name the pages even when they seem obvious: the plan fences the
@@ -636,9 +635,18 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
 - It works from the issue's [`pi-spec v1` block](/new-project#the-spec-block-lean-needs)
   alone. Its steps: ready (read the block and the repository's
   [`.pi/work.json`](/new-project#the-lean-drivers-settings) at the base), direct (one
-  developer builds it in a worktree of the run and another finishes it), publish,
-  review (a reviewer writes a check for each finding, and the checks are run), ci
-  and land.
+  developer builds it in a worktree of the run and another finishes it, the gate
+  runs, and two reviewers read the whole change), publish, review (a reviewer
+  writes a check for each finding, and the checks are run), ci and land.
+- It repairs what it can. A red gate gets one session to mend it, and so do the
+  findings of the two reviewers. Where the review proves a serious fault, or the
+  gate is still red, the run goes back to direct, publish and review, at most
+  twice. Each of these costs a session and one more run of the project's gate,
+  within the cycle's time limit. So with a long gate a cycle can take much longer
+  than one that finds nothing, and can end at the limit.
+- Only a serious finding that a check proves holds the change. The others are
+  listed in the pull request, or in a comment on it that says "None of them holds
+  the change". Read them before you merge.
 - It ends one of three ways. Landed: lean merged the pull request (exit 0).
   Handed back: lean stopped and says why (exit 10); tehas parks the issue with
   that reason, or, for a green pull request lean calls `ready`, moves it to
@@ -1738,7 +1746,7 @@ Every planning session gives the
 planner the issue brief, `~/tehas/lib/issue-brief.md`, after the issue's
 text. It says what a plan must be, since it may become the issue's own text:
 grounded in the code first, its files by exact path, acceptance criteria that
-say what can be seen to happen and ask for a test only beside the source, what
+say what can be seen to happen or what a test shows, what
 is out of scope, decisions and not options,
 nothing under `.github/` or `.pi/`, and no inventory of the request. Its title
 starts with its classification as a conventional-commit type, `feat:`, `fix:`,
@@ -2924,7 +2932,7 @@ api`](/api#tehas-api) names it `millwright`.
   `park_reason` and `failure_kind` 40 of `[a-z-]`, `failure_cause` 60 of the
   set of `cap`). Of a lean cycle `step` is the one before it handed the issue
   back, such as `ci`, and when its own check was red the cause is
-  `ci:full`, the one check that pi-rukas 3.0 names, so two stops on it have the
+  `ci:full`, the one check that pi-rukas 3.0 to 3.4 name, so two stops on it have the
   same `sig`. Two parks with the same
   `sig` stopped the same way. The free text of a park stays out of the
   marker. Only the bot's comments count: a reader ignores the line in

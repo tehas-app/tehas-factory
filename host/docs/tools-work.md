@@ -59,7 +59,7 @@ step waits on the pull request's checks inside that limit.
 
 Before anything is moved or fetched, it asks the image what it supports,
 `pi-rukas-headless --capabilities`. The cycle starts only when the image speaks
-exit codes 2, result schema 5 and stable NDJSON 1, the driver's verb takes the
+exit codes 2 or 3, result schema 5 and stable NDJSON 1, the driver's verb takes the
 flags passed, and every `PI_ENSEMBLE_*` variable the container would be given
 is an input the image lists for a host to set (scope `cycle` or `sandbox`; a
 family such as `PI_ENSEMBLE_MODEL_<ROLE>` covers the members the image lists

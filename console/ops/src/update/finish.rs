@@ -27,6 +27,7 @@ use tehas_core::call;
 use tehas_core::exit;
 use tehas_core::git_call::{self, At};
 use tehas_core::kept;
+use tehas_core::rukas::{stays_on, LINES};
 
 /// What `run` gives install.sh. It runs it; this says so.
 pub(super) const INSTALL_LIMIT: u32 = 1800;
@@ -529,6 +530,13 @@ impl Run<'_> {
     }
 }
 
+/// What an update says at its end on a host whose own line holds it to the
+/// pi-rukas line `line`, older than the one this version follows.
+fn stays_line(line: &str) -> String {
+    let now = LINES.follow.trim_start_matches("release:");
+    format!("pi-rukas: PI_RUKAS_FOLLOW=release:{line} in instance.env keeps this host on pi-rukas {line}, while the manual speaks of {now}: before 3.3 lean takes back the test files that a run writes. Take the line out to follow {now}, and run tehas update again")
+}
+
 /// The status of a run install.sh did not finish. In check mode nothing was
 /// meant to run: its answer is its report.
 fn install_failed(run: &Run, plan: &Plan, rc: i32, out: &str, unknown: &[String]) -> u8 {
@@ -790,6 +798,9 @@ fn follow_ups(
     }
     if let Some(step) = owed.take() {
         say(&step);
+    }
+    if let Some(line) = release::instance_follow().as_deref().and_then(stays_on) {
+        say(&stays_line(line));
     }
     // The last line of a real update: a version installed into a factory that
     // `tehas drain` stopped is installed but never proven, because nothing

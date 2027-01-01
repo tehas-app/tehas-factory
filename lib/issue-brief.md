@@ -23,12 +23,9 @@ request says that still holds, and leave nothing out that the cycle needs.
      whose name is decided: its path, then ` (new)`. Never a pattern, never
      `n/a`, never prose in the path list.
    - "Acceptance criteria": one testable bullet each: what can be seen to
-     happen, or what a test beside the source checks. The cycle's driver takes
-     back what a run writes in a test file: one in a folder `test/`, `tests/`,
-     `__tests__/`, `spec/` or `specs/`, or one whose name says test or spec. So ask for
-     no test there, and put no such file on a path list. Beside the source a
-     test stays in the source file itself or in one like `src/parse_laws.rs`.
-     Name a change such a file cannot do without as work for a person.
+     happen, or what a test checks. A bullet that asks for a test says what the
+     test shows, with a case that tells the change from the code of today. The
+     test goes where the project keeps its tests.
    - "Out of scope": the nearby files the cycle must not touch, by path.
    - "Evidence": up to five lines of `claim - path:line`.
    Nothing else but the later parts of rule 5: no inventory of the request, no
