@@ -37,12 +37,12 @@ fn both_readers_answer_the_same_host_rule() {
         ("github.com".to_string(), true),
         (format!("{label63}.example"), true),
         (format!("{label64}.example"), false),
-        ("-github.com".to_string(), false),
-        ("github-.com".to_string(), false),
-        ("github.1".to_string(), false),
-        ("github".to_string(), false),
-        ("github.com.".to_string(), false),
-        ("GitHub.com".to_string(), false),
+        ("-made.example".to_string(), false),
+        ("made-.example".to_string(), false),
+        ("made.1".to_string(), false),
+        ("made".to_string(), false),
+        ("made.example.".to_string(), false),
+        ("Made.example".to_string(), false),
     ];
 
     for (host, expected) in cases {

@@ -806,7 +806,12 @@ mod tests {
         let over = keep_spec(&format!("{}x", fits), &was);
         assert!(over.ends_with(NOTE));
         // One that fits is not masked here either: it is masked where it is shown.
-        let named = format!("{}ghp_{} at once.", "Do it. ".repeat(900), "Q".repeat(36));
+        let named = format!(
+            "{}API_KEY={} at once.",
+            "Do it. ".repeat(900),
+            "Q".repeat(36)
+        );
+        assert_ne!(crate::mask::mask(&named), named);
         assert_eq!(keep_spec(&named, &was), format!("{block}\n\n{named}"));
         // The pair no writer reaches today, checked rather than assumed: a
         // `new` that holds none of its own but would end up beside the kept

@@ -1777,21 +1777,14 @@ mod tests {
             &[("q", "text(256)"), ("title", " text(10)")][..],
             &[("q", "text(256)"), ("title", "Text (10)")][..],
         ] {
-            assert_eq!(
-                rest_at("/search/issues", keys).as_deref(),
-                Some(WHY),
-                "{keys:?}"
-            );
+            assert_eq!(rest_at("/things", keys).as_deref(), Some(WHY), "{keys:?}");
         }
         assert_eq!(
-            rest_at(
-                "/search/issues",
-                &[("q", "text(256)"), ("title", "text(10)")]
-            ),
+            rest_at("/things", &[("q", "text(256)"), ("title", "text(10)")]),
             None
         );
         assert_eq!(
-            rest_at("/search/issues", &[("9title", "string")]).as_deref(),
+            rest_at("/things", &[("9title", "string")]).as_deref(),
             Some(
                 "a key's name is A-Z, a-z and _, then those and 0-9, as api/adapter-routes.schema.json has it"
             )

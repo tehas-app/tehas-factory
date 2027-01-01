@@ -298,7 +298,7 @@ fn no_refusal_of_a_setting_says_a_secret_in_it() {
 /// with nothing loaded before it but what a poll would give it.
 const COMMANDS: &str = "\
 check-product | clean image | disk | epics | tickets | flags | init-product | dev
-rukas follow | rukas target release:1.0 https://github.com/o/r | sandbox status
+rukas follow | rukas target release:1.0 https://code.example/o/r | sandbox status
 preview --repo o/r --max 1 | settings load @U | settings require @U | settings checkout
 settings branch | settings required | settings words TEHAS_LEAN | settings rules --json
 settings valid TEHAS_LEAN on | setup check | slice room 0 | health | ids | label 1
