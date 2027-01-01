@@ -181,6 +181,33 @@ fn a_test_clock_that_is_no_unix_time_stops_the_poll_with_78_and_writes_nothing()
     drop(served);
 }
 
+/// A refresh of a pull request stops on that clock the same way. Its help
+/// and its misuse read no clock and keep their own exits.
+#[test]
+fn a_test_clock_that_is_no_unix_time_stops_a_refresh_with_78_and_writes_nothing() {
+    let (w, served) = host("guard");
+    let home = w.checkout().join("../..");
+    let refresh = |words: &str| w.sh(&format!("\"$T/dispatch/libexec/tehas-dispatch\" refresh {words}"));
+    for bad in ["soon", "0", "-1", "17e8"] {
+        let before = tree(&home);
+        w.env("TEHAS_DISPATCH_TEST_NOW", bad);
+        let r = refresh("--pr 50");
+        assert_eq!(r.rc, 78, "{bad:?}: {}", r.out);
+        has(
+            &r.out,
+            "tehas-dispatch: TEHAS_DISPATCH_TEST_NOW is not a Unix time",
+        );
+        assert!(tree(&home) == before, "{bad:?}: the home changed");
+        no_gh_ran(&w);
+        let r = refresh("--help");
+        assert_eq!(r.rc, 0, "{bad:?}: {}", r.out);
+        let r = refresh("--pr");
+        assert_eq!(r.rc, 64, "{bad:?}: {}", r.out);
+        assert!(tree(&home) == before, "{bad:?}: the home changed");
+    }
+    drop(served);
+}
+
 #[test]
 fn origin_ending_in_a_longer_name_is_not_acme_widget() {
     let (w, served) = host("guard");

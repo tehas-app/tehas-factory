@@ -94,12 +94,16 @@ fn main() {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let asked = ask(&a);
     // A test build's clock is read before any settings, lock or write: a
-    // value that is no Unix time stops every road with 78 (rule 2).
-    if matches!(asked, Ask::Poll { .. } | Ask::Refresh) {
+    // value that is no Unix time stops a poll or a refresh with 78 (rule 2).
+    // Help and misuse read no clock and keep their own exits.
+    let settle = || {
         if let Err(why) = tehas_dispatch::clock::settle() {
             eprintln!("tehas-dispatch: {why}");
             std::process::exit(78);
         }
+    };
+    if let Ask::Poll { .. } = asked {
+        settle();
     }
     let dry = match asked {
         Ask::Help => {
@@ -116,6 +120,7 @@ fn main() {
             // and its own line.
             let rest: Vec<&str> = a[1..].to_vec();
             let site = if tehas_dispatch::refresh::asked_pr(&rest).is_some() {
+                settle();
                 let home = std::env::var("TEHAS_HOME").unwrap_or_default();
                 if let Err(why) = preflight(&tehas_core::features::env_lookup, Path::new(&home)) {
                     eprintln!("tehas-dispatch: refresh could not reach the adapter: {why}");
