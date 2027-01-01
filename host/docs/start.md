@@ -39,7 +39,7 @@ decide:
    gate it guessed for your stack. You read it and merge it.
 
 Then you label one small issue `tehas:ready` and watch it on the
-dashboard. Nothing merges on its own.
+dashboard. Nothing merges on its own unless you switch it on.
 
 ## For the agent
 

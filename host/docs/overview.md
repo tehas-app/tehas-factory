@@ -9,7 +9,7 @@ Tehas is [The Lean Software Factory](/lean-software-factory), powered by the
 [Pi coding agent](https://pi.dev) and [pi-rukas](https://github.com/trail-openers/pi-rukas). It turns an
 issue into a reviewed pull request without a person driving an agent session. Issues on the code host are the only control plane: you label an issue,
 tehas works on it, and the result comes back as a pull request and comments on
-that issue. A human merges. Tehas never deploys and never touches production.
+that issue. A human merges, unless you let cycles merge. Tehas never deploys and never touches production.
 
 All inference runs on self-hosted models, on an OpenAI-compatible endpoint the
 operator names. The example instance uses [viiwork](https://github.com/janit/viiwork),
@@ -52,8 +52,8 @@ If the cycle cannot finish, or its pull request waits for more than a merge,
 the issue gets `needs-human-attention` and one comment saying where and why it
 stopped, with pi-rukas's handoff.
 
-The review holds a pull request back only for findings of grade CRITICAL and
-HIGH that a check proved, and lists the others. See
+Of what the review finds, only findings of grade CRITICAL and HIGH that a check
+proved hold a pull request back; the others are listed. See
 [Operating tehas](/operating#4-review-and-merge).
 
 ## What runs where

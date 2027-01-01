@@ -1,6 +1,6 @@
 ### Changes
 
-- No cycle goes by `PI_ENSEMBLE_REVIEW_THRESHOLD` or by a severity that `AGENTS.md` names any more. Lean, the one driver of 2.4, holds a pull request back only for findings of grade CRITICAL and HIGH that a check proved. The manual says so now, and the example instance has the setting no more. In a session of `tehas dev` the code review that a person asks for still goes by both.
+- No cycle goes by `PI_ENSEMBLE_REVIEW_THRESHOLD` or by a severity that `AGENTS.md` names any more. Of what the review of lean, the one driver of 2.4, finds, only findings of grade CRITICAL and HIGH that a check proved hold a pull request back. The manual says so now, and the example instance has the setting no more. In a session of `tehas dev` the code review that a person asks for still goes by both.
 
 ### Adopter action
 

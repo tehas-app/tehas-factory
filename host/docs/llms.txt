@@ -8,7 +8,7 @@
 > Tehas is The Lean Software Factory, and a Pi software factory: an issue
 > goes in and a reviewed pull request comes out, built by the Pi coding agent and pi-rukas in a sandbox, on
 > self-hosted models. Issues and labels are the only control plane. A
-> human merges; tehas never merges, deploys or touches production. This host is
+> human merges, unless a cycle may; tehas never deploys or touches production. This host is
 > one running factory and its operating manual.
 
 ## What tehas is

@@ -365,9 +365,11 @@ command with 78 and a line that names it and not its value.
 
 ## The gates (run by the cycle, usable by hand)
 
-A product names its gates in `.pi/verify-cmd`, `.pi/verify-cmd-full` and
-`.pi/smoke-cmd`, and may name a developer's gate in `.pi/verify-cmd-fast`: the
-first line that is not empty or a comment is the command. Run them by hand
+The gate that a cycle runs is `verify.fast` and `verify.full` of the product's
+[`.pi/work.json`](/new-project#the-lean-drivers-settings). For a person a product
+names its gates in `.pi/verify-cmd`, `.pi/verify-cmd-full`, `.pi/smoke-cmd` and
+`.pi/verify-cmd-fast` too, and no cycle runs these: the first line that is not
+empty or a comment is the command. Run them by hand
 from the root of a clone of the product. For the example product:
 
 ```
@@ -426,13 +428,9 @@ a law that cannot run fail with its reason, as any value but 0 does:
 TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test gate_real_laws
 ```
 
-`.pi/verify-cmd-fast` is `scripts/verify.sh --changed`, for the classic driver
-alone: the lean driver reads `.pi/work.json`, and its builder checks as
-`AGENTS.md` says. The classic driver tells a
-cycle's developer to run that command and not `.pi/verify-cmd`, and its driver
-runs it and then `.pi/verify-cmd` on every tree it gates: each worktree, the
-consolidated tree and the base commit. So the whole gate still runs before a
-pull request opens, and CI runs it again. CI runs the gate strict: there too
+In the `.pi/work.json` of tehas `verify.fast` is `scripts/verify.sh --changed` and
+`verify.full` is `scripts/verify.sh`, and a cycle's builder checks as `AGENTS.md`
+says. So the whole gate runs before a pull request is ready, and CI runs it again. CI runs the gate strict: there too
 a missing rustfmt or clippy is a failure and not a skip, as under `--full`.
 
 `.github/workflows/verify.yml` runs on every pull request into `main` or a

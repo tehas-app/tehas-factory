@@ -62,8 +62,8 @@ repositories.
    and the checks are run.
 8. The dispatcher labels the issue `tehas:awaiting-merge`, comments the link
    and posts token usage for each agent role on the pull request.
-9. A person reviews and merges. Tehas never merges, deploys or touches
-   production.
+9. A person reviews and merges, unless you let cycles merge. Tehas never
+   deploys or touches production.
 
 A cycle that cannot finish leaves the label `needs-human-attention` and a
 comment saying where it stopped. [Overview](/overview) has the same flow in
