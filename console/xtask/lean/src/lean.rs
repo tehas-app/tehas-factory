@@ -8,6 +8,10 @@
 //! module of one, as each file of a crate's `tests/it/main.rs` is. A module
 //! runs its own tests alone, by their whole names, only where nothing outside
 //! it can lean on it: see `own_module`. Any other module is a shared file.
+//! Running alone is a speed-up for the edit loop, it can miss what only
+//! another module's tests see; scripts/verify.sh is the check. Nor does it
+//! see tests that share one process under `cargo test`, where they run at
+//! once.
 //! The roster builds every target in one `cargo test`, which runs them one
 //! after another through src/program.rs: it keeps each program's output
 //! apart, which ties a result to its target.
@@ -143,44 +147,132 @@ fn own_module<'a>(root: &Path, all: &'a [Target], file: &str) -> Option<(&'a Tar
     let [path] = me.paths.as_slice() else {
         return None;
     };
+    // A parent mounted twice mounts this file twice; the tree walks it once.
+    let above = |r: &Reached| r.paths.iter().any(|p| path.starts_with(p) && p != path);
+    if tree.values().any(|r| above(r) && r.paths.len() > 1) {
+        return None;
+    }
     let read = |f: &Path| std::fs::read_to_string(f).unwrap_or_default();
     if me.macro_use || !stands_alone(&read(&file)) {
         return None;
     }
+    let program = tree.keys().map(|f| read(f)).chain([read(&main)]);
+    if program.into_iter().any(|src| mounts_unseen(&src)) {
+        return None;
+    }
     let (name, parent) = (&path[path.len() - 1], &path[..path.len() - 1]);
-    let declares = |r: &Reached| r.paths.iter().any(|p| p == parent);
-    let mut outside: Vec<(&Path, bool)> = tree
+    let main_at = main.canonicalize().unwrap_or_else(|_| main.clone());
+    let declares = |f: &Path| match parent.is_empty() {
+        true => f == main_at,
+        false => tree
+            .get(f)
+            .is_some_and(|r| r.paths.iter().any(|p| p == parent)),
+    };
+    let mut folders: BTreeSet<PathBuf> = tree.keys().map(|f| folder(f)).collect();
+    folders.insert(tests_folder(&main));
+    let shared = rust_files(&folders)
         .iter()
-        .filter(|(f, _)| **f != file)
-        .map(|(f, r)| (f.as_path(), declares(r)))
-        .collect();
-    outside.push((&main, parent.is_empty()));
-    let shared = outside.iter().any(|(f, declares)| {
-        let src = read(f);
-        let src = match declares {
-            true => undeclared(&src, name),
-            false => src,
-        };
-        has_word(&src, name)
-    });
+        .filter(|f| **f != file)
+        .any(|f| {
+            let src = read(f);
+            let src = match declares(f) {
+                true => undeclared(&src, name),
+                false => src,
+            };
+            has_word(&src, name)
+        });
     (!shared).then(|| (t, path.join("::")))
 }
 
+/// The `tests` folder that holds `main`, or its own folder.
+fn tests_folder(main: &Path) -> PathBuf {
+    let canonical = main.canonicalize().unwrap_or_else(|_| main.to_path_buf());
+    let found = canonical
+        .ancestors()
+        .find(|d| d.file_name().is_some_and(|n| n == "tests"));
+    found.map_or_else(|| folder(&canonical), Path::to_path_buf)
+}
+
+/// Every `*.rs` in `folders` and below them, but in a `target` folder.
+fn rust_files(folders: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    let mut todo: Vec<PathBuf> = folders.iter().cloned().collect();
+    while let Some(dir) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let (p, Ok(kind)) = (e.path(), e.file_type()) else {
+                continue;
+            };
+            if kind.is_dir() && e.file_name() != "target" {
+                todo.push(p);
+            } else if kind.is_file() && p.extension().is_some_and(|x| x == "rs") {
+                out.insert(p.canonicalize().unwrap_or(p));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `src` can mount or take in code the module tree does not follow:
+/// an `include!`, a `#[cfg_attr(..., path = ...)]` or an inline `mod x {`.
+fn mounts_unseen(src: &str) -> bool {
+    src.contains("include!(")
+        || src.lines().any(|l| {
+            let cfg_path = l.contains("cfg_attr(") && l.contains("path");
+            let l = item_text(l);
+            cfg_path || (l.starts_with("mod ") && l.contains('{'))
+        })
+}
+
+/// A line of Rust with the attributes before it on the line, `pub`,
+/// `pub(...)` and `unsafe` taken off.
+fn item_text(l: &str) -> &str {
+    let mut l = l.trim_start();
+    while l.starts_with("#[") {
+        let mut depth = 0;
+        let end = l.char_indices().skip(1).find_map(|(i, c)| {
+            depth += match c {
+                '[' => 1,
+                ']' => -1,
+                _ => 0,
+            };
+            (depth == 0).then_some(i)
+        });
+        let Some(end) = end else { return l };
+        l = l[end + 1..].trim_start();
+    }
+    let l = match l.strip_prefix("pub") {
+        Some(p) if p.starts_with('(') => p.split_once(')').map_or(l, |(_, m)| m),
+        Some(p) if p.starts_with(' ') => p,
+        _ => l,
+    };
+    let l = l.trim_start();
+    l.strip_prefix("unsafe ").unwrap_or(l).trim_start()
+}
+
+/// What a module may not name to run alone: switches of the whole process.
+const PROCESS_WIDE: [&str; 8] = [
+    "set_var",
+    "remove_var",
+    "set_current_dir",
+    "set_hook",
+    "take_hook",
+    "force_fallback_walk",
+    "umask",
+    "setrlimit",
+];
+
 /// Whether the text of a module can change no test but its own: a leaf, with
 /// a test, that makes no macro, implements nothing, holds no static, names no
-/// other file by `#[path]` and takes in no Rust source.
+/// other file by `#[path]`, takes in no Rust source and switches nothing of
+/// the whole process.
 fn stands_alone(src: &str) -> bool {
     let item = |l: &str, word: &str| {
-        let l = l.trim_start();
-        let l = match l.strip_prefix("pub") {
-            Some(p) if p.starts_with('(') => p.split_once(')').map_or(l, |(_, m)| m),
-            Some(p) => p,
-            None => l,
-        };
-        let l = l.trim_start();
-        let l = l.strip_prefix("unsafe ").unwrap_or(l);
+        let l = item_text(l);
         l.strip_prefix(word)
-            .is_some_and(|rest| rest.starts_with([' ', '<', '\t']) || rest.is_empty())
+            .is_some_and(|rest| rest.starts_with([' ', '<', '\t', '{']) || rest.is_empty())
     };
     let sources = ["include!(", "include_str!(", "include_bytes!("];
     let takes_rust = sources.iter().any(|way| {
@@ -196,7 +288,10 @@ fn stands_alone(src: &str) -> bool {
         && !src.contains("#[path")
         && !src.contains("include!(")
         && !takes_rust
-        && !src.lines().any(|l| item(l, "impl") || item(l, "static"))
+        && !PROCESS_WIDE.iter().any(|w| src.contains(w))
+        && !src
+            .lines()
+            .any(|l| item(l, "impl") || item(l, "static") || item(l, "mod"))
 }
 
 /// `src` without the `mod <name>;` that declares the module, all else kept.
@@ -1766,6 +1861,112 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         let listed = listed.map(str::to_string).to_vec();
         assert_eq!(in_module(listed.clone(), "one"), ["one::a", "one::deep::b"]);
         assert_eq!(in_module(listed, "one::deep"), ["one::deep::b"]);
+    }
+
+    /// Whether `file` of the one program `files` make runs alone.
+    fn alone_in(name: &str, files: &[(&str, &str)], file: &str) -> Option<String> {
+        let d = TestDir::new(name);
+        for (f, text) in files {
+            write(&d, f, text);
+        }
+        let all = [t("a", "it", "a/tests/it/main.rs")];
+        own_module(&d, &all, file).map(|(_, m)| m)
+    }
+
+    #[test]
+    fn nothing_the_tree_does_not_follow_lets_a_module_run_alone() {
+        let test = "#[test]\nfn t() {}\n";
+        let solo = "a/tests/it/solo.rs";
+        let clean = [("a/tests/it/main.rs", "mod solo;\n"), (solo, test)];
+        assert_eq!(
+            alone_in("lean-clean", &clean, solo).as_deref(),
+            Some("solo")
+        );
+
+        let twice = [
+            (
+                "a/tests/it/main.rs",
+                "mod p;\n#[path = \"p/mod.rs\"]\nmod q;\n",
+            ),
+            ("a/tests/it/p/mod.rs", "mod leaf;\n"),
+            ("a/tests/it/p/leaf.rs", test),
+        ];
+        let leaf = "a/tests/it/p/leaf.rs";
+        assert_eq!(
+            alone_in("lean-twice", &twice, leaf),
+            None,
+            "its parent is mounted twice"
+        );
+
+        let with_solo = |main: &'static str, more: &'static [(&'static str, &'static str)]| {
+            let mut files = vec![("a/tests/it/main.rs", main), (solo, test)];
+            files.extend_from_slice(more);
+            files
+        };
+        type Files = Vec<(&'static str, &'static str)>;
+        let cases: [(&str, Files, &str); 4] = [
+            (
+                "lean-stray",
+                with_solo(
+                    "mod solo;\n",
+                    &[("a/tests/it/stray.rs", "fn f() { crate::solo::g() }\n")],
+                ),
+                "a file the tree does not reach names it",
+            ),
+            (
+                "lean-include",
+                with_solo("mod solo;\ninclude!(\"more.txt\");\n", &[]),
+                "the program takes in text by include!",
+            ),
+            (
+                "lean-cfg-path",
+                with_solo(
+                    "mod solo;\n#[cfg_attr(unix, path = \"other.rs\")]\nmod x;\n",
+                    &[],
+                ),
+                "a cfg_attr may mount another file",
+            ),
+            (
+                "lean-inline",
+                with_solo("mod solo;\nmod inline {\n    mod deeper;\n}\n", &[]),
+                "an inline module may mount files",
+            ),
+        ];
+        for (name, files, why) in cases {
+            assert_eq!(alone_in(name, &files, solo), None, "{why}");
+        }
+
+        for (name, text, why) in [
+            (
+                "lean-env",
+                "fn f() { std::env::set_var(\"A\", \"1\") }\n",
+                "it sets the environment",
+            ),
+            (
+                "lean-walk",
+                "fn f() { Files::force_fallback_walk(true) }\n",
+                "it forces the walk",
+            ),
+            (
+                "lean-attr-impl",
+                "#[cfg(unix)] impl crate::X {}\n",
+                "an impl after an attribute",
+            ),
+            (
+                "lean-attr-static",
+                "#[cfg(unix)] static S: u8 = 0;\n",
+                "a static after an attribute",
+            ),
+            (
+                "lean-attr-mod",
+                "#[cfg(test)] mod inner;\n",
+                "a module after an attribute",
+            ),
+        ] {
+            let body = format!("{text}{test}");
+            let files = [("a/tests/it/main.rs", "mod solo;\n"), (solo, body.as_str())];
+            assert_eq!(alone_in(name, &files, solo), None, "{why}");
+        }
     }
 
     #[test]
