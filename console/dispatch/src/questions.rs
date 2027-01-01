@@ -1165,6 +1165,31 @@ mod tests {
         };
     }
 
+    /// What a cycle posts of its own comes after the question, by the bot:
+    /// pi-rukas's list of findings, and words that would be a person's choice.
+    #[test]
+    fn a_comment_that_a_cycle_posts_answers_no_question() {
+        let park = q_render(
+            Kind::Park,
+            7,
+            1,
+            &json!({"text": "Parked.", "comments": true}),
+            "",
+        );
+        let findings = "The review found these. None of them holds the change.\n\n- HIGH unproven: the list is not sorted";
+        for body in [park.as_str(), BODY] {
+            for posted in [findings, "retry", "retry-text", "1", "end"] {
+                let a = typed!(asked(
+                    body,
+                    "",
+                    json!([reply!(8, BOT, posted, "2026-01-01T05:00:00Z")])
+                ));
+                assert_eq!(a.tick.status, Status::None, "{posted}");
+                assert_eq!(a.reply, None, "{posted}");
+            }
+        }
+    }
+
     /// A box ticked in a comment of before 2.0 is no answer, and nothing of
     /// it is read.
     #[test]

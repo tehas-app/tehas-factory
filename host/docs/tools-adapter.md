@@ -611,6 +611,7 @@ runs, labels' names and the project, and the writes of issues, labels and pull r
 | `issue view N --json FIELDS` | `author`, `body`, `createdAt`, `labels`, `number`, `state`, `title`, `updatedAt`, `url`; or `comments` alone |
 | `issue list [--state S] --limit N --json FIELDS` | `number`, `state`, `title`, `url` |
 | `issue list --search WORDS [--state S] --limit N --json FIELDS` | the same |
+| `issue list --label NAME... [--state S] --limit N --json FIELDS` | those of `issue view`, of the issues that carry every label named: the labels narrow the list before the limit |
 | `pr view N [-R OWNER/NAME] --json FIELDS [--jq .state]` | `author`, `baseRefName`, `body`, `createdAt`, `headRefName`, `headRefOid`, `isCrossRepository`, `isDraft`, `labels`, `mergeStateStatus`, `mergeable`, `number`, `state`, `title`, `updatedAt`, `url`; or `comments` or `reviews` alone; `--jq .title` too |
 | `pr view --json number` | `number`, of the pull request of the branch that is checked out |
 | `pr list [--state S] [--head BRANCH] --limit N --json FIELDS` | `baseRefName`, `body`, `headRefName`, `headRefOid`, `headRepository`, `isCrossRepository`, `labels`, `number`, `state`, `title`, `url` |
@@ -642,7 +643,8 @@ Where the adapter has none the field is left out, one line on standard error
 says so, and the status stays 0. These differ from gh too:
 
 - `issue list` without `--search` has the issue that changed last first, where
-  gh has the newest.
+  gh has the newest. With `--label` a question that is not answered ends with
+  1 and prints nothing.
 - `--search` takes words alone. A line with a qualifier (`in:title`), a word
   left out (`-word`), a phrase in quotes, `AND`, `OR` or `NOT` is refused with
   64. It looks in titles and texts, where gh looks in comments too, and the adapter leaves out

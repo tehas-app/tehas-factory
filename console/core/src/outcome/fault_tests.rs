@@ -283,8 +283,8 @@ const NAMED_HERE: [&str; 8] = [
     "turns",
 ];
 
-/// The runner's `--capabilities` answer at pi-rukas 3.0.0.
-const ANSWER: &str = include_str!("../../../../test/fixtures/headless-3.0.0/capabilities.json");
+/// The runner's `--capabilities` answer at pi-rukas 3.4.0.
+const ANSWER: &str = include_str!("../../../../test/fixtures/headless-3.4.0/capabilities.json");
 
 /// The caps of an answer: the fixed ones as they are, a template as its name
 /// with the `:` before its step or its count.

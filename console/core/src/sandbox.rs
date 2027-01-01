@@ -1546,14 +1546,62 @@ fn git_says(dir: &str, args: &[&str]) -> Option<String> {
     })
 }
 
+/// The address of a git remote without the secret that can stand in it. Whatever the scheme,
+/// one that nobody thought of too, all that stands before the host goes. Two are told apart:
+/// ssh, where the account stays and the password goes, and `file`, which has no host.
+///
+/// A scheme is what git reads as one, letters, digits and `+`, `-`, `.`, behind the names of
+/// helpers, as in `http::https://`; else `://` stands in a path. git passes over a slash more
+/// behind it. The login ends at the last `@` before the path, for a path can hold an `@` too.
+/// Where no host stands before the path a password with a slash may have been cut there, and
+/// all up to the last `@` is the login.
+fn without_login(url: &str) -> String {
+    let in_scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+    let is_address = |before: &str| before.split("::").all(|word| word.chars().all(in_scheme));
+    let Some((before, rest)) = url.split_once("://").filter(|(b, _)| is_address(b)) else {
+        return url.to_string();
+    };
+    let scheme = before.rsplit("::").next().unwrap_or_default();
+    let is_one_of = |names: &[&str]| names.iter().any(|name| scheme.eq_ignore_ascii_case(name));
+    if is_one_of(&["file"]) {
+        return url.to_string();
+    }
+    let (slashes, rest) = rest.split_at(rest.len() - rest.trim_start_matches('/').len());
+    let before_path = rest.find('/').unwrap_or(rest.len());
+    let from = rest[..before_path].rfind('@').map_or(0, |at| at + 1);
+    let host = &rest[from..before_path];
+    let port = host.split_once(':').map(|(_, port)| port);
+    let is_host =
+        host.starts_with('[') || port.is_none_or(|port| port.bytes().all(|c| c.is_ascii_digit()));
+    let at = if is_host {
+        from.checked_sub(1)
+    } else {
+        rest.rfind('@')
+    };
+    let Some(at) = at else {
+        return url.to_string();
+    };
+    let (login, host) = (&rest[..at], &rest[at + 1..]);
+    let account = match is_one_of(&["ssh", "git+ssh", "ssh+git"]) {
+        // The colon can be written as an escape.
+        true => login.split(':').next().and_then(|a| a.split("%3A").next()),
+        false => None,
+    };
+    let account = account.and_then(|a| a.split("%3a").next());
+    match account.filter(|account| !account.is_empty()) {
+        Some(account) => format!("{before}://{slashes}{account}@{host}"),
+        None => format!("{before}://{slashes}{host}"),
+    }
+}
+
 /// Make <tree>: a clone at the tip the product checkout <src> last fetched for
-/// <branch>, with the product's address as origin. Nothing is fetched from the
-/// network. It holds that branch alone and `depth` commits of its history, all
-/// of it for 0 (crate::depth). A start runs git in <tree> before a container is
-/// given it and not after: once a container has written a tree, anything in it,
-/// hooks and git configuration included, may be an agent's. A finish has its commits
-/// read in a container ([`send_run`]), and compares its files from a repository of
-/// its own. The caller decides whether <tree> may be made.
+/// <branch>, with the product's address as origin, without a login that stands in it, for
+/// a container reads the tree. Nothing is fetched from the network. It holds that branch
+/// alone and `depth` commits of its history, all of it for 0 (crate::depth). A start runs
+/// git in <tree> before a container is given it and not after: once a container has written
+/// a tree, anything in it, hooks and git configuration included, may be an agent's. A finish
+/// has its commits read in a container ([`send_run`]), and compares its files from a
+/// repository of its own. The caller decides whether <tree> may be made.
 pub fn clone(src: &str, tree: &str, branch: &str, depth: u32) -> bool {
     let tip = format!("refs/remotes/origin/{branch}");
     let verify = format!("{tip}^{{commit}}");
@@ -1564,6 +1612,7 @@ pub fn clone(src: &str, tree: &str, branch: &str, depth: u32) -> bool {
     let Some(url) = git_says(src, &["config", "--get", "remote.origin.url"]) else {
         return false;
     };
+    let url = without_login(&url);
     let one = format!("+{tip}:{tip}");
     let upstream = format!("--set-upstream-to=origin/{branch}");
     let timed = |git: &str| {
@@ -1842,6 +1891,86 @@ fn taken(slice: Usable, load: &Load, who: &str, what: &str) -> Result<Taken, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// However an address is written, and whatever its scheme, one that there is not too: the
+    /// name of a helper before it, slashes more, a port, an `@` in the path. What comes out has
+    /// no secret, and the host and the path as they were. One without a login stays.
+    #[test]
+    fn no_form_of_an_address_keeps_its_secret() {
+        let places = [
+            "h.example/acme/widget.git",
+            "h.example:8443/acme/wid@get",
+            "[::1]:8443/acme/widget",
+            "h.example",
+        ];
+        let logins = [
+            "bot:made9up",
+            "made9up",
+            "made9up:",
+            ":made9up",
+            "bot%3Amade9up",
+            "bot:x@made9up",
+            "bot:ma/made9up",
+            "bot:made9up?",
+            "bot:made9up#",
+            "\\bot:made9up",
+        ];
+        let web = ["http", "https", "HTTP", "ftp", "ftps", "GIT", "x-made.up+1"];
+        let ssh = ["ssh", "git+ssh", "ssh+git"];
+        let mut asked = 0;
+        for before in ["", "http::", "HTTP::", "ftp::", "http::http::"] {
+            for scheme in web.iter().chain(&ssh) {
+                let is_ssh = ssh.contains(scheme);
+                for slashes in ["//", "///", "////"] {
+                    for place in places {
+                        let start = format!("{before}{scheme}:{slashes}");
+                        let bare = format!("{start}{place}");
+                        assert_eq!(without_login(&bare), bare);
+                        for login in logins {
+                            // Before the host of ssh, or before the colon, stands an account.
+                            if is_ssh && ["made9up", "made9up:"].contains(&login) {
+                                continue;
+                            }
+                            let given = format!("{start}{login}@{place}");
+                            let left = without_login(&given);
+                            assert!(!left.contains("9up"), "{given}: {left}");
+                            asked += 1;
+                            // Behind a password with a slash nobody can tell a path from a host.
+                            if !is_ssh && !(login.contains('/') && place.contains('@')) {
+                                assert_eq!(left, bare, "{given}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(asked, 5 * 3 * 4 * (7 * 10 + 3 * 8));
+    }
+
+    /// ssh keeps its account in each of its spellings, and what is a path stays one.
+    #[test]
+    fn an_account_of_ssh_and_a_path_stay() {
+        for scheme in ["ssh", "git+ssh", "ssh+git", "ssh::ssh"] {
+            for slashes in ["//", "///"] {
+                let kept = format!("{scheme}:{slashes}bot@h.example:22/a@b");
+                for login in ["bot", "bot:made9up", "bot%3Amade9up", "bot%3amade9up"] {
+                    let given = format!("{scheme}:{slashes}{login}@h.example:22/a@b");
+                    assert_eq!(without_login(&given), kept, "{given}");
+                }
+            }
+        }
+        for path in [
+            "git@h.example:a/b",
+            "git@h.example:m/https://x@y/a",
+            "h.example:https://x@y/a",
+            "/srv/git/a@b",
+            "/srv/http://a@b/w",
+            "../http://a@b/w",
+            "file:///a@b/w",
+        ] {
+            assert_eq!(without_login(path), path);
+        }
+    }
 
     /// No answer is None, and is never read as "none".
     #[test]

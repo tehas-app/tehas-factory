@@ -241,7 +241,8 @@ fn container(name: &str, cycle: bool, answer: &str) -> Image {
 
 const ACME: &str = r#"{"nameWithOwner":"acme/widget"}"#;
 
-/// The two reads of what a branch requires, as lean writes them: gh itself puts
+/// The two reads of what a branch requires, as lean of pi-rukas 3.0 and of 3.4
+/// writes them (extension/src/lean/ci-deps.ts, ghRequiredReads): gh itself puts
 /// the project of GH_REPO in the place of the two words in braces.
 fn reads(branch: &str) -> [String; 2] {
     [

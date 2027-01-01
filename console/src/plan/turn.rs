@@ -66,7 +66,8 @@
 //!    "filed": ["<issue address>", ...], "update": {"title", "body"}}
 //! for each runner exit as follows:
 //!   11 questions      the planner's questions; one is asked as it is, two or
-//!                     more as one numbered text. Answered by a reply.
+//!                     more as one numbered text. Answered by a reply. With
+//!                     the status stub-title: what to do about the title.
 //!   12 shown          the drafted plan, title and spec, after the turn's text;
 //!                     its open points with the planner's proposals; the option
 //!                     "Update this issue", and "clear": true when no point is

@@ -7,10 +7,11 @@ use serde::Serialize;
 use serde_json::json;
 use tehas_core::time::iso;
 use tehas_ports::{
-    Account, AccountKind, Blueprint, BlueprintNo, Comment, Item, Kind, Ref, TargetName, Ticket,
-    TicketDigest, TicketKey, TicketState, ALL_MAX,
+    Account, AccountKind, Blueprint, BlueprintNo, Comment, Item, Kind, Mark, Ref, TargetName,
+    Ticket, TicketDigest, TicketKey, TicketState, ALL_MAX,
 };
 
+use super::issue_writes::mark_name;
 use super::line::{Asks, Flag, Given, Job, Line, Object, Stop};
 use crate::calls;
 use crate::words::{json_line, lines, one_line, Call};
@@ -52,6 +53,21 @@ pub(super) const LINES: &[Line] = &[
             Flag::must("--json"),
         ],
         read: Some(list),
+    },
+    Line {
+        id: "issue-list-label",
+        words: &["issue", "list"],
+        about: false,
+        flags: &[
+            Flag {
+                many: true,
+                ..Flag::must("--label")
+            },
+            Flag::with("--state"),
+            Flag::must("--limit"),
+            Flag::must("--json"),
+        ],
+        read: Some(labelled),
     },
 ];
 
@@ -313,6 +329,68 @@ fn list(given: &Given<'_>) -> Option<Job> {
         rows.map(|rows| json_line(&rows))
             .ok_or_else(|| Stop::unread("an issue has no number"))
     }))
+}
+
+/// The first issues that carry every label asked, the one that changed last
+/// first. Each label goes to the adapter as a filter, so the limit counts
+/// only the issues that carry them all; a row that does not carry one, or is
+/// not of the state asked, is no answer to the question, and nothing is
+/// printed: a question that is not answered ends with an error.
+fn labelled(given: &Given<'_>) -> Option<Job> {
+    let (open, limit, fields) = (open(given)?, given.limit()?, given.fields(VIEW)?);
+    let names: Vec<String> = given.values("--label").map(str::to_string).collect();
+    Some(Box::new(move |asks| {
+        let marks: Vec<Mark> = names
+            .iter()
+            .map(|name| mark_name(name).map(Mark::Project))
+            .collect::<Result<_, _>>()?;
+        let (took, call) = asks.told(calls::recent_carrying(open, marks.clone(), limit))?;
+        full(took.items.len(), took.more, limit.get(), call)?;
+        let mut rows = Vec::new();
+        for t in &took.items {
+            let state = open.is_none_or(|open| open == (t.state == TicketState::Open));
+            if !(state && marks.iter().all(|m| t.marks.contains(m))) {
+                return Err(Stop::inconsistent(call));
+            }
+            rows.push(labelled_row(t, &fields, call, asks)?);
+        }
+        Ok(json_line(&rows))
+    }))
+}
+
+/// A row of [`labelled`]: the ticket's own fields, and its body from the
+/// blueprint of its number where the line asks for it.
+fn labelled_row(
+    t: &TicketDigest,
+    fields: &[&str],
+    call: Call,
+    asks: &mut Asks<'_, '_>,
+) -> Result<Object, Stop> {
+    let TicketKey::Number(no) = &t.key else {
+        return Err(Stop::unread("an issue has no number"));
+    };
+    let mut all = cells(
+        no.get(),
+        t.state == TicketState::Open,
+        &t.title,
+        Some(t.link.as_str()),
+        fields,
+    );
+    if fields.contains(&"body") {
+        let no =
+            BlueprintNo::new(no.get()).ok_or_else(|| Stop::unread("an issue has no number"))?;
+        let (b, b_call) = asks.told(calls::blueprint(no))?;
+        all.insert("body", json!(body(&b, b_call)?));
+    }
+    if fields.contains(&"labels") {
+        let named = |name: &String| json!({ "name": name });
+        all.insert("labels", labels(t, call)?.iter().map(named).collect());
+    }
+    all.insert("author", json!(Author::of(t.author.as_ref())));
+    all.insert("createdAt", json!(iso(t.created.secs())));
+    all.insert("updatedAt", json!(iso(t.updated.secs())));
+    all.retain(|name, _| fields.contains(name));
+    Ok(all)
 }
 
 fn row(t: &TicketDigest, fields: &[&str]) -> Option<Object> {

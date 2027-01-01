@@ -11,6 +11,10 @@ these lines, with these flags and fields and no others:
       number, state, title, url; the issue that changed last comes first
   issue list --search WORDS [--state open|closed|all] --limit N --json FIELDS
       number, state, title, url; words alone, no qualifier such as in:title
+  issue list --label NAME... [--state open|closed|all] --limit N --json FIELDS
+      the fields of issue view; the issues that carry every label named,
+      the one that changed last first: the labels narrow the list before
+      the limit
   label list --limit N --json name
   pr view N [-R OWNER/NAME] --json FIELDS [--jq .state|.title]
       author, baseRefName, body, createdAt, headRefName, headRefOid,

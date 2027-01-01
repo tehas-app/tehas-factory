@@ -140,6 +140,12 @@ fn clear(d: &Value, spec: &str) -> bool {
         && holds_whole(&clip_plan(spec), spec)
 }
 
+/// What a turn that made no title is asked. pi-rukas keeps the words a session
+/// began with, so a reply cannot mend them: the next turn would end the same.
+fn no_name() -> String {
+    format!("pi-rukas could not make a title for the plan: all that it had was a word for a kind of work, such as `Bug` or `Feature`. It takes the words of an issue's title up to the first full stop, semicolon or dash, so `Bug. The page is blank` leaves `Bug`. A reply does not change that. Give the issue a title that begins with what is to change, end this planning session, and apply `{}` again.", tehas_core::credit::GrantLabel::Plan.name())
+}
+
 /// The document of a turn's end.
 pub fn outcome(rc: i64, session: &str, keep: &Path, doc: &str) -> Result<String, String> {
     let d: Value = serde_json::from_str(doc)
@@ -172,6 +178,11 @@ pub fn outcome(rc: i64, session: &str, keep: &Path, doc: &str) -> Result<String,
         .collect::<Vec<_>>()
         .join("\n\n");
     let said = text_of(d.get("text"));
+    // From pi-rukas 3.4 on a title that is only a word for a kind of work ends
+    // the turn, with a text beside its failure or with the failure alone.
+    let no_title = d
+        .pointer("/failure/reason")
+        .is_some_and(|v| v == "stub-title");
     let ask = |q: String| json!({"question": q, "options": []});
     let mut filed = Vec::new();
     let mut more = "";
@@ -234,6 +245,7 @@ pub fn outcome(rc: i64, session: &str, keep: &Path, doc: &str) -> Result<String,
             let text = format!("{said}\n\n### {title}\n\n{}", clip_plan(&spec));
             (text, json!({"question": warned(warning, open + DRAFTED), "options": [{"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}]}))
         }
+        11 if no_title => (String::new(), ask(no_name())),
         11 if qs.len() == 1 => (said, ask(asked[0].clone())),
         11 if qs.len() > 1 => (
             said,
@@ -687,6 +699,22 @@ mod tests {
         assert_eq!(two["question"]["question"], "The planner asked 2 questions. Answer each by its number in a reply.\n\n1. A?\n\n2. B?");
         let dup = parsed(&outcome(10, "s", &k, r#"{"text":"Like #3."}"#).unwrap());
         assert_eq!(dup["question"]["question"], DUPLICATE);
+    }
+
+    /// The two answers of pi-rukas 3.4 for `Bug. The page is blank`: a turn's own,
+    /// with its text, and the one of a failure, which has none.
+    #[test]
+    fn a_turn_that_made_no_title_tells_the_person_what_to_do() {
+        let k = keep();
+        for doc in [
+            r#"{"exitCode":11,"status":"stub-title","text":"The descriptor produced only a type-word title.","questions":[],"failure":{"reason":"stub-title","detail":"the descriptor \"Bug\" produced a stub title; nothing was filed"}}"#,
+            r#"{"exitCode":11,"status":"stub-title","filed":false,"failure":{"reason":"stub-title"}}"#,
+        ] {
+            let v = parsed(&outcome(11, "s", &k, doc).unwrap());
+            assert_eq!(v["question"]["question"], no_name(), "{doc}");
+            assert_eq!(v["question"]["options"], json!([]), "{doc}");
+            assert_eq!(v["text"], "", "{doc}");
+        }
     }
 
     #[test]
@@ -1219,20 +1247,20 @@ mod tests {
         assert_eq!(tehas_core::plan::spec_block(body).unwrap(), RUNNER_BLOCK);
     }
 
-    const ASKS_A_TEST: &str =
-        r#"{"criteria": [{"id": "AC1", "text": "A test in a/tests/b.rs shows it."}]}"#;
+    const A_MANUAL_ONE: &str =
+        r#"{"criteria": [{"id": "AC1", "text": "It looks right.", "verify": "manual"}]}"#;
 
     /// What lean cannot deliver of the block stands in the question, before a
     /// person takes the plan, and the plan is offered as ever.
     #[test]
-    fn a_drafted_block_that_asks_for_a_test_lean_takes_back_is_said_with_the_offer() {
+    fn a_drafted_block_with_a_criterion_no_run_can_check_is_said_with_the_offer() {
         let k = keep();
         let spec =
-            assembled("## Outcome\n\nFast.").replace("{\n  \"problem\": \"fast\"\n}", ASKS_A_TEST);
+            assembled("## Outcome\n\nFast.").replace("{\n  \"problem\": \"fast\"\n}", A_MANUAL_ONE);
         let v = parsed(&outcome(12, "abc", &k, &shown(&spec)).unwrap());
         let asked = v["question"]["question"].as_str().unwrap();
         assert!(
-            asked.starts_with("The lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 asks for a test at `a/tests/b.rs`."),
+            asked.starts_with("The lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 is `manual`: "),
             "{asked}"
         );
         assert!(
@@ -1249,17 +1277,13 @@ mod tests {
         );
     }
 
-    /// The comment of a question whose block asks for five tests lean takes
-    /// back, or for none, with an open point of `more` characters at its end.
-    fn asked_with(tests: bool, more: usize) -> (String, String) {
+    /// The comment of a question whose block has five `manual` criteria, or
+    /// none, with an open point of `more` characters at its end.
+    fn asked_with(manual: bool, more: usize) -> (String, String) {
         let k = keep();
-        let text = if tests {
-            "A test in console/dispatch/tests/dispatch_lean.rs shows it."
-        } else {
-            "It is so."
-        };
+        let verify = if manual { "manual" } else { "test" };
         let criteria: Vec<Value> = (1..=5)
-            .map(|i| json!({"id": format!("AC{i}"), "text": text, "verify": "test"}))
+            .map(|i| json!({"id": format!("AC{i}"), "text": "It is so.", "verify": verify}))
             .collect();
         let block = json!({ "criteria": criteria }).to_string();
         let spec =
@@ -1280,8 +1304,8 @@ mod tests {
     /// sentence, then with no warning.
     #[test]
     fn a_warning_never_pushes_an_open_point_out_of_the_question() {
-        let size = |tests| {
-            question::q_clean(&asked_with(tests, 1).0, 40_000)
+        let size = |manual| {
+            question::q_clean(&asked_with(manual, 1).0, 40_000)
                 .chars()
                 .count()
                 - 1
@@ -1292,7 +1316,7 @@ mod tests {
         );
         let bare = size(false);
         let edges = [
-            (size(true), "- AC5 asks for a test at "),
+            (size(true), "- AC5 is `manual`: "),
             (bare + short.chars().count(), tehas_core::lean_says::SHORT),
             (bare, "Open points, "),
         ];
@@ -1318,15 +1342,12 @@ mod tests {
         let k = keep();
         std::fs::write(
             k.join("brief.md"),
-            format!("# Fast\n\n```pi-spec v1\n{ASKS_A_TEST}\n```\n"),
+            format!("# Fast\n\n```pi-spec v1\n{A_MANUAL_ONE}\n```\n"),
         )
         .unwrap();
         let v = parsed(&outcome(12, "abc", &k, CLEAR).unwrap());
         let asked = v["question"]["question"].as_str().unwrap();
-        assert!(
-            asked.contains("- AC1 asks for a test at `a/tests/b.rs`."),
-            "{asked}"
-        );
+        assert!(asked.contains("- AC1 is `manual`: "), "{asked}");
     }
 
     /// A `pi-spec v1` fence in the drafted prose below the runner's block is

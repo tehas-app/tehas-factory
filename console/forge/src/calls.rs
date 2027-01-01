@@ -66,6 +66,22 @@ pub fn recent(open: Option<bool>, first: NonZeroU32) -> Made<Took<TicketDigest>>
     made(Port::Tickets, "recent", None, &(filter, first))
 }
 
+/// The first `first` tickets that carry every mark of `carrying`, as
+/// [`recent`] gives them: the marks narrow the list before the first are
+/// taken, so the limit counts only the tickets that carry them.
+pub fn recent_carrying(
+    open: Option<bool>,
+    carrying: Vec<Mark>,
+    first: NonZeroU32,
+) -> Made<Took<TicketDigest>> {
+    let filter = Filter {
+        open,
+        carrying,
+        ..Filter::default()
+    };
+    made(Port::Tickets, "recent", None, &(filter, first))
+}
+
 /// Every mark the project has; past `bound` they are unread, never cut.
 pub fn marks(bound: Bound) -> Made<Whole<MarkHeld>> {
     made(Port::Tickets, "marks", None, &(bound,))
