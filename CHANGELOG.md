@@ -436,6 +436,8 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - Before a cycle merges, pi-rukas asks for an open issue with the label `merge-paused` and does not merge while one is open, or while it cannot ask. The `gh` of a cycle answers it: `issue list` takes `--label`, which narrows the list before the limit, and a question it cannot answer ends with an error.
 - `tehas update` gives the build of the sandbox image two hours, where it gave 30 minutes. This update builds the image anew on every host, and on a slow disk that can take longer than 30 minutes. A build that is stopped all the same stays owed: run `tehas update --pending`.
 - The time limits of a cycle stay as they were: the cycle's deadline, `TEHAS_CHILD_TIMEOUT` for each session and `verify.tierMinutes` of `.pi/work.json` for each check.
+- The manual says which command is the gate of a cycle: `verify.fast` and `verify.full` of the product's `.pi/work.json`. No cycle of 2.4 runs `.pi/verify-cmd`, `.pi/verify-cmd-full`, `.pi/verify-cmd-fast` or `.pi/smoke-cmd`, which 2.3 ran. They stay for a person, and `tehas check-product --sandbox` runs `.pi/smoke-cmd`.
+- No cycle goes by `PI_ENSEMBLE_REVIEW_THRESHOLD` or by a severity that `AGENTS.md` names any more. Of what the review of lean, the one driver of 2.4, finds, only findings of grade CRITICAL and HIGH that a check proved hold a pull request back. The manual says so now, and the example instance has the setting no more. In a session of `tehas dev` the code review that a person asks for still goes by both.
 
 ### Adopter action
 
@@ -563,6 +565,10 @@ Two entries of "Only if you have it" below are for before the update too: `TEHAS
 - `~/tehas/current/install.sh`, then `~/tehas/current/host/sandbox/build.sh`, then steps 16 and 17. Then `tehas update --pending`, which runs what `install.sh` left to do. It worked when `tehas version` begins with `tehas v2.3.6`, `tehas state check` says `integrity   ok` and `~/tehas/current/install.sh --check` ends without an error.
 
 This list was walked from v2.4.0-alpha.6 and from v2.4.0-alpha.7, on test machines without a GitHub App. For want of the App `install.sh` ended with 78 there once more, and went on with `TEHAS_FIRST_INSTALL=1`, which a host with its App does not need. From v2.4.0-alpha.7 it was also walked on a test machine with its App: the first `install.sh` ended with 78 as said above, the one behind the restore with 0, and `tehas update --pending` ran the four steps that it had left. On the machines without an App that last command was not tried. Each time the copy of step 1 held none of the three lines, and the labels of step 17 were not part of it.
+
+- Look whether `.pi/work.json` of each product names `verify.full`, and `verify.fast` if you want a quick check first. Put the command of `.pi/verify-cmd-full`, or of `.pi/verify-cmd`, there. Without a `verify.full` the last check of each cycle is red. Keep `.pi/verify-cmd`: where it, `package.json` and `Cargo.toml` are all missing, a cycle parks at its start. It worked when `tehas check-product` has a line `gate` that begins with `.pi/work.json verify.full:`.
+
+- Look whether `instance.env` sets `PI_ENSEMBLE_REVIEW_THRESHOLD`, or `AGENTS.md` names the severity that blocks. Cycles start as before with either. With MEDIUM or LOW set there, findings down to that grade held a change back before; now those below HIGH are only listed in the pull request. With CRITICAL, findings of grade HIGH let a change pass; now one that a check proved can hold it back. Read the list of findings before you merge.
 
 ## v2.3.6 (2026-12-31)
 
