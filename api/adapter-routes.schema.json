@@ -119,6 +119,7 @@
                   "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                 },
                 {
+                  "description": "The key's type, a word of the same list as a variable's ty, but none of the four credential words word, client, code and link, bare or dressed: the value is the plugin's request's, and the host fills none of its own here.",
                   "type": "string"
                 }
               ],

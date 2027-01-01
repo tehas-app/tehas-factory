@@ -160,8 +160,8 @@ rule = "R5"
 what = "lines under core/src/plugin/ (the core split, tehas-app/tehas-factory#3776)"
 pattern = '^'
 files = ["console/core/src/plugin/**/*.rs"]
-max = 47931
-why = "47931 with the plugin code that the 2.4 line brought before it met the core split, measured on the joins (47221 after the second step of the split); the code moves to a crate of its own"
+max = 47946
+why = "47946 with the plugin code that the 2.4 line brought before it met the core split, measured on the joins (47221 after the second step of the split), and 15 lines of the check of a query key's type with its test (tehas-app/tehas-factory#6280); the code moves to a crate of its own"
 [[report]]
 id = "public-items"
 rule = "R5"
