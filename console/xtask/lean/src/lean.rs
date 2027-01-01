@@ -4,8 +4,10 @@
 //! between the head and the base of a run, and `lean-format` formats one
 //! submitted test before lean freezes it.
 //!
-//! Lean freezes tests as files, so only a file that is a test target of its
-//! own counts. The roster builds every target in one `cargo test`, which runs
+//! Lean freezes tests as files. A crate's tests are one target,
+//! `tests/it/main.rs`, with a module per file, so a file that is a module of
+//! one target and that no other module of it names through `crate::` runs its
+//! own tests: `--test it`, the names under `<module>::` alone. The roster builds every target in one `cargo test`, which runs
 //! them one after another through src/program.rs: it keeps each program's
 //! output apart, which ties a result to its target.
 //!
@@ -25,7 +27,7 @@
 //! built file beside it, so no run of theirs says anything of the source.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{btree_map, BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::{File, TryLockError};
 use std::io::{Error, ErrorKind, Write as _};
@@ -69,10 +71,16 @@ pub fn readers<'a>(root: &Path, all: &'a [Target], file: &str) -> Vec<&'a Target
 /// The files of the modules that the target file `main` declares, and of
 /// theirs.
 pub(crate) fn module_files(main: &Path) -> BTreeSet<PathBuf> {
-    let mut seen = BTreeSet::new();
-    // Each file with the folder that its modules are in.
-    let mut todo = vec![(main.to_path_buf(), folder(main))];
-    while let Some((file, dir)) = todo.pop() {
+    module_tree(main).into_keys().collect()
+}
+
+/// [`module_files`], each with its module path in the target: `one` for a
+/// `mod one;` of `main`, `one::deep` for a `mod deep;` of that.
+fn module_tree(main: &Path) -> BTreeMap<PathBuf, Vec<String>> {
+    let mut seen = BTreeMap::new();
+    // Each file with the folder that its modules are in, and its path.
+    let mut todo = vec![(main.to_path_buf(), folder(main), Vec::new())];
+    while let Some((file, dir, at_path)) = todo.pop() {
         let Ok(src) = std::fs::read_to_string(&file) else {
             continue;
         };
@@ -90,12 +98,68 @@ pub(crate) fn module_files(main: &Path) -> BTreeSet<PathBuf> {
                 true => folder(&at),
                 false => at.with_extension(""),
             };
-            if seen.insert(path) {
-                todo.push((at, inner));
+            let mut named = at_path.clone();
+            named.push(m.name);
+            if let btree_map::Entry::Vacant(e) = seen.entry(path) {
+                e.insert(named.clone());
+                todo.push((at, inner, named));
             }
         }
     }
     seen
+}
+
+/// The module of `file` in the one target that reads it, as `one::deep`, where
+/// that module's tests are all a change of `file` can turn: no module outside
+/// it names it, through `crate::` or as the module that declares it. A helper
+/// has none, and its readers run whole.
+pub fn own_module<'a>(root: &Path, all: &'a [Target], file: &str) -> Option<(&'a Target, String)> {
+    let file = root.join(file).canonicalize().ok()?;
+    let mut found = all.iter().filter_map(|t| {
+        let main = root.join(&t.file);
+        let mut tree = module_tree(&main);
+        let path = tree.get(&file)?.clone();
+        tree.insert(main, Vec::new());
+        Some((t, path, tree))
+    });
+    let (t, path, tree) = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let (top, last) = (&path[0], &path[path.len() - 1]);
+    let parent = &path[..path.len() - 1];
+    let mut others = tree.iter().filter(|(_, p)| !p.starts_with(&path));
+    let shared = others.any(|(f, p)| {
+        let src = std::fs::read_to_string(f).unwrap_or_default();
+        let mut ways = vec![format!("crate::{top}")];
+        if p.len() == 1 {
+            ways.push(format!("super::{top}"));
+        }
+        if p == parent {
+            ways.push(format!("{last}::"));
+        }
+        ways.iter().any(|way| names(&src, way))
+    });
+    (!shared).then(|| (t, path.join("::")))
+}
+
+/// Whether `src` has `way` with no name it is a part of. A `way` that ends
+/// in `::` goes on into any name.
+fn names(src: &str, way: &str) -> bool {
+    let ident = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    src.match_indices(way).any(|(i, _)| {
+        let on = !way.ends_with(':') && src[i + way.len()..].starts_with(ident);
+        !src[..i].ends_with(ident) && !on
+    })
+}
+
+/// The tests of `listed` in `module` or in a module of it.
+fn in_module(listed: Vec<String>, module: &str) -> Vec<String> {
+    let prefix = format!("{module}::");
+    listed
+        .into_iter()
+        .filter(|n| n.starts_with(&prefix))
+        .collect()
 }
 
 fn folder(file: &Path) -> PathBuf {
@@ -354,6 +418,13 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
     let t = match target(all, file) {
         Ok(t) => t,
         Err(e) => {
+            // A module of one target's tests: those of the module alone.
+            if let Some((t, module)) = own_module(root, all, file) {
+                return run_marked(root, all, t, Some(&module)).unwrap_or_else(|e| {
+                    eprintln!("lean-test: could not run: {e}");
+                    2
+                });
+            }
             let readers = readers(root, all, file);
             if readers.is_empty() {
                 eprintln!("lean-test: {e}, and none reads it");
@@ -375,7 +446,7 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
         );
         return 1;
     }
-    run_marked(root, all, t).unwrap_or_else(|e| {
+    run_marked(root, all, t, None).unwrap_or_else(|e| {
         eprintln!("lean-test: could not run: {e}");
         2
     })
@@ -393,7 +464,13 @@ fn selection<'a>(all: &[Target], t: &'a Target) -> Vec<&'a str> {
     args
 }
 
-fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
+/// With `module`, only the tests of that module and its own modules run.
+fn run_marked(
+    root: &Path,
+    all: &[Target],
+    t: &Target,
+    module: Option<&str>,
+) -> std::io::Result<u8> {
     let one = selection(all, t);
     let packages = BTreeSet::from([t.package.as_str()]);
     let mark = Mark::begin(root, &packages)?;
@@ -409,7 +486,10 @@ fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
         .args(&one)
         .args(["--", "--list"])
         .output()?;
-    let names = program::listed_in(&listed.stdout);
+    let mut names = program::listed_in(&listed.stdout);
+    if let Some(module) = module {
+        names = in_module(names, module);
+    }
     let status = if built.status.success() && listed.status.success() && names.is_empty() {
         // Without the file's name, which cargo's words hold: lean would read a
         // red test, and this is no word on the code.
@@ -424,7 +504,11 @@ fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
                 let (status, said) = in_folder(|dir| {
                     let out = dir.join("out");
                     let mut cargo = cargo_test(root);
-                    let status = cargo.args(&one).stdout(File::create(&out)?).status()?;
+                    cargo.args(&one);
+                    if module.is_some() {
+                        cargo.args(["--", "--exact"]).args(&names);
+                    }
+                    let status = cargo.stdout(File::create(&out)?).status()?;
                     Ok((status, std::fs::read(out)?))
                 })?;
                 std::io::stdout().write_all(&said)?;
@@ -1446,6 +1530,68 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         assert_eq!(of("a/tests/side/deep.rs"), ["two"]);
         assert!(of("a/tests/fixtures/none.rs").is_empty());
         assert!(of("a/tests/gone.rs").is_empty());
+    }
+
+    #[test]
+    fn a_module_of_one_program_runs_its_own_tests_and_a_shared_one_its_readers() {
+        let d = TestDir::new("lean-own");
+        for (file, text) in [
+            (
+                "a/tests/it/main.rs",
+                "mod helper;\nmod one;\nmod one_more;\n",
+            ),
+            ("a/tests/it/helper/mod.rs", "pub fn h() {}\n"),
+            ("a/tests/it/one.rs", "use crate::helper;\nmod deep;\n"),
+            ("a/tests/it/one/deep.rs", "use super::*;\n"),
+            (
+                "a/tests/it/one_more.rs",
+                "use crate::helper::h;\nuse crate::one_x;\n",
+            ),
+            (
+                "b/tests/it/main.rs",
+                "#[path = \"../../../a/tests/it/one_more.rs\"]\nmod twice;\n",
+            ),
+            (
+                "c/tests/own.rs",
+                "mod common;\nmod apart;\nconst W: &str = common::W;\n",
+            ),
+            ("c/tests/common/mod.rs", ""),
+            ("c/tests/apart.rs", ""),
+        ] {
+            write(&d, file, text);
+        }
+        let all = [
+            t("a", "it", "a/tests/it/main.rs"),
+            t("b", "it", "b/tests/it/main.rs"),
+            t("c", "own", "c/tests/own.rs"),
+        ];
+        let own = |file: &str| -> Option<(&str, String)> {
+            own_module(&d, &all, file).map(|(t, m)| (&*t.package, m))
+        };
+        assert_eq!(own("a/tests/it/one.rs"), Some(("a", "one".to_string())));
+        assert_eq!(
+            own("a/tests/it/one/deep.rs"),
+            Some(("a", "one::deep".to_string()))
+        );
+        assert_eq!(own("a/tests/it/helper/mod.rs"), None, "others name it");
+        assert_eq!(own("a/tests/it/one_more.rs"), None, "two targets read it");
+        assert_eq!(own("a/tests/it/main.rs"), None);
+        assert_eq!(own("a/tests/gone.rs"), None);
+        let declared = "the file that declares it reads it";
+        assert_eq!(own("c/tests/common/mod.rs"), None, "{declared}");
+        assert_eq!(own("c/tests/apart.rs"), Some(("c", "apart".to_string())));
+        assert_eq!(
+            readers(&d, &all, "a/tests/it/helper/mod.rs")
+                .iter()
+                .map(|t| &*t.package)
+                .collect::<Vec<_>>(),
+            ["a"]
+        );
+
+        let listed = ["one::a", "one::deep::b", "one_more::c", "x::one::d"];
+        let listed = listed.map(str::to_string).to_vec();
+        assert_eq!(in_module(listed.clone(), "one"), ["one::a", "one::deep::b"]);
+        assert_eq!(in_module(listed, "one::deep"), ["one::deep::b"]);
     }
 
     #[test]
