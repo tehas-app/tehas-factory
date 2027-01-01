@@ -356,13 +356,34 @@ pub enum Pre {
 /// compares as a number, so rc.2 is below rc.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
-    pub major: u32,
-    pub minor: u32,
-    pub patch: u32,
-    pub pre: Option<Pre>,
+    pub(crate) major: u32,
+    pub(crate) minor: u32,
+    pub(crate) patch: u32,
+    pub(crate) pre: Option<Pre>,
 }
 
 impl Version {
+    /// The major number. The fields stay core's own, so a crate above core
+    /// reads a version and cannot build one that [`version_parts`] refuses.
+    pub fn major(&self) -> u32 {
+        self.major
+    }
+
+    /// The minor number.
+    pub fn minor(&self) -> u32 {
+        self.minor
+    }
+
+    /// The patch number.
+    pub fn patch(&self) -> u32 {
+        self.patch
+    }
+
+    /// The pre-release, if the version has one.
+    pub fn pre(&self) -> Option<Pre> {
+        self.pre
+    }
+
     /// The ordering key: the three numbers, then the pre-release kind
     /// below the release, alpha below beta, beta below rc, and its number
     /// last.
