@@ -113,7 +113,7 @@ fn module_tree(main: &Path) -> BTreeMap<PathBuf, Vec<String>> {
 /// that module's tests are all a change of `file` can turn: no module outside
 /// it names it, through `crate::` or as the module that declares it. A helper
 /// has none, and its readers run whole.
-pub fn own_module<'a>(root: &Path, all: &'a [Target], file: &str) -> Option<(&'a Target, String)> {
+fn own_module<'a>(root: &Path, all: &'a [Target], file: &str) -> Option<(&'a Target, String)> {
     let file = root.join(file).canonicalize().ok()?;
     let mut found = all.iter().filter_map(|t| {
         let main = root.join(&t.file);
