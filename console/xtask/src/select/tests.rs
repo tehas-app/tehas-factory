@@ -847,7 +847,7 @@ fn a_shell_test_reads_the_whole_tree_but_the_other_test_files() {
 fn a_shell_test_that_reads_the_other_test_files_has_them_among_its_inputs() {
     for text in [
         "for f in \"$T_ROOT\"/test/*_test.sh; do",
-        "git ls-files test",
+        "ls-files -z test",
         "grep -l x \"$T_ROOT/test\"",
         "runs two_test.sh",
     ] {

@@ -547,7 +547,7 @@ const NAMES: &str = "scripts/check-generic.names";
 const HOST_LAWS: &str = "(package(tehas-operator) & binary(gate_real_laws)) \
     | (package(tehas-adapter) & test(=child_tests::a_fenced_child_writes_its_served_call_to_the_record))";
 
-const CARGO_TOOLS: &[&str] = &["cargo", "rustc", "cargo nextest", "git"];
+const CARGO_TOOLS: &[&str] = &["cargo", "rustc", "cargo nextest"];
 const CARGO_ENV: &[&str] = &[
     "CI",
     "TEHAS_USER_UNITS_REQUIRED",
@@ -617,7 +617,6 @@ pub(crate) fn step(root: &Path, name: &str) -> Option<Step> {
             }
             let tools = &[
                 "bash",
-                "git",
                 "jq",
                 "shellcheck",
                 "cargo",
