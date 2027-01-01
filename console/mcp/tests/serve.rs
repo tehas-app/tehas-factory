@@ -1931,3 +1931,19 @@ fn a_fetch_socket_without_a_checkout_is_78() {
     assert_eq!(rc, 78, "{err}");
     assert!(err.contains("--checkout-fetch needs --checkout"), "{err}");
 }
+
+#[test]
+fn a_served_log_shows_no_value_written_with_escapes() {
+    let value = "madeUp\"it\"/4417\u{e9}9026";
+    let once = r"madeUp\u0022it\u0022\/4417\u00e99026";
+    let twice = once.replace('\\', r"\\");
+    let text = format!("{{\"a\":\"one\"}}\n{{\"a\":\"x {once} y\"}}\n{{\"a\":\"x {twice} y\"}}\n{{\"a\":\"two\"}}\n");
+    let line = tehas_core::mask::sums_line_of(&[value.to_string()], &[3; 16]);
+    let bare = served_text("escaped-bare", &text, &[], None);
+    assert!(bare.contains("4417"), "{bare}");
+    let out = served_text("escaped-sums", &text, &[], Some(("TEHAS_MCP_MASK", &line)));
+    assert!(out.contains("one") && out.contains("two"), "{out}");
+    for piece in ["madeUp", "4417", "9026", "0022", "00e9"] {
+        assert!(!out.contains(piece), "{piece}: {out}");
+    }
+}

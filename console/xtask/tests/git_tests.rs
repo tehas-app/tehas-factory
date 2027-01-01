@@ -33,9 +33,10 @@ use tehas_core::testing::{git, GIT_BIN};
 const NO_TESTS: [(&str, usize); 5] = [
     // The shared maker, and the bare git that its test lays beside it.
     ("console/core/src/testing.rs", 2),
+    // The one place of tehas-lean's, and of `notes::git` of the tasks.
+    ("console/xtask/lean/src/git.rs", 1),
     ("console/xtask/src/adapter_vet.rs", 1),
     ("console/xtask/src/deploy.rs", 1),
-    ("console/xtask/src/notes.rs", 1),
     ("console/xtask/src/tag.rs", 6),
 ];
 

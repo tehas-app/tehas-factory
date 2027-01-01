@@ -353,7 +353,8 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         failed_step: said(&e.failed_step),
         last_step,
         park_reason: said(&e.park_reason),
-        handoff_body: mask::text(handoff.body.str(), BODY_MOST),
+        // The report takes a command out of it, which can go over several lines.
+        handoff_body: mask::text_whole(handoff.body.str(), BODY_MOST, &|b| b.contains("--restart")),
         handoff_channel: said(&handoff.channel),
         pr_state: said(&e.pr_state),
         branch: plain(&e.branch),

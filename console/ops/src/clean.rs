@@ -29,7 +29,7 @@
 //!    two of either, whose name is one of the clean dirs; and
 //!    `<name>-<n>.state/cache`. A directory goes only when git ignores all that
 //!    is in it: the project can have one of its own by that name
-//!    (`own_files.rs`), which stays, with a line. Dot-names are never entered,
+//!    (`own_files.rs`), which stays, with a line. Other dot-names are not entered,
 //!    no symlink is followed, no other file system is walked, and each removal
 //!    holds the issue's lock. The one git call in the tree's own repository,
 //!    which names a worktree's gitdir for the age rule, runs bounded, by
@@ -124,8 +124,8 @@ still never touched.
                                        cycle's worktrees, when git ignores
                                        all that is in it, and the cycle's
                                        copy of the code index, under the
-                                       issue's lock. No dot-name is entered
-                                       and no symlink followed.
+                                       issue's lock. No other dot-name is
+                                       entered and no symlink followed.
   2. Docker's build cache              `docker builder prune` of that age,
                                        the whole host daemon's
   3. host scratch                      under $TEHAS_HOME/tmp: dl, node-
@@ -1209,8 +1209,9 @@ fn confined_by(before: &[&str], git: &str) -> Command {
 }
 
 /// Every directory of one tree named one of <names> or tagged as a cache
-/// (`cache_tagged`), the root included, as `find -P <root>
-/// -xdev \( -name '.*' -prune \) -o \( -type d -name ... -print \)` lists it.
+/// (`cache_tagged`), the root included. No link is followed and no other file system
+/// entered. A directory whose name begins with a dot is passed over with all that is in
+/// it, but for one that <names> has.
 fn like_output(root: &Path, names: &[String]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     if !root.is_dir() {
@@ -1222,13 +1223,12 @@ fn like_output(root: &Path, names: &[String]) -> Vec<PathBuf> {
     let dev = top.dev();
     let mut stack = vec![(root.to_path_buf(), top)];
     while let Some((p, m)) = stack.pop() {
-        if starts_dot(&p) || !m.is_dir() {
+        let named =
+            (p.file_name()).is_some_and(|n| names.iter().any(|d| d.as_bytes() == n.as_bytes()));
+        if !m.is_dir() || (starts_dot(&p) && !named) {
             continue;
         }
-        if p.file_name()
-            .is_some_and(|n| names.iter().any(|d| d.as_bytes() == n.as_bytes()))
-            || cache_tagged(&p)
-        {
+        if named || cache_tagged(&p) {
             found.push(p.clone());
         }
         if m.dev() != dev {
@@ -3565,14 +3565,15 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_skips_dot_names_and_links_and_takes_named_dirs() {
+    fn the_walk_takes_named_dirs_and_skips_links_and_other_dot_names() {
         let t = TestDir::new("clean-walk");
         for d in [
             "target/sub/target",
             ".git/target",
             "src",
             "node_modules",
-            "a/.next",
+            "a/.next/target",
+            ".cache/target",
         ] {
             fs::create_dir_all(t.join(d)).unwrap();
         }
@@ -3588,7 +3589,8 @@ mod tests {
             .map(|p| p.strip_prefix(&t).unwrap().display().to_string())
             .collect();
         found.sort();
-        assert_eq!(found, ["node_modules", "target", "target/sub/target"]);
+        let named = ["a/.next", "a/.next/target", "node_modules", "target"];
+        assert_eq!(found, [&named[..], &["target/sub/target"]].concat());
         assert!(bytes_of(&t.join("target")).bytes > 0);
         assert!(remove(&t.join("target")));
         assert!(!t.join("target").exists());

@@ -2232,6 +2232,45 @@ pub struct Patched {
     pub body: Option<String>,
 }
 
+/// `site` with #8 beside what it has, ready by an account that may.
+pub fn eight_ready(site: &tehas_ports::fake::World) -> tehas_ports::fake::World {
+    let (ready, asked) = ready_credit(site);
+    site.clone().ticket(8, |t| {
+        t.title("Eight").text(WORDS).mark(ready).seeded(asked)
+    })
+}
+
+/// A plugin that gates every start and cannot be asked: pinned and served here, and its
+/// record of the fetch is damaged.
+pub fn gate_unasked(w: &World, world: &tehas_ports::fake::World) {
+    let guard = w.home.join("plugins/guard");
+    fs::create_dir_all(guard.join("repo.git")).unwrap();
+    let on = tehas_core::plugin::enablement::Enablement::on().json();
+    fs::write(guard.join("enablement.json"), on).unwrap();
+    fs::write(guard.join("state.json"), "damaged").unwrap();
+    let mut lines = slot_lines(world, w);
+    lines.push("TEHAS_PLUGIN=on".into());
+    let pin = "a".repeat(40);
+    lines.push(format!(
+        "TEHAS_PLUGINS=guard=https://law.example/guard@{pin}"
+    ));
+    w.slots(1, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// The next start of `issue` lifted by a person, past the gate.
+pub fn lifted(w: &World, issue: u64) {
+    use tehas_core::plugin::gate;
+    let mut entries = gate::read_book_file(&w.home).1;
+    entries.retain(|e| e.issue != issue);
+    entries.push(gate::HeldEntry {
+        issue,
+        plugin: "guard".into(),
+        text: "held".into(),
+        lifted: true,
+    });
+    gate::write_book(&w.home, &entries).unwrap();
+}
+
 /// The harness world of a poll on the adapter branch: `world` served as the
 /// operator's site over the dispatcher's own caller socket, and no gh to
 /// run. The gh first on the PATH is the denied one, which records each run

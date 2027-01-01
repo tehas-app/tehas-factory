@@ -112,16 +112,20 @@ const TITLE_MAX: usize = 256;
 /// what GitHub holds. The mask leaves masked text as it is, so the sum of a
 /// start taken of this text matches the text the write puts on the issue.
 pub(crate) fn update_text(title: &str, body: &str) -> (String, String) {
-    (
-        written(title).chars().take(TITLE_MAX).collect(),
-        written(body),
-    )
+    (title_made(title, |t| t).0, written(body))
+}
+
+/// A title as [`written`] gives it, and whether GitHub's length cuts it.
+fn title_made(title: &str, end: fn(&str) -> &str) -> (String, bool) {
+    tehas_core::mask::text_made(title, TITLE_MAX, &|t| {
+        end(&tehas_core::text::disarm(t)).to_string()
+    })
 }
 
 /// Whether an issue holds all of a plan's `title`. A space at its end is no
 /// part of it.
 fn title_fits(title: &str) -> bool {
-    written(title).trim_end().chars().count() <= TITLE_MAX
+    !title_made(title, str::trim_end).1
 }
 
 /// How the write of a plan onto its issue ended.
@@ -530,9 +534,9 @@ impl Writer {
                 self.plan_again(n, args, mine, log);
                 return;
             }
-            let name = format!("tehas-plan-{n}");
+            let name = tehas_core::sandbox::turn_container(n);
             let why = format!("the planning turn of #{n} was cut off");
-            self.reap(&name, &name, &why, log);
+            self.reap_ours(n, &name, &why, log);
             drop(mine);
             self.plan_recover(n, log);
         }

@@ -407,14 +407,15 @@ fn a_test_of_a_package_that_does_not_build_and_put_back_is_built_again() {
 fn the_scripts_build_in_the_checkout_they_are_given() {
     let d = TestDir::new("lean-builds-scripts");
     let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts");
-    for script in ["lean-test.sh", "lean-roster.sh"] {
+    for script in ["lean-test.sh", "lean-roster.sh", "target-ref.sh"] {
         let text = fs::read_to_string(real.join(script)).unwrap();
         write(&d, &format!("head/scripts/{script}"), &text);
     }
     write(&d, "base/keep", "");
     write(&d, "bin/cargo", "#!/bin/sh\necho \"$CARGO_TARGET_DIR\"\n");
     let mode = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(d.join("bin/cargo"), mode).unwrap();
+    fs::set_permissions(d.join("bin/cargo"), mode.clone()).unwrap();
+    fs::set_permissions(d.join("head/scripts/target-ref.sh"), mode).unwrap();
     let path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}/bin:{path}", d.display());
     let base = d.join("base").display().to_string();

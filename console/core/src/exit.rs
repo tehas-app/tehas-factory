@@ -58,7 +58,8 @@ pub mod plan {
     /// turn waited for its token; nothing ran.
     pub const WITHDRAWN: u8 = 6;
     /// Another planning turn of the issue is running, or the factory was
-    /// held or the issue unread once the turn had waited for its token;
+    /// held or the issue unread once the turn had waited for its token, or docker
+    /// did not say whether the container of the turn before is gone;
     /// nothing ran, and the same command may pass later.
     pub const BUSY: u8 = 75;
 }

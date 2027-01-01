@@ -2354,9 +2354,10 @@ something the next build makes again. `tehasbot clean`, from
 `tehas-clean.timer` once an hour (the first time 15 minutes after boot),
 removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
 
-- the build output of a kept workspace: every directory anywhere under
+- the build output of a kept workspace: the directories under
   `~/tehas/work/<name>-<issue>` whose name is one of `TEHAS_CLEAN_DIRS`, the
-  toolchain names listed in [Commands](/tools), when git ignores all that is in it, and
+  toolchain names listed in [Commands](/tools), when git ignores all that is in them, but none
+  inside a directory with a dot that is not in the list, and
   `<name>-<issue>.state/cache`, the cycle's copy of the code index. A directory of the
   project's own by such a name stays ([tehasbot clean](/tools-clean#tehasbot-clean)).
   The trees beside the workspace are walked
@@ -2368,7 +2369,9 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
   reporting the issue walked. A cycle
   makes its worktrees in the workspace it was given, under a dot-name, and
   leaves them with a clone of their own and that clone's build output under them,
-  so the walk of the workspace, which enters no dot-name, reaches none of them.
+  so the walk of the workspace, which enters no directory with a dot but one that
+  `TEHAS_CLEAN_DIRS` names, does not reach them by the default list. A directory that
+  holds a repository stays, so a worktree stays under a name of the list too.
   An issue kept only by the tree a retry moved aside - the workspace of the cycle
   that merged is gone - is walked too. A worktree that is a symlink is not walked:
   a link there stands outside the workspace and is left while the roots beside it
@@ -2381,7 +2384,7 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
   under a lock that is not there: an issue whose lock file is gone is left
   alone, because the cleaner cannot tell a finished cycle from a removed lock.
   `.git`, the sources, uncommitted changes, `memory` and `sessions` stay for a
-  person to read, and no dot-name is entered. A cycle that ends takes the same
+  person to read, and no other directory with a dot is entered. A cycle that ends takes the same
   build output itself, under the lock it still holds, so the age rule only
   catches what a cycle killed before its end left behind. The same run removes
   what a killed cycle left under `TEHAS_SCRATCH_DIR`, whatever its age, once the

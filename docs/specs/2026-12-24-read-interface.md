@@ -373,6 +373,12 @@ masked log at that moment. With `bytes=0` the answer has `size` and an empty
 `bytes`, `next` is always larger than `offset`, so a reader never goes round in a
 circle. No route of its own is needed for the size. `HEAD` is not served.
 
+`/v1/runs/{id}` gives the same number as `bytes` of each log. A log that is not served
+is not in the list, and `logsLeftOut` counts those: a run with none left has no such
+field. The server masks a log for it once and keeps the number in memory while the file does not change
+(`sizes` in `console/mcp/src/logs.rs`). Each such masking takes its turn as the read of
+a log does, so a run can be refused with `busy` or `too-many` too.
+
 The server still reads and masks the whole file to learn the size, because the
 mask changes the length (`Masked` in `console/mcp/src/logs.rs`). So the size costs the
 factory as much as a part does. It costs the network nothing. For the same reason
@@ -394,8 +400,9 @@ a reader may rely on:
 - Each single part is right for the moment it was read.
 - The last line of a log that is still written is left out while it has no end:
   a line is masked whole. `unfinished` says so, and a later read has the line. The
-  logs of a running cycle are such, and every `dispatch`, which each cycle of its
-  issue goes on with. In the log of a cycle that ended, a last line without an end is
+  logs of a running cycle are such, and every `dispatch`: the next cycle of the issue
+  goes on with that of its runs, and the next turn of its planning with that of the
+  planning. In the log of a cycle that ended, a last line without an end is
   given as `***`, so `size` and the offsets hold.
 - Parts of a growing log are for watching, not for keeping. A reader that needs the
   whole text reads it again from `offset=0` when the run has ended.

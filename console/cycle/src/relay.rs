@@ -87,7 +87,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tehas_core::approval::used_mark_of;
-use tehas_core::text::{has_marker, posted};
+use tehas_core::text::{has_marker, is_refused_unseen, posted};
 use tehas_forge_supervise::rules::{self, Rules, State, Why};
 use tehas_ports::{
     AccountKind, At, BlueprintNo, BlueprintWrites, Body, Depth, Got, Lost, MarkerEdit,
@@ -194,6 +194,15 @@ pub struct Fields {
 /// The number every request that needs one takes, and none that does not.
 const ONE_NUMBER: &str = "takes one number in digits, and none for open";
 
+/// Whether a text has a marker, as it is `sent` or as it was `given` where the mask
+/// left nothing of it to look in.
+fn is_marked(given: [Option<&str>; 2], sent: [Option<&str>; 2]) -> bool {
+    given.into_iter().zip(sent).any(|(given, sent)| {
+        let unseen = |(given, sent)| is_refused_unseen(given, sent);
+        sent.is_some_and(has_marker) || given.zip(sent).is_some_and(unseen)
+    })
+}
+
 /// The write a request asks, or why it is refused. `project` is the cycle's
 /// own.
 pub fn plan(f: &Fields, project: &str) -> Result<Ask, String> {
@@ -232,7 +241,8 @@ pub fn plan(f: &Fields, project: &str) -> Result<Ask, String> {
     // The checks read the text as it will be posted: the mask drops
     // characters, so the text as given is not what goes out.
     let texts = [title.as_deref(), body.as_deref()];
-    if texts.into_iter().flatten().any(has_marker) {
+    let given = [f.title.as_deref(), f.body.as_deref()];
+    if is_marked(given, texts) {
         return Err(MARKER.to_string());
     }
     // A release before 2.4 posts a used mark: until 3.0 one from a cycle,
@@ -917,6 +927,21 @@ mod tests {
 
     fn text(s: &str) -> Option<String> {
         Some(s.to_string())
+    }
+
+    /// A text with a marker is refused too where the mask left nothing of it.
+    #[test]
+    fn a_marked_text_of_which_nothing_is_left_is_refused() {
+        let marked = "<!-- tehas: -->";
+        for (given, sent, want) in [
+            (marked, marked, true),
+            (marked, "***", true),
+            ("plain", "***", false),
+            ("plain", "plain", false),
+        ] {
+            assert_eq!(is_marked([None, Some(given)], [None, Some(sent)]), want);
+            assert_eq!(is_marked([Some(given), None], [Some(sent), None]), want);
+        }
     }
 
     #[test]

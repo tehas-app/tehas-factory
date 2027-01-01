@@ -102,8 +102,26 @@ pub fn containers(docker: &str) -> Option<Vec<String>> {
 /// [`containers`] for a caller with less time: `bound` for the answer, and `grace`
 /// for a docker that has to be ended.
 pub fn containers_within(docker: &str, bound: Duration, grace: Duration) -> Option<Vec<String>> {
-    let said = crate::call::run_full(docker, &LIST.map(String::from), None, bound, grace, &[]);
+    let said = asked(docker, &LIST.map(String::from), bound, grace);
     (said.ok() && !said.unread).then(|| said.out.lines().map(String::from).collect())
+}
+
+/// Docker asked for a container, or told to end one. No such client is given the host's
+/// GH_TOKEN.
+pub(crate) fn asked(
+    docker: &str,
+    words: &[String],
+    bound: Duration,
+    grace: Duration,
+) -> crate::call::Ran {
+    let mut cmd = Command::new(docker);
+    cmd.args(words).env_remove("GH_TOKEN");
+    crate::call::read_grace(cmd, bound, grace)
+}
+
+/// The name of the container of a planning turn of `issue`.
+pub fn turn_container(issue: u64) -> String {
+    format!("tehas-plan-{issue}")
 }
 
 /// The name of a container that works in the clone of a start of `issue`: the push check

@@ -266,6 +266,11 @@ jobs:
           # A push has no base: its own branch, whose merge base is the
           # commit, is the base of the architecture test of every run.
           TEHAS_VERIFY_BASE: origin/${{ github.base_ref || github.ref_name }}
+          # --changed refuses a pull request in which nothing differs from
+          # the merge base, as after its head went into the base by a fast
+          # forward: a pass would check nothing. Lean's run at its base,
+          # where nothing differs, must not be refused, so only here.
+          TEHAS_VERIFY_REFUSE_EMPTY: "1"
           # The whole log of every task, which the script copies into this
           # directory and names on its last line, lives where the artifact
           # step below can reach it after a red.

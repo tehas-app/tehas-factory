@@ -91,7 +91,7 @@ case "$name $1" in
   "store plan-note") echo "{\"api\":1,\"verb\":\"plan-note\",\"ok\":true,\"said\":$(cat "$d/said" 2>/dev/null || echo true)}" ;;
   "store "*) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
   "docker rm") echo "$3" ;;
-  "docker inspect") n=${!#}; i=${n#tehas-*-}; echo "$n"; cat "$d/folder" 2>/dev/null || echo "$d/works/tehas-work-${i%%-*}" ;;
+  "docker inspect") n=${!#}; i=${n#tehas-*-}; cat "$d/id" 2>/dev/null || echo "$n"; cat "$d/folder" 2>/dev/null || echo "$d/works/tehas-work-${i%%-*}" ;;
   "docker ps") cat "$d/containers" 2>/dev/null; true ;;
   "git -C") case " $* " in
       *" --version "*) echo "git version 2.53.0" ;;
@@ -5039,6 +5039,32 @@ fn a_turn_cut_off_is_reaped_and_finished_as_interrupted() {
         .writes()
         .iter()
         .any(|c| c.starts_with("store plan-end 7 --turn 2 --outcome interrupted --session s-1")));
+}
+
+/// The container of a turn that was cut off goes by its id, and one of another factory
+/// under the same name is left alone.
+#[test]
+fn a_turn_cut_off_has_its_own_container_reaped_and_no_other() {
+    for (folder, reaped) in [
+        ("widget-plan-7", true),
+        ("/other/work/widget-plan-7", false),
+    ] {
+        let mut t = world();
+        plan_row(
+            &t,
+            json!({"turns": 1, "session": "s-1", "label": crate::read::queue_shapes::PLAN}),
+        );
+        let folder = t.dir.join("works").join(folder);
+        fs::write(t.dir.join("folder"), format!("{}\n", folder.display())).unwrap();
+        fs::write(t.dir.join("id"), "0a1b\n").unwrap();
+        let a = t.apply(json!([{"plan_collect": 7}]));
+        let calls = t.calls();
+        assert_eq!(calls.iter().any(|c| c.ends_with(" rm -f 0a1b")), reaped);
+        assert!(!calls.iter().any(|c| c.ends_with(" rm -f tehas-plan-7")));
+        assert_eq!(a.log[0].starts_with("removed the container"), reaped);
+        let done = "done planning #7 turn=2 rc=interrupted";
+        assert_eq!(a.log.last().unwrap(), done);
+    }
 }
 
 /// A turn by hand has its container under the name of the one that was cut

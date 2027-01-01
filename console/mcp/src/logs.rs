@@ -16,6 +16,7 @@ use crate::tools::{self, Dirs, Output};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, ErrorKind, Read, Seek, Take, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -43,6 +44,8 @@ pub const MATCHES_MAX: u64 = 200;
 /// The most bytes of masked logs one search reads through, and the default. The log
 /// that passes them is still read whole.
 pub const SEARCH_BYTES_MAX: u64 = 8 * 1024 * 1024;
+/// The logs one search reads, at most, however little of them the mask leaves.
+pub const SEARCH_LOGS_MAX: usize = 32;
 /// The most a match's line is cut to, in characters. A transcript line is
 /// long, and an answer of whole lines would be the log again.
 const MATCH_LINE: usize = 400;
@@ -132,9 +135,8 @@ fn is_of(s: Option<&Session>, issue: u64) -> Option<bool> {
 fn logs_of(s: &Session) -> Result<Vec<LogFile<'_>>, ReadError> {
     let id = s.text("id").unwrap_or("");
     let kind = s.text("kind").unwrap_or("");
-    let issue = match (words_of(kind), s.whole("issue").filter(|n| *n > 0)) {
-        (w, Some(n)) if !w.is_empty() && id.starts_with(&format!("{kind}-{n}-")) => n,
-        _ => return Err(SourceFile::Runs.bad(Fault::Unplaced { id: id.to_string() })),
+    let Some(issue) = placed(s) else {
+        return Err(SourceFile::Runs.bad(Fault::Unplaced { id: id.to_string() }));
     };
     let listed = s.logs();
     each_once(id, listed)?;
@@ -402,6 +404,118 @@ pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, u64), Fault> {
     Ok((log.head(upto), log.size()))
 }
 
+/// A file as it stood when its log was masked. While it stands so, the log has the
+/// same size: the mask of a process does not change.
+#[derive(PartialEq)]
+struct Stood {
+    grows: bool,
+    file: (u64, u64, u64),
+    /// Each write and each other change of the file moves it, and no program sets it.
+    changed: (i64, i64),
+}
+
+/// The masked sizes that were taken, by the path of the log.
+static SIZES: Mutex<BTreeMap<PathBuf, (Stood, u64)>> = Mutex::new(BTreeMap::new());
+/// How many of them are held, at most.
+const SIZES_MAX: usize = 1024;
+
+/// The `size` of the log at `path`, or None for one that is not served. `turn` is
+/// asked for the turn to mask it when the file is another than the last time.
+fn size_of<T, E>(
+    path: &Path,
+    grows: bool,
+    turn: impl FnOnce() -> Result<T, E>,
+) -> Result<Option<u64>, E> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(None);
+    };
+    if !meta.is_file() || meta.len() > LOG_MAX {
+        return Ok(None);
+    }
+    let stood = Stood {
+        grows,
+        file: (meta.dev(), meta.ino(), meta.len()),
+        changed: (meta.ctime(), meta.ctime_nsec()),
+    };
+    let sizes = || SIZES.lock().unwrap_or_else(PoisonError::into_inner);
+    let held = || {
+        let sizes = sizes();
+        let (_, size) = sizes.get(path).filter(|(as_then, _)| *as_then == stood)?;
+        Some(*size)
+    };
+    if let Some(size) = held() {
+        return Ok(Some(size));
+    }
+    let taken = {
+        let _turn = turn()?;
+        // Another reader can have masked it while this one waited for the turn.
+        if let Some(size) = held() {
+            return Ok(Some(size));
+        }
+        Masked::of(path, grows).map(|log| log.size())
+    };
+    let Ok(size) = taken else {
+        return Ok(None);
+    };
+    let mut held = sizes();
+    if held.len() >= SIZES_MAX {
+        held.clear();
+    }
+    held.insert(path.to_path_buf(), (stood, size));
+    Ok(Some(size))
+}
+
+/// The logs that a run lists.
+pub(crate) struct Sizes<'a> {
+    /// Each by its word, with the `size` that `factory_log` gives of it.
+    pub(crate) served: Vec<(&'a str, u64)>,
+    /// How many more it lists, which `factory_log` does not serve.
+    pub(crate) left_out: usize,
+}
+
+/// The logs that the record of `s` lists. A word that is no log's is a fault of the
+/// record. `turn` is asked before each log that has to be
+/// masked for it.
+pub(crate) fn sizes<'a, T, E: From<ReadError>>(
+    dirs: &Dirs,
+    s: &'a Session,
+    mut turn: impl FnMut() -> Result<T, E>,
+) -> Result<Sizes<'a>, E> {
+    let kind = s.text("kind").unwrap_or("");
+    let issue = placed(s).filter(|_| each_once("", s.logs()).is_ok());
+    let mut sized = |(word, log): (&'a str, &LogRow)| {
+        if !WORDS.contains(&word) {
+            let id = s.text("id").unwrap_or("").to_string();
+            let why = "lists a log of no known word".to_string();
+            return Err(SourceFile::Runs.bad(Fault::RunShape { id, why }).into());
+        }
+        let name = log.name().unwrap_or("");
+        let size = match issue {
+            Some(n) if name_ok(kind, n, word, name) => {
+                size_of(&dirs.logs.join(name), grows(s, word), &mut turn)?
+            }
+            _ => None,
+        };
+        Ok(size.map(|size| (word, size)))
+    };
+    let listed = s.logs().iter();
+    let served = listed
+        .filter_map(|log| Some((log.word()?, log)))
+        .filter_map(|log| sized(log).transpose())
+        .collect::<Result<Vec<_>, E>>()?;
+    let left_out = s.logs().len() - served.len();
+    Ok(Sizes { served, left_out })
+}
+
+/// The issue of a session whose logs are served: one of a kind that has logs, with
+/// an id that is of its kind and issue.
+fn placed(s: &Session) -> Option<u64> {
+    let kind = s.text("kind").filter(|kind| !words_of(kind).is_empty())?;
+    let issue = s.whole("issue").filter(|n| *n > 0)?;
+    let id = s.text("id").unwrap_or("");
+    id.starts_with(&format!("{kind}-{issue}-")).then_some(issue)
+}
+
 /// Whether a log is still written: one of a running cycle, or the log of the
 /// dispatcher, which each cycle of an issue goes on with. The logs of a cycle that
 /// ended are given to their end.
@@ -458,7 +572,7 @@ pub fn search_tool() -> Value {
     let text = |desc: &str| json!({"type": "string", "description": desc});
     described(
         "factory_search",
-        "The lines of the masked logs of the last 30 days that hold a fixed string, of one issue's sessions or of sessions named by id: not a pattern, and not a regular expression. Each match names its session, its log by word, the line cut to 400 characters, and its offset in masked bytes, which is one to give factory_log. When the answer stops early it gives next, the session, the word and the offset of the rest; read on with that session's logs. The logs behind that one were not searched. A search that comes to a file over 16 MiB or of more than 1,000,000 lines is refused, and two logs are sent at a time, as for factory_log.",
+        "The lines of the masked logs of the last 30 days that hold a fixed string, of one issue's sessions or of sessions named by id: not a pattern, and not a regular expression. Each match names its session, its log by word, the line cut to 400 characters, and its offset in masked bytes, which is one to give factory_log. When the answer stops early it gives next, the session, the word and the offset of the rest; read on with that session's logs. The logs behind that one were not searched. It reads at most 32 logs in a call: search the rest with ids, from the session of next on. A search that comes to a file over 16 MiB or of more than 1,000,000 lines is refused, and two logs are sent at a time, as for factory_log.",
         json!({"type": "object", "properties": {
             "text": {"type": "string", "minLength": TEXT_MIN, "maxLength": TEXT_MAX, "description": "The fixed string a line must contain, 3 to 200 characters. One with a line break is refused."},
             "issue": {"type": "integer", "minimum": 1, "maximum": tools::ISSUE_MAX, "description": "The issue whose sessions to search. Give this or ids."},
@@ -480,7 +594,7 @@ pub fn search_tool() -> Value {
                 }}),
                 "The matches, in the order the sessions were read.",
             ),
-            "whole": {"type": "boolean", "description": "True when the search read to the end of all the logs asked for, so no line was left unread. Then there is no next. False when it stopped at its limit of matches or of bytes, or when the snapshot has a record that cannot be read and may be a session of the issue, or that lists a log in a way that cannot be read, or when the last line of a dispatch log had no end yet. It speaks of the logs that are there: it is also true when there was none to read, as for an issue with no session, or for a run whose logs were deleted after 7 days. A cycle that still runs is not searched. False without next: search fewer sessions or files, or read the logs with factory_log."},
+            "whole": {"type": "boolean", "description": "True when the search read to the end of all the logs asked for, so no line was left unread. Then there is no next. False when it stopped at its limit of matches, of bytes or of logs, or when the snapshot has a record that cannot be read and may be a session of the issue, or that lists a log in a way that cannot be read, or when the last line of a dispatch log had no end yet. It speaks of the logs that are there: it is also true when there was none to read, as for an issue with no session, or for a run whose logs were deleted after 7 days. A cycle that still runs is not searched. False without next: search fewer sessions or files, or read the logs with factory_log."},
             "next": json!({"type": "object", "description": "Where the reading stopped: the rest of that session's log follows from there.", "properties": {
                 "id": text("The session it stopped in."),
                 "file": text("The word of its log."),
@@ -548,7 +662,7 @@ fn running(
     let found = running_log_files(&dirs.logs, &names, "work", issue as i64, t, tools::now());
     let logs = found
         .into_iter()
-        .map(|(word, name, bytes)| LogRow::found(word, name, bytes))
+        .map(|(word, name, _)| LogRow::found(word, name))
         .collect();
     // A folder that does not open gives no names, as an empty one does.
     let unread = std::fs::read_dir(&dirs.logs).err().map(|e| BadSource {
@@ -698,11 +812,8 @@ pub(crate) fn find(dirs: &Dirs, args: &LogArgs) -> Result<Log, ReadError> {
     let (s, logs_unread) = session_of(dirs, asked)?;
     let id = s.text("id").unwrap_or("");
     let kind = s.text("kind").unwrap_or("");
-    let issue = s.whole("issue").filter(|n| *n > 0);
-    let (words, issue) = match (words_of(kind), issue) {
-        (w, Some(n)) if !w.is_empty() && id.starts_with(&format!("{kind}-{n}-")) => (w, n),
-        _ => return Err(ReadError::Unplaced),
-    };
+    let words = words_of(kind);
+    let issue = placed(&s).ok_or(ReadError::Unplaced)?;
     let listed = s.logs();
     // Two files under one word would be two runs' logs: neither is served.
     each_once(id, listed)?;
@@ -1169,7 +1280,8 @@ pub struct Searched<'a> {
 ///
 /// A log is read and masked as one whole as `factory_log` masks a file, so a search
 /// cannot find what the mask takes out. It stops when `limit` matches are found or the logs read have `byte_cap` bytes, the last
-/// of them masked whole too, whichever comes first, and says so
+/// of them masked whole too, whichever comes first, or when it has
+/// read `SEARCH_LOGS_MAX` logs and there is one more, whatever they held, and says so
 /// with the `Resume` of where it got to - the record, the word of its log and
 /// the offset of the rest in masked bytes - and gives no `next` when every log was
 /// read to its end. `files`, when given, narrows the search to the words named.
@@ -1250,10 +1362,25 @@ pub fn search<'a>(
     // The cap is the whole search's: what one log costs is off what the rest of
     // it has left, whatever session the rest belongs to.
     let mut left = byte_cap;
+    let mut read_logs = 0;
     let mut found = Vec::new();
     let mut whole = sessions.iter().all(lists_served_logs);
     for (id, logs) in &logs {
         for l in logs {
+            if read_logs == SEARCH_LOGS_MAX {
+                // Of a log that was passed over for the cap there is no way on, as below.
+                let next = (left > 0).then_some(Resume {
+                    id,
+                    word: l.word,
+                    offset: l.offset,
+                });
+                return Ok(Searched {
+                    found,
+                    next,
+                    whole: false,
+                });
+            }
+            read_logs += 1;
             let want = (limit as usize).saturating_sub(found.len());
             let Scanned {
                 found: lines,
@@ -1988,5 +2115,170 @@ mod tests {
             };
             assert_eq!(masked(&path).unwrap(), ended);
         }
+    }
+
+    /// The harm: a run that is asked for again and again masks its logs each time.
+    #[test]
+    fn a_size_is_taken_once_while_the_file_stands() {
+        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", "one\ntw");
+        let asked = |grows: bool| {
+            let (before, mut turns) = (MASKED.with(|n| n.get()), 0);
+            let turn = || {
+                turns += 1;
+                Ok::<_, ()>(())
+            };
+            let size = size_of(&path, grows, turn).unwrap();
+            (size, turns, MASKED.with(|n| n.get()) - before)
+        };
+        assert_eq!(asked(false), (Some(7), 1, 1));
+        assert_eq!(asked(false), (Some(7), 0, 0));
+        // The same file of a cycle that still runs has another size.
+        assert_eq!(asked(true), (Some(4), 1, 1));
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        assert_eq!(asked(true), (Some(8), 1, 1));
+        assert_eq!(asked(true), (Some(8), 0, 0));
+        // Another file of the same length under the same name.
+        let other = path.with_extension("other");
+        std::fs::write(&other, b"\xffne\ntwo\n").unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert_eq!(asked(true), (Some(10), 1, 1));
+        // Without a turn there is no size, and nothing is masked.
+        std::fs::write(&path, "more\n").unwrap();
+        let before = MASKED.with(|n| n.get());
+        assert_eq!(size_of(&path, false, || Err::<(), _>("busy")), Err("busy"));
+        assert_eq!(MASKED.with(|n| n.get()), before);
+    }
+
+    fn asked_of(path: &std::path::Path) -> Option<u64> {
+        size_of(path, false, || Ok::<_, ()>(())).unwrap()
+    }
+
+    /// The harm: a log that was written again has the size of the one before it.
+    #[test]
+    fn a_log_written_again_has_a_new_size_whatever_its_time_says() {
+        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", "one\n");
+        assert_eq!(asked_of(&path), Some(4));
+        let stat = || std::fs::symlink_metadata(&path).unwrap();
+        let first = stat();
+        let changed = |m: &std::fs::Metadata| (m.ctime(), m.ctime_nsec());
+        // Some file systems tell no two writes apart that are a few milliseconds apart.
+        while changed(&stat()) == changed(&first) {
+            let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+            std::io::Write::write_all(&mut file, b"\xffne\n").unwrap();
+            file.set_modified(first.modified().unwrap()).unwrap();
+        }
+        let now = stat();
+        assert_eq!((now.ino(), now.len()), (first.ino(), first.len()));
+        assert_eq!(now.modified().unwrap(), first.modified().unwrap());
+        assert_eq!(asked_of(&path), Some(6));
+    }
+
+    /// The harm: a log has the size of another file that had its name and its time.
+    #[test]
+    fn another_file_with_the_same_time_has_its_own_size() {
+        let dir = tehas_core::testdir::TestDir::new("sizes-of-two");
+        let (here, there) = (dir.path().join("here"), dir.path().join("there"));
+        let changed = |at: &std::path::Path| {
+            let m = std::fs::symlink_metadata(at.join("log")).unwrap();
+            (m.ctime(), m.ctime_nsec())
+        };
+        for _ in 0..10_000 {
+            for (at, text) in [(&here, b"one\n"), (&there, b"\xffne\n")] {
+                let _ = std::fs::remove_dir_all(at);
+                std::fs::create_dir(at).unwrap();
+                std::fs::write(at.join("log"), text).unwrap();
+            }
+            if changed(&here) == changed(&there) {
+                break;
+            }
+        }
+        assert_eq!(changed(&here), changed(&there), "no two files of one time");
+        assert_eq!(asked_of(&here.join("log")), Some(4));
+        // The move of a folder leaves the times of the files in it.
+        std::fs::rename(&here, dir.path().join("before")).unwrap();
+        std::fs::rename(&there, &here).unwrap();
+        assert_eq!(asked_of(&here.join("log")), Some(6));
+    }
+
+    /// The harm: the server holds a size for each log that ever was.
+    #[test]
+    fn the_sizes_held_are_bounded() {
+        let dir = tehas_core::testdir::TestDir::new("sizes-held");
+        for n in 0..=SIZES_MAX {
+            let path = dir.path().join(format!("{n}.log"));
+            std::fs::write(&path, "one\n").unwrap();
+            assert_eq!(asked_of(&path), Some(4));
+            assert!(SIZES.lock().unwrap().len() <= SIZES_MAX);
+        }
+    }
+
+    /// The harm: each look at a run of several logs masks them all again.
+    #[test]
+    fn the_size_of_one_log_does_not_drop_that_of_another() {
+        let dir = tehas_core::testdir::TestDir::new("sizes-side-by-side");
+        let paths = ["one.log", "two.log"].map(|name| dir.path().join(name));
+        for path in &paths {
+            std::fs::write(path, "one\n").unwrap();
+        }
+        let before = MASKED.with(|n| n.get());
+        for path in paths.iter().chain(&paths) {
+            assert_eq!(asked_of(path), Some(4));
+        }
+        assert_eq!(MASKED.with(|n| n.get()), before + 2);
+    }
+
+    /// The harm: a run waits for the turn of a log that is not served, or leaves out
+    /// one that is.
+    #[test]
+    fn a_turn_is_asked_for_a_log_that_is_served_alone() {
+        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", "");
+        let asked = |len| {
+            let log = std::fs::File::options().write(true).open(&path).unwrap();
+            log.set_len(len).unwrap();
+            size_of(&path, false, || Err::<(), _>("asked"))
+        };
+        assert_eq!(asked(LOG_MAX), Err("asked"));
+        assert_eq!(asked(LOG_MAX + 1), Ok(None));
+    }
+
+    /// The harm: logs are looked for by the id of a run that no issue has.
+    #[test]
+    fn a_run_is_placed_by_an_issue_of_its_own() {
+        let issue_of = |issue: u64| {
+            let line = serde_json::json!({"kind": "work", "issue": issue,
+                "id": format!("work-{issue}-1792485967")});
+            placed(&Session::from_line(line.to_string().as_bytes()).unwrap())
+        };
+        assert_eq!(issue_of(7), Some(7));
+        assert_eq!(issue_of(0), None);
+    }
+
+    /// The harm: one key has more logs masked at a time than its turns allow.
+    #[test]
+    fn a_size_is_taken_within_its_turn() {
+        struct Turn<'a>(&'a std::cell::Cell<Option<usize>>);
+        impl Drop for Turn<'_> {
+            fn drop(&mut self) {
+                self.0.set(Some(MASKED.with(|n| n.get())));
+            }
+        }
+        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", "one\n");
+        let (before, given_back) = (MASKED.with(|n| n.get()), std::cell::Cell::new(None));
+        let size = size_of(&path, false, || Ok::<_, ()>(Turn(&given_back)));
+        assert_eq!(size, Ok(Some(4)));
+        assert_eq!(given_back.get(), Some(before + 1));
+    }
+
+    /// The harm: each of several readers that ask at once has the same log masked.
+    #[test]
+    fn a_size_that_another_took_during_the_wait_is_not_taken_again() {
+        let (_dir, path) = a_file_with("work-7-261021-100000.jsonl", "one\n");
+        let before = MASKED.with(|n| n.get());
+        let wait = || {
+            assert_eq!(asked_of(&path), Some(4));
+            Ok::<_, ()>(())
+        };
+        assert_eq!(size_of(&path, false, wait), Ok(Some(4)));
+        assert_eq!(MASKED.with(|n| n.get()), before + 1);
     }
 }

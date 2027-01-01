@@ -780,3 +780,82 @@ fn every_host_command_uses_token_env() {
         "the app is github.rs's alone, and no one asks gh who the token is: {found:#?}"
     );
 }
+
+/// To the very end, by the real programs: a secret that stands with escapes in what the
+/// driver, an agent and a tool said is in no byte of the console file, and in none that
+/// `tehas console` shows of it, also where the verb is not given the secret. What stands on
+/// the other lines is there.
+#[test]
+fn a_secret_written_with_escapes_reaches_no_end_of_the_console() {
+    let dir = scratch("escaped");
+    let home = dir.join("tehas");
+    let (progress, runs) = (dir.join("work-7.jsonl"), dir.join("runs"));
+    let layout = tehas_core::home::Home::new(&home);
+    let out = layout.live_console(7);
+    fs::create_dir_all(layout.live_dir()).unwrap();
+    let today = runs.join(day("today"));
+    fs::create_dir_all(&today).unwrap();
+    let secret = "madeUp\"it\"/4417\u{e9}9026";
+    // As a program writes it in a JSON text of its own, and that one in another.
+    let once = r"madeUp\u0022it\u0022\/4417\u00e99026".to_string();
+    let twice = once.replace('\\', r"\\");
+    let json = |text: &str| serde_json::to_string(text).unwrap();
+    let texts = [&once, &twice].map(|text| format!("before it\nlogin {text} refused\nbehind it"));
+    let mut lines = String::new();
+    for (n, text) in texts.iter().enumerate() {
+        let text = json(text);
+        lines += &format!("{{\"v\":1,\"kind\":\"log\",\"key\":\"k{n}\",\"message\":{text}}}\n");
+    }
+    fs::write(&progress, lines).unwrap();
+    let message = |role: &str, text: &str| {
+        let text = json(text);
+        format!("{{\"type\":\"message\",\"message\":{{\"role\":\"{role}\",\"content\":[{{\"type\":\"text\",\"text\":{text}}}]}}}}\n")
+    };
+    let said_by = |role: &str| texts.iter().map(|t| message(role, t)).collect::<String>();
+    let talk = said_by("assistant") + &said_by("toolResult");
+    fs::write(today.join("aa-bb-coder.json"), talk).unwrap();
+    let mut console = Stopped(
+        Command::new(CONSOLE)
+            .args(["--progress", progress.to_str().unwrap()])
+            .args(["--runs", runs.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap(), "--since", "0"])
+            .env("MADEUP_SECRET", secret)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    // The first line, and three for each of the six texts.
+    wait_for(&out, 1 + 3 * 6);
+    let pid = console.0.id().to_string();
+    let killed = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+    assert!(killed.success() && console.0.wait().unwrap().success());
+    let verb = |given: bool| {
+        let mut verb = Command::new(CONSOLE);
+        verb.arg("front").arg(dir.join("libexec"));
+        verb.args(["1000", "/bin/bash", "tehas", "console", "7"]);
+        verb.env_clear().env("PATH", "/usr/bin:/bin");
+        verb.env("TEHAS_HOME", &home);
+        if given {
+            verb.env("MADEUP_SECRET", secret);
+        }
+        let shown = verb.output().unwrap();
+        assert!(shown.status.success(), "{shown:?}");
+        String::from_utf8(shown.stdout).unwrap()
+    };
+    let file = fs::read_to_string(&out).unwrap();
+    for (end, text) in [
+        ("the file", file),
+        ("given", verb(true)),
+        ("not given", verb(false)),
+    ] {
+        for piece in ["madeUp", "it\\", "4417", "9026", "00e9"] {
+            assert!(
+                !text.contains(piece),
+                "a secret is shown in {end}: {piece}\n{text}"
+            );
+        }
+        for (words, many) in [("before it", 6), ("behind it", 6)] {
+            assert_eq!(text.matches(words).count(), many, "{end}\n{text}");
+        }
+    }
+}

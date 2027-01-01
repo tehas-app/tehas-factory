@@ -377,6 +377,10 @@ exit $?"#,
             "fx/doc.rc",
             "fx/live",
             "fx/keeps",
+            "fx/left",
+            "fx/left.of",
+            "fx/left.mute",
+            "fx/left.stays",
         ] {
             let p = self.t().join(f);
             let _ = fs::remove_dir_all(&p);
@@ -1011,7 +1015,7 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
 
 /// The instance places no session and sets no plan cache, the turn is given
 /// no option beyond the documented ones, nothing that controls the host is
-/// reachable, and a container left under the turn's name goes before it.
+/// reachable, and a container that the turn before left goes before it.
 #[test]
 fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_that_controls_the_host(
 ) {
@@ -1020,6 +1024,7 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
         "PI_ENSEMBLE_PLAN_SESSION_DIR=/elsewhere",
         "PI_ENSEMBLE_PLAN_CACHE_TTL_MS=60000",
     ]);
+    p.w.fx("fx/left", "tehas-plan-7\n");
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
@@ -1064,7 +1069,7 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
     assert_eq!(planned, 1);
 
     // One turn container ran, after the capabilities were asked and after a
-    // container left under the turn's name was removed.
+    // container of the turn before was removed.
     let docker_calls = p.w.calls(DOCKER_BIN);
     let calls: Vec<&str> = docker_calls.lines().collect();
     let caps_at = calls
@@ -1083,10 +1088,78 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
         .expect("no turn ran");
     let rm_at = calls
         .iter()
-        .position(|l| *l == "rm -f tehas-plan-7")
+        .position(|l| *l == "rm -f id-of-tehas-plan-7")
         .expect("no leftover removed");
     assert!(caps_at < run_at);
     assert!(rm_at < run_at);
+}
+
+/// What the turn before left may still work in its tree: it is ended by its id first, and
+/// the tree goes only when docker says that it is gone. One that is another factory's is
+/// not touched. Each doubt starts nothing and leaves the tree.
+#[test]
+fn a_turn_takes_no_tree_that_a_container_of_the_turn_before_may_work_in() {
+    let p = Plan::new("left");
+    let at_work = p.tree.join("at-work");
+    let other = "/other/work/widget-plan-7\n";
+    let not_ours = "tehas plan: the container tehas-plan-7 is not this factory's, since its folder is /other/work/widget-plan-7, and is left alone, not starting a turn";
+    let stays = "tehas plan: its container tehas-plan-7 is still there, not starting a turn";
+    let mute = "tehas plan: docker did not say whether its container is gone, not starting a turn";
+    let cases = [
+        ("", "", None, true),
+        ("fx/left.of", other, Some(not_ours), false),
+        ("fx/left.stays", "", Some(stays), true),
+        ("fx/left.mute", "", Some(mute), false),
+    ];
+    for (file, text, refused, ended) in cases {
+        p.plan_reset();
+        fs::create_dir_all(&p.tree).unwrap();
+        write(&at_work, "");
+        write(p.work.join(".tehas-workspaces"), "");
+        // Another issue's is nothing to this one.
+        p.w.fx("fx/left", "tehas-plan-70\ntehas-work-7\ntehas-plan-7\n");
+        if !file.is_empty() {
+            p.w.fx(file, text);
+        }
+        let r = p.plan(&p.turn());
+        let calls = p.w.calls(DOCKER_BIN);
+        let rms: Vec<&str> = calls.lines().filter(|l| l.starts_with("rm ")).collect();
+        let by_id = ["rm -f id-of-tehas-plan-7"];
+        assert_eq!(rms, by_id[..usize::from(ended)], "{file}: {}", r.out);
+        assert_eq!(p.t().join("calls/tree.at-rm").exists(), ended, "{file}");
+        assert_eq!(at_work.exists(), refused.is_some(), "{file}: {}", r.out);
+        // A docker that does not answer passes by itself, and the poll tries again.
+        let status = match refused {
+            None => 0,
+            Some(why) if why == mute => 75,
+            Some(_) => 78,
+        };
+        assert_eq!(r.rc, status, "{}", r.out);
+        has(&r.out, refused.unwrap_or(""));
+        assert_eq!(p.turn_args().is_empty(), refused.is_some(), "{file}");
+    }
+}
+
+/// A container can outlive its client: the end of the turn ends it by its id before the
+/// tree goes, and one that stays keeps the tree for the next turn.
+#[test]
+fn the_end_of_a_turn_takes_no_tree_that_its_container_may_work_in() {
+    for stays in [false, true] {
+        let p = Plan::new("left-end");
+        let left = "echo tehas-plan-7 >\"$T/fx/left\"\n: >\"$ws/at-work\"\n";
+        p.w.fx("fx/live", left);
+        if stays {
+            p.w.fx("fx/left.stays", "");
+        }
+        let r = p.plan(&p.turn());
+        assert_eq!(r.rc, 0, "{}", r.out);
+        has(&p.w.calls(DOCKER_BIN), "rm -f id-of-tehas-plan-7");
+        assert!(p.t().join("calls/tree.at-rm").exists());
+        let kept = [&p.tree, &p.state].map(|dir| dir.exists());
+        assert_eq!(kept, [stays; 2], "{}", r.out);
+        let said = "could not remove the workspace";
+        assert_eq!(r.out.contains(said), stays, "{}", r.out);
+    }
 }
 
 /// The turn gets the slice, a cycle's limits and no privileges, the host

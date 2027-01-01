@@ -59,10 +59,12 @@ use std::path::Path;
 /// manifest says so, so metadata cannot: a change to the program needs those
 /// tests, and those tests need the program built by the same cargo command, or
 /// they run a stale one. A crate already named as a dependency of the other is
-/// left out. test/select_test.sh holds this list to the crates that look beside
-/// their own executable for a program.
+/// left out. test/select_test.sh holds the first of each pair to the crates
+/// that look beside their own executable, and this module's tests hold each
+/// pair that the sources name to this list or to metadata.
 pub const RUNS: &[(&str, &str)] = &[
     ("console", "store"),
+    ("console", "tehas-plugin-gate"),
     ("tehas-cycle", "store"),
     ("tehas-cycle", "console"),
     ("tehas-dispatch", "store"),
@@ -495,10 +497,12 @@ pub fn select(
     if cargo {
         lines.push("cargo".to_string());
     } else if !wanted.is_empty() {
-        for (user, program) in RUNS {
-            if wanted.contains(*user) {
-                wanted.insert(program.to_string());
-            }
+        // To the end: a program's crate can be the first of another pair.
+        while let Some((_, program)) = RUNS
+            .iter()
+            .find(|(user, program)| wanted.contains(*user) && !wanted.contains(*program))
+        {
+            wanted.insert(program.to_string());
         }
         lines.extend(wanted.iter().map(|c| format!("crate {c}")));
     }

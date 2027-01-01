@@ -251,27 +251,40 @@ fn made_up(numbers: &mut Numbers) -> (Vec<String>, String) {
 fn the_forms_of_values_only_add_to_what_is_hidden() {
     let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
     let none = secret_masks(std::iter::empty(), &[]).whole;
-    let (mut hidden, mut more) = (0, 0);
+    let (mut hidden, mut more, mut whole) = (0, 0, 0);
     for case in 0..3_000 {
         let (values, text) = made_up(&mut numbers);
         let refs: Vec<&str> = values.iter().map(String::as_str).collect();
         let (masks, sums) = held(&refs);
         for (values_held, sums) in [(&masks.whole, None), (&none, Some(&sums))] {
             WITHOUT_FORMS.with(|w| w.set(true));
-            let was = each_path(values_held, sums, masks.reach, &text);
+            let was = super::escapes::unread(|| each_path(values_held, sums, masks.reach, &text));
             WITHOUT_FORMS.with(|w| w.set(false));
             let is = each_path(values_held, sums, masks.reach, &text);
             for (path, (is, was)) in is.iter().zip(&was).enumerate() {
                 let why = || format!("{case}, {path}: {values:?} in {text:?}\n{was:?}\n{is:?}");
-                assert!(shows_no_more(&shown(is), &shown(was)), "{}", why());
+                assert!(
+                    shows_no_more(&shown(&super::place_tests::without_notice(is)), &shown(was)),
+                    "{}",
+                    why()
+                );
                 hidden += usize::from(shown(was).len() < shown(&text).len());
                 more += usize::from(shown(is).len() < shown(was).len());
             }
-            // The stream writes what the whole text does.
-            assert_eq!(is[0], is[2], "{case}: {values:?} in {text:?}");
+            // The stream writes what the whole text does. Where that is left out it has
+            // written the pieces before, which hold nothing of a value.
+            let left_out = is[0].contains(super::escapes::LEFT_OUT);
+            assert!(
+                left_out || is[0] == is[2],
+                "{case}: {values:?} in {text:?}\n{:?}\n{:?}",
+                is[0],
+                is[2]
+            );
+            whole += usize::from(!left_out);
         }
     }
     assert!(hidden > 6_000 && more > 1_000, "{hidden}, {more}");
+    assert!(whole > 3_000, "{whole} of 6,000 compared");
 }
 
 /// Returns beside a value change nothing of how it is written.

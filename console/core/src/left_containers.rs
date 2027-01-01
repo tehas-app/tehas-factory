@@ -16,7 +16,7 @@
 use crate::cycle_notes::Note;
 use crate::file::{write_atomic, Temp};
 use crate::home::{Home, State};
-use crate::issue_folders;
+use crate::issue_folders::{self, Folders, Kept, Right, Wait};
 use crate::lock::{held_in_process, probe, try_lock, Held, Probe};
 use crate::sandbox;
 use serde::{Deserialize, Serialize};
@@ -70,7 +70,7 @@ pub struct Record {
 pub fn ours(docker: &str, name: &str, issue: u64, works: &Path) -> Result<String, Whose> {
     let words: Vec<String> = INSPECT.iter().map(|w| w.to_string()).collect();
     let words = [words, vec![name.to_string()]].concat();
-    let said = crate::call::run_full(docker, &words, None, ASKED, crate::call::GRACE, &[]);
+    let said = sandbox::asked(docker, &words, ASKED, crate::call::GRACE);
     let mut lines = said.out.lines().filter(|_| said.ok() && !said.unread);
     let id = lines.next().filter(|id| !id.is_empty());
     let mut sources: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
@@ -87,6 +87,12 @@ pub fn ours(docker: &str, name: &str, issue: u64, works: &Path) -> Result<String
         true => Ok(id.to_string()),
         false => Err(Whose::Another(first.to_string())),
     }
+}
+
+/// The containers of these ids ended, which [`ours`] gave.
+fn end_by_id(docker: &str, ids: Vec<String>) {
+    let words = [vec!["rm".to_string(), "-f".to_string()], ids].concat();
+    sandbox::asked(docker, &words, ENDED, crate::call::GRACE);
 }
 
 /// The issue that has the container `name`.
@@ -209,16 +215,16 @@ fn end_free(
     if held.is_empty() {
         return left;
     }
-    let mut words = vec!["rm".to_string(), "-f".to_string()];
+    let mut ids = Vec::new();
     let mut whose: BTreeMap<&String, Whose> = BTreeMap::new();
     for (issue, names, _) in &held {
         for name in names {
-            let is = ours(docker, name, *issue, works).map(|id| words.push(id));
+            let is = ours(docker, name, *issue, works).map(|id| ids.push(id));
             whose.insert(name, is.err().unwrap_or(Whose::Ours));
         }
     }
-    if words.len() > 2 {
-        crate::call::run(docker, &words, ENDED);
+    if !ids.is_empty() {
+        end_by_id(docker, ids);
     }
     let now = sandbox::containers(docker);
     for (issue, names, _) in &held {
@@ -238,6 +244,50 @@ fn end_free(
         }
     }
     left
+}
+
+/// Why a planning turn has no right to its folders.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NoRight {
+    pub why: String,
+    /// Docker did not answer, which passes by itself.
+    pub passes: bool,
+}
+
+/// The right to the `folders` of a planning turn, for who holds its lock, `unit` as
+/// [`issue_folders::ask_in`] has it. What is left of the turn before is ended first, by its
+/// id, where docker shows that it is this factory's.
+pub fn right_of_a_turn(
+    docker: &str,
+    folders: &Folders,
+    lock: &Path,
+    unit: Option<&str>,
+) -> Result<Right, NoRight> {
+    let ask = || issue_folders::ask_in(docker, folders, lock, unit, Wait::USUAL);
+    let none = |kept: Kept| NoRight {
+        why: kept.to_string(),
+        passes: kept == Kept::Silent,
+    };
+    let name = match ask() {
+        Err(Kept::There(names)) => names.into_iter().next().unwrap_or_default(),
+        said => return said.map_err(none),
+    };
+    let works = folders.workspace().parent().unwrap_or(Path::new(""));
+    let whose = match ours(docker, &name, folders.issue(), works) {
+        Ok(id) => {
+            end_by_id(docker, vec![id]);
+            Whose::Ours
+        }
+        Err(whose) => whose,
+    };
+    // One that ended by itself meanwhile is gone too.
+    ask().map_err(|kept| match kept {
+        Kept::There(_) => NoRight {
+            why: why(&name, &whose),
+            passes: false,
+        },
+        kept => none(kept),
+    })
 }
 
 /// Why nothing of an issue starts and nothing goes, in the words of a refusal.

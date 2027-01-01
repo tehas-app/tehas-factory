@@ -522,7 +522,7 @@ fn full_extra() -> Map<String, Value> {
         ),
         (
             "logs",
-            json!([{"word": "developer", "name": "cycle-1.log", "bytes": 99}]),
+            json!([{"word": "dispatch", "name": "cycle-1.log", "bytes": 99}]),
         ),
         (
             "filed",
@@ -537,6 +537,15 @@ fn full_extra() -> Map<String, Value> {
 
 fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
     sess(kind, issue, ago, Value::Object(full_extra()))
+}
+
+// The name of the dispatcher's log of `run`, a kind and an issue, which is made with
+// `size` bytes and nothing to mask.
+fn dispatch_log(env: &Env, run: &str, size: usize) -> String {
+    let name = format!("dispatch-{run}.log");
+    std::fs::create_dir_all(&env.dirs.logs).unwrap();
+    std::fs::write(env.dirs.logs.join(&name), "\n".repeat(size)).unwrap();
+    name
 }
 
 // As `full_session`, with the start planted: the golden of one session
@@ -561,10 +570,8 @@ fn allowlist() {
             assert!(!p.ends_with(".secret") && !p.ends_with(".name"), "{p}");
         }
     }
-    assert_eq!(
-        one["session"]["logs"],
-        json!([{"file": "developer", "bytes": 99}])
-    );
+    // The size of the line is the file's, and there is no such log to take one of.
+    assert_eq!(one["session"]["logs"], json!([]));
     assert_eq!(one["session"]["filed"][0]["issue"], 20);
 }
 
@@ -591,12 +598,16 @@ fn a_summary_and_an_attempt_name_fields_of_the_contract() {
 
 #[test]
 fn schema_matches_output() {
-    let a = full_session("plan", 3, 60);
+    let mut a = full_session("plan", 3, 60);
     let b = full_session("work", 4, 120);
     // A line whose outcome is no outcome word: the list leaves it out and says
     // how many it left out. It is the first line, so a list of one reads it.
     let c = sess("work", 5, 30, json!({"outcome": "landed"}));
-    let env = Env::new("schema", Some("a/b"), &[c, a.clone(), b.clone()]);
+    let env = Env::new("schema", Some("a/b"), &[]);
+    let log = dispatch_log(&env, "plan-3", 9);
+    // And one that is gone.
+    a["logs"] = json!([{"word": "dispatch", "name": log}, {"word": "result", "name": ""}]);
+    golden_snapshot(&env, &[c, a.clone(), b]);
     let cases = [
         ("factory_sessions", json!({"limit": 1})),
         ("factory_session", json!({"id": a["id"]})),
@@ -1807,8 +1818,10 @@ fn the_list_answer_is_the_golden() {
 
 #[test]
 fn the_one_session_answer_is_the_golden() {
-    let s = full_session_at("work", 7, GOLDEN_T0);
+    let mut s = full_session_at("work", 7, GOLDEN_T0);
     let env = Env::new("golden-one", Some("a/b"), &[]);
+    let log = dispatch_log(&env, "work-7", 99);
+    s["logs"] = json!([{"word": "dispatch", "name": log, "bytes": 1}]);
     golden_snapshot(&env, std::slice::from_ref(&s));
     let out = env.call("factory_session", json!({"id": s["id"]})).unwrap();
     common::pin("sessions-one", &out);

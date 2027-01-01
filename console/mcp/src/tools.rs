@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tehas_core::hold;
-use tehas_core::mask::{mask, mask_lines};
+use tehas_core::mask::{mask_cut, mask_tail};
 use tehas_core::outcome;
 use tehas_core::queue_lists;
 use tehas_core::text::bidi;
@@ -1093,6 +1093,16 @@ pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogG
 /// The one answer to a call, for both doors: the tools give its refusal as a
 /// sentence ([`ToolError`]), the read interface by its kind.
 pub fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ReadError> {
+    answer_in_turn(dirs, call, || Ok::<_, ReadError>(()))
+}
+
+/// As `answer`. `turn` is asked before each log that a run of the read interface has
+/// masked for its size.
+pub(crate) fn answer_in_turn<T, E: From<ReadError>>(
+    dirs: &Dirs,
+    call: &Call,
+    turn: impl FnMut() -> Result<T, E>,
+) -> Result<(Output, Option<LogGuard>), E> {
     let name = call.name();
     let live = dirs.live.as_path();
     let mut out: Map<String, Value> = match call {
@@ -1113,7 +1123,7 @@ pub fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), Re
         Call::Sessions(asked) => sessions::list(dirs, asked)?.into(),
         Call::Session(asked) => sessions::one(dirs, asked)?.into(),
         Call::ReadSessions(asked, own) => sessions::read_list(dirs, asked, own)?.into(),
-        Call::ReadSession(asked) => sessions::read_one(dirs, asked)?.into(),
+        Call::ReadSession(asked) => sessions::read_one(dirs, asked, turn)?.into(),
         Call::Failures(asked) => sessions::failures(dirs, asked)?.into(),
         Call::Events(asked) => events::call(&dirs.logs, asked)?.into(),
         Call::Outcomes(asked) => outcomes::call(dirs, asked)?.into(),
@@ -1541,7 +1551,7 @@ fn report(live: &Path, health_time: Option<&str>) -> Result<Option<Value>, Fault
 /// them, None when it held none. An entry of another shape is left out, and
 /// the two lines of text are masked, then cut.
 fn held_issues(report: &Value) -> Option<Value> {
-    let cut = |t: &str| mask(t).chars().take(HOLD_MAX).collect::<String>();
+    let cut = |t: &str| mask_cut(t, HOLD_MAX);
     let list: Vec<Value> = report
         .get(hold::KEY_HELD)?
         .as_array()?
@@ -1585,10 +1595,7 @@ fn held(report: &Value) -> Option<Held> {
     // hold, never an answer of one key of the two.
     let why = report.get(hold::KEY_WHY)?.as_str()?.to_string();
     let why = hold::Why::parse(&why)?;
-    let text = mask(report.get(hold::KEY_HOLD)?.as_str()?)
-        .chars()
-        .take(HOLD_MAX)
-        .collect::<String>();
+    let text = mask_cut(report.get(hold::KEY_HOLD)?.as_str()?, HOLD_MAX);
     if text.is_empty() {
         return None;
     }
@@ -1818,12 +1825,8 @@ fn masked_tail(path: &Path, n: u64) -> Option<String> {
         _ => &text,
     };
     let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-    let masked: String = mask_lines(&lines).0.join("\n");
-    let start = masked
-        .len()
-        .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));
-    let start = (start..=masked.len()).find(|i| masked.is_char_boundary(*i))?;
-    Some(masked[start..].to_string())
+    let most = usize::try_from(n).unwrap_or(usize::MAX);
+    Some(mask_tail(&lines, most))
 }
 
 pub(crate) use tehas_core::time::now;

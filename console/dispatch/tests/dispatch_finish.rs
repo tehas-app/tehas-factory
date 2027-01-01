@@ -433,6 +433,24 @@ fn a_retry_after_an_outage_that_waits_for_a_container_gives_its_place_to_the_nex
     }
 }
 
+/// So with one that the gate holds: it is spent when it starts, once.
+#[test]
+fn a_retry_after_an_outage_that_the_gate_holds_gives_its_place_to_the_next() {
+    let (w, _served, world) = outage_parked("alice", "provider-outage");
+    let world = eight_ready(&world);
+    gate_unasked(&w, &world);
+    lifted(&w, 8);
+    let r = w.poll();
+    assert_eq!(w.started(), "8 ", "{}", r.out);
+    assert_eq!(park_is(&w, ".retries"), "0");
+    lifted(&w, 7);
+    for starts in ["7 ", ""] {
+        w.clear_calls();
+        let r = w.poll();
+        assert_eq!(w.started(), starts, "{}", r.out);
+    }
+}
+
 /// An approval given before 2.4 names no driver, and the retry after an
 /// outage needs the block a new start does.
 #[test]

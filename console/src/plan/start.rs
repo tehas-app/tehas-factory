@@ -18,12 +18,14 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::home::{Home, State};
+use tehas_core::issue_folders::Folders;
+use tehas_core::left_containers;
 use tehas_core::models;
 use tehas_core::sandbox::{self, Identity, Kind, Misshaped, Paths};
 use tehas_core::session_credit::Record;
 use tehas_core::text::disarm;
 use tehas_core::verb::{Plans, Verb};
-use tehas_core::{settings, slice, time};
+use tehas_core::{settings, slice, time, units};
 use tehas_cycle::{container_gh, lock};
 
 const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
@@ -451,15 +453,11 @@ pub fn start(libexec: &str, given: &[String]) -> u8 {
     }
 }
 
-/// The unit of the dispatcher's turn of `issue`, asked of what this process's
-/// cgroup file says: that unit holds the turn's lock before it starts the
+/// The unit of the dispatcher's turn of `issue`, where this process's cgroup file says
+/// that it runs in it: that unit holds the turn's lock before it starts the
 /// program, and one started by a dispatcher of 2.2 does not pass it on.
-fn in_its_unit(cgroups: &str, issue: u64) -> bool {
-    let unit = format!("tehas-plan-{issue}.service");
-    cgroups
-        .lines()
-        .filter_map(|l| l.splitn(3, ':').nth(2))
-        .any(|path| path.split('/').any(|part| part == unit))
+fn its_unit(cgroups: &str, issue: u64) -> Option<String> {
+    Some(units::plan(issue)).filter(|unit| units::is_in(cgroups, unit))
 }
 
 /// The lock of the turn of `issue`, held until this program ends:
@@ -473,7 +471,7 @@ fn turn_lock(home: &str, issue: &str, cgroups: &str) -> Result<Option<fs::File>,
         return Err(tehas_core::exit::USAGE);
     };
     let path = Home::of_text(home).plan_file(n, ".lock");
-    let own = lock::held_here(&path) || in_its_unit(cgroups, n);
+    let own = lock::held_here(&path) || its_unit(cgroups, n).is_some();
     let mine = if own {
         None
     } else {
@@ -714,7 +712,6 @@ fn turn_of(
         "{home}/logs/plan-{issue}-{}.jsonl",
         time::stamp(time::now())
     );
-    let name = format!("tehas-plan-{issue}");
     let runs = format!("{}/.pi/agent/ensemble-runs/plan-{issue}", var("HOME"));
     // The turn's own state on the host, beside the workspace and not in it.
     let container = format!("{tree}.state");
@@ -728,6 +725,8 @@ fn turn_of(
     // another one of the issue touches nothing.
     let cgroups = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
     let lock = turn_lock(&home, issue, &cgroups)?;
+    let number: u64 = issue.parse().map_err(|_| tehas_core::exit::USAGE)?;
+    let name = sandbox::turn_container(number);
 
     // The session's token for the turn's container, had from the token
     // command: it stays in the kept folder on the host, which the
@@ -813,6 +812,21 @@ fn turn_of(
         )));
     }
 
+    // A container of the turn before can outlive the client that started it, and work in
+    // the tree that goes below: it is ended first.
+    let folders = Folders::of_a_turn(&repo, number);
+    let held = Home::of_text(&home).plan_file(number, ".lock");
+    let unit = its_unit(&cgroups, number);
+    let unit = unit.as_deref();
+    let ask = || left_containers::right_of_a_turn(sandbox::DOCKER, &folders, &held, unit);
+    let right = ask().map_err(|no| {
+        let status = refuse(format!("tehas plan: {}, not starting a turn", no.why));
+        match no.passes {
+            true => tehas_core::exit::plan::BUSY,
+            false => status,
+        }
+    })?;
+
     // A fresh workspace for this turn, as a cycle gets one. Only a directory
     // tehas made is ever removed.
     let works = Path::new(&tree)
@@ -839,7 +853,7 @@ fn turn_of(
             first_images(w, &images, &writes)?;
         }
     }
-    status(turn::give(&works, &images, &images_given, give))?;
+    status(turn::give(&right, &works, &images, &images_given, give))?;
     let mut image_opts: Vec<String> = Vec::new();
     if Path::new(&images_given).is_dir() {
         image_opts = vec![
@@ -852,7 +866,7 @@ fn turn_of(
         ];
     }
 
-    let gone = |dir: &str| fs::remove_dir_all(dir).is_ok() || !Path::new(dir).exists();
+    let gone = |dir: &str| right.remove(Path::new(dir)).is_ok();
     let made = fs::create_dir_all(&works).is_ok()
         && fs::write(Path::new(&works).join(".tehas-workspaces"), "").is_ok()
         && gone(&tree)
@@ -933,6 +947,7 @@ fn turn_of(
         state: &container,
         images: &images_given,
         log: &log,
+        right: &ask,
     };
     // forge.sock, served from just before the container starts until it
     // ends, and ended on every way out (src/forge.rs).
@@ -1069,11 +1084,11 @@ mod tests {
     fn a_turn_knows_its_own_unit_and_no_other() {
         let unit =
             "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tehas-plan-7.service\n";
-        assert!(in_its_unit(unit, 7));
-        assert!(!in_its_unit(unit, 70));
-        assert!(!in_its_unit("0::/user.slice/session-3.scope\n", 7));
-        assert!(!in_its_unit("0::/a/xtehas-plan-7.service\n", 7));
-        assert!(!in_its_unit("", 7));
+        assert_eq!(its_unit(unit, 7).as_deref(), Some("tehas-plan-7.service"));
+        assert_eq!(its_unit(unit, 70), None);
+        assert_eq!(its_unit("0::/user.slice/session-3.scope\n", 7), None);
+        assert_eq!(its_unit("0::/a/xtehas-plan-7.service\n", 7), None);
+        assert_eq!(its_unit("", 7), None);
     }
 
     /// A unit of a dispatcher before this release holds the lock and does not

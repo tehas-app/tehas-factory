@@ -451,6 +451,82 @@ fn both_doors_mask_the_same_words_of_the_host() {
     program.end();
 }
 
+#[test]
+fn both_doors_hide_a_value_that_a_result_writes_with_escapes() {
+    let host = Host::new();
+    let logs = host.root.join("logs");
+    let live = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/live");
+    for file in ["health.json", "status.json"] {
+        std::fs::copy(live.join(file), host.home.live_dir().join(file)).unwrap();
+    }
+    let bare = format!("asked {NAME} with {VALUE} for it");
+    // As old as the health file of the fixture says that it is.
+    let hold = json!({"time": "2026-01-01T00:00:00Z", "why": "red", "hold": bare});
+    std::fs::write(host.home.live_dir().join("dispatch.json"), hold.to_string()).unwrap();
+    // Far from the age at which a door calls it stale, as the two are asked in turn.
+    let t = iso(now() - 300);
+    std::fs::write(logs.join("dispatch.log"), format!("{t} skip #7: {bare}\n")).unwrap();
+    let file = "work-7-261029-085206.jsonl.result.json";
+    let result = json!({"issues": [{"issue": 7, "causeReason": bare, "userAction": bare,
+        "failure": {"message": bare, "evidence": format!("FAIL: {bare}")}}]});
+    let by_number: String = VALUE
+        .chars()
+        .map(|c| format!("\\u{:04x}", c as u32))
+        .collect();
+    let result = result.to_string().replace(VALUE, &by_number);
+    assert!(result.contains(&by_number));
+    std::fs::write(logs.join(file), result).unwrap();
+    let head = json!({"api": 1, "days": 30, "generatedAt": t, "sessions": SESSIONS_SHAPE});
+    let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7, "started": t,
+        "outcome": "parked", "lastStep": "develop", "parkReason": bare,
+        "logs": [{"word": "result", "name": file, "bytes": 1}]});
+    let snapshot = host.root.join("mcp").join("sessions.jsonl");
+    std::fs::write(snapshot, format!("{head}\n{run}\n")).unwrap();
+
+    let key = host.key();
+    let program = host.start();
+    let path = |dir: PathBuf| dir.display().to_string();
+    let sums = sums_line_of(&[VALUE.into()], &[3; 16]);
+    let mcp = Server::start_full(
+        &path(host.home.live_dir()),
+        &path(host.root.join("mcp")),
+        &path(logs),
+        &["--private", NAME],
+        MCP_KEY,
+        None,
+        Some(("TEHAS_MCP_MASK", &sums)),
+    );
+    for (address, tool, args) in [
+        ("/v1/status", "factory_status", "{}"),
+        ("/v1/events", "factory_events", "{}"),
+        ("/v1/decisions", "factory_decisions", "{}"),
+        ("/v1/issues/7/stop", "factory_park", r#"{"issue":7}"#),
+        (
+            "/v1/runs/work-7-1792485967/logs/result",
+            "factory_log",
+            r#"{"id":"work-7-1792485967","file":"result"}"#,
+        ),
+    ] {
+        let answer = program.ask(&get(address, &key));
+        assert_eq!(status(&answer), "200", "{address}: {answer}");
+        let ours: Value = serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let theirs: Value = serde_json::from_str(&by_mcp(&mcp, tool, args)).unwrap();
+        assert_eq!(ours, theirs["result"]["structuredContent"], "{address}");
+        let text = ours.to_string();
+        assert!(!text.contains("u0"), "{address}: {text}");
+        assert!(
+            tool == "factory_log" || text.contains("asked [private name] with *** for it"),
+            "{address}: {text}"
+        );
+        assert!(
+            !text.contains(NAME) && !text.contains(VALUE),
+            "{address}: {text}"
+        );
+    }
+    mcp.stop();
+    program.end();
+}
+
 // Harm: a new door breaks the old one: what one server has to do, or its restart,
 // changes what the other says of the same factory, the links of a run among it.
 #[test]

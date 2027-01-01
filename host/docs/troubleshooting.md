@@ -1140,7 +1140,8 @@ start runs. The log says `push probe: asking the sandbox whether it can push`.
 - **It cannot.** The fault is written fresh, and the next check is in ten
   minutes.
 - **The host could not ask**, for example with no cycle token or with Docker
-  down. The file stays, the log has a `WARN` line, and the next poll asks again.
+  down. The file stays, the log has a `WARN` line, and the next poll asks again. See
+  "The factory cannot reach Docker" below.
 
 `~/tehas/logs/dispatch-push-probe.log` says what the last check found. Running
 cycles and planning turns go on. To check at once, after a fix:
@@ -1161,6 +1162,27 @@ git -C ~/tehas/repos/<name> push --dry-run origin HEAD:refs/heads/tehas-prefligh
 When that push is refused too, the repository, not the container, is the
 problem. When it works, the fault is in what the sandbox is given: a token
 without Contents write, a remote that is not the app's, or an expired install.
+
+### The factory cannot reach Docker
+
+The poll starts no cycle then, and its log has a line that begins with
+`WARN: docker did not say which containers it has`. To see why, ask Docker in the
+way the factory's services do, as the tehas user:
+
+```
+systemd-run --user --pipe --wait --quiet docker info --format '{{.ServerVersion}}'
+```
+
+A version number means that Docker answers. Else Docker's own sentence stands
+there, here as its release 29 has it:
+
+| Docker says | What to do |
+| --- | --- |
+| `failed to connect to the docker API at unix:///var/run/docker.sock; ...`, or `Cannot connect to the Docker daemon at ...` | Docker does not run. Start it with `sudo systemctl start docker`. Where that fails, `sudo journalctl -u docker -n 50` says why. |
+| `permission denied while trying to connect to the docker API at ...` | The account may not open Docker's socket. `id -nG <user>` names its groups. Where `docker` is not among them, run `sudo usermod -aG docker <user>`. The services keep their old groups until the user manager starts again, so restart it afterwards, and also where the group was there already: `sudo systemctl restart user@<uid>.service`. That ends a running cycle too, so do first what [Bootstrap a host](/bootstrap#1-root-user) says about it. |
+
+It worked when the same command prints the version. The next poll goes on by
+itself.
 
 ### `existing-pr-detected`
 

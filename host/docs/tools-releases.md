@@ -832,7 +832,8 @@ The steps of the release:
    against the two sums, refuses one that is not the package's, and writes
    the entry. It cannot tell a wrong `tag` or `commit`: hold those two to
    the release's provenance. The constants in `lane.rs` are changed by hand.
-   A release never waits for the tool.
+   Where `--write` cannot be run, make the entry by hand, as below; the
+   check of the pull request runs `adapter-vet` on it all the same.
    - **By hand:** download the release. Check its provenance (the plugin's
      release workflow, the tag, the commit), that the commit is on the
      plugin's main, and every file against the package's index. Stop if the

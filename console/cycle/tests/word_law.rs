@@ -58,8 +58,20 @@ fn made_up() -> Vec<String> {
 }
 
 const BLANKS: [&str; 6] = [" ", "\t", "\n", "\r\n", "\u{2028}", "\u{1b}"];
-const OTHERS: [&str; 9] = [
-    "\\n", "\\t", "/", "\"", "'", "*", "\\\n", "\u{e9}", "\u{200b}",
+const OTHERS: [&str; 13] = [
+    "\\b",
+    "\\f",
+    "\\ud83d\\ude00",
+    "\\ud83d",
+    "\\n",
+    "\\t",
+    "/",
+    "\"",
+    "'",
+    "*",
+    "\\\n",
+    "\u{e9}",
+    "\u{200b}",
 ];
 
 fn left(s: &str, keep: Keep) -> String {
@@ -80,6 +92,8 @@ fn nothing_given_of_a_text_holds_a_value_as_the_reader_has_it() {
     std::env::set_var("MADEUP_OWN_SECRET", "runner-never-started");
     // One with the folder of the account in it, which a served file has as `~`.
     std::env::set_var("MADEUP_FOLDER_SECRET", "/nonexistent/keys-9026/4417-lamp");
+    std::env::set_var("MADEUP_ESCAPED_SECRET", "corp\u{8}ob/4417-lamp");
+    std::env::set_var("MADEUP_WIDE_SECRET", "lantern\u{1f600}9door7lamp");
     // One of which two letters are left, which tell of nothing.
     std::env::set_var("MADEUP_SIGNS_SECRET", "+a/=!b$%");
 
@@ -160,6 +174,17 @@ fn nothing_given_of_a_text_holds_a_value_as_the_reader_has_it() {
         "stable",
     ] {
         assert_eq!(whole_word(own, in_word, 200), own);
+    }
+    // One that only its escapes tell leaves a line withheld, and not empty.
+    let told = "at corp\\bob\\/4417-lamp end";
+    assert_eq!(line(told, in_reason, 200), WITHHELD);
+    // And one that is parted beside its escapes.
+    for parted in [
+        "lan tern\\ud83d\\ude009door7lamp",
+        "lan/tern\\u005cud83d\\u005cude009door7lamp",
+    ] {
+        assert_eq!(line(parted, in_reason, 200), WITHHELD, "{parted}");
+        assert_eq!(whole_word(parted, in_word, 200), WITHHELD, "{parted}");
     }
     let said = "The gate ended with 1: scripts/verify.sh (cut), see step 4 of 7.";
     assert_eq!(line(said, in_reason, 200), said);

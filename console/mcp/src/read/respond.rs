@@ -8,6 +8,7 @@ use super::routes::Route;
 use super::told::AccessLog;
 use super::{facts, routes};
 use crate::http::reason;
+use crate::logs::Log;
 use crate::tools::Dirs;
 use tehas_core::read_access::{KeyId, Kind, LogWord, RunId, Seen};
 use tehas_core::read_folder::ReadFolder;
@@ -139,12 +140,14 @@ fn facts_for<'a>(
     seen.route = found.route().said();
     let asked = found.open(&reader)?.ask(head.query)?;
     let mut held = None;
-    let body = facts::answer(&factory.dirs, &asked, |log| {
+    let turn = |log: &Log| {
         seen.log = RunId::of(log.id()).zip(LogWord::of(log.word()));
         let (turn, place) = factory.logs.take(reader.id())?;
         held = Some(place);
         Ok(turn)
-    })?;
+    };
+    let turn_for_size = || factory.logs.take_for_size(reader.id());
+    let body = facts::answer(&factory.dirs, &asked, turn, turn_for_size)?;
     // Who read it is on the host's disk before the first byte is sent.
     if asked.route() == Route::Log {
         let kept = match (&seen.key, &seen.log) {
