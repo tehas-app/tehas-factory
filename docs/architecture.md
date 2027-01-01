@@ -29,6 +29,40 @@ with today's patterns are under "Fork values".
 | GitHub's HTTP statuses | `raw-statuses` | none outside the forge | 259: core 92, dispatch 51, the console 46, ops 31, cycle 26, plugin 6 | the adapter, as the ports' named outcomes (T4) |
 | The cycle's container: mounts, environment | `test/fixtures/argv/` | `console/core/src/sandbox.rs` | pinned by `test/work_test.sh`, `test/sandbox_argv_test.sh` | unchanged (AGENTS.md rule 4) |
 
+### Changing facts and their authorities (R17)
+
+A first draft for std6 R17 (arc42 section 5), not yet reviewed. It
+names the run-time facts that cross a seam between crates or programs,
+the one module that decides each change and owns the fact's lifetime,
+and who else reads it or keeps a view of it. Where a second module also
+decides a change, or keeps a parallel flag, the row says "second
+decider". Those are findings for review, not fixed here. Lines are at
+9ebc448.
+
+| Fact | Authority | Read or derived elsewhere | Second decider |
+| --- | --- | --- | --- |
+| A cycle's record: started, attempt, ended, end reason | the store, `console/store/src/cycle.rs` (`start` :477, `end_report` :815, `end_short` :997); table `cycles` | ends asked by the cycle's report, its supervisor, the push fault, dispatch and `tehas stop`; the store decides each against the attempt and the lock | "lost" is decided in three places: the store's `start` ends an earlier open row as lost (:490-505), dispatch asks `End::Lost` (`console/dispatch/src/apply.rs:1086-1093`), and the publish relabels a row "lost" in the view without a write (`console/store/src/live.rs:377-379`) |
+| A cycle is running (its lease) | the cycle process's flock on `state/cycles/<n>.lock`, `console/cycle/src/lock.rs:29` `take`; probed through `console/core/src/lock.rs` | the store requires it at `cycle-start` and its absence for a lost end; the lock file is swept by `console/store/src/upkeep.rs` and `tehas stop` | parallel counts: `tehas drain` counts lock files (`console/ops/src/holds.rs:692-711`), the status counts `tehas:running` labels (`console/src/queue.rs:531`), the store keeps `ended_at IS NULL`; they can disagree |
+| A ticket's state labels (`tehas:*`) | meant to be the action journal, `console/core/src/journal.rs` ("a poll and a cycle write through this one path", :3-4); words in `host/labels.tsv` and `tehas_ports::Mark`; `tehas:running` put on only by `claim_mark`, `console/dispatch/src/apply/start.rs:1536` | every crate reads the digest's marks | second decider: `tehas stop` marks and unmarks through `TicketWrites` with no journal row (`console/ops/src/stop.rs:402`, :412); tidy takes off every state mark (`console/ops/src/tidy.rs:64-72`, :402) |
+| `tehas:shipped` on a closed ticket | the rule in `console/ops/src/shipped.rs` | the status page | second decider: two writers, neither through the journal: `console/src/queue.rs:250-254` (`mark_shipped`) and `console/ops/src/tidy.rs:413`, :425 |
+| The action journal: intended, attempted, settled writes | the store, `console/store/src/journal.rs` (`begin` :372, `holder` :387, `record` :429, `settle` :501) | settled by the poll (`console/dispatch/src/apply/settle.rs`), a cycle (through core's journal) and a person (`console/store/src/by_hand.rs`, under the cycle and poll locks); `state/journal-waits` is a cache written by dispatch alone | none found |
+| Pause, `state/pause.json` | ops, `console/ops/src/holds.rs` (`pause_set` :480, `pause_clear` :546) | `console/ops/src/update/carry.rs` writes it too, through the same `pause_door` lock and `flag_bytes`; read through `console/core/src/pause.rs`; copies in the store's `polls.paused` and `live/status.json` | none found; the update's writes are a second writer in the same crate behind the same lock, named here for review |
+| Limit and drain, `state/limit.json` | ops, `console/ops/src/holds.rs` (`set` :995, `clear` :1162, `drain_write` :745) | read through `console/core/src/limit.rs`; dispatch, status, the planning start, health | second decider: "drained" is derived two ways. ops: `state ok, cycles 0, plan false` (`console/ops/src/holds.rs:809-812`); dispatch also requires no `until` (`console/dispatch/src/decide.rs:2692-2694`) |
+| Host messages, `state/host-messages.json` | ops, `console/ops/src/host_message.rs` (`store` :194, `run` :239) | the supervisor sets its own ids through the same module (`console/ops/src/supervise.rs`); health reads it | none found; a person's clear of a supervisor id is set again on its next run, unverified whether that is meant |
+| The start order, table `start_order` | the store, `console/store/src/order.rs` (`run` :63, `read` :104, expiry at read) | set by `tehas order` alone; `state/starts.json`, what the poll decided, written by the poll alone (`console/dispatch/src/poll.rs:1866`) | none found |
+| An approval: one start owed | the store, `console/store/src/approval.rs` (`record` :534, `undo` :665, `retain` :845, `delete_used` :863); spent by the store's `cycle-start` | asked by dispatch and `tehas start`; `state/approval/<n>.said` read by dispatch | unverified: the writer of `<n>.said` was not traced |
+| A refresh request, `state/refresh/<n>.json` | retired only by dispatch (`console/dispatch/src/apply.rs:856`, `console/dispatch/src/apply/start.rs:812`) | `.held` written by dispatch (`console/dispatch/src/apply.rs:506`) | two creators: `tehas refresh` (`console/dispatch/src/refresh.rs:256`) and the cycle's push fault (`console/cycle/src/prepare.rs:1163-1167`); one retirer |
+| The poll's lock and its ask, `state/dispatch.lock`, `dispatch.again` | the poll, `console/dispatch/src/poll.rs:653` `take_poll_lock`; `dispatch.taken` and `.stuck` written by the poll alone | the lock is also taken by the code index (`console/cycle/src/index.rs:286`) and a person's settle (`console/store/src/by_hand.rs:149`); `dispatch.again` written by wake, the cycle's end, the plan, holds and config | second decider: `dispatch.again` is removed in three places: the poll after it holds the lock (`console/dispatch/src/poll.rs:741`, whose comment says an earlier removal drops an ask), the unit before it (`host/systemd/tehas-dispatch.service`, `ExecStartPre`), and the gate step (`console/dispatch/src/apply/gate.rs:264`). Whether the unit's removal loses an ask is unverified |
+| The live views: `live/running.json`, `endings.json`, `cycles/<n>.json`, `dispatch.json`, `health.json` | the store, `console/store/src/live.rs:597` `publish` | `live/status.json` written by `console/src/queue.rs` alone; `live/demand.json` by the poll alone | none found beyond the "lost" relabel in the first row |
+
+Not listed: the shared health and budget ledger (`console/ports/src/ledger.rs`,
+`console/core/src/ledger.rs` `FileLedger`). No run-time caller of
+`FileLedger` was found in this tree, so whether it and
+`state/adapter-failures` (`console/core/src/adapter_fails.rs`) keep the same
+failed calls twice is unverified. The planning turn keeps a store row
+(`planning.running`) beside a flock (`state/plan-<n>.json.lock`), as a cycle
+does; its writers were not read.
+
 ## Outside systems
 
 | System | How it is reached | From |
@@ -961,3 +995,39 @@ on two rules: on R3 one read `partial` and two `mostly`, and on R8 two
 read `mostly` and one `met`; the lower band stands for both. All three
 read the pass line as adopting. The grade was confirmed by the owner,
 2026-11-25.
+
+## Risks and technical debt
+
+arc42 section 11. The counts above zero and their reasons are under
+"Departures and floors".
+
+### Fallbacks kept (R19)
+
+A first draft for std6 R19, not yet reviewed. Each row is a candidate:
+code that hides a condition the code's own invariants rule out, in place
+of stopping and reporting it. A person decides for each whether it is a
+fallback to keep (then it needs its defect and issue), or code to remove.
+Expected failures (bad input, a supplier that does not answer, a file that
+may be absent, a supported older form with a notice) are left out. Lines
+are at 9ebc448. No row has an open issue; none was filed for this draft.
+
+| Where | What it hides | Issue |
+| --- | --- | --- |
+| `console/plugin-gate/src/main.rs:285` | the release's own built-in plugins list in a shape "this release no longer ships" is matched on the error's text and read as "nothing to wire", where the arm above refuses | no issue yet (the comment cites #5230, closed) |
+| `console/dispatch/src/apply/plan.rs:506`, :529 | the plan write's record `.over` written with `let _ =`; :515 checks the same write. A failed write leaves the record out of step, so a later poll reads a landed plan as not landed, or an unsent one as maybe sent | no issue yet (the function cites #5844, closed) |
+| `console/dispatch/src/apply/plan.rs:1104` | the turn's outcome `.out` written with `let _ =` just before it is posted; unverified whether the post reads this file | no issue yet |
+| `console/core/src/order.rs:76` | serializing our own `Reading` cannot fail; on failure it invents `{"state":"unreadable"}`, which the store answers and `tehas status --json` publishes | no issue yet |
+| `console/store/src/order.rs:76` | the start order's issues serialized with `unwrap_or_default()`, so an empty text would be stored inside the store's own write | no issue yet |
+| `console/core/src/plugin/state.rs:89`, `enablement.rs:50`, `verdict.rs:152`, `version_pin.rs:163`, `cache.rs:91`; `console/core/src/end_fault.rs:191` | a record's `json()` ends in `to_string(..).unwrap_or_default()`; an empty file would be written, and the matching read takes empty text as "none" | no issue yet |
+| `console/src/preview/list.rs:24` with :448; `console/src/export.rs:525`; `console/ops/src/setup.rs:2469`; `console/ops/src/update/pi.rs:82`; `console/cycle/src/gives.rs:492`; `console/dispatch/src/read/models.rs:181` | our own values serialized with `to_string_pretty(..).unwrap_or_default()` and written to files; at list.rs:448 the write's error is dropped too | no issue yet |
+| `console/src/status.rs:165` | a `Value` we just serialized is parsed again, and the impossible failure becomes `Null`: no lines | no issue yet |
+| `console/ops/src/stop.rs:291`; `console/dispatch/src/snapshot.rs:2077`; `console/cycle/src/supervise.rs:336`; `console/core/src/settings/load.rs:935`, :966 | a number already checked to be digits (or one we just printed) is parsed with `unwrap_or(0)` or `unwrap_or_default()`: an issue, PR or exit code 0 is invented where the check rules failure out | no issue yet |
+| `console/cycle/src/supervise.rs:501` | our own store's start answer not read as our own `StartRow` is a warning and no `cycle.started` event, not a stop | no issue yet |
+| `console/adapter-api/src/lend.rs:279`, :303 | a handle id we minted (`u64`) goes into the frame as `-1` when it does not fit `i64`, where :584 refuses the same case | no issue yet |
+| `console/cycle/src/prepare.rs:244`, :941; `console/cycle/src/work.rs:697`, :1036 | the refusal notes the report parks on are written with `let _ =`, on paths that are already failing | no issue yet |
+| a poisoned mutex taken again, `lock().unwrap_or_else(\|e\| e.into_inner())`: 52 sites in 33 files outside the tests, for example `console/adapter-api/src/lend.rs:272`, `console/src/main.rs:1042`, `console/ops/src/github.rs:4133` | a thread panicked while it held the lock, and the data it guards is used as it was left. No written policy for this was found; it may be a choice made on purpose | no issue yet |
+
+Read and left out: the 2.0 contract's kept names that no host asks
+(`console/ports/src/board.rs:49-52`, :115-117, `console/ports/src/mark.rs:248-250`,
+`paused.label` in `console/src/status.rs:1238-1240`), which are a supported
+contract until 3.0, not a fallback.
