@@ -228,6 +228,7 @@ struct Port {
 /// The adapter host's socket and this program as a child.
 pub struct Children<'a> {
     pub program: &'a str,
+    pub(crate) wait: Duration,
     port: Mutex<Port>,
 }
 
@@ -235,6 +236,7 @@ impl<'a> Children<'a> {
     pub fn new(program: &'a str) -> Children<'a> {
         Children {
             program,
+            wait: ASK_WAIT,
             port: Mutex::new(Port::default()),
         }
     }
@@ -295,7 +297,7 @@ impl Net for Children<'_> {
             self.program,
             "sniff",
             &[file.to_string()],
-            ASK_WAIT,
+            self.wait,
         )?)
     }
 }

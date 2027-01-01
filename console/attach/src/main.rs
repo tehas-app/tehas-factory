@@ -128,7 +128,7 @@ fn flagged<'a, const N: usize>(
     verb: &str,
     args: &'a [String],
     known: [&str; N],
-) -> (Vec<&'a str>, [&'a str; N]) {
+) -> Result<(Vec<&'a str>, [&'a str; N]), String> {
     let mut pos = Vec::new();
     let mut values = [""; N];
     let mut it = args.iter();
@@ -136,13 +136,15 @@ fn flagged<'a, const N: usize>(
         match known.iter().position(|k| k == a) {
             Some(i) => match it.next() {
                 Some(v) => values[i] = v,
-                None => usage(&format!("{a} needs a value")),
+                None => return Err(format!("{a} needs a value")),
             },
-            None if a.starts_with("--") => usage(&format!("{verb} does not know {a}")),
+            None if a.starts_with("--") => {
+                return Err(format!("{verb} does not know {a}"));
+            }
             None => pos.push(a.as_str()),
         }
     }
-    (pos, values)
+    Ok((pos, values))
 }
 
 fn refused<T>(r: Result<T, given::Refused>) -> T {
@@ -150,7 +152,8 @@ fn refused<T>(r: Result<T, given::Refused>) -> T {
 }
 
 fn said_verb(args: &[String]) {
-    let (pos, [reads, build]) = flagged("said", args, ["--reads", "--build"]);
+    let (pos, [reads, build]) =
+        flagged("said", args, ["--reads", "--build"]).unwrap_or_else(|why| usage(&why));
     let [dir, what] = pos.as_slice() else {
         usage("said <dir> <what> --reads R --build PATH")
     };
@@ -159,7 +162,8 @@ fn said_verb(args: &[String]) {
 }
 
 fn comments_verb(args: &[String]) {
-    let (pos, [record, repo]) = flagged("comments", args, ["--record", "--repo"]);
+    let (pos, [record, repo]) =
+        flagged("comments", args, ["--record", "--repo"]).unwrap_or_else(|why| usage(&why));
     let ([issue, dir], false) = (pos.as_slice(), record.is_empty()) else {
         usage("comments <issue> <dir> --record PATH --repo R")
     };
@@ -184,7 +188,7 @@ fn changed_verb(args: &[String]) {
 }
 
 fn left_out_verb(args: &[String]) {
-    let (pos, [images]) = flagged("left-out", args, ["--images"]);
+    let (pos, [images]) = flagged("left-out", args, ["--images"]).unwrap_or_else(|why| usage(&why));
     let [issue, file, record] = pos.as_slice() else {
         usage("left-out <issue> <file> <record> --images 0|1")
     };
@@ -197,7 +201,8 @@ fn issue_verb(args: &[String]) {
         "issue",
         args,
         ["--approved", "--record", "--repo", "--images", "--attach"],
-    );
+    )
+    .unwrap_or_else(|why| usage(&why));
     let [issue, dir] = pos.as_slice() else {
         usage("issue <issue> <dir> and its flags")
     };
@@ -305,7 +310,8 @@ fn operator_site(
 }
 
 fn answer_verb(args: &[String]) {
-    let (pos, [images, program]) = flagged("answer", args, ["--images", "--attach"]);
+    let (pos, [images, program]) =
+        flagged("answer", args, ["--images", "--attach"]).unwrap_or_else(|why| usage(&why));
     let [dir, text, id] = pos.as_slice() else {
         usage("answer <dir> <reply file> <comment id> and its flags")
     };
@@ -355,12 +361,43 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::operator_site;
+    use super::{flagged, operator_site};
     use std::sync::Arc;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::Socket;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{Actor, Caller, Item, Scope};
+
+    #[test]
+    fn flags_are_refused_with_their_words_without_exiting() {
+        let args = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>()
+        };
+        for (args, expected) in [
+            (args(&["--unknown"]), "said does not know --unknown"),
+            (
+                args(&["--reads", "all", "--unknown"]),
+                "said does not know --unknown",
+            ),
+            (args(&["--reads"]), "--reads needs a value"),
+            (
+                args(&["--build", "script", "--reads"]),
+                "--reads needs a value",
+            ),
+        ] {
+            assert_eq!(
+                flagged("said", &args, ["--reads", "--build"]).unwrap_err(),
+                expected
+            );
+        }
+        let valid = args(&["dir", "what", "--reads", "all", "--build", "script"]);
+        let (pos, values) = flagged("said", &valid, ["--reads", "--build"]).unwrap();
+        assert_eq!(pos, ["dir", "what"]);
+        assert_eq!(values, ["all", "script"]);
+    }
 
     /// The closed environment the checker is started with passes the tests'
     /// resolver, so a checker a test's program starts asks the machine's
