@@ -611,6 +611,19 @@ impl Handed {
     }
 }
 
+/// The one block of the original request that tehas placed in `body`, as
+/// [`without_placed`] finds it: the indexes of its opening and closing lines
+/// in `body.lines()`, or nothing.
+pub fn placed_lines(body: &str, handed: Option<&Handed>) -> Option<(usize, usize)> {
+    let h = handed?;
+    let (info, open, close) = lone_block(body, original_label)?;
+    let (id, sha256) = original_info(&info)?;
+    let lines: Vec<&str> = body.lines().collect();
+    let text = lines[open + 1..close].join("\n");
+    (id == h.id && sha256 == h.sha256 && crate::sum::sha256_hex(text.as_bytes()) == h.sha256)
+        .then_some((open, close))
+}
+
 /// The body the text check reads: `body` without the one block of the
 /// original request that tehas placed, or `body` as it is.
 ///
@@ -626,15 +639,7 @@ impl Handed {
 /// is ever left out. Its lines and fences go, and a blank line stands where
 /// they stood, so the text on either side of it stays apart.
 pub fn without_placed<'a>(body: &'a str, handed: Option<&Handed>) -> std::borrow::Cow<'a, str> {
-    let placed = handed.and_then(|h| {
-        let (info, open, close) = lone_block(body, original_label)?;
-        let (id, sha256) = original_info(&info)?;
-        let lines: Vec<&str> = body.lines().collect();
-        let text = lines[open + 1..close].join("\n");
-        (id == h.id && sha256 == h.sha256 && crate::sum::sha256_hex(text.as_bytes()) == h.sha256)
-            .then_some((open, close))
-    });
-    let Some((open, close)) = placed else {
+    let Some((open, close)) = placed_lines(body, handed) else {
         return body.into();
     };
     // `lines` and `split_inclusive` cut a text at the same line ends, so the

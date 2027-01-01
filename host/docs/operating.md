@@ -1411,7 +1411,9 @@ dispatcher's log says so.
    `Descriptor:` and `Type:`, and a section `Prior context inventory` that
    repeats the request and the briefs it was given. Tehas takes the form out
    before it shows the plan. What the inventory holds from elsewhere stays,
-   and so does the rest of the plan. A plan whose form looks different, or
+   and so does the rest of the plan. Your request in the block tehas had the
+   planner place stays as you wrote it, even when it is an earlier plan in
+   that form. A plan whose form looks different, or
    that has no criteria, is left as the planner wrote it, and the checks
    below refuse it.
    - **Update this issue** makes the plan, exactly as shown, proposals
