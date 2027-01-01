@@ -641,7 +641,7 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
 - It repairs what it can. A red gate gets one session to mend it, and so do the
   findings of the two reviewers. Where the review proves a serious fault, or the
   gate is still red, the run goes back to direct, publish and review, at most
-  twice. Each of these costs a session and one more run of the project's gate,
+  three times. Each of these costs a session and one more run of the project's gate,
   within the cycle's time limit. So with a long gate a cycle can take much longer
   than one that finds nothing, and can end at the limit.
 - Merging by itself is off unless you switch it on. Read the list of findings in
