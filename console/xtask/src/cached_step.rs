@@ -37,9 +37,10 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
+use tehas_core::time;
 
-const KEEP_DAYS: u64 = 7;
+const KEEP_DAYS: i64 = 7;
 const NOT_KEPT: &str = "SKIPPED";
 
 #[derive(Default)]
@@ -168,10 +169,7 @@ fn listing(root: &Path, pathspecs: &[String]) -> Option<String> {
     let copy = std::env::temp_dir().join(format!(
         "tehas-step-index.{}.{}",
         std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos()
+        time::now_ms()
     ));
     // A new repository has no index yet: add -A makes one.
     let _ = fs::copy(index.trim_end(), &copy);
@@ -328,27 +326,29 @@ fn store(pool: &Path, key: &str, output: &[u8]) {
     if fs::create_dir_all(pool).is_err() {
         return;
     }
-    prune(pool, SystemTime::now());
+    prune(pool, time::now());
     let tmp = pool.join(format!(".{key}.{}", std::process::id()));
-    let mut text = format!("passed {}\n", utc(SystemTime::now())).into_bytes();
+    let mut text = format!("passed {}\n", time::iso(time::now())).into_bytes();
     text.extend_from_slice(output);
     if fs::write(&tmp, &text).is_ok() && fs::rename(&tmp, pool.join(key)).is_err() {
         let _ = fs::remove_file(&tmp);
     }
 }
 
-/// Remove what was written more than KEEP_DAYS before `now`.
-fn prune(pool: &Path, now: SystemTime) {
+/// Remove what was written more than KEEP_DAYS before `now`, in Unix seconds.
+fn prune(pool: &Path, now: i64) {
     let Ok(entries) = fs::read_dir(pool) else {
         return;
     };
-    let age = Duration::from_secs(KEEP_DAYS * 86400);
+    let oldest = now - KEEP_DAYS * 86400;
     for e in entries.flatten() {
-        let old = e
+        let written = e
             .metadata()
             .and_then(|m| m.modified())
-            .is_ok_and(|t| now.duration_since(t).is_ok_and(|d| d > age));
-        if old {
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64);
+        if written.is_some_and(|w| w < oldest) {
             let _ = fs::remove_file(e.path());
         }
     }
@@ -360,40 +360,9 @@ fn put(bytes: &[u8]) {
     let _ = out.flush();
 }
 
-/// A time as `YYYY-MM-DDTHH:MM:SSZ`.
-fn utc(t: SystemTime) -> String {
-    let secs = t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (days, rest) = (secs / 86400, secs % 86400);
-    // Howard Hinnant's days-from-civil, the other way.
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_time_is_written_in_utc() {
-        let t = UNIX_EPOCH + Duration::from_secs(1_798_761_600 + 3723);
-        assert_eq!(utc(t), "2027-01-01T01:02:03Z");
-        assert_eq!(utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
-        let leap = UNIX_EPOCH + Duration::from_secs(951_782_400);
-        assert_eq!(utc(leap), "2000-02-29T00:00:00Z");
-    }
 
     #[test]
     fn a_line_that_starts_with_skipped_is_never_kept() {
