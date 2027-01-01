@@ -33,7 +33,7 @@ with code.
 
 ## What tehas leaves out
 
-Lean is also what a factory does not do. Tehas never merges, deploys or
+Lean is also what a factory does not do. Tehas merges nothing unless you switch that on, and never deploys or
 touches production. It has no control plane of its own: issues and
 labels are the queue, the state and the record. One instance serves one
 repository, so its settings are two small files.

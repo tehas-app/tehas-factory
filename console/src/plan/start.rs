@@ -779,6 +779,7 @@ fn turn_of(
         "PI_ENSEMBLE_PLAN_ISSUE",
         "PI_ENSEMBLE_PLAN_SESSION_DIR",
         "PI_ENSEMBLE_PLAN_CACHE_TTL_MS",
+        "PI_ENSEMBLE_PLAN_BASE_PROBE",
     ] {
         env::remove_var(name);
     }
@@ -787,13 +788,18 @@ fn turn_of(
         name: &bot_name,
         email: &bot_email,
     };
-    let envs = sandbox::env_options(
+    let mut envs = sandbox::env_options(
         Kind::Turn,
         &who,
         &sandbox::ensemble(Kind::Turn),
         &sandbox::tokens(),
     )
     .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
+    // pi-rukas notes why it could not read the default branch. From 3.4.0 on
+    // the draft says that it could not, and no more; off, the run's own note
+    // names no folder and no probe of git either, and the branch is looked up
+    // as with 3.0. Only its planner reads this switch.
+    envs.extend(["-e".into(), "PI_ENSEMBLE_PLAN_BASE_PROBE=0".into()]);
     let hosts = sandbox::network(&var("PI_ENSEMBLE_HOST_ALIASES"))
         .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
 

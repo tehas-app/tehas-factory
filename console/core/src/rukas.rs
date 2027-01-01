@@ -76,7 +76,7 @@ pub struct Lines {
 pub const LINES: Lines = Lines {
     floor: (2, 2),
     end: (4, 0),
-    follow: "release:3.2",
+    follow: "release:3.4",
 };
 
 /// The lines of a release before 2.4. From 2.1 the image runs the verb
@@ -129,6 +129,17 @@ pub fn reach(follow: &str, lines: &Lines) -> Reach {
     } else {
         Reach::Taken
     }
+}
+
+/// The line that an instance's own `follow` holds its host to, when that is
+/// older than the one of [`LINES`]: `3.0` of `release:3.0`. A whole major, a
+/// branch and a commit name no such line.
+pub fn stays_on(follow: &str) -> Option<&str> {
+    let of = |follow: &str| {
+        let (major, minor) = follow.strip_prefix("release:")?.split_once('.')?;
+        Some((digits(major)?, digits(minor)?))
+    };
+    (of(follow)? < of(LINES.follow)?).then(|| follow.trim_start_matches("release:"))
 }
 
 /// The base image of the sandbox build, from the text of versions.env: the
@@ -309,6 +320,23 @@ mod tests {
 
     fn silent(what: &str) -> Option<(String, String)> {
         target(what, REPO, |_| panic!("asked upstream"))
+    }
+
+    #[test]
+    fn a_host_is_behind_only_on_an_older_line_of_its_own() {
+        for (follow, line) in [
+            ("release:3.0", Some("3.0")),
+            ("release:3.3", Some("3.3")),
+            ("release:2.2", Some("2.2")),
+            (LINES.follow, None),
+            ("release:3.10", None),
+            ("release:3", None),
+            ("branch:main", None),
+            ("commit:eb8a3397aae4bf2ef8b8f1d62f98d4584884ab6a", None),
+            ("", None),
+        ] {
+            assert_eq!(stays_on(follow), line, "{follow}");
+        }
     }
 
     #[test]

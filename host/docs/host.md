@@ -1374,10 +1374,12 @@ checked against the stall or the time limit while its container is paused,
 and its time limit is moved forward by the time it was frozen; the runner's
 deadline is not, so a long freeze can bring the cycle to it sooner.
 
-One ticket runs two sessions under lean with pi-rukas 3.2, one that writes the
+One ticket runs two sessions under lean with pi-rukas 3.4, one that writes the
 change and one that finishes it, and `TEHAS_CHILD_TIMEOUT` bounds each. Two
-reviewers then read the whole change against the ticket, and at most one more
-session fixes what they found; they share what is left before the deadline. Our
+reviewers then read the whole change against the ticket, one of them in six
+passes, so up to seven sessions ask the model at once. Sessions that repair come
+on top ([what a lean run does](/operating)), and all of them share what is left
+before the deadline. Our
 advice, which is not measured: who lowers `TEHAS_WORK_TIMEOUT` lowers
 `TEHAS_CHILD_TIMEOUT` too, to about half of what is left of the limit after two
 hours, so that the gates, the checks and the handoff keep their time. With a
@@ -2022,8 +2024,8 @@ commit a host follows:
 - `release:<line>`, the default: the commit of the newest `vX.Y.Z` tag of that
   line, by version. `release:0` takes the newest `v0.Y.Z`, `release:1` the
   newest `v1.Y.Z`, `release:1.0` the newest `v1.0.Z`. `versions.env` names the
-  line this tehas works with, `release:3.2`, so a new 3.2.Z reaches a host
-  installed from a checkout at its next `tehas update`. A 3.3 or a 4.0 waits for a
+  line this tehas works with, `release:3.4`, so a new 3.4.Z reaches a host
+  installed from a checkout at its next `tehas update`. A 3.5 or a 4.0 waits for a
   tehas change that moves the line. A release archive pins: its `versions.env` ends with
   `PI_RUKAS_FOLLOW=commit:<sha>`, the commit the line resolved to when the
   release was packed, so a host installed from releases gets a new pi-rukas
@@ -2085,7 +2087,7 @@ What follows from it:
 - The health of the factory (`checks.harness`) names the commit the image runs,
   the one the host follows and the clone's, and says `warn` while the image is
   behind, or while its instance layer is not the one `sandbox.Dockerfile` sums
-  to now. With `PI_RUKAS_FOLLOW=release:3.2` the line of `versions.env` stays the
+  to now. With `PI_RUKAS_FOLLOW=release:3.4` the line of `versions.env` stays the
   same from one pi-rukas release to the next, so no `install.sh` owes a build;
   `tehas update` runs `build.sh --if-moved` on every update, and health is what
   says a host that has not run one is behind.
@@ -2421,6 +2423,19 @@ What it does not catch:
 - The mask does not remember a secret that was replaced. Delete the old one at
   the code host, or where the model is served: it is valid until then, and logs
   may hold it.
+- A token that stands alone before the `@` of an address, as in
+  `https://<token>@<host>/`, where its form is not one of a known code host, and a
+  password in an address that has a `/` in it. Keep no login in the address of a
+  clone. To look once for what was written before, run this where nobody else sees
+  your screen, for it shows each address as it stands, also out of a database:
+
+  ```
+  grep -raoE "https?://[^[:space:]\"'<>]*[^[:space:]\"'<>/]@[A-Za-z0-9.-]+" ~/tehas/logs ~/tehas/live ~/tehas/state ~/tehas/mcp | sort -u
+  ```
+
+  Many lines are harmless, such as a package with an `@` in its path, or one with
+  `***` in it. What counts is an `@` right before the name of the host, with a login
+  between it and the `://`. Replace each login that you find so.
 
 It is a net for accidents, not a wall.
 

@@ -224,6 +224,94 @@ mod tests {
             .code()
     }
 
+    /// What a container is given of the address of the checkout. Every value is made up.
+    #[test]
+    fn a_tree_has_no_login_of_the_checkouts_address() {
+        let dir = TestDir::new("depth-login");
+        product(&dir, 1, 1, 0);
+        for (of_checkout, of_tree) in [
+            (
+                "https://bot:made9up@h.example/acme/widget.git",
+                "https://h.example/acme/widget.git",
+            ),
+            (
+                "https://made9up@h.example/acme/widget",
+                "https://h.example/acme/widget",
+            ),
+            (
+                "https://bot:ma/de@9up@h.example:8443/acme/widget",
+                "https://h.example:8443/acme/widget",
+            ),
+            (
+                "HTTP://bot:made9up@h.example/acme/widget",
+                "HTTP://h.example/acme/widget",
+            ),
+            (
+                "ssh://git:made9up@h.example/acme/widget",
+                "ssh://git@h.example/acme/widget",
+            ),
+            (
+                "ssh://git@h.example/acme/widget",
+                "ssh://git@h.example/acme/widget",
+            ),
+            (
+                "http::https://made9up@h.example/acme/widget",
+                "http::https://h.example/acme/widget",
+            ),
+            (
+                "https:///bot:made9up@h.example/acme/widget",
+                "https:///h.example/acme/widget",
+            ),
+            (
+                "git@h.example:acme/widget.git",
+                "git@h.example:acme/widget.git",
+            ),
+            (
+                "https://h.example/acme/widget.git",
+                "https://h.example/acme/widget.git",
+            ),
+            (
+                "https://h.example:8443/acme/wid@get",
+                "https://h.example:8443/acme/wid@get",
+            ),
+            (
+                "https://made9up@h.example/acme/wid@get",
+                "https://h.example/acme/wid@get",
+            ),
+            (
+                "https://made9up@[::1]:8443/acme/wid@get",
+                "https://[::1]:8443/acme/wid@get",
+            ),
+        ] {
+            git(
+                &dir.join("src"),
+                &["remote", "set-url", "origin", of_checkout],
+            );
+            let _ = std::fs::remove_dir_all(dir.join("tree"));
+            let tree = tree_of(&dir, 1);
+            let mut folders = vec![Path::new(&tree).join(".git")];
+            let mut read = 0;
+            while let Some(folder) = folders.pop() {
+                for entry in std::fs::read_dir(folder).unwrap() {
+                    let at = entry.unwrap().path();
+                    if at.is_dir() {
+                        folders.push(at);
+                        continue;
+                    }
+                    let held = std::fs::read(&at).unwrap();
+                    let shown = held.windows(3).any(|bytes| bytes == b"9up");
+                    assert!(!shown, "{of_checkout}: {}", at.display());
+                    read += 1;
+                }
+            }
+            assert!(read > 5, "{read} files were read");
+            assert_eq!(
+                git(Path::new(&tree), &["remote", "get-url", "origin"]),
+                of_tree
+            );
+        }
+    }
+
     #[test]
     fn a_tree_holds_the_branch_alone_at_its_depth_and_0_holds_all_of_it() {
         let dir = TestDir::new("depth-clone");

@@ -134,7 +134,7 @@
     "libexec/tools/oo",
     "libexec/tools/vipune"
   ],
-  "pi-rukas": "release:3.2",
+  "pi-rukas": "release:3.4",
   "places": [
     "/etc/tehas/instances/<id>",
     "<instance>/instance.env",

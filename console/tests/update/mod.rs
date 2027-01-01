@@ -849,7 +849,7 @@ esac
 if [ "$1" = ls-remote ]; then
   for a in "$@"; do
     case $a in *://*)
-      [ "$2" = --tags ] && {{ printf '%s\trefs/tags/v3.2.0\n' {RUKAS_RELEASE}; exit 0; }}
+      [ "$2" = --tags ] && {{ printf '%s\trefs/tags/v3.4.0\n' {RUKAS_RELEASE}; exit 0; }}
       echo "fatal: unable to access '$a': Could not resolve host" >&2; exit 128 ;;
     esac
   done

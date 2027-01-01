@@ -125,8 +125,7 @@ so do this on the old version, before `tehas update`:
 2. **Give each issue you want worked on its spec block.** Lean plans from a
    `pi-spec v1` block in the issue's text and starts nothing without one; the
    issue then says what is missing. `/plan` of pi-rukas writes the block, and
-   so does a plan written over the issue. Ask in it for no test in a tests
-   folder: lean takes such a test back, and [the spec block lean
+   so does a plan written over the issue. [The spec block lean
    needs](/new-project#the-spec-block-lean-needs) says what to ask for. [Choosing the
    driver](/operating#choosing-the-driver) says what it looks like.
 3. **Look at the approvals that stand.** An approval given on the old version
@@ -138,8 +137,8 @@ so do this on the old version, before `tehas update`:
 4. **Take the label `tehas:classic` off.** An issue that carries it starts
    nothing on 2.4, and the issue says so, until an account named in
    `TEHAS_ALLOWED_LABELERS` takes the label off.
-5. **Take out the pi-rukas settings that 3.0 does not have.** The sandbox
-   image moves to pi-rukas 3.0 (to 3.2 from tehas 2.5 on), and a cycle whose `instance.env` sets one of
+5. **Take out the pi-rukas settings that 3.4 does not have.** The sandbox
+   image moves to pi-rukas 3.4, and a cycle whose `instance.env` sets one of
    these, whatever its value, is refused with 78 and parked with the setting
    named. The update does not look for them:
    `PI_ENSEMBLE_CLAIM_STALE_MS`,
@@ -878,8 +877,9 @@ it first.
 
 Every call outside the command has a limit, and hitting it fails saying how long:
 120s for the fetch, 1800s for install.sh (copies, dependency check and its one
-call to a remote), 180s for Docker, 60s for systemctl, 1800s for the sandbox
-build. An `install.sh --check` stopped at its limit has copied nothing, and the
+call to a remote), 180s for Docker, 60s for systemctl, 7200s (two hours) for the
+sandbox build. A build that is an owed follow-up and is stopped at its limit
+stays owed, and `tehas update --pending` runs it again. An `install.sh --check` stopped at its limit has copied nothing, and the
 line says so. `tehas update --check` does not run the shell tests; run
 `./install.sh --check --tests` by hand for them.
 

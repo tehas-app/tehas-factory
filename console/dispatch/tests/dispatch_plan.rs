@@ -24,8 +24,11 @@ fn the_issue_brief_which_every_session_is_given_asks_for_a_plan_grounded_in_the_
     );
     has(&brief, "Keep a type the    request's title already has.");
     has(&brief, "no inventory of the request");
-    // It asks for no test the lean driver takes back.
-    has(&brief, "So ask for      no test there");
+    has(
+        &brief,
+        "The      test goes where the project keeps its tests.",
+    );
+    assert!(!brief.contains("takes      back"));
     assert!(!brief.contains("naming the test file"));
     // It keeps a plan to one cycle, and a larger request gets a question first.
     has(&brief, "Keep the plan to what one cycle finishes");

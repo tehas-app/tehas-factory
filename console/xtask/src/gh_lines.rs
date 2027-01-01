@@ -111,10 +111,16 @@ const LEFT_OUT: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "taught to a planner without --json: tehas-forge refuses it as typed",
-        &[(
-            "plan-investigate.ts",
-            "issue list --state all --search {} --limit 10",
-        )],
+        &[
+            (
+                "plan-investigate.ts",
+                "issue list --state all --search {} --limit 10",
+            ),
+            (
+                "plan-duplicate-risk.ts",
+                "issue list --state all --search {} --limit 10",
+            ),
+        ],
     ),
 ];
 
