@@ -1257,6 +1257,7 @@ fn open_credential_child(
         tehas_adapter_api::sockets::Socket::Console,
         repo,
         None,
+        tehas_core::read_folder::sum_of,
     )
     .map_err(|down| down.why)?;
     let dir = child.dir().join(child.folder());
@@ -3045,6 +3046,7 @@ fn open_assignee_child(
         tehas_adapter_api::sockets::Socket::Console,
         repo,
         None,
+        tehas_core::read_folder::sum_of,
     )
     .map_err(|down| down.why)?;
     let site: std::sync::Arc<dyn tehas_ports::Site + Send + Sync> = std::sync::Arc::new(
@@ -3729,6 +3731,7 @@ fn open_labels_child(
         tehas_adapter_api::sockets::Socket::Console,
         repo,
         None,
+        tehas_core::read_folder::sum_of,
     )
     .map_err(|down| down.why)?;
     let site: std::sync::Arc<dyn tehas_ports::Site + Send + Sync> = std::sync::Arc::new(
@@ -10766,6 +10769,7 @@ mod tests {
             tehas_adapter_api::sockets::Socket::Console,
             &repo,
             None,
+            tehas_core::read_folder::sum_of,
         )
         .expect("the optimized child stands");
         let lender = entry_lender(std::sync::Arc::new(crate::ids::ChildToken::new("a-token")))

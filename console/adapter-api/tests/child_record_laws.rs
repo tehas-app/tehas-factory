@@ -65,7 +65,14 @@ fn a_childs_served_recent_releases_leaves_one_record_line() {
     std::env::set_var(LIVE_CALLS, &record);
     let repo = RepoName::new("acme/tehas").expect("a repository name");
     let program = stub(&dir, &repo);
-    let child = Child::start(&program, Socket::Console, &repo, None).expect("the child said ready");
+    let child = Child::start(
+        &program,
+        Socket::Console,
+        &repo,
+        None,
+        tehas_core::read_folder::sum_of,
+    )
+    .expect("the child said ready");
     let site = child.site(Ok(None), None, None).expect("the child's site");
     let mut host = site
         .code_host(&Actor::Anonymous, Caller::new("platform"))

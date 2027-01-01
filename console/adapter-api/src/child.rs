@@ -88,16 +88,21 @@ fn socket_fits(dir: &Path, folder: &Path, socket: Socket) -> bool {
 
 /// The folder of one `--for` inside a child's directory `dir`, for the one
 /// `socket` bound in it: the readable two steps where the socket's whole
-/// path fits, else 40 lower case hex characters of the sha256 of
-/// `owner/name` as it stands, under a `~` no owner can begin with, so no
-/// two repositories meet (tehas-app/tehas-factory#5615); `None` says the
-/// base itself stands too deep for either.
-pub fn socket_folder_for(dir: &Path, project: &RepoName, socket: Socket) -> Option<PathBuf> {
+/// path fits, else 40 lower case hex characters of the SHA-256 of
+/// `owner/name` as it stands, using the `sha256` the caller supplies, under
+/// a `~` no owner can begin with, so no two repositories meet
+/// (tehas-app/tehas-factory#5615); `None` says the base itself stands too
+/// deep for either.
+pub fn socket_folder_for(
+    dir: &Path,
+    project: &RepoName,
+    socket: Socket,
+    sha256: impl Fn(&[u8]) -> [u8; 32],
+) -> Option<PathBuf> {
     if socket_fits(dir, &socket_folder(project), socket) {
         return Some(socket_folder(project));
     }
-    use sha2::{Digest, Sha256};
-    let hash: String = Sha256::digest(project.as_str().as_bytes())
+    let hash: String = sha256(project.as_str().as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
@@ -141,8 +146,9 @@ impl Child {
         socket: Socket,
         project: &RepoName,
         as_user: Option<(u32, u32)>,
+        sha256: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<Child, Down> {
-        Child::start_within(program, socket, project, as_user, START)
+        Child::start_within(program, socket, project, as_user, START, sha256)
     }
 
     /// [`start`] with the start bound given, so a law does not wait a
@@ -153,6 +159,7 @@ impl Child {
         project: &RepoName,
         as_user: Option<(u32, u32)>,
         start: Duration,
+        sha256: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<Child, Down> {
         let mut cmd = Command::new(program);
         cmd.arg("--child")
@@ -255,7 +262,7 @@ impl Child {
             }
         };
         // A base too deep for either folder is the caller's Down, named.
-        let folder = socket_folder_for(&dir, project, socket).ok_or_else(|| {
+        let folder = socket_folder_for(&dir, project, socket, sha256).ok_or_else(|| {
             let _ = process.kill();
             let _ = process.wait();
             Down {
@@ -375,6 +382,15 @@ impl Drop for Child {
 mod tests {
     use super::*;
 
+    fn sha256(bytes: &[u8]) -> [u8; 32] {
+        tehas_core::read_folder::sum_of(bytes)
+    }
+
+    fn long_repo() -> RepoName {
+        RepoName::new("acme-oooooooooooooooooooooooooooooo/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn")
+            .expect("the long repository name")
+    }
+
     /// The starter gives the child four names, and none of them is a
     /// name of the service's settings: a child of a bound never wakes
     /// holding the service's own words (DS4 3.2).
@@ -419,8 +435,8 @@ mod tests {
         let owner = "o".repeat(39);
         let repo =
             RepoName::new(format!("{owner}/{}a", "n".repeat(99))).expect("a name as GitHub allows");
-        let folder =
-            socket_folder_for(&dir, &repo, Socket::Console).expect("the long name is served");
+        let folder = socket_folder_for(&dir, &repo, Socket::Console, sha256)
+            .expect("the long name is served");
         let step = folder.to_str().expect("one step reads");
         assert!(
             folder.components().count() == 1
@@ -450,16 +466,61 @@ mod tests {
             RepoName::new(format!("{owner}/{}A", "n".repeat(99))).expect("the ports keep case");
         assert_ne!(
             folder,
-            socket_folder_for(&dir, &other, Socket::Console).expect("served too"),
+            socket_folder_for(&dir, &other, Socket::Console, sha256).expect("served too"),
             "two projects never meet in one folder"
         );
         let _ = std::fs::remove_dir_all(&dir);
         let deep = PathBuf::from(format!("/{}", "t".repeat(80)));
         assert_eq!(
-            socket_folder_for(&deep, &repo, Socket::Console),
+            socket_folder_for(&deep, &repo, Socket::Console, sha256),
             None,
             "a base too deep is refused by its name"
         );
+    }
+
+    /// The hash of a long name keeps the folder it had before the caller
+    /// supplied the hash: the fixed value is not computed by this law.
+    #[test]
+    fn the_long_folder_keeps_its_fixed_name() {
+        assert_eq!(
+            socket_folder_for(Path::new("/tmp"), &long_repo(), Socket::Console, sha256),
+            Some(PathBuf::from("~bcc9b8a466f8e6fe48d73b7bf79ebc46746ecd7f"))
+        );
+    }
+
+    /// The caller's own 32 bytes, rather than a hash chosen by the crate,
+    /// make the folder of a name whose readable path does not fit.
+    #[test]
+    fn the_callers_hash_makes_the_folder() {
+        assert_eq!(
+            socket_folder_for(Path::new("/tmp"), &long_repo(), Socket::Console, |_| {
+                [0x5a; 32]
+            }),
+            Some(PathBuf::from(format!("~{}", "5a".repeat(20))))
+        );
+    }
+
+    /// A readable name needs no hash, while a base too deep for either
+    /// folder still refuses the name.
+    #[test]
+    fn a_short_name_skips_the_hash_and_a_deep_base_is_refused() {
+        let calls = std::cell::Cell::new(0);
+        let hash = |_: &[u8]| {
+            calls.set(calls.get() + 1);
+            [0; 32]
+        };
+        let short = RepoName::new("a/b").expect("a short name");
+        assert_eq!(
+            socket_folder_for(Path::new("/tmp"), &short, Socket::Console, hash),
+            Some(PathBuf::from("a/b"))
+        );
+        assert_eq!(calls.get(), 0, "a short name does not hash");
+        let deep = PathBuf::from(format!("/{}", "t".repeat(80)));
+        assert_eq!(
+            socket_folder_for(&deep, &long_repo(), Socket::Console, hash),
+            None
+        );
+        assert_eq!(calls.get(), 1, "only the long name was hashed");
     }
 
     /// The ready line owns the directory: only `ready <directory>`, and
@@ -590,6 +651,7 @@ mod tests {
             &repo,
             None,
             Duration::from_millis(300),
+            sha256,
         )
         .expect_err("a child that says nothing is no child");
         assert!(down.why.contains("said nothing"), "{down:?}");
@@ -636,7 +698,7 @@ mod tests {
     /// The stub `program`, started for `a/b`.
     fn started(program: &Path) -> Child {
         let repo = RepoName::new("a/b").expect("a name");
-        Child::start(program, Socket::Console, &repo, None).expect("the stub says ready")
+        Child::start(program, Socket::Console, &repo, None, sha256).expect("the stub says ready")
     }
 
     /// Two callers side by side, in the order that lost the second one its

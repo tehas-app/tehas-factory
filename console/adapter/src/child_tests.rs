@@ -667,8 +667,14 @@ fn a_child_gives_a_long_list_whole_and_the_mcp_socket_of_the_service_cuts_it() {
     fs::write(&program, script).expect("the program stands");
     let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     fs::set_permissions(&program, runs).expect("the program runs");
-    let child = tehas_adapter_api::child::Child::start(&program, Socket::Mcp, &repo("a/b"), None)
-        .expect("the child says ready");
+    let child = tehas_adapter_api::child::Child::start(
+        &program,
+        Socket::Mcp,
+        &repo("a/b"),
+        None,
+        tehas_core::read_folder::sum_of,
+    )
+    .expect("the child says ready");
     let site = child.site(Ok(None), None, None).expect("it answers");
     let read = texts_read(&site);
     drop(site);

@@ -516,6 +516,7 @@ fn open_child(
         tehas_adapter_api::sockets::Socket::Console,
         repo,
         None,
+        tehas_core::read_folder::sum_of,
     )
     .map_err(|down| down.why)?;
     let keys = tehas_adapter_api::direct::lender(
