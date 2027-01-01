@@ -13,9 +13,11 @@
 //! `TEHAS_USER_UNITS_REQUIRED` is set, to anything but 0, it fails instead.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+
+use tehas_core::testing::{tool_of_the_machine, SYSTEMCTL_BIN};
 
 const REQUIRED: &str = "TEHAS_USER_UNITS_REQUIRED";
 
@@ -56,11 +58,27 @@ fn not_run(law: &str, why: &str, required: bool) -> String {
     format!("SKIPPED {law}: {why}")
 }
 
+/// The program of this machine: these laws are about a real service manager.
+pub fn manager() -> PathBuf {
+    tool_of_the_machine(SYSTEMCTL_BIN).unwrap_or_else(|| SYSTEMCTL_BIN.into())
+}
+
+pub fn unit(words: &[&str]) -> bool {
+    Command::new(manager())
+        .arg("--user")
+        .args(words)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn why_not(needs: Needs, place: &Path) -> Vec<String> {
     if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
         return vec!["this session has no XDG_RUNTIME_DIR".to_string()];
     }
-    if !crate::unit(&["show-environment"]) {
+    if !unit(&["show-environment"]) {
         return vec!["no service manager of this user answers".to_string()];
     }
     // Asked once for the test program.
@@ -166,9 +184,12 @@ fn the_last_words_of_systemd_run_are_in_the_reason() {
 fn the_setting_decides_whether_a_law_that_cannot_run_fails() {
     let passes = |value: Option<&str>| {
         let mut law = Command::new(std::env::current_exe().expect("this test program"));
-        law.args(["--exact", "with_no_program_installed_nothing_listens"])
-            .env("TMPDIR", "/tmp")
-            .env_remove(REQUIRED);
+        law.args([
+            "--exact",
+            "gate_real_laws::with_no_program_installed_nothing_listens",
+        ])
+        .env("TMPDIR", "/tmp")
+        .env_remove(REQUIRED);
         if let Some(value) = value {
             law.env(REQUIRED, value);
         }

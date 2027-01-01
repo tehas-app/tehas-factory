@@ -1,5 +1,5 @@
 ;; Calls host functions of the world through the operator's imports
-;; (tests/limits.rs): `wait` answers `git.head`'s result with its named
+;; (tests/it/limits.rs): `wait` answers `git.head`'s result with its named
 ;; error, `hold` calls `git.default-branch`, which the tests make block
 ;; until they let it go, and `log` writes one line through `log.log`, which
 ;; answers nothing. `after` shows the run goes on after a call.

@@ -32,11 +32,11 @@ use tehas_operator::ask::ask;
 use tehas_operator::service::{Ask, Peer, Service, Stopped};
 use tehas_operator::{Operator, LINE_MAX};
 
-mod door_keeper;
+use crate::door_keeper;
 
 /// The probe: it calls `model.chat` once through the canonical ABI and
 /// answers the run with the model's own text.
-const PROBE: &str = include_str!("tool_laws/probe.wat");
+const PROBE: &str = include_str!("../tool_laws/probe.wat");
 
 /// The run's ctx, a gate's own.
 const CTX: &str = r#"{"trigger":"gate"}"#;

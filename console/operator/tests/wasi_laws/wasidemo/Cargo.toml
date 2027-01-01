@@ -1,4 +1,4 @@
-# The fixture crate of the WASI laws (`tests/wasi_laws.rs`): a driver
+# The fixture crate of the WASI laws (`tests/it/wasi_laws.rs`): a driver
 # that answers the world through `std`, so the component carries the
 # WASI shapes the door links. Build with stable Rust on the
 # `wasm32-wasip2` target and commit the release artifact beside this

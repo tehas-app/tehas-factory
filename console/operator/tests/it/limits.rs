@@ -32,7 +32,7 @@ fn limits() -> Limits {
 /// Runs `export` of the memory component with one argument, under `limits`.
 fn grow(export: &str, arg: u32, limits: Limits) -> Result<i32, Ended> {
     let operator = Operator::new(1).expect("an operator");
-    let component = component(&operator, include_str!("limits/memory.wat"));
+    let component = component(&operator, include_str!("../limits/memory.wat"));
     let imports = Imports::new(&operator);
     operator.run(&component, &imports, limits, (), |exports| {
         Ok(exports.call::<(u32,), (i32,)>(export, (arg,))?.0)
@@ -65,7 +65,7 @@ fn memory_past_the_cap_traps_naming_memory() {
 #[test]
 fn memory_of_every_instance_counts_in_the_one_cap() {
     let operator = Operator::new(1).expect("an operator");
-    let component = component(&operator, include_str!("limits/memory.wat"));
+    let component = component(&operator, include_str!("../limits/memory.wat"));
     let imports = Imports::new(&operator);
     let half = (MEMORY / PAGE / 2) as u32;
     let ended = operator.run(&component, &imports, limits(), (), |exports| {
@@ -94,7 +94,7 @@ fn a_smaller_memory_cap_holds() {
 
 fn spin(limits: Limits) -> (Result<(), Ended>, Duration) {
     let operator = Operator::new(1).expect("an operator");
-    let component = component(&operator, include_str!("limits/spin.wat"));
+    let component = component(&operator, include_str!("../limits/spin.wat"));
     let imports = Imports::new(&operator);
     let start = Instant::now();
     let ended = operator.run(&component, &imports, limits, (), |exports| {
@@ -209,7 +209,7 @@ fn stub_run<R>(
     limits: Limits,
     body: impl FnOnce(&mut tehas_operator::Exports<'_, Stub>) -> wasmtime::Result<R>,
 ) -> Result<R, Ended> {
-    let component = component(operator, include_str!("limits/stub.wat"));
+    let component = component(operator, include_str!("../limits/stub.wat"));
     let imports = stub_imports(operator);
     operator.run(&component, &imports, limits, stub, body)
 }
@@ -420,7 +420,7 @@ fn a_call_abandoned_at_the_runs_end_keeps_its_slot_until_it_ends() {
 
 #[test]
 fn every_function_of_the_world_has_the_deadline_of_its_h2_row() {
-    let functions: BTreeSet<&str> = include_str!("../../../api/wit/functions.txt")
+    let functions: BTreeSet<&str> = include_str!("../../../../api/wit/functions.txt")
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
@@ -429,7 +429,7 @@ fn every_function_of_the_world_has_the_deadline_of_its_h2_row() {
     assert_eq!(named.len(), HOST_CALLS.len(), "a function twice");
 
     // Part 1.4's rows of a host call's deadline: `Each <names> ... | <n> s`.
-    let spec = include_str!("../../../docs/specs/2026-11-25-plugins-2.0.0-operator.md");
+    let spec = include_str!("../../../../docs/specs/2026-11-25-plugins-2.0.0-operator.md");
     let part = &spec[spec.find("### 1.4 Default limits").expect("part 1.4")..];
     let part = &part[..part.find("### 1.5").expect("part 1.5")];
     let mut rows = 0;
@@ -519,7 +519,7 @@ fn a_cap_of_zero_is_refused() {
 #[test]
 fn each_run_has_its_own_instance() {
     let operator = Operator::new(1).expect("an operator");
-    let component = component(&operator, include_str!("limits/counter.wat"));
+    let component = component(&operator, include_str!("../limits/counter.wat"));
     let imports = Imports::new(&operator);
     let bump = || {
         operator.run(&component, &imports, limits(), (), |exports| {
@@ -614,7 +614,7 @@ fn a_few_memories_tables_and_instances_run() {
 #[test]
 fn an_error_of_the_body_that_reads_as_a_count_is_the_runs_own_failure() {
     let operator = Operator::new(1).expect("an operator");
-    let component = component(&operator, include_str!("limits/counter.wat"));
+    let component = component(&operator, include_str!("../limits/counter.wat"));
     let imports = Imports::new(&operator);
     let ended: Result<(), Ended> = operator.run(&component, &imports, limits(), (), |_| {
         wasmtime::bail!("resource limit exceeded: memory count too high at 1")
@@ -625,7 +625,7 @@ fn an_error_of_the_body_that_reads_as_a_count_is_the_runs_own_failure() {
 #[test]
 fn a_time_past_the_most_is_held_to_it() {
     let operator = Operator::new(1).expect("an operator");
-    let component = component(&operator, include_str!("limits/counter.wat"));
+    let component = component(&operator, include_str!("../limits/counter.wat"));
     let imports = Imports::new(&operator);
     let forever = Limits {
         time: Duration::MAX,

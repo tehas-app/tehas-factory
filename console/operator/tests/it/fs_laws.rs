@@ -182,7 +182,7 @@ fn run<P: Fs + Clone + Send + Sync + 'static, L: Log + Clone + Send + Sync + 'st
     body: impl FnOnce(&mut Exports<'_, Host<Bundle<P, L>>>) -> wasmtime::Result<R>,
 ) -> Result<R, Ended> {
     let operator = Operator::new(1).expect("an operator");
-    let component = Component::new(operator.engine(), include_str!("fs_laws/probe.wat"))
+    let component = Component::new(operator.engine(), include_str!("../fs_laws/probe.wat"))
         .expect("the probe compiles");
     let mut imports = Imports::new(&operator);
     add_fs(&mut imports).expect("the fs functions link");
@@ -1098,7 +1098,7 @@ fn the_run_writes_only_its_own_directories() {
 
 #[test]
 fn the_fuzz_corpus_never_leaves_the_roots() {
-    let corpus = include_str!("fs_laws/paths.txt");
+    let corpus = include_str!("../fs_laws/paths.txt");
     let paths: Vec<&str> = corpus
         .lines()
         .map(str::trim_end)

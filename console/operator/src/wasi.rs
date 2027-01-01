@@ -24,7 +24,7 @@
 //! name, as the engine's are: a run has no timers to subscribe to.
 //!
 //! The shapes here are the shapes the probes' guests embed, read from
-//! the fixtures (`tests/wasi_laws.rs`): `wasm-tools component wit` of
+//! the fixtures (`tests/it/wasi_laws.rs`): `wasm-tools component wit` of
 //! the componentize-js and wit-bindgen builds, which prune each
 //! interface to the names the guest calls.
 

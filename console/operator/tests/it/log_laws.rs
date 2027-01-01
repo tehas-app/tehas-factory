@@ -92,7 +92,7 @@ fn log_run<L: Log + Clone + Send + Sync + 'static, R>(
     body: impl FnOnce(&mut Exports<'_, Host<Ports<L>>>) -> wasmtime::Result<R>,
 ) -> Result<R, Ended> {
     let operator = Operator::new(1).expect("an operator");
-    let component = Component::new(operator.engine(), include_str!("fs_laws/probe.wat"))
+    let component = Component::new(operator.engine(), include_str!("../fs_laws/probe.wat"))
         .expect("the probe compiles");
     let mut imports = Imports::new(&operator);
     add_fs::<Ports<L>>(&mut imports).expect("the fs functions link");

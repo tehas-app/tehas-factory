@@ -1,7 +1,7 @@
 ;; The git probe: a component that imports all ten functions of `git` of
 ;; the world tehas:plugin@2.0.0 and exports each again, so a law calls a
 ;; host function the way a plugin does, through the canonical ABI, into
-;; the operator's link of it (tests/git_laws.rs). `after` answers 7: a run
+;; the operator's link of it (tests/it/git_laws.rs). `after` answers 7: a run
 ;; that calls it proves the run went on after its host calls.
 
 (component

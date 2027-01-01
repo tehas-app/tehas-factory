@@ -1,4 +1,4 @@
-;; A plugin's test of the world plugin-test (tests/cases.rs): it exports
+;; A plugin's test of the world plugin-test (tests/it/cases.rs): it exports
 ;; `run` of tehas:plugin/tests@2.0.0. With no filter it answers three
 ;; cases: `passes`, `fails` (why: "it failed") and `reads-the-fake`, which
 ;; puts /product/a on the fake and reads it back through fs.read, so it

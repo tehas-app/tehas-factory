@@ -456,12 +456,12 @@ fn run_dirs_are_0700_and_made_new() {
 // when `/out` still carries what an earlier run wrote there.
 
 /// The probe that writes its marks and answers the gate's allow.
-const PROBE_ALLOW: &str = include_str!("rundir_laws/door_probe.wat");
+const PROBE_ALLOW: &str = include_str!("../rundir_laws/door_probe.wat");
 /// The probe that fails at once: the run's end is a failure of its own.
-const PROBE_FAIL: &str = include_str!("rundir_laws/fail_probe.wat");
+const PROBE_FAIL: &str = include_str!("../rundir_laws/fail_probe.wat");
 /// The probe that spins after its head call, so the time limit is what
 /// ends the run.
-const PROBE_SPIN: &str = include_str!("rundir_laws/trap_probe.wat");
+const PROBE_SPIN: &str = include_str!("../rundir_laws/trap_probe.wat");
 /// The gate's allow, as the probe's driver answers it.
 const ALLOW: &[u8] = br#"{"api":1,"answer":"allow"}"#;
 /// The run's ctx, a gate's own.

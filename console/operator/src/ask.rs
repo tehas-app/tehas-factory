@@ -7,6 +7,6 @@
 //! own and lets a failure through. The wire, its ask and its answer, the
 //! door's endings and this one reading of them all stand in core beside
 //! the gate; this module stays the single place the chain names them,
-//! and the laws are in `tests/ask_laws.rs` and `tests/service_laws.rs`.
+//! and the laws are in `tests/it/ask_laws.rs` and `tests/it/service_laws.rs`.
 
 pub use tehas_core::plugin::door::{ask, connect, gate_of};

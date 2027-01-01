@@ -41,7 +41,7 @@ test-group = "timed-laws"
 # passing test prints, and scripts/verify.sh names them from it.
 [[profile.default.overrides]]
 filter = """
-(package(tehas-operator) & binary(gate_real_laws))
+(package(tehas-operator) & binary(it) & test(/^(gate_real_laws|user_units)::/))
 | (package(tehas-adapter) & test(=child_tests::a_fenced_child_writes_its_served_call_to_the_record))
 """
 success-output = "immediate"
