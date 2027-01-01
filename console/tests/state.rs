@@ -943,9 +943,11 @@ fn a_failed_swap_puts_the_old_state_back_with_the_host_tokens_in_place() {
 /// the race the words above `keep_tokens` guard. The case plays that
 /// fresh token: a thread fills the home's place of one token as soon as
 /// the move vacates it. The import must then keep the staging directory
-/// and name the stuck token where it stands. The thread reaches the gap
-/// by a wide margin; an attempt that misses it puts every token back
-/// cleanly, and the case begins again, a bounded number of times.
+/// and name the stuck token where it stands. The gap is a few system calls
+/// long, so the thread has to be on a processor just then: always on a quiet
+/// host, about one time in twelve on one with twelve times its work. An
+/// attempt that misses it puts everything back and leaves nothing beside the
+/// home, and the case begins again, a bounded number of times.
 #[test]
 fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named() {
     if root() {
@@ -957,12 +959,15 @@ fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named(
     let live = lv(dst(&w));
     let app = Home::new(dst(&w)).token_dir(TokenDir::App);
     let mut attempts = 0;
+    let mut said = String::new();
     loop {
         attempts += 1;
-        assert!(attempts <= 20, "the holder never reached the move's gap");
-        for p in kept_incoming(&w) {
-            let _ = fs::remove_dir_all(p);
-        }
+        assert!(
+            attempts <= 200,
+            "the holder never reached the move's gap; the last import said:\n{said}"
+        );
+        // What a miss left there would be a part of this home.
+        assert_eq!(incoming(&w), 0, "a miss puts all of it back:\n{said}");
         // The host's own tokens, each with a file naming itself, and a
         // live that refuses the swap's move.
         for t in TokenDir::ALL {
@@ -978,8 +983,8 @@ fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named(
         let holder = std::thread::spawn(move || {
             while !holds.load(Ordering::Relaxed) && began.elapsed() < Duration::from_secs(10) {
                 if !holding.exists() {
-                    let parent = holding.parent().unwrap();
-                    let _ = fs::create_dir_all(parent);
+                    // Never its parent: the swap moves state/ aside too, and one
+                    // made in its place would keep the import from putting it back.
                     // The token is written only when this thread made the
                     // directory: a directory that came back under the
                     // check is the import's own, and its file is no
@@ -999,6 +1004,7 @@ fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named(
         holder.join().unwrap();
         chmod(&live, 0o755);
         if !r.out.contains("could not put back the tokens") {
+            said = r.out;
             continue;
         }
         // The stuck path was walked: the swap's refusal, then the words

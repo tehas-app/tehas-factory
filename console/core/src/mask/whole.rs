@@ -26,12 +26,15 @@
 //! line separator. All of the above reads a text as it came and as each such
 //! program shows it. What any of these readings hides is hidden, at its place.
 //!
+//! Behind all this the text is read once more for values with the escapes of a JSON text,
+//! as [`escapes`] reads them. A line with one that is not hidden at its place is left out.
+//!
 //! The text read is bounded, and so are the forms, so a text costs what its
 //! size at most allows, whatever stands in it.
 
 use super::{
-    apart, entry_spans, is_format, sums::Sums, trace::Trace, traced, Values, ENV_SECRETS, SUMS,
-    UNBUILT,
+    apart, entry_spans, escapes, in_order, is_format, sums::Sums, trace::Trace, traced, Values,
+    ENV_SECRETS, SUMS, UNBUILT,
 };
 use crate::grammar::APPROVAL_HOWS;
 use crate::outcome::STATUSES;
@@ -117,6 +120,15 @@ pub fn one_line(text: &str, most: usize) -> String {
     masked_by(held(), text, most)
 }
 
+/// The whole of a text as one line, as the masks leave it by what stands there. None
+/// where it holds a value with escapes that they do not hide.
+pub(super) fn one_line_as_it_stands(text: &str) -> Option<String> {
+    let line = line_by(held(), text, usize::MAX, ONE_LINE);
+    escaped(held(), text, &line, ONE_LINE.left_out)
+        .is_empty()
+        .then_some(line.text)
+}
+
 /// The same for a program with masks of its own: `masks` hides on a line all
 /// that they hide, [`MaskedLine::mask`] among them. Nothing is shown at a place
 /// that `masks` alone hide.
@@ -125,6 +137,16 @@ pub fn one_line_by(text: &str, most: usize, masks: &dyn Fn(&mut MaskedLine)) -> 
 }
 
 fn by_masks(held: Held, text: &str, most: usize, masks: &dyn Fn(&mut MaskedLine)) -> String {
+    let line = by_masks_as_it_stands(held, text, most, masks);
+    line_read(held, text, line, ONE_LINE.left_out)
+}
+
+fn by_masks_as_it_stands(
+    held: Held,
+    text: &str,
+    most: usize,
+    masks: &dyn Fn(&mut MaskedLine),
+) -> Line {
     let way = Way {
         read: &|c| Some(spaced(c)),
         left_out: ONE_LINE.left_out,
@@ -187,22 +209,44 @@ pub fn text(text: &str, most: usize) -> String {
     text_by(held(), text, most)
 }
 
+/// The same, and beside it the text with no line left out for a value with escapes: by
+/// that one a caller that cuts once more knows where its cut falls.
+pub(crate) fn text_to_cut(text: &str, most: usize) -> (String, String) {
+    text_both(held(), text, most)
+}
+
 fn text_by(held: Held, text: &str, most: usize) -> String {
+    text_both(held, text, most).0
+}
+
+fn text_both(held: Held, text: &str, most: usize) -> (String, String) {
     let masked = |text| line_by(held, text, most, LINES);
     let mut out = masked(text);
     let keep = room(most);
     let fits = held.longest.saturating_mul(STRETCH) <= most;
-    if fits && text.len() > keep && out.chars().nth(most).is_none() {
+    if fits && text.len() > keep && out.text.chars().nth(most).is_none() {
         // The bound fell into a long run without white space, which was left
         // out whole. Its start is shown when its end, where half a secret may
         // stand, is as far behind what is shown as that is long.
         let all = masked(&text[..text.floor_char_boundary(keep)]);
         let stays = |c: &char| !LINES.left_out.iter().any(|out| out(*c));
-        if all.chars().skip(most).filter(stays).nth(most).is_some() {
+        if all
+            .text
+            .chars()
+            .skip(most)
+            .filter(stays)
+            .nth(most)
+            .is_some()
+        {
             out = all;
         }
     }
-    out.chars().take(most).collect()
+    let found = escaped(held, text, &out, LINES.left_out);
+    let as_many = escapes::ends(&text[..out.end]) == escapes::ends(&out.text);
+    // Cut before a line is left out, so no text behind the cut takes its room.
+    let cut: String = out.text.chars().take(most).collect();
+    let out = escapes::without(&found, as_many, cut.clone());
+    (out.chars().take(most).collect(), cut)
 }
 
 /// Whether a program that shows a masked text leaves the character out.
@@ -274,10 +318,66 @@ pub fn word(text: &str, keep: fn(char) -> bool, most: usize) -> Option<String> {
 }
 
 fn masked_by(held: Held, text: &str, most: usize) -> String {
-    line_by(held, text, most, ONE_LINE)
+    let line = line_by(held, text, most, ONE_LINE);
+    line_read(held, text, line, ONE_LINE.left_out)
 }
 
-fn line_by(held: Held, text: &str, most: usize, show: Show) -> String {
+/// One line, so a value with escapes that is not hidden at its place leaves none of it.
+fn line_read(held: Held, text: &str, line: Line, left_out: &[LeftOut]) -> String {
+    if escaped(held, text, &line, left_out).is_empty() {
+        line.text
+    } else {
+        "***".to_string()
+    }
+}
+
+/// The lines of `text` that hold a value with escapes, start in what `line` was made of,
+/// and are not all hidden there at their places. A value is looked for in the text as it
+/// came and without each of `left_out`: a character that is left out later can part it.
+fn escaped(held: Held, text: &str, line: &Line, left_out: &[LeftOut]) -> Vec<Range<usize>> {
+    // One that starts in what is kept is read whole.
+    let read = held.longest.saturating_mul(escapes::ESCAPED) + 64;
+    let text = &text[..text.floor_char_boundary(line.end.saturating_add(read))];
+    let lines = |text: &str, end: usize, hidden: Vec<Range<usize>>| {
+        #[cfg(test)]
+        tests::passed(text.len());
+        // Two that touch are one place: nothing between them is shown.
+        let hidden = in_order(hidden);
+        escapes::lines(held.values, held.sums, text, false, (end, &hidden))
+    };
+    let mut found = lines(text, line.end, line.hidden.clone());
+    // A text with no escape has none without a character either.
+    if text.contains('\\') {
+        for out in left_out.iter().filter(|out| text.contains(**out)) {
+            // No line end is left out, so a line has the same number there.
+            let shown = Form::by(text, |c| Some(c).filter(|c| *c == '\n' || !out(*c)));
+            let end = shown.from.partition_point(|from| *from < line.end);
+            found.extend(lines(&shown.text, end, shown.places(&line.hidden)));
+        }
+    }
+    apart(found)
+}
+
+/// A text as the masks leave it by what they read in it, how much of the text was kept
+/// for it, and the places they hid there, in order and apart.
+struct Line {
+    text: String,
+    end: usize,
+    hidden: Vec<Range<usize>>,
+}
+
+impl Line {
+    /// Of a text of which no part can be kept.
+    fn none() -> Line {
+        Line {
+            text: "***".to_string(),
+            end: 0,
+            hidden: Vec::new(),
+        }
+    }
+}
+
+fn line_by(held: Held, text: &str, most: usize, show: Show) -> Line {
     let way = Way {
         read: &|c| Some((show.show)(c)).filter(|c| !is_format(*c)),
         left_out: show.left_out,
@@ -306,9 +406,9 @@ fn hidden_by(
     most: usize,
     way: &Way,
     masks: &dyn Fn(Trace) -> Trace,
-) -> String {
+) -> Line {
     let Some(Kept { text, readings }) = kept(held, text, most, way) else {
-        return "***".to_string();
+        return Line::none();
     };
     let mut readings = readings.iter();
     let masked = |reading: &Reading| {
@@ -317,10 +417,11 @@ fn hidden_by(
         Masked::of(Form::by(text, read), reading, masks)
     };
     let Some(mut first) = readings.next().map(masked) else {
-        return "***".to_string();
+        return Line::none();
     };
+    let end = text.len();
     if readings.len() == 0 {
-        return first.out.hiding(&first.line.text, first.beside);
+        return first.written(end);
     }
     let known = first.settled();
     let shown = |at: usize| {
@@ -340,7 +441,7 @@ fn hidden_by(
         });
         first.beside.extend(first.line.places(&more));
     }
-    first.out.hiding(&first.line.text, first.beside)
+    first.written(end)
 }
 
 /// A line that the masks went over, and what is hidden beside that. The places
@@ -384,6 +485,15 @@ impl Masked {
             }));
         }
         Masked { line, out, beside }
+    }
+
+    /// The line as it is written, of the first `end` bytes of a text.
+    fn written(self, end: usize) -> Line {
+        Line {
+            hidden: self.hidden(),
+            text: self.out.hiding(&self.line.text, self.beside),
+            end,
+        }
     }
 
     /// The places it hides in the text as it came, in order and apart.
@@ -473,7 +583,10 @@ fn word_by(held: Held, text: &str, keep: fn(char) -> bool, most: usize) -> Optio
     }
     let masked = match held.values {
         Values::Unbuilt => None,
-        Values::Steps(_) => filtered(&line_by(held, text, most, WORD)),
+        Values::Steps(_) => {
+            let line = line_by(held, text, most, WORD);
+            filtered(&line_read(held, text, line, WORD.left_out))
+        }
     };
     Some(masked.unwrap_or_else(|| WITHHELD.to_string()))
 }
@@ -771,6 +884,29 @@ fn escape(after: &str) -> Option<(char, usize)> {
     Some((c, 1))
 }
 
+/// A text of one line and one of several, cut at `most`, as the masks leave it by what
+/// stands there and as the doors give it.
+#[cfg(test)]
+pub(super) fn both(
+    (values, sums, longest): (&Values, Option<&Sums>, usize),
+    text: &str,
+    most: usize,
+) -> [(&'static str, String, String); 2] {
+    let held = Held {
+        values,
+        sums,
+        given: longest,
+        longest,
+    };
+    let without = |door: &dyn Fn(Held, &str) -> String| escapes::unread(|| door(held, text));
+    let one = |held: Held, text: &str| masked_by(held, text, most);
+    let lines = |held: Held, text: &str| text_by(held, text, most);
+    [
+        ("one line", without(&one), one(held, text)),
+        ("several lines", without(&lines), lines(held, text)),
+    ]
+}
+
 /// What a way out made of a text: the line it read, what it wrote, and the line
 /// with the values hidden as they were given, and in any form.
 #[cfg(test)]
@@ -826,7 +962,7 @@ pub(super) fn masked_ways(
             any,
             by_masks(held, text, most, &mask),
         ),
-        made("line_by", LINES, any, line_by(held, text, most, LINES)),
+        made("line_by", LINES, any, line_by(held, text, most, LINES).text),
         made("text", LINES, any, text_by(held, text, most)),
         made("word", ONE_LINE, no_blank, word),
     ]

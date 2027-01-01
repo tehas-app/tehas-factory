@@ -83,6 +83,20 @@ pub fn packages(json: &str) -> Option<Vec<String>> {
     names.map(|p| Some(p["name"].as_str()?.into())).collect()
 }
 
+/// Each package of the workspace with its folder relative to the checkout, as
+/// `console/xtask/lean`, from `cargo_metadata`'s output.
+pub fn folders(json: &str) -> Option<Vec<(String, String)>> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let root = v.get("workspace_root")?.as_str()?;
+    let mut out = Vec::new();
+    for pkg in v.get("packages")?.as_array()? {
+        let manifest = plain(pkg.get("manifest_path")?.as_str()?);
+        let rel = manifest.strip_prefix(root)?.strip_suffix("/Cargo.toml")?;
+        out.push((pkg.get("name")?.as_str()?.into(), format!("console{rel}")));
+    }
+    Some(out)
+}
+
 /// The package and the source of each command of the workspace that cargo
 /// builds with no feature asked for, from `cargo_metadata`'s output.
 pub fn commands(json: &str) -> Option<Vec<(String, PathBuf)>> {

@@ -1,7 +1,8 @@
 //! The commands `.pi/work.json` gives pi-rukas's lean driver: `lean-test` runs
-//! one test target's file, `lean-roster` runs every test target of the
-//! workspace and writes a JUnit report of each test, which lean compares
-//! between the head and the base of a run, and `lean-format` formats one
+//! one test target's file, `lean-roster` runs the test targets src/choose.rs
+//! chooses, every one of the workspace without a base, and writes a JUnit
+//! report of each test, which lean compares between the head and the base of
+//! a run, and `lean-format` formats one
 //! submitted test before lean freezes it.
 //!
 //! Lean freezes tests as files. A file is a test target of its own, or a
@@ -12,7 +13,7 @@
 //! another module's tests see; scripts/verify.sh is the check. Nor does it
 //! see tests that share one process under `cargo test`, where they run at
 //! once.
-//! The roster builds every target in one `cargo test`, which runs them one
+//! The roster builds its targets in one `cargo test`, which runs them one
 //! after another through src/program.rs: it keeps each program's output
 //! apart, which ties a result to its target.
 //!
@@ -908,7 +909,7 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
         cargo.args(["--no-run", "--no-fail-fast"]);
         let mut build = build(cargo, dir, &scope, &tests)?;
         mark.built(&build, &packages)?;
-        run(root, &asked, dir, Limits::default(), &mut build)?;
+        run(root, &asked, &asked, dir, Limits::default(), &mut build)?;
         let (mut status, mut failed) = (0, false);
         for t in readers {
             let name = format!("{}::{}", t.package, t.target);
@@ -1065,6 +1066,7 @@ const FIRST: &[&str] = &["dispatch_taken_off"];
 fn run(
     root: &Path,
     asked: &[&Target],
+    named: &[&Target],
     dir: &Path,
     limits: Limits,
     build: &mut Build,
@@ -1102,16 +1104,19 @@ fn run(
             .unwrap_or_default(),
     };
     let built = |src: &Path| build.programs.contains_key(src);
-    let (good, broken): (Vec<&Target>, Vec<&Target>) = asked.iter().copied().partition(|t| {
+    let good = |t: &&Target| {
         built(&root.join(&t.file))
             && commands
                 .iter()
                 .all(|(package, src)| *package != t.package || built(src))
-    });
+    };
     // --test takes a name in every package, so a target that shares its name
-    // with a broken one runs by its package.
-    let (twins, alone): (Vec<&Target>, Vec<&Target>) = good
-        .into_iter()
+    // with a broken one, asked or not, runs by its package.
+    let broken: Vec<&Target> = named.iter().copied().filter(|t| !good(t)).collect();
+    let (twins, alone): (Vec<&Target>, Vec<&Target>) = asked
+        .iter()
+        .copied()
+        .filter(good)
         .partition(|t| broken.iter().any(|b| b.target == t.target));
     let names = || alone.iter().map(|t| t.target.as_str());
     let laws = timed::targets();
@@ -1166,13 +1171,23 @@ fn settle(root: &Path, all: &[Target]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `lean-roster`: run every target and write the report. 0 when every test
+/// `lean-roster`: run the `asked` targets (src/choose.rs) and write the report. 0 when every test
 /// passed, 1 when one failed or has no verdict or a target did not build, 2
 /// when a built target failed with no failing test or the report could not be written: lean
 /// reads that as a broken bench, not a verdict. A program that runs longer
 /// than its limit is ended, and its unfinished tests failed.
-pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits) -> u8 {
-    let (scope, tests) = (["--workspace"], ["--test", "*"]);
+pub fn run_roster(
+    root: &Path,
+    all: &[Target],
+    asked: &[&Target],
+    report_to: &Path,
+    limits: Limits,
+) -> u8 {
+    let names: BTreeSet<&str> = asked.iter().map(|t| t.target.as_str()).collect();
+    // --test takes a name in every package, so the build holds those of the
+    // packages not asked too.
+    let named: Vec<&Target> = all.iter().filter(|t| names.contains(&*t.target)).collect();
+    let (scope, tests) = (["--workspace"], tests(&names));
     let begun = Instant::now();
     let status = in_folder(|dir| {
         settle(root, all)?;
@@ -1186,8 +1201,7 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
             eprintln!("{}", build.stderr);
         }
         let built = begun.elapsed().as_secs();
-        let asked: Vec<&Target> = all.iter().collect();
-        let (scratch, places) = run(root, &asked, dir, limits, &mut build)?;
+        let (scratch, places) = run(root, asked, &named, dir, limits, &mut build)?;
         eprintln!(
             "lean-roster: built in {built} s, ran in {} s, {} programs at once ({})",
             begun.elapsed().as_secs() - built,
@@ -1197,6 +1211,7 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
         Ok(write_report(
             root,
             all,
+            asked,
             &build,
             dir,
             &scratch.left()?,
@@ -1211,11 +1226,11 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
 
 /// The programs that took longest and those that ended last, with their times
 /// from the start of the first: what a roster's length hangs on.
-fn slowest(all: &[Target], ran: &[Option<(SystemTime, Duration)>]) -> String {
+fn slowest(asked: &[&Target], ran: &[Option<(SystemTime, Duration)>]) -> String {
     let mut rows: Vec<(SystemTime, Duration, &Target)> = ran
         .iter()
-        .zip(all)
-        .filter_map(|(r, t)| r.map(|(begun, took)| (begun, took, t)))
+        .zip(asked)
+        .filter_map(|(r, t)| r.map(|(begun, took)| (begun, took, *t)))
         .collect();
     let Some(first) = rows.iter().map(|r| r.0).min() else {
         return String::new();
@@ -1244,6 +1259,7 @@ const EMPTY: &str = "(nothing left)";
 fn write_report(
     root: &Path,
     all: &[Target],
+    asked: &[&Target],
     build: &Build,
     dir: &Path,
     left: &[String],
@@ -1252,7 +1268,7 @@ fn write_report(
     let mut runs = Vec::new();
     let mut ran = Vec::new();
     let mut status = 0;
-    for t in all {
+    for &t in asked {
         let out = build.left(root, dir, t).unwrap_or_default();
         let stdout = out.stdout;
         ran.push(out.ran);
@@ -1303,7 +1319,7 @@ fn write_report(
         }
         runs.push((t.clone(), cases));
     }
-    eprint!("{}{}", timed::said(&runs), slowest(all, &ran));
+    eprint!("{}{}", timed::said(&runs), slowest(asked, &ran));
     for t in gone(NO_TESTS, all) {
         eprintln!(
             "lean-roster: {}::{} is listed as a program of no tests and is gone",
@@ -1563,6 +1579,7 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
             Some((begun, Duration::from_secs(took)))
         };
         let all = all();
+        let all: Vec<&Target> = all.iter().collect();
         let said = slowest(&all, &[at(45, 15), None, at(0, 50)]);
         let lines: Vec<&str> = said.lines().collect();
         let (short, long) = ("  45 to 60: console::surface", "  0 to 50: tehas-mcp::mcp");

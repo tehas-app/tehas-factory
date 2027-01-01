@@ -61,7 +61,7 @@ pub fn main(given: &[String]) -> u8 {
         return 64;
     };
     if repo.split_once('/').is_none() {
-        eprintln!("console tickets: {repo} is not owner/name");
+        eprintln!("console tickets: the repository given is not owner/name");
         return 64;
     }
     let dir = Path::new(dir);

@@ -451,7 +451,7 @@ fn the_runs_are_those_of_the_tools_by_every_filter_and_page() {
             "run",
         );
         assert_eq!(got["run"]["id"], id);
-        assert_eq!(got["run"]["logs"], json!([{"file": "err", "bytes": 9}]));
+        assert_eq!(got["run"]["logs"], json!([]));
     }
 }
 
@@ -1256,6 +1256,29 @@ fn the_full_sample_of_the_events_is_what_the_route_answers() {
     assert_eq!(got, sample("read-events.sample"));
 }
 
+// Harm: a reader of runs has logs masked outside the turns, and holds back those
+// who read a log, or takes a place that only the answer of a log needs.
+#[test]
+fn a_run_waits_for_its_turn_to_mask_a_log_and_keeps_no_place() {
+    let world = World::new("run-turn");
+    let runs = world.key(1, &[Right::Runs]);
+    let address = "/v1/runs/work-7-1792485967";
+    let log = world.factory.dirs.logs.join(ERR);
+    std::fs::write(&log, "one line\n").unwrap();
+    let held = world.factory.logs.take("another").ok().unwrap();
+    let got = ask(&world, &get(address, &runs));
+    assert_eq!(got.status, 503, "{got:?}");
+    drop(held);
+    let got = ask(&world, &get(address, &runs));
+    assert_eq!(got.status, 200, "{got:?}");
+    let got: Value = serde_json::from_str(&got.body).unwrap();
+    assert_eq!(got["run"]["logs"], json!([{"file": "err", "bytes": 9}]));
+    assert_eq!(world.factory.logs.counts(), (0, 0));
+    // Its size is known now, so it waits for nobody.
+    let _held = world.factory.logs.take("another").ok().unwrap();
+    assert_eq!(ask(&world, &get(address, &runs)).status, 200);
+}
+
 // Harm: a reader is built on a sample that no factory answers, or meets a
 // field that no sample shows. The rows are the samples' own, as the snapshot
 // has them, so nothing of a run is lost or renamed on its way.
@@ -1283,8 +1306,24 @@ fn the_full_samples_of_the_runs_are_what_the_routes_answer() {
     assert_eq!(lacks(&want["run"], &shape["properties"]["run"]), not_yet);
     let mut run = want["run"].clone();
     for log in run["logs"].as_array_mut().unwrap() {
-        *log = json!({"word": log["file"], "name": "work-12.log", "bytes": log["bytes"]});
+        let word = log["file"].as_str().unwrap();
+        let tail = if word == "transcript" {
+            String::new()
+        } else {
+            format!(".{word}")
+        };
+        let name = format!("work-12-261020-084604.jsonl{tail}");
+        let size = log["bytes"].as_u64().unwrap() as usize;
+        let text = "a line of 16 by\n".repeat(size / 16) + &"\n".repeat(size % 16);
+        std::fs::write(world.factory.dirs.logs.join(&name), text).unwrap();
+        // The snapshot has the size of the file, which is not told.
+        *log = json!({"word": word, "name": name, "bytes": 1});
     }
+    // One log more, whose file is gone.
+    run["logs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"word": "result", "name": ""}));
     // A key that is not of the contract goes no further.
     run["secretKey"] = json!("SECRET");
     world.put_runs(36_500, t, &[&run]);
@@ -1593,6 +1632,8 @@ fn an_answer_with_a_log_has_a_place_and_no_other_has_one() {
     let keys = [1, 2, 3, 4, 5].map(|n| world.key(n, &Right::ALL));
     let head = |key: &str| get(&good(Route::Log), key);
     let respond = |head: &str| respond(&world.factory, head.as_bytes(), now(), |_| Ok(())).0;
+    // The size of the run's log is taken here, and known from then on.
+    assert_eq!(respond(&get(&good(Route::Run), &keys[0])).status, 200);
     let mut held = Vec::new();
     for key in &keys[..4] {
         held.extend([respond(&head(key)), respond(&head(key))]);
@@ -1601,7 +1642,7 @@ fn an_answer_with_a_log_has_a_place_and_no_other_has_one() {
     assert_eq!(world.factory.logs.counts(), (8, 0));
     assert_eq!(ask(&world, &head(&keys[0])), Got::is(Refusal::TooMany));
     assert_eq!(ask(&world, &head(&keys[4])), Got::is(Refusal::Busy));
-    // What masks no log needs no place.
+    // What has no log in its answer needs no place.
     for route in Route::ALL.into_iter().filter(|r| *r != Route::Log) {
         assert_eq!(respond(&get(&good(route), &keys[0])).status, 200);
     }

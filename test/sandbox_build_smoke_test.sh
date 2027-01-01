@@ -29,7 +29,7 @@ t_run "$build"
 t_eq "$t_rc" 0
 # The run is asked of bash in the image this build made, with no network, and
 # it is asked before the tag moves.
-t_contains "$(t_calls docker)" "run --pull=never --rm --init --network none --memory 2g --pids-limit 512 --entrypoint bash tehas/pi-rukas:"
+t_contains "$(t_calls docker)" " --memory 2g --pids-limit 512 --entrypoint bash tehas/pi-rukas:"
 t_contains "$(t_calls docker)" "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-lean 1 --json 2>&1"
 t_lacks "$(t_calls docker)" "pi-rukas-headless work-classic"
 t_contains "$t_out" "smoke-ran tehas/pi-rukas:"

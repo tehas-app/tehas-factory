@@ -1233,8 +1233,9 @@ What comes back on the issue is one comment of the bot's:
   The reply points to this section for the marked comment's first line and
   does not quote it.
   The line is the rule's own words, with at most the HTTP status, limit,
-  timeout or connection words of what git or gh said. What the command said
-  can quote a commit subject of the cycle, so it goes to the log only.
+  timeout or connection words of what git or gh said. What git or docker said
+  is not shown, for it can quote what the cycle wrote: the log names the faults
+  of a fixed list that stood in it.
 
 An ask whose label events, comments or approval record cannot be read waits
 with the label on for the next poll. Each ask taken leaves one line in
@@ -1242,7 +1243,10 @@ with the label on for the next poll. Each ask taken leaves one line in
 (<label|millwright>): <reason>` or `finish #<n>: refused, asked by <who>:
 <why>`, which the MCP server's `factory_decisions` answers as the decision
 `finish`. A refusal on a command's failure is preceded by `the finish of #<n>
-was refused, the command said: <its first line>`.
+was refused, the command said: <what>`. That is what the finish itself knows of
+the call, such as that it did not end in its time; or the faults of a fixed list
+that the command named, as in `Connection refused (rest hidden)`; or
+`its own words are not shown`.
 
 ### A cycle whose push or pull request GitHub failed
 
@@ -1411,7 +1415,9 @@ dispatcher's log says so.
    `Descriptor:` and `Type:`, and a section `Prior context inventory` that
    repeats the request and the briefs it was given. Tehas takes the form out
    before it shows the plan. What the inventory holds from elsewhere stays,
-   and so does the rest of the plan. A plan whose form looks different, or
+   and so does the rest of the plan. Your request in the block tehas had the
+   planner place stays as you wrote it, even when it is an earlier plan in
+   that form. A plan whose form looks different, or
    that has no criteria, is left as the planner wrote it, and the checks
    below refuse it.
    - **Update this issue** makes the plan, exactly as shown, proposals
@@ -1798,6 +1804,14 @@ When the planner refuses the layout, the session ends its turn with a comment
 that says so, and no plan is written; the layout and the image then do not
 match, so update both. With an older planner a session plans as before.
 
+The check that refuses a plan which echoes the planner's brief or holds its
+placeholders reads the whole plan except your request in the one block tehas
+had the planner place: the block whose id and hash are those of the request
+the session handed over, and whose text matches that hash. Your request may
+quote an earlier plan and still be kept. A second request block, a block with
+another id or hash, and one written inside another block or a quote are read
+as any other text of the plan.
+
 After a plan is written onto the issue, tehas reads the issue back. The plan
 counts only when the issue holds it as it was written, with its request block
 matching its hash and named by the contract; tehas notes the plan as written
@@ -2128,9 +2142,9 @@ exits 78.
   refused leaves `~/tehas/state/push-fault.json` (see
   [the sandbox cannot push](/troubleshooting#the-sandbox-cannot-push)), and
   while that file stands the poll starts neither and logs
-  `holding: the sandbox cannot push: <git's line> (<login>)` once, so every
+  `holding: the sandbox cannot push: <reason> (<login>)` once, so every
   ready issue does not fail the same check in turn. `tehas status` says
-  `push      the sandbox cannot push: <git's line> (<login>)` and
+  `push      the sandbox cannot push: <reason> (<login>)` and
   `tehasbot health` fails the page with it, so the host says it without anyone
   reading the log.
   Once the file is ten minutes old the poll starts a push probe,
@@ -2393,10 +2407,13 @@ something the next build makes again. `tehasbot clean`, from
 `tehas-clean.timer` once an hour (the first time 15 minutes after boot),
 removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
 
-- the build output of a kept workspace: every directory anywhere under
+- the build output of a kept workspace: the directories under
   `~/tehas/work/<name>-<issue>` whose name is one of `TEHAS_CLEAN_DIRS`, the
-  toolchain names listed in [Commands](/tools), and `<name>-<issue>.state/cache`,
-  the cycle's copy of the code index. The trees beside the workspace are walked
+  toolchain names listed in [Commands](/tools), when git ignores all that is in them, but none
+  inside a directory with a dot that is not in the list, and
+  `<name>-<issue>.state/cache`, the cycle's copy of the code index. A directory of the
+  project's own by such a name stays ([tehasbot clean](/tools-clean#tehasbot-clean)).
+  The trees beside the workspace are walked
   as roots of their own: `<name>-<issue>.before-retry.<time>`, the workspaces that
   retries set aside, and the worktrees of a cycle under either. The runner of this host
   makes them in a directory of its own inside the workspace, two levels under its
@@ -2405,20 +2422,22 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
   reporting the issue walked. A cycle
   makes its worktrees in the workspace it was given, under a dot-name, and
   leaves them with a clone of their own and that clone's build output under them,
-  so the walk of the workspace, which enters no dot-name, reaches none of them.
+  so the walk of the workspace, which enters no directory with a dot but one that
+  `TEHAS_CLEAN_DIRS` names, does not reach them by the default list. A directory that
+  holds a repository stays, so a worktree stays under a name of the list too.
   An issue kept only by the tree a retry moved aside - the workspace of the cycle
   that merged is gone - is walked too. A worktree that is a symlink is not walked:
   a link there stands outside the workspace and is left while the roots beside it
   are taken. A kept workspace is never built in again -
   every cycle clones fresh - and the dispatcher's sweep takes the whole of
-  it later. A directory that holds cargo's `CACHEDIR.TAG` is build output
-  whatever name an agent gave it, here and at a cycle's end. The issue's lock is held while they go, so no cycle starts in it,
+  it later. A directory that holds cargo's `CACHEDIR.TAG` is taken for build output
+  whatever name an agent gave it, on the same terms, here and at a cycle's end. The issue's lock is held while they go, so no cycle starts in it,
   and a workspace touched within the age is left alone, the tree of a retry and
   the worktrees beside it being part of that age rule. Nothing is removed
   under a lock that is not there: an issue whose lock file is gone is left
   alone, because the cleaner cannot tell a finished cycle from a removed lock.
   `.git`, the sources, uncommitted changes, `memory` and `sessions` stay for a
-  person to read, and no dot-name is entered. A cycle that ends takes the same
+  person to read, and no other directory with a dot is entered. A cycle that ends takes the same
   build output itself, under the lock it still holds, so the age rule only
   catches what a cycle killed before its end left behind. The same run removes
   what a killed cycle left under `TEHAS_SCRATCH_DIR`, whatever its age, once the

@@ -318,8 +318,7 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 fn text(v: &Value, max: usize) -> Option<String> {
-    v.as_str()
-        .map(|s| mask::mask(s).chars().take(max).collect::<String>())
+    v.as_str().map(|s| mask::mask_cut(s, max))
 }
 
 fn word(v: &Value) -> Option<String> {

@@ -78,10 +78,11 @@ fn listed_within(
 ) -> Result<Vec<u8>, String> {
     let at = format!("{commit}^{{commit}}");
     let words = [&["ls-tree", "-z", "--full-tree"], args, &[&at]].concat();
-    let done = Host.run(&Cmd {
+    let ls_tree = Cmd {
         within: Some(within),
         ..local_git(clone, &words)
-    });
+    };
+    let done = Host.run(&ls_tree).without_command();
     let shown = clone.display();
     match done.over {
         Some(Over::Late) => Err(format!(
@@ -93,7 +94,7 @@ fn listed_within(
         None if done.ok => Ok(done.out),
         None if done.exit.is_none() => Err(format!(
             "cannot list the tree of {shown}: {}",
-            super::shown(&done.err, false)
+            done.told()
         )),
         None => Err(format!("no commit {commit} in {shown}")),
     }

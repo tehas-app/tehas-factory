@@ -10,7 +10,7 @@ tree=$T/tree
 g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
 fresh() {
   rm -rf "$tree" "$T/cargo-tmp"; rm -f "$T/leak" "$T/fail" "$T/nored" "$T/big"
-  mkdir -p "$tree/scripts" && cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/" && : >"$tree/scripts/architecture.py"
+  mkdir -p "$tree/scripts" && cp "$T_ROOT/scripts/verify.sh" "$T_ROOT/scripts/target-ref.sh" "$tree/scripts/" && echo 'print("## Architecture test")' >"$tree/scripts/architecture.py"
   for s in check-generic check-bash-lines check-test-lines test select-tests; do printf '#!/usr/bin/env bash\nexit 0\n' >"$tree/scripts/$s.sh"; done && chmod +x "$tree/scripts/"*.sh
   g init -q -b main && g commit -q --allow-empty -m base && g update-ref refs/remotes/origin/main HEAD
 }

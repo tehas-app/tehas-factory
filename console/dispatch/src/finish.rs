@@ -31,7 +31,7 @@ use tehas_core::events::{
 };
 use tehas_core::hold::{Held, HELD_ACCOUNT};
 use tehas_core::log_line;
-use tehas_core::text::{disarm, masked};
+use tehas_core::text::disarm;
 use tehas_core::time::from_iso;
 use tehas_ports::{BlueprintNo, FinishMarker, FinishResult, Marker};
 
@@ -283,7 +283,9 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
     if reason.is_empty() {
         return Err("its comment gives no reason after the marker".into());
     }
-    Ok(masked(reason).chars().take(REASON_MAX).collect())
+    // The log joins its lines, so it is given whole or not at all.
+    let whole = tehas_core::mask::text_whole(reason, REASON_MAX, &|_| true);
+    Ok(whole)
 }
 
 /// How the `clear` of a doubt ends where the ask is over and its label off.
@@ -522,7 +524,7 @@ pub const ASK_FORM: &str = "the tehas manual gives its first line under Finishin
 
 /// A text as one short line, masked before it is cut.
 fn one_line(t: &str) -> String {
-    let flat: String = masked(t)
+    let flat: String = tehas_core::question::masked(t, LINE_MAX)
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
@@ -647,9 +649,9 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
     }
 }
 
-/// What the command that refused said, from the line `tehas-cycle finish`
+/// What is told of the command that refused, from the line `tehas-cycle finish`
 /// prints before its refusal, as a line for the poll's log. The issue is told
-/// only the refusal: this line can quote what the cycle wrote.
+/// only the refusal.
 pub fn said(n: u64, ran: &Ran) -> Option<String> {
     let lead = format!("tehas-cycle: finish: #{n}: the command said: ");
     ran.err

@@ -539,14 +539,14 @@ fn a_malformed_scratch_disk_in_a_commented_file_is_78_and_asks_the_host_nothing(
         "# not an absolute path",
         "TEHAS_SCRATCH_DIR=scratch",
     ]);
-    refused(&w, "", "TEHAS_SCRATCH_DIR is not an absolute path");
+    refused(&w, "", "TEHAS_SCRATCH_DIR=scratch is not an absolute path");
 }
 
 #[test]
 fn malformed_settings_are_78_and_ask_the_host_nothing() {
     let w = host();
     w.minimal(&["TEHAS_SCRATCH_DIR=scratch"]);
-    refused(&w, "", "TEHAS_SCRATCH_DIR is not an absolute path");
+    refused(&w, "", "TEHAS_SCRATCH_DIR=scratch is not an absolute path");
 }
 
 #[test]

@@ -300,6 +300,7 @@ fn no_programs(tree: &str, objects: &Path) -> Result<Vec<String>, String> {
                 status: Some(said.rc),
                 out: text(&said.out),
                 err: text(&said.err),
+                ours: None,
             },
             Ok(None) => missing("they are too many"),
             Err(why) => missing(&format!("git could not be run: {why}")),

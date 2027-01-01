@@ -22,11 +22,11 @@ t_xtask || {
 fresh() {
   rm -rf "$repo"
   mkdir -p "$repo/scripts" "$repo/test/fixtures/headless-x" "$repo/lib" "$repo/libexec" "$repo/docs" "$repo/host/fun"
-  cp "$T_ROOT/scripts/test.sh" "$T_ROOT/scripts/verify.sh" "$repo/scripts/"
+  cp "$T_ROOT/scripts/test.sh" "$T_ROOT/scripts/verify.sh" "$T_ROOT/scripts/target-ref.sh" "$repo/scripts/"
   printf '#!/usr/bin/env bash\nexec "%s" select-tests --root "$(cd "$(dirname "$0")/.." && pwd)" "$@"\n' "$T_XTASK" >"$repo/scripts/select-tests.sh"
   chmod +x "$repo/scripts/select-tests.sh"
   for s in check-generic check-bash-lines check-test-lines; do printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/$s.sh" && chmod +x "$repo/scripts/$s.sh"; done
-  : >"$repo/scripts/architecture.py"
+  echo 'print("## Architecture test")' >"$repo/scripts/architecture.py"
   : >"$repo/test/lib.sh"
   t_stub shellcheck 'exit 0'
   rm -f "$T/bin/cargo" "$T/cargo-args" "$T/cargo-fails"
@@ -56,6 +56,7 @@ workspace() { # path
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
 {"name": "tehas-mcp", "manifest_path": "/w/mcp/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
+  {"name": "tehas-plugin-gate", "manifest_path": "/w/plugin-gate/Cargo.toml", "dependencies": []},
   {"name": "report", "manifest_path": "/w/report/Cargo.toml", "dependencies": [
     {"name": "store", "kind": "dev", "path": "/w/store"}]},
   {"name": "summary", "manifest_path": "/w/summary/Cargo.toml", "dependencies": [
@@ -151,9 +152,8 @@ while IFS=$'\t' read -r name dir; do
 done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [.name, "console" + (.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))] | @tsv')
 
-# A crate's tests that run a sibling's program find it from current_exe. A crate
-# that starts to has to be added to `runs` in the selector. These calls start no
-# sibling's program, and stay off the list while that is what they do.
+# A crate whose tests run a sibling's program from beside them is first in a
+# pair of `runs` (the selector's tests hold the pairs); these calls run none.
 # tehas-cycle's one call finds the lib/ beside its libexec/. The xtask's one
 # names itself, to run each check of scripts/test.sh as its own test-task. The
 # adapter host's one finds the component beside its program, the operator's one
@@ -186,25 +186,23 @@ own_rukas=$T_ROOT/console/ops/src/rukas.rs; t_contains "$(grep -A3 current_exe "
 own_holds=$T_ROOT/console/ops/src/holds.rs; t_contains "$(grep -A3 current_exe "$own_holds")" 'holds::tests::the_child_says_the_verb'
 own_view=$T_ROOT/console/ops/src/plugin/narrow_tests.rs; t_contains "$(grep -A8 current_exe "$own_view")" 'plugin::narrow::tests::the_view_has_no_other_bits'
 own_setup=$T_ROOT/console/ops/src/setup.rs; t_contains "$(grep -A3 current_exe "$own_setup")" 'setup::tests::the_files_home_child'
-own_asker=$T_ROOT/console/core/src/token_ask.rs; t_contains "$(grep -A3 current_exe "$own_asker")" 'token_ask::tests::the_child_names_the_program'
-own_sums=$T_ROOT/console/core/tests/mask_kept_sums.rs; t_contains "$(grep -A3 current_exe "$own_sums")" '"a_program_given_the_sums_alone_hides_the_client_secret_and_short_ones"' # itself again, with no home
+own_asker=$T_ROOT/console/core/src/token_ask.rs; t_contains "$(grep -A3 current_exe "$own_asker")" 'token_ask::tests::the_child_names_the_program'; own_store=$T_ROOT/console/store/src/tests.rs; t_contains "$(grep -A3 current_exe "$own_store")" '.map(|dir| dir.join("store"))'; own_pairs=$T_ROOT/console/xtask/src/select/tests.rs; t_contains "$(grep -A1 current_exe "$own_pairs")" 'line.contains("current_exe")' # the store's own program; and the word, sought in the sources
+own_sums=$T_ROOT/console/core/tests/mask_kept_sums.rs; t_contains "$(grep -A3 current_exe "$own_sums")" '"a_program_given_the_sums_alone_hides_the_client_secret_and_short_ones"'; own_law=$T_ROOT/console/cycle/tests/secret_settings/mod.rs; t_contains "$(grep -A4 current_exe "$own_law")" '.args(["--exact", name, "--nocapture"])'; own_poll=$T_ROOT/console/dispatch/tests/settings_secret_poll.rs; t_contains "$(grep -A1 current_exe "$own_poll")" '.args(["--exact", name, "--nocapture"])' # itself again, with no home; and a part of the settings each
+t_eq "$(grep -c current_exe "$own_poll")" 2; t_contains "$(grep -A1 current_exe "$own_poll")" '.join("tehas-cycle")' # its second finds the program of a finish, which `runs` names
 own_ask=$T_ROOT/console/core/src/question.rs; t_contains "$(grep -A1 current_exe "$own_ask")" 'question::tests::{name}' # itself again, with secrets of its own
 own_cut=$T_ROOT/console/core/src/plan.rs; t_contains "$(grep -A1 current_exe "$own_cut")" '"plan::tests::a_plan_is_masked_before_it_is_cut"'; own_apart_git=$T_ROOT/console/core/src/git_call.rs; t_contains "$(grep -A3 current_exe "$own_apart_git")" 'git_call::tests::the_child_reads' # and these two
-own_reader=$T_ROOT/console/core/src/testing.rs; t_contains "$(cat "$own_reader")" 'is_harness().then(crate::plugin::apart::asked)'; t_eq "$(grep -c current_exe "$own_reader") $(grep -A1 'fn is_harness' "$own_reader" | grep -c current_exe)" "3 1"; t_contains "$(grep -A3 current_exe "$own_reader")" '"testing::tests::a_test_program_has_none_of_the_machines_settings"'; t_contains "$(grep -A1 current_exe "$own_reader")" 'me.args(["--exact", law])'; t_contains "$(grep -A1 'let law' "$own_reader")" '"testing::tests::a_test_program_does_not_reach_the_tools_of_the_machine"' # a test program that reads a plugin's code for itself, and itself again, with a machine's settings and with another PATH
+own_reader=$T_ROOT/console/core/src/testing.rs; t_contains "$(cat "$own_reader")" 'is_harness().then(crate::plugin::apart::asked)'; t_eq "$(grep -c current_exe "$own_reader") $(grep -A1 'fn is_harness' "$own_reader" | grep -c current_exe)" "4 1"; t_contains "$(grep -A3 current_exe "$own_reader")" '"testing::tests::a_test_program_has_none_of_the_machines_settings"'; t_contains "$(grep -A3 current_exe "$own_reader")" '"testing::tests::the_runs_that_a_test_starts_share_one_copy_of_a_program"'; t_contains "$(grep -A1 current_exe "$own_reader")" 'me.args(["--exact", law])'; t_contains "$(grep -A1 'let law' "$own_reader")" '"testing::tests::a_test_program_does_not_reach_the_tools_of_the_machine"' # a test program that reads a plugin's code for itself, and itself again, with a machine's settings, with another PATH and for one copy of a program
 own_apart=$T_ROOT/console/core/src/plugin/apart/tests.rs; t_eq "$(grep -A4 current_exe "$own_apart" | grep -cE '[.]arg[(]WORD[)]|COPY|a_replaced_program_reads_on') $(grep -c current_exe "$own_apart")" "4 4" # itself as that reader, or a copy of itself
-own_kinds=$T_ROOT/console/core/src/mask/cut_tests.rs; t_contains "$(grep -A1 current_exe "$own_kinds")" 'mask::cut_tests::{test}' # itself again, with secrets of its own
+own_kinds=$T_ROOT/console/core/src/mask/cut_tests.rs; t_contains "$(grep -A1 current_exe "$own_kinds")" 'mask::cut_tests::{test}'; own_window=$T_ROOT/console/core/src/mask/window_tests.rs; t_contains "$(grep -A1 current_exe "$own_window")" 'mask::window_tests::{name}'; own_escaped=$T_ROOT/console/core/src/mask/escaped_tests.rs; t_contains "$(grep -A1 current_exe "$own_escaped")" 'mask::escaped_tests::{name}'; own_ways=$T_ROOT/console/core/src/mask/ways_tests.rs; t_eq "$(grep -A1 current_exe "$own_ways" | grep -cE '"--exact", (KEY|NAME)[]]') $(grep -c current_exe "$own_ways")" "2 2"; own_memory=$T_ROOT/console/core/tests/mask_memory.rs; t_contains "$(grep -A3 current_exe "$own_memory")" '.env(CASE, case.to_string())' # each itself again, with secrets of its own, the last for its memory
 own_dev=$T_ROOT/console/src/dev.rs
 t_contains "$(grep -A3 current_exe "$own_dev")" 'tokens_cmd_from'
 t_contains "$(grep -A4 'fn tokens_cmd_from' "$own_dev")" 'dev::tests::the_child_walks_the_dev_session_road'
 own_plan=$T_ROOT/console/src/plan/start.rs
 t_contains "$(grep -A3 current_exe "$own_plan")" 'tokens_cmd_from'
 t_contains "$(grep -A1 'fn tokens_cmd_from' "$own_plan")" 'child_cmd(exe, "the_child_walks_the_plan_session_road"'; t_contains "$(grep -A5 'fn child_cmd' "$own_plan")" '"plan::start::tests::{child}"'
-own_entry=$T_ROOT/console/ops/src/update/entry.rs
-t_contains "$(grep -A3 current_exe "$own_entry")" 'update::entry::tests::the_entry_child'
-own_ids=$T_ROOT/console/ops/src/ids.rs
-t_contains "$(grep -A5 current_exe "$own_ids")" 'program_of_the_release('
-own_judge=$T_ROOT/console/ops/src/update/judge.rs
-t_contains "$(grep -A3 current_exe "$own_judge")" 'update::judge::tests::the_move_child'
+own_entry=$T_ROOT/console/ops/src/update/entry.rs; t_contains "$(grep -A3 current_exe "$own_entry")" 'update::entry::tests::the_entry_child'
+own_ids=$T_ROOT/console/ops/src/ids.rs; t_contains "$(grep -A5 current_exe "$own_ids")" 'program_of_the_release('
+own_judge=$T_ROOT/console/ops/src/update/judge.rs; t_contains "$(grep -A3 current_exe "$own_judge")" 'update::judge::tests::the_move_child'
 own_confine=$T_ROOT/console/adapter/src/confine.rs
 t_contains "$(grep -A3 current_exe "$own_confine")" 'confine::tests::{name}'
 t_contains "$(grep 'const MARK' "$own_confine")" '"TEHAS_ADAPTER_CONFINE_LAW"'
@@ -215,7 +213,7 @@ own_record=$T_ROOT/console/adapter/src/child_tests.rs
 t_contains "$(grep -A3 current_exe "$own_record")" '.arg(LAW)'
 t_contains "$(grep 'const LAW' "$own_record")" '"child_tests::a_fenced_child_writes_its_served_call_to_the_record"'
 own_cause=$T_ROOT/console/analytics/src/tests.rs; t_contains "$(grep -B1 -A1 current_exe "$own_cause")" '"tests::a_cause_shows_nothing_that_the_mask_of_its_line_hides"' # itself again, with secrets of its own
-own_panic=$T_ROOT/console/mcp/src/read/program.rs; t_contains "$(grep -B1 -A1 current_exe "$own_panic")" 'read::program::tests::a_panic_says_where_and_not_what' # itself again, for a hook of the whole process
+own_panic=$T_ROOT/console/mcp/src/read/program.rs; t_contains "$(grep -B1 -A1 current_exe "$own_panic")" 'read::program::tests::a_panic_says_where_and_not_what'; own_park=$T_ROOT/console/mcp/src/park.rs; t_contains "$(grep -B6 -A1 current_exe "$own_park")" 'park::tests::no_line_of_a_value_with_line_ends_is_given' # itself again, for a hook of the whole process, and with a secret of its own
 own_health=$T_ROOT/console/ops/src/supervise.rs; t_contains "$(grep -A1 current_exe "$own_health")" '.args([LAW, "--exact"])'; t_contains "$(grep -A1 'const LAW' "$own_health")" 'supervise::tests::the_health_step_reads_the_environment_of_its_process'; own_way=$T_ROOT/console/ops/src/update/way.rs; t_contains "$(grep -A4 current_exe "$own_way")" 'update::way::tests::the_plain_child'
 own_ahead=$T_ROOT/console/ops/src/update/ahead.rs; t_contains "$(grep -A4 current_exe "$own_ahead")" 'update::ahead::tests::the_child_that_updates'
 own_engine=$T_ROOT/console/operator/src/main.rs
@@ -223,12 +221,12 @@ t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").joi
 own_units=$T_ROOT/console/operator/tests/it/user_units/mod.rs
 t_eq "$(grep -A3 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args([\n "--exact",\n "gate_real_laws::with_no_program_installed_nothing_listens",'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_rukas" -e "$own_holds" -e "$own_health" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_apart_git" -e "$own_reader" -e "$own_apart" -e "$own_kinds" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_ahead" -e "$own_cause" -e "$own_panic" -e "$own_engine" -e "$own_units" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_rukas" -e "$own_holds" -e "$own_health" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_apart_git" -e "$own_reader" -e "$own_apart" -e "$own_kinds" -e "$own_window" -e "$own_escaped" -e "$own_ways" -e "$own_memory" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_ahead" -e "$own_cause" -e "$own_panic" -e "$own_engine" -e "$own_units" -e "$own_law" -e "$own_poll" -e "$own_park" -e "$own_store" -e "$own_pairs" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"
 done | LC_ALL=C sort -u)
-listed=$(sed -n '/^pub const RUNS/,/;$/p' "$T_ROOT/console/xtask/src/select.rs" | grep -o '"[a-z-]*"' | tr -d '"' | LC_ALL=C sort -u)
+listed=$(sed -n '/^pub const RUNS/,/;$/p' "$T_ROOT/console/xtask/src/select.rs" | grep -o '("[a-z-]*"' | tr -d '("' | LC_ALL=C sort -u)
 t_eq "$called" "$listed"
 
 t_case "the real workspace: a change to the selector asks for the full gate"
@@ -283,13 +281,10 @@ t_eq "$t_rc" 0
 [ -e "$T/ran-c_test.sh" ] || t_bad "the new c_test.sh did not run"
 [ ! -e "$T/ran-a_test.sh" ] || t_bad "a_test.sh ran"
 
-t_case "verify.sh --changed with no change runs no test file"
+t_case "verify.sh --changed with no change runs no test file and says so, and is refused where TEHAS_VERIFY_REFUSE_EMPTY=1 asks"
 gitrepo
-t_run "cd '$repo' && bash scripts/verify.sh --changed"
-t_eq "$t_rc" 0
-t_contains "$t_out" "note  0 changed paths"
-t_contains "$t_out" "skip  shellcheck and the shell tests"
-t_lacks "$t_out" "ok    shellcheck"
+t_run "cd '$repo' && bash scripts/verify.sh --changed"; t_eq "$t_rc" 0; t_contains "$t_out" "note  0 changed paths"; t_contains "$t_out" "skip  the tests of the change (nothing differs from the merge base with origin/main;"; t_lacks "$t_out" "ok    shellcheck"
+t_run "cd '$repo' && TEHAS_VERIFY_REFUSE_EMPTY=1 bash scripts/verify.sh --changed"; t_eq "$t_rc" 1; t_contains "$t_out" "FAIL  the change: the work is already in origin/main: nothing differs from the merge base with it, so there is nothing to compare"
 [ ! -e "$T/ran-a_test.sh" ] || t_bad "a_test.sh ran"
 
 t_case "verify.sh --changed names a change with no test file and no linted script as a skip, not ok"
@@ -349,8 +344,8 @@ gitrepo
 workspace console/dispatch/src/poll.rs
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
-t_contains "$t_out" "ok    the tests of console store tehas-dispatch"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p store -p tehas-dispatch"
+t_contains "$t_out" "ok    the tests of console store tehas-cycle tehas-dispatch tehas-plugin-gate"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p store -p tehas-cycle -p tehas-dispatch -p tehas-plugin-gate"
 
 t_case "verify.sh --changed fails when a crate's tests fail"
 gitrepo

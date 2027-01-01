@@ -34,7 +34,7 @@ pub fn main(given: &[String]) -> u8 {
 /// Mark the issue's entry in the kept book lifted: the entry stands, but
 /// it names no hold, and the next poll lets the start by with the door
 /// never asked, so the lift works with the operator down or not. The lift
-/// is spent once it has carried its start, and a later no-answer may book
+/// is spent once its start has claimed the issue, and a later no-answer may book
 /// the issue again. Nothing stands to lift: nothing moves, and the command
 /// says so.
 fn lift(home: &Path, issue: u64) -> u8 {

@@ -477,7 +477,7 @@ Run `tehas dispatch --dry-run` and read what it prints.
   request stays. The poll decides the rest and ends with exit 1.
 - `remote: Repository not found.` and `fatal: repository
   'https://github.com/<owner>/<name>/' not found`, for a repository that is
-  there, or `no pi-rukas commit for PI_RUKAS_FOLLOW=…`: the repository is
+  there, or `no pi-rukas commit answers to PI_RUKAS_FOLLOW …`: the repository is
   private and is not the one of `TEHAS_REPO`. The factory's token reads that one
   alone, since 2.3 on every host, and its settings leave git no other credential
   helper for github.com. This concerns a private fork in `PI_RUKAS_REPO`, a
@@ -594,7 +594,7 @@ issue. The queue is kept and is taken up when the hold ends. The line is in
 | `systemctl gave no answer`, `docker gave no answer` | The command failed or was silent for ten seconds. Run `systemctl show tehas.slice -p FragmentPath -p ActiveState -p MemoryMax` and `docker info` by hand. |
 | `... cgroup.controllers does not list cpu, memory and pids` | The host's cgroup tree lacks a controller. Read `/sys/fs/cgroup/cgroup.controllers`. |
 | `TEHAS_CYCLE_RESERVE=... is more than a container may use here` | The reserve is above the slice's limit over `TEHAS_SLICE_CONTAINERS`. Set a lower `TEHAS_CYCLE_RESERVE` or `TEHAS_SLICE_CONTAINERS` in `instance.env`. The line names the host size the reserve needs. |
-| `TEHAS_CYCLE_RESERVE=... is not a size` | The word is no Docker size (a count of bytes with a `k`, `m` or `g`, at least 6m). `tehas_load` refuses it in `instance.env`, and the dispatcher's own check says the same, so this line comes from `console slice room` run with the name exported in the shell or set outside the load. `console slice room 0` prints that word in its fourth field, where a size is printed in bytes; the word is one field even when it holds a space, and `nosize` when the name is not set at all, so the reason and the note keep their places. A `pressure` figure too big to count is held as the slice stalling, not as the `0.00` of a slice that never stalled. Fix the word, not the slice: there is nothing in `/sys/fs/cgroup/tehas.slice` to read. |
+| `TEHAS_CYCLE_RESERVE=... is not a size` | The word is no Docker size (a count of bytes with a `k`, `m` or `g`, at least 6m). `tehas_load` refuses it in `instance.env`, and the dispatcher's own check says the same, so this line comes from `console slice room` run with the name exported in the shell or set outside the load. `console slice room 0` prints that word in its fourth field, where a size is printed in bytes, if it is shorter than eight characters and plain, such as `2gg`; for any other word, and when the name is not set at all, it prints `nosize`, so the reason and the note keep their places. The line names the setting alone then: `TEHAS_CYCLE_RESERVE is not a size`. A `pressure` figure too big to count is held as the slice stalling, not as the `0.00` of a slice that never stalled. Fix the word, not the slice: there is nothing in `/sys/fs/cgroup/tehas.slice` to read. |
 | `the slice's use could not be read: ...` | The rest of the line names the file and what was missing: `.../memory.pressure cannot be read` or `has no full avg60`, `.../memory.stat has no number for anon` (or `shmem`, `kernel`, `slab_reclaimable`), `.../memory.low cannot be read` or `is not a number`. Read that file as the tehas user. A kernel booted with `psi=0` has no `memory.pressure`: remove that option from the kernel command line. A kernel too old for the `kernel` line in `memory.stat` is read without it: kernel memory is then not counted. A `slab_reclaimable` line that is missing, as it is for a container that has just started, counts as 0: the slab counts as used, so that one container holds. If the directory is missing while systemd says the slice is active, look at `systemctl status tehas.slice`. A slice that is not active has no directory, and its cycles that have no container yet count at one reserve each. |
 
 The `slice` line reads `unknown: no poll has reported in 10 min` when no poll
@@ -1108,11 +1108,14 @@ To take the work out by hand, see
 ### The sandbox cannot push
 
 While the sandbox cannot push, `tehas work` records the fault in
-`~/tehas/state/push-fault.json` with the time, the bot's login and git's line,
+`~/tehas/state/push-fault.json` with the time, the bot's login and the reason,
 and the poll holds every start and every refresh while the file stands. The log has one line,
-`holding: the sandbox cannot push: <git's line> (<login>)`, and `tehas status`
-prints `push      the sandbox cannot push: <git's line> (<login>)` while the
-file stands.
+`holding: the sandbox cannot push: <reason> (<login>)`, and `tehas status`
+prints `push      the sandbox cannot push: <reason> (<login>)` while the
+file stands. The health page shows the reason to everybody who reaches it, so it
+names only the faults that git's words hold, such as `denied to (rest hidden)`, or
+says `its own words are not shown`. What git said whole is on the host, in
+`~/tehas/logs/work-<issue>-<time>.jsonl.preflight` of the start that found it out.
 
 The start that found it out parks nothing and asks nothing. Its issue gets one
 comment: this host cannot push, and nothing is wrong with the issue.
@@ -1137,7 +1140,8 @@ start runs. The log says `push probe: asking the sandbox whether it can push`.
 - **It cannot.** The fault is written fresh, and the next check is in ten
   minutes.
 - **The host could not ask**, for example with no cycle token or with Docker
-  down. The file stays, the log has a `WARN` line, and the next poll asks again.
+  down. The file stays, the log has a `WARN` line, and the next poll asks again. See
+  "The factory cannot reach Docker" below.
 
 `~/tehas/logs/dispatch-push-probe.log` says what the last check found. Running
 cycles and planning turns go on. To check at once, after a fix:
@@ -1158,6 +1162,27 @@ git -C ~/tehas/repos/<name> push --dry-run origin HEAD:refs/heads/tehas-prefligh
 When that push is refused too, the repository, not the container, is the
 problem. When it works, the fault is in what the sandbox is given: a token
 without Contents write, a remote that is not the app's, or an expired install.
+
+### The factory cannot reach Docker
+
+The poll starts no cycle then, and its log has a line that begins with
+`WARN: docker did not say which containers it has`. To see why, ask Docker in the
+way the factory's services do, as the tehas user:
+
+```
+systemd-run --user --pipe --wait --quiet docker info --format '{{.ServerVersion}}'
+```
+
+A version number means that Docker answers. Else Docker's own sentence stands
+there, here as its release 29 has it:
+
+| Docker says | What to do |
+| --- | --- |
+| `failed to connect to the docker API at unix:///var/run/docker.sock; ...`, or `Cannot connect to the Docker daemon at ...` | Docker does not run. Start it with `sudo systemctl start docker`. Where that fails, `sudo journalctl -u docker -n 50` says why. |
+| `permission denied while trying to connect to the docker API at ...` | The account may not open Docker's socket. `id -nG <user>` names its groups. Where `docker` is not among them, run `sudo usermod -aG docker <user>`. The services keep their old groups until the user manager starts again, so restart it afterwards, and also where the group was there already: `sudo systemctl restart user@<uid>.service`. That ends a running cycle too, so do first what [Bootstrap a host](/bootstrap#1-root-user) says about it. |
+
+It worked when the same command prints the version. The next poll goes on by
+itself.
 
 ### `existing-pr-detected`
 
@@ -1395,8 +1420,7 @@ so the update says so first:
 
 ```
 Cycle token:  CANNOT PUSH (tehas-app-bot[bot] was refused a dry-run push to origin)
-    remote: Write access to repository not granted.
-    fatal: unable to access 'https://github.com/tehas-app/tehas-factory.git/': The requested URL returned error: 403
+    returned error: 403, access to repository not granted (rest hidden)
 ```
 
 The update exits 1. What it installed stays installed. A drained factory stays

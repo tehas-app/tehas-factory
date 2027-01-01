@@ -2442,7 +2442,7 @@ mod tests {
     #[test]
     fn a_secret_across_the_width_of_a_diag_line_leaves_no_half() {
         let name = "watch::tests::a_secret_across_the_width_of_a_diag_line_leaves_no_half";
-        let secret = "first-half-4417\nsecond-half-9026";
+        let secret = "first-half-4q17\nsecond-half-9z26";
         if !crate::testenv::has_secret(name, secret) {
             return;
         }
@@ -2452,7 +2452,7 @@ mod tests {
             let got = String::from_utf8(diag(line.as_bytes())).unwrap();
             assert!(got.starts_with("[pi-rukas] WARN eee"), "{got}");
             assert!(got.len() <= 1001);
-            for piece in ["first", "4417", "second", "9026"] {
+            for piece in ["first", "4q17", "second", "9z26"] {
                 assert!(!got.contains(piece), "{before}: {got}");
             }
         }

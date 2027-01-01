@@ -102,8 +102,26 @@ pub fn containers(docker: &str) -> Option<Vec<String>> {
 /// [`containers`] for a caller with less time: `bound` for the answer, and `grace`
 /// for a docker that has to be ended.
 pub fn containers_within(docker: &str, bound: Duration, grace: Duration) -> Option<Vec<String>> {
-    let said = crate::call::run_full(docker, &LIST.map(String::from), None, bound, grace, &[]);
+    let said = asked(docker, &LIST.map(String::from), bound, grace);
     (said.ok() && !said.unread).then(|| said.out.lines().map(String::from).collect())
+}
+
+/// Docker asked for a container, or told to end one. No such client is given the host's
+/// GH_TOKEN.
+pub(crate) fn asked(
+    docker: &str,
+    words: &[String],
+    bound: Duration,
+    grace: Duration,
+) -> crate::call::Ran {
+    let mut cmd = Command::new(docker);
+    cmd.args(words).env_remove("GH_TOKEN");
+    crate::call::read_grace(cmd, bound, grace)
+}
+
+/// The name of the container of a planning turn of `issue`.
+pub fn turn_container(issue: u64) -> String {
+    format!("tehas-plan-{issue}")
 }
 
 /// The name of a container that works in the clone of a start of `issue`: the push check
@@ -358,7 +376,7 @@ pub fn mask_line(line: &str) -> String {
 }
 
 /// The record of a push fault: when it was found, the bot whose token was
-/// tried, and git's line, masked.
+/// tried, and why ([`push_refused`]).
 pub fn push_fault_record(line: &str, at: i64, login: &str) -> String {
     serde_json::json!({
         "at": crate::time::iso(at),
@@ -392,8 +410,8 @@ pub fn write_push_fault(home: &std::path::Path, line: &str, at: i64, login: &str
 
 /// What asking the sandbox whether it can push came to.
 ///
-/// `ok` is the answer: the check ran and the push was accepted. `line` is git's
-/// own first word of why it was not, masked, empty when the check passed. `ran`
+/// `ok` is the answer: the check ran and the push was accepted. `line` is why it was not,
+/// in our own words ([`push_refused`]), empty when the check passed. `ran`
 /// says whether the sandbox was asked at all: a host that could not write the
 /// log, could not start `timeout`, or could not start the container it was
 /// given learned nothing of the sandbox, and Part 1's rule says a check that
@@ -416,31 +434,57 @@ const NOT_EXECUTABLE: i32 = 127;
 /// Whether the first words of a probe's log, or its exit code, are the host's
 /// own rather than git's. `docker run` ends 125 when it could not start the
 /// container, `timeout` 126 or 127 when it could not run the client. A missing
-/// client, image or daemon is no push that git refused. A cycle's own check
-/// and the poll's probe both follow it.
+/// client, image or daemon is no push that git refused. A client that does not reach
+/// its daemon ends 1, as a program in the container may, and says one of [`NO_DAEMON`].
+/// A cycle's own check and the poll's probe both follow it.
 pub fn host_words(line: &str, rc: i32) -> bool {
     matches!(rc, 125 | 126 | NOT_EXECUTABLE)
         || line.starts_with("timeout:")
         || line.starts_with("docker:")
         || line.starts_with("Unable to find image")
         || line.contains("Cannot connect to the Docker daemon")
+        || NO_DAEMON.iter().any(|said| line.starts_with(said))
 }
 
-/// The first line of a probe's log: git's own words of why a push is refused,
-/// masked. An empty log says nothing.
-fn probe_line(text: &[u8]) -> String {
-    String::from_utf8_lossy(text)
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .map(mask_line)
-        .unwrap_or_default()
+/// How docker's client of release 29 begins its line where the daemon's socket is not
+/// there, and where this account may not open it. For a socket that nobody serves it still
+/// says "Cannot connect to the Docker daemon".
+const NO_DAEMON: [&str; 2] = [
+    "failed to connect to the docker API at ",
+    "permission denied while trying to connect to the docker API at ",
+];
+
+fn first_line(text: &str) -> &str {
+    let mut lines = text.lines();
+    lines.find(|l| !l.trim().is_empty()).unwrap_or_default()
+}
+
+/// The first line of what a call said, where it is the host's own ([`host_words`]) and not
+/// git's: it decides as it came, and is given from the text that was masked whole.
+pub fn host_refused(text: &[u8], rc: i32) -> Option<String> {
+    let text = String::from_utf8_lossy(text);
+    host_words(first_line(&text), rc).then(|| first_line(&crate::text::masked(&text)).to_string())
+}
+
+/// Why a push check that ran was refused, by the log it left: `state/push-fault.json` has
+/// it, and the health page shows it to everybody who reaches the page. git spoke there,
+/// signed in and over the network, and can be stopped in the middle of a word, so nothing
+/// of its text is given: our own words alone ([`crate::broken_off`]).
+pub fn push_refused(text: &[u8], rc: i32, bound: std::time::Duration) -> String {
+    if matches!(rc, 124 | 137) {
+        format!("the push check did not end within {}s", bound.as_secs())
+    } else if text.trim_ascii().is_empty() {
+        format!("the push check ended with exit {rc} and said nothing")
+    } else {
+        crate::broken_off::told(text)
+    }
 }
 
 /// Ask the sandbox whether it can push, outside a cycle: `words` is the whole
 /// command, [`push_check`]'s on a host, and the bound `timeout -k` gives the
 /// cycle's own check. The docker client carries no GH_TOKEN: the check signs
 /// from the two files of [`ADAPTER_DIR`], not from a variable. What it prints
-/// goes to `log` and only its first line is kept.
+/// goes to `log`, and [`push_refused`] says what is kept of it.
 pub fn probe_push(
     words: &[String],
     bound: std::time::Duration,
@@ -490,8 +534,7 @@ pub fn probe_push(
         };
     }
     let text = std::fs::read(log).unwrap_or_default();
-    let mut line = probe_line(&text);
-    if host_words(&line, rc) {
+    if let Some(line) = host_refused(&text, rc) {
         // The host could not ask: the words are `timeout`'s or docker's, not
         // git's, and Part 1's rule leaves a check that never ran without a
         // fault. The caller re-owes the probe instead of holding for another
@@ -502,19 +545,10 @@ pub fn probe_push(
             line,
         };
     }
-    if line.is_empty() {
-        // A check that wrote nothing still refused the push: without a line of
-        // its own it would read as no check having run and clear the hold.
-        line = if rc == 124 || rc == 137 {
-            format!("the push check did not end within {}s", bound.as_secs())
-        } else {
-            format!("the sandbox could not be asked whether it can push (exit {rc})")
-        };
-    }
     ProbeOutcome {
         ran: true,
         ok: false,
-        line,
+        line: push_refused(&text, rc, bound),
     }
 }
 
@@ -1010,11 +1044,12 @@ pub fn capabilities(image: &str) -> Vec<String> {
     ])
 }
 
-/// The words that ask an image whether it carries the program at `path`:
-/// `test -x` there, no mounts and no variables, one file answering for
-/// itself.
+/// The words that ask an image whether it carries the program at `path`: no mounts and
+/// no variables, one file answering for itself. Its no is the status 3, which docker never
+/// gives: 1 is also how docker ends when it does not reach its daemon, and what it says
+/// then changes with its release.
 fn program_present(image: &str, path: &str) -> Vec<String> {
-    asks_image(image, "test", ["-x", path])
+    asks_image(image, "sh", ["-c", &format!("[ -x {path} ] || exit 3")])
 }
 
 /// The words that run `program` alone in the image, with no mount and no
@@ -1039,8 +1074,7 @@ fn asks_image(image: &str, program: &str, args: [&str; 2]) -> Vec<String> {
 /// `could not read Username`, a start takes that for a refused push and
 /// writes `state/push-fault.json`, which then holds every start until a push
 /// probe passes (tehas-app/tehas-factory#5087). Ok is the image's own
-/// answer, the word of `test -x`: true when the file stands, false when
-/// it does not. Err is the host failing to ask at all, its own words and
+/// answer: true when the file stands, false when it does not. Err is the host failing to ask at all, its own words and
 /// not the image's absence: every start that cannot reach its docker has
 /// that question to answer elsewhere, and none of them stops a cycle for
 /// a daemon it cannot reach here.
@@ -1085,7 +1119,7 @@ pub fn image_gh(image: &str) -> Result<ImageGh, String> {
 fn image_holds(image: &str, path: &str, what: &str) -> Result<bool, String> {
     match image_asked(program_present(image, path), what)? {
         0 => Ok(true),
-        1 => Ok(false),
+        3 => Ok(false),
         rc => Err(oddly(what, rc)),
     }
 }
@@ -1125,8 +1159,7 @@ fn image_asked_within(
             "the image did not answer the question of its {what} in time"
         ));
     };
-    let line = probe_line(ran.err.as_bytes());
-    if host_words(&line, rc) {
+    if let Some(line) = host_refused(ran.err.as_bytes(), rc) {
         return Err(if line.is_empty() {
             format!("the image could not be asked about its {what} (exit {rc})")
         } else {
@@ -1640,7 +1673,7 @@ pub fn hosts(aliases: &str) -> Result<Vec<String>, String> {
 /// proxy is not up: the container is not started on an open network instead.
 pub fn network(aliases: &str) -> Result<Vec<String>, String> {
     let mut w =
-        hosts(aliases).map_err(|why| format!("PI_ENSEMBLE_HOST_ALIASES is not valid: {why}"))?;
+        hosts(aliases).map_err(|why| crate::settings::invalid("PI_ENSEMBLE_HOST_ALIASES", &why))?;
     if crate::egress::on() {
         crate::egress::ensure(aliases)?;
         w.extend(crate::egress::options());
@@ -1876,6 +1909,31 @@ mod tests {
         );
     }
 
+    /// git asks a code host with a token and can be stopped in the middle of it, where the
+    /// mask does not know it: the health page shows the line to everybody.
+    #[test]
+    fn a_refused_push_is_told_in_our_own_words_alone() {
+        let bound = std::time::Duration::from_secs(9);
+        let told = |text: &str, rc| push_refused(text.as_bytes(), rc, bound);
+        for cut in [
+            "fatal: unable to access 'https://ghs_kV7qm2Z",
+            "fatal: unable to access 'https://made0up2token@h/': Could not resolve host: h\n",
+            "\nfatal: sent hunter2hunter\nmore\n",
+        ] {
+            for rc in [1, 128, 143] {
+                let line = told(cut, rc);
+                assert!(crate::broken_off::is_ours(&line), "{rc}: {line}");
+            }
+            let late = "the push check did not end within 9s";
+            assert_eq!([told(cut, 124), told(cut, 137)], [late, late]);
+        }
+        let mute = "the push check ended with exit 128 and said nothing";
+        assert_eq!(told(" \n\n", 128), mute);
+        // The host's own line decides as it came.
+        assert_eq!(host_refused(b"fatal: docker: no\n", 1), None);
+        assert_eq!(host_refused(b"", 125), Some(String::new()));
+    }
+
     /// The fault's record: the time as the ISO of the second given, the login as
     /// given, and git's line with the host's secrets replaced.
     #[test]
@@ -1928,7 +1986,7 @@ mod tests {
         let fake = d.join("docker");
         crate::testing::write_exe(
             &fake,
-            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
+            "#!/bin/sh\ncase \"$*\" in\n *\"[ -x /usr/local/bin/tehas-git-credential ]\"*)\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 3 ;;\n     new-words) echo 'docker says it in other words' >&2; exit 1 ;;\n     mute) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     gone) printf '%s\\n' 'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory' >&2; exit 1 ;;\n     shut) printf '%s\\n' 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
         )
         .unwrap();
         let old = std::env::var_os("PATH");
@@ -1948,7 +2006,7 @@ mod tests {
                 "the image {answer} answers for itself"
             );
         }
-        for answer in ["daemon", "odd"] {
+        for answer in ["daemon", "gone", "shut", "new-words", "mute", "odd"] {
             std::env::set_var("TEHAS_FAKE_IMAGE", answer);
             assert!(
                 image_holds_helper("tehas/sandbox:t1").is_err(),
@@ -2000,10 +2058,7 @@ mod tests {
             &log,
         );
         assert!(r.ran && !r.ok, "{:?}", r);
-        assert_eq!(
-            r.line,
-            "remote: Permission to acme/widget denied to tehas-bot"
-        );
+        assert_eq!(r.line, "denied to (rest hidden)");
         write_push_fault(home, &r.line, 1, "tehas-bot");
         let v: serde_json::Value =
             serde_json::from_slice(&fs::read(home.join(PUSH_FAULT)).unwrap()).unwrap();
@@ -2049,6 +2104,14 @@ mod tests {
             (
                 "no-daemon",
                 "#!/bin/sh\nprintf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2\nexit 1\n",
+            ),
+            (
+                "no-socket",
+                "#!/bin/sh\nprintf '%s\\n' 'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running' >&2\nexit 1\n",
+            ),
+            (
+                "not-permitted",
+                "#!/bin/sh\nprintf '%s\\n' 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock' >&2\nexit 1\n",
             ),
             (
                 "no-client",

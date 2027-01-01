@@ -155,7 +155,7 @@ fi
 "$console" sandbox recipe "$here" "$mode" || exit 1
 
 if ! target=$("$console" rukas target "${PI_RUKAS_FOLLOW:-}" "${PI_RUKAS_REPO:-}"); then
-  echo "build: no pi-rukas commit for PI_RUKAS_FOLLOW=${PI_RUKAS_FOLLOW:-} in $PI_RUKAS_REPO" >&2
+  echo "build: no pi-rukas commit answers to PI_RUKAS_FOLLOW in the repository of PI_RUKAS_REPO" >&2
   exit 1
 fi
 head=${target%% *} what=${target#* }

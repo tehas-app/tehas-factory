@@ -338,6 +338,7 @@ impl Poll<'_> {
             self.d.picked.push(n);
             self.act_gates(n);
             self.act_start(n, start, Some(why));
+            self.d.ends_on = Some(n);
             return Err(End(0));
         }
         Ok(())
@@ -579,7 +580,7 @@ impl Poll<'_> {
     ) -> Step<Option<Start>> {
         let ans = &q.ans;
         let by = ans.tick.by.clone();
-        if self.waits_for_container(n) || !self.image_ok(n)? || !self.image_missing_ok(n) {
+        if self.waits_outside(n) || !self.image_ok(n)? || !self.image_missing_ok(n) {
             return Ok(None);
         }
         // A person's tehas:ready that park_holds held comes off with this
@@ -715,6 +716,7 @@ impl Poll<'_> {
             self.act_gates(n);
             self.d.picked.push(n);
             self.act_start(n, *start, Some(why));
+            self.d.ends_on = Some(n);
             return Err(End(0));
         }
         Ok(())
@@ -784,7 +786,7 @@ impl Poll<'_> {
             return Ok(Owed::Held);
         };
         let by = p.started_by.text_or_empty().to_string();
-        if self.running(n) || self.waits_for_container(n) {
+        if self.running(n) || self.waits_outside(n) {
             return Ok(Owed::Held);
         }
         let view = match self.owed_view(n) {
@@ -1155,7 +1157,7 @@ impl Poll<'_> {
             // A refresh that ran nothing writes its request before it ends.
             return self.refresh_later(n, "a cycle runs on it");
         }
-        if self.waits_for_container(n) {
+        if self.waits_outside(n) {
             return Ok(None);
         }
         if self.plan_open(n) {

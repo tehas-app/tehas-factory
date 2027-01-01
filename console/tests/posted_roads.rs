@@ -133,6 +133,120 @@ const ROADS: [(&str, &str, usize, &str); 26] = [
     ("xtask/src/tag.rs", "NewChange", 1, "a person's release tool, on that person's own account"),
 ];
 
+/// The calls and fields that hand a text to a road, by the folder of the sources where
+/// they do.
+const HANDS: [(&str, &[&str]); 5] = [
+    (
+        "dispatch/src/",
+        &[
+            ".say(",
+            ".say_marked(",
+            ".question_post(",
+            ".tell_ready(",
+            ".tell_ready_on(",
+            ".tell_once(",
+            ".say_approval(",
+            ".say_refine(",
+            ".refresh_say(",
+            "say:",
+        ],
+    ),
+    (
+        "cycle/src/",
+        &[
+            "comment(",
+            "pr_comment(",
+            "start::tell(",
+            "start::note(",
+            "park(",
+        ],
+    ),
+    ("cycle/src/finish/", &[".open_change("]),
+    ("src/notice.rs", &[".edit_change("]),
+    ("src/plan/", &["comment_on("]),
+];
+
+const POLL: &str = "a_poll_says_and_writes_no_secret_that_a_rule_takes";
+const ASKED: &str = "a_finish_that_a_person_asks_for_posts_no_secret_that_a_rule_takes";
+const BY_POLL: &str = "a_finish_of_the_poll_itself_posts_no_secret_that_a_rule_takes";
+const START: &str = "a_cycle_posts_no_secret_that_a_rule_takes";
+const PARK: &str = "a_park_posts_no_secret_that_a_rule_takes";
+const REFRESH: &str = "a_refresh_posts_no_secret_that_a_rule_takes";
+/// The row was read, and no law walks it.
+const NONE: &str = "no law walks it";
+const ROAD: &str = "every_road_of_a_text_to_the_code_host_is_on_the_list";
+
+/// The words that go to the roads: the file, the call, how many there are, which value of a
+/// setting can stand in them, and a law that comes to such a call with a made-up secret in
+/// every setting and reads what comes out, or [`NONE`]. Everybody who can read the repository
+/// reads them.
+#[rustfmt::skip]
+const WORDS: [(&str, &str, usize, &str, &str); 40] = [
+    ("cycle/src/apply.rs", "comment(", 3, "none: the report's words", START),
+    ("cycle/src/apply.rs", "park(", 1, "none: the report's words", PARK),
+    ("cycle/src/apply.rs", "pr_comment(", 1, "none: the report's words", NONE),
+    ("cycle/src/finish/run.rs", ".open_change(", 1, "TEHAS_BRANCH in the description, once the remote has given it", ASKED),
+    ("cycle/src/prepare.rs", "start::tell(", 2, "none: fixed words", NONE),
+    ("cycle/src/relay.rs", "comment(", 1, "none: a cycle's text", ROAD),
+    ("cycle/src/report.rs", "comment(", 11, "TEHAS_HOME, by the kept workspace; numbers of the limits; pi-rukas's own words", START),
+    ("cycle/src/report.rs", "park(", 6, "as above, and the name of the branch, once git has read it", REFRESH),
+    ("cycle/src/start.rs", "comment(", 2, "none: a refusal names the setting", START),
+    ("cycle/src/supervise.rs", "comment(", 2, "no text: whether an approval is a comment", START),
+    ("cycle/src/work.rs", "comment(", 3, "TEHAS_HOME, by the paths of an issue's files", START),
+    ("cycle/src/work.rs", "start::note(", 1, "the same, sent", START),
+    ("dispatch/src/apply.rs", ".question_post(", 1, "none: the question on record", NONE),
+    ("dispatch/src/apply.rs", ".say(", 6, "none: what the decision wrote", POLL),
+    ("dispatch/src/apply.rs", ".say_approval(", 1, "none: what the decision wrote", NONE),
+    ("dispatch/src/apply.rs", ".say_marked(", 2, "none: the same, and the reply of a finish", ASKED),
+    ("dispatch/src/apply.rs", ".say_refine(", 1, "none: what the decision wrote", NONE),
+    ("dispatch/src/apply.rs", ".tell_once(", 2, "none: what the decision wrote", NONE),
+    ("dispatch/src/apply.rs", "say:", 1, "none: the same, kept to be told once", NONE),
+    ("dispatch/src/apply/plan.rs", ".question_post(", 1, "none: the session's words", NONE),
+    ("dispatch/src/apply/plan.rs", ".say(", 5, "none of tehas's own; the reason of a failed turn, which tests/plan_turns.rs reads in out.json", NONE),
+    ("dispatch/src/apply/refine_end.rs", ".say_marked(", 1, "none: the words of a session, masked", NONE),
+    ("dispatch/src/apply/refine_end.rs", "say:", 1, "none: the words of a session, masked", NONE),
+    ("dispatch/src/apply/start.rs", ".say(", 3, "TEHAS_BRANCH, where the site gives a pull request no base", NONE),
+    ("dispatch/src/apply/turn.rs", ".say(", 1, "none: who asked", NONE),
+    ("dispatch/src/auto_finish.rs", ".say(", 2, "the name of the branch, once the remote has given it; TEHAS_HOME and the repository's name, by the kept workspace", BY_POLL),
+    ("dispatch/src/decide.rs", ".say(", 8, "the number of TEHAS_SIZE_MAX_FILES", POLL),
+    ("dispatch/src/decide.rs", ".tell_ready(", 1, "none: fixed words", NONE),
+    ("dispatch/src/decide.rs", "say:", 3, "none", NONE),
+    ("dispatch/src/decide/clean.rs", ".say(", 3, "none", NONE),
+    ("dispatch/src/decide/clean.rs", ".tell_ready(", 1, "none: fixed words", NONE),
+    ("dispatch/src/decide/comment_gone.rs", ".tell_ready(", 2, "none: fixed words", NONE),
+    ("dispatch/src/decide/plan.rs", "say:", 2, "none: an answer in a session", NONE),
+    ("dispatch/src/decide/retry.rs", ".refresh_say(", 4, "none", NONE),
+    ("dispatch/src/decide/retry.rs", ".tell_ready_on(", 2, "none: fixed words", NONE),
+    ("dispatch/src/decide/retry.rs", "say:", 5, "none: the site's names, and pi-rukas's for a cap", NONE),
+    ("dispatch/src/finish.rs", ".say(", 4, "the name of the branch, once the remote has given it; TEHAS_HOME and the repository's name, by the kept workspace", ASKED),
+    ("dispatch/src/poll.rs", "say:", 1, "the reply of a finish", ASKED),
+    ("src/notice.rs", ".edit_change(", 1, "TEHAS_DOMAIN, TEHAS_PREVIEW_MAX and TEHAS_PREVIEW_MIN_FREE_MB in the description, as they are used", NONE),
+    ("src/plan/start.rs", "comment_on(", 4, "none: why a file of the issue was not taken", NONE),
+];
+
+/// How often `code` hands a text by `call`: its own declaration, a field's type and a longer
+/// name are none.
+fn handed(code: &str, call: &str) -> usize {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let all = code.match_indices(call);
+    all.filter(|(at, _)| {
+        let (before, after) = (&code[..*at], code[at + call.len()..].trim_start());
+        let longer = !call.starts_with('.') && before.ends_with(word);
+        let types = [
+            "String",
+            "Option<",
+            "None",
+            "impl ",
+            "&str",
+            "&'static str",
+            "bool",
+        ];
+        let field = call.ends_with(':') && types.iter().any(|t| after.starts_with(t));
+        !(longer || field || before.ends_with("fn "))
+    })
+    .count()
+}
+
 /// Every Rust source under `dir` that is no test's.
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap().flatten() {
@@ -247,6 +361,49 @@ fn every_road_of_a_text_to_the_code_host_is_on_the_list() {
     );
     let stale = differ(&listed, &found);
     assert!(stale.is_empty(), "a row with no road: {stale:#?}");
+}
+
+/// A text that a new call hands to a road is a red here. Look at which value of a setting it
+/// can hold, name the setting in its place, let a law walk it, and write the row.
+#[test]
+fn every_call_that_hands_a_text_to_a_road_says_what_of_a_setting_it_can_hold() {
+    let mut all = Vec::new();
+    sources(&root(), &mut all);
+    let mut found = Vec::new();
+    for path in all {
+        let rel = path.strip_prefix(root()).unwrap().to_string_lossy();
+        let calls = HANDS.iter().filter(|(dir, _)| rel.starts_with(dir));
+        let code = code(&fs::read_to_string(&path).unwrap());
+        for call in calls.flat_map(|(_, calls)| calls.iter()) {
+            let n = handed(&code, call);
+            if n > 0 {
+                found.push(format!("{rel} {call} x{n}"));
+            }
+        }
+    }
+    let row =
+        |(file, call, n, _, _): &(&str, &str, usize, &str, &str)| format!("{file} {call} x{n}");
+    let mut listed: Vec<String> = WORDS.iter().map(row).collect();
+    found.sort();
+    listed.sort();
+    let new: Vec<_> = found.iter().filter(|f| !listed.contains(f)).collect();
+    let gone: Vec<_> = listed.iter().filter(|l| !found.contains(l)).collect();
+    assert!(
+        found == listed,
+        "on no row: {new:#?}\nno longer so: {gone:#?}"
+    );
+    let laws = [
+        "tests/posted_roads.rs",
+        "cycle/tests/settings_secret_cycle.rs",
+        "dispatch/tests/settings_secret_poll.rs",
+    ];
+    let laws = laws.map(|f| fs::read_to_string(root().join(f)).unwrap());
+    for (file, call, _, holds, law) in WORDS {
+        assert!(!holds.is_empty(), "{file} {call}: what can it hold?");
+        let is = format!("#[test]\nfn {law}() {{");
+        let there = law == NONE || laws.iter().any(|text| text.contains(&is));
+        assert!(there, "{file} {call}: no law is named {law}");
+    }
 }
 
 /// The names declared in the block of `text` that starts with `head`, at one

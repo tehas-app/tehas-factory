@@ -36,12 +36,24 @@ const AIMS: [&str; 2] = ["## Acceptance criteria", "## Expected deliverable"];
 /// `spec` without the planner's form. What the form alone says stays: an
 /// inventory line from elsewhere under its heading, and the descriptor's
 /// sentence where neither `title` nor the rest of the plan holds it.
-pub(super) fn without(title: &str, spec: &str) -> String {
-    taken_out(title, spec).unwrap_or_else(|| spec.to_string())
+///
+/// `request` is the first and last line of the block of the person's request
+/// that tehas placed, as `tehas_core::plan::placed_lines` finds it. Its lines
+/// are the person's: the form is never looked for or cut there, so a request
+/// that is an earlier plan stays whole and its hash still holds.
+pub(super) fn without(title: &str, spec: &str, request: Option<(usize, usize)>) -> String {
+    taken_out(title, spec, request).unwrap_or_else(|| spec.to_string())
 }
 
-fn taken_out(title: &str, spec: &str) -> Option<String> {
-    let lines: Vec<&str> = spec.lines().collect();
+/// What stands for a line of the request: no line of the form reads so.
+const HELD: &str = "\u{0}";
+
+fn taken_out(title: &str, spec: &str, request: Option<(usize, usize)>) -> Option<String> {
+    let whole: Vec<&str> = spec.lines().collect();
+    let held = |i: usize| request.is_some_and(|(open, close)| (open..=close).contains(&i));
+    let lines: Vec<&str> = (whole.iter().enumerate())
+        .map(|(i, l)| if held(i) { HELD } else { l })
+        .collect();
     let heading = |l: &str| l.starts_with("## ");
     let start = lines
         .iter()
@@ -74,7 +86,7 @@ fn taken_out(title: &str, spec: &str) -> Option<String> {
         }
     }
 
-    let (head, rest) = (lines[..start].join("\n"), lines[end..].join("\n"));
+    let (head, rest) = (whole[..start].join("\n"), whole[end..].join("\n"));
     let mut out = head;
     if !out.is_empty() {
         out.push('\n');
@@ -157,7 +169,7 @@ mod tests {
             let was = json!({"title": "A checked division", "body": "Divide."}).to_string();
             let v: Value = serde_json::from_str(&update("abc", &keep, &was).unwrap()).unwrap();
             let body = v["update"]["body"].as_str().unwrap();
-            assert_eq!(body, without(title, spec));
+            assert_eq!(body, without(title, spec, None));
         }
     }
 
@@ -173,12 +185,12 @@ mod tests {
             let spec = format!("{spec}\n## Later parts\n\n- Division of `u64`.\n");
             let (head, form) = spec.split_once(CONTEXT).unwrap();
             let (_, rest) = form.split_once(NEXT).unwrap();
-            let got = without(title, &spec);
+            let got = without(title, &spec, None);
             assert_eq!(got, format!("{head}{left}{NEXT}{rest}"));
             assert!(got.contains("```pi-spec v1\n"), "{got}");
             assert!(got.contains("- `checked_div(1, 0)` is `None`\n"), "{got}");
             assert!(got.ends_with("## Later parts\n\n- Division of `u64`.\n"));
-            assert_eq!(without(title, &got), got);
+            assert_eq!(without(title, &got, None), got);
         }
     }
 
@@ -189,7 +201,7 @@ mod tests {
             "Descriptor: A checked division (issue #24)",
             "Descriptor: Divide with care. Zero gives nothing.",
         );
-        let got = without(title, &spec);
+        let got = without(title, &spec, None);
         let says = format!("{CONTEXT}\n\nDivide with care. Zero gives nothing.\n\n{NEXT}");
         assert!(got.contains(&says), "{got}");
         assert!(!got.contains("Type: feature"), "{got}");
@@ -199,7 +211,7 @@ mod tests {
     fn an_inventory_of_nothing_leaves_with_the_form() {
         let spec = format!("{CONTEXT}\n\nDescriptor: Fast\nType: epic\n\n{INVENTORY}\n\n{COLD} (no prior context)\n\n{NEXT}\n\n- x\n\n## Acceptance criteria\n\n- fast");
         assert_eq!(
-            without("EPIC: Fast", &spec),
+            without("EPIC: Fast", &spec, None),
             format!("{NEXT}\n\n- x\n\n## Acceptance criteria\n\n- fast")
         );
     }
@@ -227,7 +239,7 @@ mod tests {
             ),
         ] {
             assert_ne!(other, spec, "{what}");
-            assert_eq!(without(title, &other), other, "{what}");
+            assert_eq!(without(title, &other, None), other, "{what}");
             let turn = drafted(title, &other);
             assert_eq!(turn.options, 0, "{what}");
             assert!(turn.asked.starts_with(WITHHELD), "{what}: {}", turn.asked);

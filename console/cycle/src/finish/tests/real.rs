@@ -303,9 +303,27 @@ fn the_settings_of_a_workspace_end_at_the_workspace() {
             lead(&w, &other);
             w
         };
-        let got = brought(&changed(), container(name, &image).with_no_container());
-        let told = got.as_ref().is_err_and(|said| said.contains(LINE));
-        assert!(told, "{name} leads nowhere: {got:?}");
+        // Without the container it leads out, as git's own words say; the run shows none of them.
+        let w = changed();
+        let plain = || container(name, &image).with_no_container();
+        let sends = format!(
+            "{} '{}/.git'",
+            plain().sender(&w.workspace),
+            w.workspace.display()
+        );
+        let mut git = Command::new("sh");
+        let git = git
+            .args(["-c", &sends])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&git.stderr);
+        assert!(said.contains(LINE), "{name} leads nowhere: {said}");
+        let got = brought(&w, plain());
+        assert!(
+            got.as_ref().is_err_and(|said| !said.contains(LINE)),
+            "{got:?}"
+        );
         let got = brought(&changed(), container(name, &image));
         let own = Ok(vec!["one".to_string(), "the change".to_string()]);
         assert_eq!(got, own, "{name}");

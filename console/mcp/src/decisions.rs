@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
-use tehas_core::mask::mask;
+use tehas_core::mask::mask_cut;
 
 pub const FILE: &str = "dispatch.log";
 /// The most decisions one answer holds.
@@ -315,7 +315,7 @@ pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<DecisionsAnswer
             time: d.time.to_string(),
             decision: d.word.to_string(),
             issue: d.issue,
-            reason: mask(d.reason).chars().take(REASON_MAX).collect(),
+            reason: mask_cut(d.reason, REASON_MAX),
         })
         .collect();
     Ok(DecisionsAnswer { decisions, whole })

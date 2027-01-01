@@ -452,7 +452,7 @@ fn an_image_of_more_than_its_room_is_left_out_whatever_the_fetch_said() {
 /// A file the child did not read is judged by nobody: nothing starts on it.
 #[test]
 fn a_child_that_does_not_answer_stops_the_start() {
-    struct Silent;
+    struct Silent(&'static str);
     impl Net for Silent {
         fn fetch(&self, _: &str, file: &str, _: i64) -> i32 {
             fs::write(file, PNG).unwrap();
@@ -460,8 +460,8 @@ fn a_child_that_does_not_answer_stops_the_start() {
         }
         fn sniff(&self, _: &str) -> Result<Sniffed, Failure> {
             Err(Failure {
-                word: "timeout",
-                why: "attach: sniff exited 124: ".to_string(),
+                word: self.0,
+                why: "attach: sniff exited 1: attach: /home/made-up: gone".to_string(),
             })
         }
         fn listed(&self, _: &str) -> Vec<String> {
@@ -470,16 +470,21 @@ fn a_child_that_does_not_answer_stops_the_start() {
     }
     let (_scratch, dir) = scratch();
     let fake = Fake::default();
-    let mut t = take(&fake, &dir, IMAGES);
-    t.net = &Silent;
     let link = file(1, "a.png");
-    assert_eq!(
-        t.all(&[body(&link)]),
-        Err(format!(
-            "{link} could not be checked (attach: sniff exited 124: )"
-        ))
-    );
-    assert!(t.images.is_empty());
+    // The issue is told this, so no path of the host stands in it.
+    for (word, told) in [
+        ("timeout", "the checker gave no answer in time"),
+        ("unreadable", "the file could not be read"),
+        ("absent", "the checker is not installed"),
+        ("", "the checker gave no answer that reads"),
+    ] {
+        let mut t = take(&fake, &dir, IMAGES);
+        let silent = Silent(word);
+        t.net = &silent;
+        let why = format!("{link} could not be checked ({told})");
+        assert_eq!(t.all(&[body(&link)]), Err(why));
+        assert!(t.images.is_empty());
+    }
 }
 
 /// A name that says another kind is enough to leave the link out: nothing of

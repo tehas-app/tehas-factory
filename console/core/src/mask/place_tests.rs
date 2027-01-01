@@ -65,6 +65,16 @@ const PARTS: [&str; 16] = [
     ": ",
 ];
 
+/// What a mask wrote, with stars alone where it left a text out and said so.
+pub(super) fn without_notice(out: &str) -> String {
+    use super::escapes::LEFT_OUT;
+    if out.len() > 3 && LEFT_OUT.starts_with(out) {
+        return "***".to_string();
+    }
+    let out = out.replace(&format!("{LEFT_OUT}\n"), "***");
+    out.replace(LEFT_OUT, "***").replace(super::KEY_END, "***")
+}
+
 struct Numbers(u64);
 
 impl Numbers {
@@ -128,6 +138,8 @@ fn broken(
     // `most` is where the way out was cut, if it was.
     let mut check =
         |way: &str, most: usize, keep: fn(char) -> bool, line: &str, out: &str, than: &str| {
+            // Its own words for a text that it leaves out show nothing.
+            let out = &without_notice(out);
             // An entry has no returns, and a mask reads no format character.
             let read = |s: &str| -> String {
                 let s = without_format(s).replace('\r', "");
@@ -151,7 +163,7 @@ fn broken(
         };
     let alone = |run: &dyn Fn() -> String| {
         super::line_end_tests::WITHOUT_FORMS.with(|w| w.set(true));
-        let out = run();
+        let out = super::escapes::unread(run);
         super::line_end_tests::WITHOUT_FORMS.with(|w| w.set(false));
         out
     };
@@ -248,12 +260,13 @@ fn broken_when_shown(values: &[String], text: &str) -> Vec<String> {
             // A line has a space for a control character, which stays.
             let stays = |c: char| !left_out(c) || one_line && c.is_control();
             let as_shown: String = text.chars().filter(|c| stays(*c)).collect();
-            let as_shown = &ways(&as_shown)[at];
+            // By its places alone: a line that is left out whole has none to compare.
+            let as_shown = &super::escapes::unread(|| ways(&as_shown))[at];
             let line: String = as_shown.line.chars().filter(|c| (out.keep)(*c)).collect();
-            let shown = without(&out.out);
+            let shown = without(&without_notice(&out.out));
             let names = NAMES.map(|name| name.replace(|c| !(out.keep)(c), ""));
             let names = names.each_ref().map(String::as_str);
-            if !shows_no_more(&line, &shown, &as_shown.out, &names) {
+            if !shows_no_more(&line, &shown, &without_notice(&as_shown.out), &names) {
                 broken.push(format!(
                     "{}: {shown:?}\n  for {:?}\n  of {text:?}",
                     out.way, as_shown.out

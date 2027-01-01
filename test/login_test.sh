@@ -130,7 +130,7 @@ echo '{"providers":{}}' >"$T/home/.pi/agent/models.json"
 session_args() { cat "$T"/calls/docker.args.* 2>/dev/null; }
 # The sessions: a start first asks its image whether it carries git's helper,
 # and that question is no session.
-containers() { grep -LxF /usr/local/bin/tehas-git-credential "$T"/calls/docker.args.* 2>/dev/null | wc -l; }
+containers() { grep -LF '[ -x /usr/local/bin/tehas-git-credential ]' "$T"/calls/docker.args.* 2>/dev/null | wc -l; }
 passed() { session_args | awk 'prev == "-e" { print } { prev = $0 }' | sed -n "s/^$1=//p"; }
 t_instance "${T_MINIMAL[@]}"
 

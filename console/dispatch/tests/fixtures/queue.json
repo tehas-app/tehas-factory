@@ -19,7 +19,7 @@
     {"case": "TEHAS_ISSUE_TYPES that maps improvement to a type the owner does not have stops the poll with 78 before it writes",
      "settings": {"TEHAS_ISSUE_TYPES": "improvement=Improvement"}, "queue": [7],
      "snapshot": {"issue_types": ["Task", "Bug"]},
-     "expect": {"exit": 78, "picked": [], "log": ["ERROR: TEHAS_ISSUE_TYPES maps improvement to Improvement, which is no issue type of acme/widget's owner"]}},
+     "expect": {"exit": 78, "picked": [], "log": ["ERROR: TEHAS_ISSUE_TYPES maps improvement to a word, which is no issue type of acme/widget's owner"]}},
     {"case": "TEHAS_ISSUE_TYPES on an owner with no issue types stops the poll with 78",
      "settings": {"TEHAS_ISSUE_TYPES": "improvement=Improvement"}, "queue": [7],
      "snapshot": {"issue_types": []},

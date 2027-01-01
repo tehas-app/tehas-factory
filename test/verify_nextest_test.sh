@@ -26,7 +26,7 @@ sweep() {
 fresh() {
   sweep
   rm -rf "$tree" "$T/built"; rm -f "$T"/on.* "$T/ran"
-  mkdir -p "$tree/scripts" "$tree/host" && cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/" && : >"$tree/scripts/architecture.py"
+  mkdir -p "$tree/scripts" "$tree/host" && cp "$T_ROOT/scripts/verify.sh" "$T_ROOT/scripts/target-ref.sh" "$tree/scripts/" && echo 'print("## Architecture test")' >"$tree/scripts/architecture.py"
   echo 'NEXTEST_VERSION=1.2.3' >"$tree/host/versions.env"
   for s in check-generic check-bash-lines check-test-lines; do printf '#!/usr/bin/env bash\nexit 0\n' >"$tree/scripts/$s.sh"; done
   printf '%s\n' '#!/usr/bin/env bash' 'echo cargo' >"$tree/scripts/select-tests.sh"

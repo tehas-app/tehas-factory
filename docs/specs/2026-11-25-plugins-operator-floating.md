@@ -124,7 +124,7 @@ little as possible (decision 30).
 - **The engine and wasmtime.** An escape from the sandbox would land in the
   operator's sandbox, not in core: no network, a read-only root, no
   capabilities. wasmtime and the engine are kept current. A wasmtime
-  security release is a patch release of tehas.
+  security release goes into the next release of tehas.
 - **Views.** A view's frame is a sandbox with an opaque origin (H8, part
   6). It's still served from a name under the dashboard's site, so it may
   share the dashboard's browser process. `<tehas-plugin-view>` watches its

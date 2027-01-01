@@ -43,6 +43,17 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The branch of the remote as a refusal names it before the remote has given it: a
+    /// refusal is told on the issue, and what the setting holds can be anything till then.
+    pub(super) fn unread_base(&self) -> String {
+        let named = tehas_core::settings::failed_word(&self.default, "");
+        if named.is_empty() {
+            "the branch of TEHAS_BRANCH".to_string()
+        } else {
+            format!("origin/{named}")
+        }
+    }
+
     /// The rules of the words, as far as they reach before anything is asked of
     /// the host. What they cannot decide is decided by the host's answer, in
     /// [`super::run`].
@@ -67,7 +78,8 @@ impl Plan {
             return Err(format!("{name} is no workspace name"));
         }
         if !branch_shaped(&self.default) {
-            return Err(format!("{} is no branch name", self.default));
+            let named = tehas_core::settings::failed_word(&self.default, "what TEHAS_BRANCH holds");
+            return Err(format!("{named} is no branch name"));
         }
         if self.reason.trim().is_empty() {
             return Err("the reason is nothing".to_string());

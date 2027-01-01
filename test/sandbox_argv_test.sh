@@ -134,11 +134,11 @@ normalised() { # <file of one call>
 
 # The start's question to the image about its credential helper (tehas-app/
 # tehas-factory#5087), found by what it is and not by its place: the one
-# docker run that carries no mounts and no variables and asks test -x at the
+# docker run that carries no mounts and no variables and asks for the
 # helper's installed place. It gets its own golden, <case>.ask.<k>, so the
 # runs beside it keep their numbers.
 is_helper_ask() { # <file of one normalised call>
-  grep -qxF -- '-x' "$1" && grep -qxF -- '/usr/local/bin/tehas-git-credential' "$1"
+  grep -qxF -- '[ -x /usr/local/bin/tehas-git-credential ] || exit 3' "$1"
 }
 
 # compare <case>: each call of the run against its golden, and no golden left

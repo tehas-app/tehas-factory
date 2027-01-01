@@ -77,10 +77,7 @@ fn steps(dir: &Path) -> Done {
     let git = |args: &[&str]| git_call::run(dir, args, BOUND);
     let fail = |what: &str, ran: &call::Ran| {
         let said = ran.err.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        let line: String = mask::mask(&format!("{what}: {said}"))
-            .chars()
-            .take(ERROR_MAX)
-            .collect();
+        let line = mask::mask_cut(&format!("{what}: {said}"), ERROR_MAX);
         Done::Failed(line.trim_end_matches([':', ' ']).to_string())
     };
     let ran = git(&["fetch", "--quiet", "--prune", "origin"]);
@@ -103,6 +100,7 @@ fn steps(dir: &Path) -> Done {
 /// followed on both sides. A `.git` that is no folder leads to a repository
 /// elsewhere, which the server is not given, so that is refused wherever it leads.
 pub(crate) fn of_a_container(home: &str, checkout: &str) -> Option<String> {
+    let shown = tehas_core::settings::folder("TEHAS_MCP_CHECKOUT", checkout);
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let at = real(Path::new(checkout));
     // git takes the first one from the folder up.
@@ -111,7 +109,7 @@ pub(crate) fn of_a_container(home: &str, checkout: &str) -> Option<String> {
         .find_map(|dir| fs::symlink_metadata(dir.join(".git")).ok());
     if git.is_some_and(|m| !m.is_dir()) {
         return Some(format!(
-            "TEHAS_MCP_CHECKOUT {checkout} has its repository in another folder: name a clone of its own"
+            "{shown} has its repository in another folder: name a clone of its own"
         ));
     }
     ["work", "dev"]
@@ -120,7 +118,7 @@ pub(crate) fn of_a_container(home: &str, checkout: &str) -> Option<String> {
         .find(|of| at.starts_with(real(of)))
         .map(|of| {
             format!(
-                "TEHAS_MCP_CHECKOUT {checkout} is in {}, which belongs to the cycles or the sessions: name a clone of its own",
+                "{shown} is in {}, which belongs to the cycles or the sessions: name a clone of its own",
                 of.display()
             )
         })

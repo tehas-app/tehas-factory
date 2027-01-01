@@ -952,6 +952,11 @@ fn clean_dirs(v: &str) -> Result<(), String> {
     for dir in v.split(' ') {
         let low = dir.to_ascii_lowercase();
         if dir == "." || dir == ".." || low == ".git" || low == ".pi" || low.starts_with(".pi.") {
+            let dir = if low.starts_with(".pi.") {
+                ".pi.*"
+            } else {
+                dir
+            };
             return Err(format!("refuses {dir}: that is not build output"));
         }
     }
@@ -1024,6 +1029,73 @@ fn follow(v: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::settings::upstream_tests::{EXAMPLES, PIN_A, UPSTREAM, UPSTREAM_SPKI};
+
+    /// A secret can stand in the wrong setting. No rule says any of it again, also not of
+    /// one that has no look of a secret, wherever in the value it stands.
+    #[test]
+    fn no_reason_of_a_rule_quotes_what_a_value_holds() {
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+        let looks = ["ghp", "_kV7qm2Zr9tLw4xB8nC3dF6gH1jK5pQ0sT7uY"].concat();
+        let names = TABLE.iter().chain(HOST).map(|s| s.name.to_string());
+        let more = ["GRANTS_STATS", "ORIGINS_STATS"].map(|end| format!("TEHAS_PLUGIN_{end}"));
+        let names: Vec<String> = names.chain(more).collect();
+        let mut refused = 0;
+        for secret in [looks.as_str(), "kV7-qm2Zr9_tLw4x", "correcthorse"] {
+            let ways = [
+                "@",
+                "@ x",
+                "x @",
+                "@=x",
+                "x=@",
+                "improvement=@",
+                "bug=@",
+                ".pi.@",
+                "cpu=@",
+                "release:@",
+                "branch:@ x",
+                "commit:@",
+                "@=https://h.example/x@#",
+                "a=https://h.example//@/x@#",
+                "a=https://@@h.example/x@#",
+                "https://u:@@h.example/x?r=y@#",
+                "a=https://h.example/x@@",
+                "# @",
+                "# net:@",
+                "# view:@",
+                "# @:x",
+                "# skill:@!",
+                "# model:@",
+                "@:192.0.2.1,x",
+            ];
+            for name in &names {
+                for way in ways {
+                    // The last `@` of an entry parts its pin, so it stays where `#` follows it.
+                    let value = way.replace("@#", "\u{1}").replace("@@", "@\u{2}");
+                    let value = value.replacen('@', secret, 1).replace('\u{2}', "@");
+                    let value = value
+                        .replace('\u{1}', &format!("@{COMMIT}"))
+                        .replace('#', COMMIT);
+                    let Err(why) = check(name, &value) else {
+                        continue;
+                    };
+                    refused += 1;
+                    let line = crate::settings::invalid(name, &why);
+                    for at in 0..=secret.len() - 8 {
+                        let piece = &secret[at..at + 8];
+                        assert!(!line.contains(piece), "{name}={value}: {line}");
+                    }
+                }
+            }
+        }
+        assert!(refused > 2_000, "{refused}");
+        // And the mask takes nothing for a secret that a rule says of itself.
+        for setting in TABLE.iter().chain(HOST) {
+            if let Err(why) = check(setting.name, setting.rule.refused_example()) {
+                let line = crate::settings::invalid(setting.name, &why);
+                assert!(line.ends_with(&why), "{line}");
+            }
+        }
+    }
 
     #[test]
     fn a_repository_is_owner_and_name_of_safe_characters() {
@@ -1631,7 +1703,8 @@ mod tests {
             refuses("TEHAS_CLEAN_DIRS", bad, shape);
         }
         for dir in [".", "..", ".git", ".GIT", ".pi", ".Pi", ".pi.bak"] {
-            let why = format!("refuses {dir}: that is not build output");
+            let told = if dir == ".pi.bak" { ".pi.*" } else { dir };
+            let why = format!("refuses {told}: that is not build output");
             refuses("TEHAS_CLEAN_DIRS", &format!("target {dir}"), &why);
         }
     }
@@ -1864,12 +1937,12 @@ mod tests {
         refuses(
             "TEHAS_PLUGINS",
             &format!("floorplan=http://h.example/x@{PIN}"),
-            "floorplan: expected an https:// address with no user, password, query or fragment",
+            "word 1: expected an https:// address with no user, password, query or fragment",
         );
         refuses(
             "TEHAS_PLUGINS",
             "floorplan=https://h.example/x@main",
-            "floorplan: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>",
+            "word 1: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>",
         );
         for tag in ["v1.2.0", "v1.2.0-rc.1"] {
             takes(
@@ -1886,12 +1959,12 @@ mod tests {
         refuses(
             "TEHAS_PLUGINS_OFF",
             "Floorplan",
-            "\"Floorplan\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first",
+            "word 1 is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first",
         );
         refuses(
             "TEHAS_PLUGINS_OFF",
             "floorplan floorplan",
-            "floorplan is named twice",
+            "word 2 is named twice",
         );
     }
 

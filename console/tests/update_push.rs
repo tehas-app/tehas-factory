@@ -149,9 +149,9 @@ fn a_cycle_token_the_remote_refuses_fails_the_update_names_the_account_and_gits_
     );
     has(
         &r.out,
-        "    remote: Write access to repository not granted.",
+        "    returned error: 403, access to repository not granted (rest hidden)",
     );
-    has(&r.out, "The requested URL returned error: 403");
+    lacks(&r.out, "The requested URL");
     has(&r.out, "Install the app on acme/widget");
     assert_eq!(
         r.last(),

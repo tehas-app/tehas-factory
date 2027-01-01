@@ -18,7 +18,7 @@ use tehas_cycle::report::Given;
 use tehas_cycle::{after, progress, report, Facts};
 
 /// A secret of two lines, as the environment holds it.
-const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+const TWO_LINES: &str = "first-half-4q17\nsecond-half-9z26";
 /// One whose line end the environment holds as a backslash and an n.
 const WRITTEN_END: &str = r"left-part-5508\nright-part-6619";
 /// One of one line.
@@ -28,7 +28,7 @@ const DOCUMENT: &str =
     "{\n  \"password\": \"inner-value-1203\",\n  \"account\": \"robot-name-3345\"\n}";
 /// What of them no row may hold, whatever a filter or a cut left out.
 const PIECES: [&str; 12] = [
-    "first-h", "second-h", "left-p", "right-p", "plain-w", "word-77", "inner-v", "robot-n", "4417",
+    "first-h", "second-h", "left-p", "right-p", "plain-w", "word-77", "inner-v", "robot-n", "4q17",
     "Tr0ub", "zz9", "8871",
 ];
 /// One of one line with signs a word does not hold.

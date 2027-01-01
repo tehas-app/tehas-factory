@@ -101,7 +101,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tehas_core::file::{held, open_below, write_below};
 use tehas_core::git_call::{self, At};
-use tehas_core::plan::{criteria_directive, WHY_MAX};
+use tehas_core::issue_folders::Right;
+use tehas_core::left_containers::NoRight;
+use tehas_core::plan::{criteria_directive, Handed, WHY_MAX};
 
 /// `find ! -size +1024k`: a carried file is at most this long.
 const CARRIED: u64 = tehas_core::file::READ_BOUND;
@@ -215,8 +217,8 @@ fn keep_brief(keep: &str, brief: &str, rules: &str) -> io::Result<()> {
     fs::write(format!("{keep}/brief.md"), text)
 }
 
-pub(super) fn give(works: &str, images: &str, to: &str, give: bool) -> u8 {
-    if mark(works).is_err() || remove(to).is_err() {
+pub(super) fn give(right: &Right, works: &str, images: &str, to: &str, give: bool) -> u8 {
+    if mark(works).is_err() || right.remove(Path::new(to)).is_err() {
         return refuse(&format!("could not make {works}, not starting a turn"));
     }
     // A session that began without them goes on without them.
@@ -471,6 +473,9 @@ const LAYOUT: &str = "plan-template.md";
 const ORIGINAL: &str = "original.md";
 /// The keep's note that the mask changed the request, for the turn to say.
 pub(super) const MASKED: &str = "original.masked";
+/// The keep's note of the request handed over: the id and hash the planner
+/// names its block by, which the check of each draft skips and nothing else.
+pub(super) const HANDED: &str = "original.handed";
 
 /// Where the runner reads tehas's layout and the approved request, as the
 /// container sees the layout folder. No `original` when there is none or it
@@ -484,12 +489,15 @@ pub(super) struct Layout {
 /// a folder of the turn's own beside the checkout, never in it, which the
 /// container is given read-only at `inside`. `original` is the file the
 /// dispatcher wrote at approval, "" for none. pi-rukas reads both files on
-/// the first turn alone: the session keeps them.
+/// the first turn alone: the session keeps them. `issue` is the issue the
+/// runner is given, "" for none: the planner mints the block's id from it.
 pub(super) fn put_layout(
+    right: &Right,
     folder: &str,
     inside: &str,
     original: &str,
     keep: &str,
+    issue: &str,
 ) -> Result<Layout, String> {
     let request = if original.is_empty() {
         None
@@ -499,8 +507,9 @@ pub(super) fn put_layout(
     };
     let request = request.map(|raw| as_written(&raw));
     let keeps = request.as_ref().filter(|(sent, _)| planner_keeps(sent));
-    let made = remove(folder)
-        .and_then(|()| fs::create_dir_all(folder))
+    let gone = right.remove(Path::new(folder));
+    let made = gone
+        .and_then(|_| fs::create_dir_all(folder))
         .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(0o755)))
         .and_then(|()| {
             write_below(
@@ -528,6 +537,13 @@ pub(super) fn put_layout(
                 .try_for_each(|path| fs::set_permissions(path, fs::Permissions::from_mode(0o644)))
         });
     made.map_err(|e| format!("could not put the plan layout into {folder}: {e}"))?;
+    // What the planner will name the block it places by. Without the issue
+    // the planner mints the id from something tehas does not hand it, so no
+    // note is kept and the check reads the block as text.
+    let handed = keeps
+        .zip(issue.parse::<u64>().ok())
+        .map(|((sent, _), n)| Handed::of(n, sent));
+    note_handed(keep, handed.as_ref())?;
     if request.is_some() && keeps.is_none() {
         say("tehas plan: the request is too long for the planner to keep whole, it plans in tehas's layout without it");
     }
@@ -539,6 +555,31 @@ pub(super) fn put_layout(
         template: format!("{inside}/{LAYOUT}"),
         original: keeps.map(|_| format!("{inside}/{ORIGINAL}")),
     })
+}
+
+/// Keeps the note of the request handed over in the keep, or takes away the
+/// one an earlier session left, so a draft is never checked against a
+/// request this session did not hand over.
+pub(super) fn note_handed(keep: &str, handed: Option<&Handed>) -> Result<(), String> {
+    let note = Path::new(keep).join(HANDED);
+    let done = match handed {
+        Some(h) => fs::write(&note, format!("{}\n", json!(h))),
+        None => match fs::remove_file(&note) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            gone => gone,
+        },
+    };
+    done.map_err(|e| format!("could not keep the note of the request in {keep}: {e}"))
+}
+
+/// The note of the request a first turn handed over, as the keep holds it:
+/// written by tehas alone, as no container sees the keep. None when there
+/// is none or it does not read.
+pub(super) fn handed(keep: &Path) -> Option<Handed> {
+    let text = fs::read_to_string(keep.join(HANDED)).ok()?;
+    serde_json::from_str::<Handed>(&text)
+        .ok()
+        .filter(Handed::in_shape)
 }
 
 /// The file of the approved request the dispatcher writes beside a first
@@ -708,6 +749,9 @@ pub(super) struct Turn<'a> {
     /// The layout folder of a first turn, gone with the turn.
     pub layout: &'a str,
     pub log: &'a str,
+    /// Asks for the right to its folders. The one it began with is of the time before its
+    /// container.
+    pub right: &'a dyn Fn() -> Result<Right, NoRight>,
 }
 
 /// The turn's container run, and `forge`, its supervisor, ended as the
@@ -727,15 +771,6 @@ pub(super) fn run(
         }
     }
     let docker = argv[0];
-    // A container under this name outlived the client that started it. The
-    // dispatcher runs one turn at a time, so it is no turn's: left, it idles
-    // for ever and Docker would refuse the name.
-    let _ = Command::new(docker)
-        .args(["rm", "-f", name])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .env_remove("GH_TOKEN")
-        .status();
     let doc = format!(
         "{}.json",
         turn.log.strip_suffix(".jsonl").unwrap_or(turn.log)
@@ -877,10 +912,16 @@ fn finish(turn: &Turn, rc: i32, doc: &str, started: u64) -> u8 {
             "tehas plan: could not keep the exit status in {keep}"
         ));
     }
-    let removed = [tree, turn.state, turn.images, turn.layout].map(remove);
-    if removed.iter().any(Result::is_err) {
+    // Its client can end before the container does.
+    let removed = (turn.right)().map_err(|no| no.why).and_then(|right| {
+        let all =
+            [tree, turn.state, turn.images, turn.layout].map(|dir| right.remove(Path::new(dir)));
+        let failed = all.into_iter().find_map(Result::err);
+        failed.map_or(Ok(()), |e| Err(e.to_string()))
+    });
+    if let Err(why) = removed {
         warn(&format!(
-            "tehas plan: could not remove the workspace {tree}"
+            "tehas plan: could not remove the workspace {tree}: {why}"
         ));
     }
 
@@ -1172,16 +1213,34 @@ mod tests {
     #[test]
     fn images_are_given_fresh_only_when_on_and_there_is_a_manifest() {
         let s = Scratch::new("give");
-        s.write("given/stale", "old");
+        s.write("widget-plan-7.images/stale", "old");
+        let right = right(&s).unwrap();
         s.write("images/image-1.png", "png");
-        let (works, images, to) = (s.at("works"), s.at("images"), s.at("given"));
-        assert_eq!(give(&works, &images, &to, true), 0);
-        assert!(!s.has("given"));
+        let (works, images, to) = (s.at("works"), s.at("images"), s.at("widget-plan-7.images"));
+        assert_eq!(give(&right, &works, &images, &to, true), 0);
+        assert!(!s.has("widget-plan-7.images"));
         s.write("images/manifest.json", "{}");
-        assert_eq!(give(&works, &images, &to, false), 0);
-        assert!(!s.has("given"));
-        assert_eq!(give(&works, &images, &to, true), 0);
-        assert_eq!(s.read("given/image-1.png"), "png");
+        assert_eq!(give(&right, &works, &images, &to, false), 0);
+        assert!(!s.has("widget-plan-7.images"));
+        assert_eq!(give(&right, &works, &images, &to, true), 0);
+        assert_eq!(s.read("widget-plan-7.images/image-1.png"), "png");
+    }
+
+    /// The harm: a turn begins with the images of another one, or in a folder that no
+    /// later turn takes for its own. Each half refuses by itself.
+    #[test]
+    fn a_turn_whose_images_cannot_go_or_whose_folder_cannot_be_marked_is_refused() {
+        let s = Scratch::new("give-refused");
+        let right = right(&s).unwrap();
+        s.write("images/manifest.json", "{}");
+        s.write("file", "x");
+        let (works, images) = (s.at("works"), s.at("images"));
+        let another = s.at("widget-plan-8.images");
+        assert_eq!(give(&right, &works, &images, &another, true), 78);
+        assert!(!s.has("widget-plan-8.images"));
+        let own = s.at("widget-plan-7.images");
+        assert_eq!(give(&right, &s.at("file/works"), &images, &own, true), 78);
+        assert!(!s.has("widget-plan-7.images"));
     }
 
     #[test]
@@ -1306,6 +1365,7 @@ mod tests {
     #[test]
     fn the_original_request_is_the_approved_text_byte_for_byte() {
         let s = Scratch::new("original");
+        let right = right(&s).unwrap();
         fs::create_dir_all(s.0.join("keep")).unwrap();
         let bodies = [
             "Make search fast.",
@@ -1316,20 +1376,22 @@ mod tests {
         for body in bodies {
             s.write("request", body);
             let put = put_layout(
-                &s.at("layout"),
+                &right,
+                &s.at(LAID),
                 "/w.layout",
                 &s.at("request"),
                 &s.at("keep"),
+                "",
             );
             let put = put.expect("the layout is put");
             assert_eq!(put.template, "/w.layout/plan-template.md");
             assert_eq!(put.original.as_deref(), Some("/w.layout/original.md"));
-            assert_eq!(s.read("layout/original.md"), body, "{body:?}");
-            assert_eq!(s.read("layout/plan-template.md"), LAYOUT_TEXT);
+            assert_eq!(s.read("widget-plan-7.layout/original.md"), body, "{body:?}");
+            assert_eq!(s.read("widget-plan-7.layout/plan-template.md"), LAYOUT_TEXT);
             let mode = |p: &str| fs::metadata(s.0.join(p)).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode("layout"), 0o755);
-            assert_eq!(mode("layout/original.md"), 0o644);
-            assert_eq!(mode("layout/plan-template.md"), 0o644);
+            assert_eq!(mode(LAID), 0o755);
+            assert_eq!(mode("widget-plan-7.layout/original.md"), 0o644);
+            assert_eq!(mode("widget-plan-7.layout/plan-template.md"), 0o644);
             assert!(!s.has("keep/original.masked"));
         }
         // A marker of tehas in the request is disarmed, as the write of the
@@ -1340,19 +1402,79 @@ mod tests {
         );
         s.write("request", &marked);
         put_layout(
-            &s.at("layout"),
+            &right,
+            &s.at(LAID),
             "/w.layout",
             &s.at("request"),
             &s.at("keep"),
+            "",
         )
         .unwrap();
-        let kept = s.read("layout/original.md");
+        let kept = s.read("widget-plan-7.layout/original.md");
         assert_eq!(kept, tehas_core::text::disarm(&marked));
         assert_ne!(kept, marked);
         // No request: the layout alone.
-        let put = put_layout(&s.at("layout"), "/w.layout", "", &s.at("keep")).unwrap();
+        let put = put_layout(&right, &s.at(LAID), "/w.layout", "", &s.at("keep"), "").unwrap();
         assert_eq!(put.original, None);
-        assert!(!s.has("layout/original.md"));
+        assert!(!s.has("widget-plan-7.layout/original.md"));
+    }
+
+    /// The request handed over with its issue is noted in the keep by the id
+    /// and hash the planner names its block by; no request, no issue or a
+    /// request left out leaves no note, also none an earlier turn left.
+    #[test]
+    fn the_request_handed_over_is_noted_by_the_id_and_hash_the_planner_names() {
+        let s = Scratch::new("original-handed");
+        let right = right(&s).unwrap();
+        fs::create_dir_all(s.0.join("keep")).unwrap();
+        let keep = s.0.join("keep");
+        let body = "Line one\r\nline two\n";
+        s.write("request", body);
+        let put = |request: &str, issue: &str| {
+            put_layout(
+                &right,
+                &s.at(LAID),
+                "/w.layout",
+                request,
+                &s.at("keep"),
+                issue,
+            )
+            .unwrap()
+        };
+        put(&s.at("request"), "6212");
+        let h = handed(&keep).expect("a note");
+        assert_eq!(h.id, "req-6212-1");
+        assert_eq!(
+            h.sha256,
+            tehas_core::sum::sha256_hex(b"Line one\nline two\n")
+        );
+        // The hash is of the text as handed: disarmed, as the file holds it.
+        let marked = format!(
+            "See {} here.\n",
+            tehas_core::question::question_marker("plan", 7, 2)
+        );
+        s.write("request", &marked);
+        put(&s.at("request"), "7");
+        assert_eq!(
+            handed(&keep),
+            Some(Handed::of(7, &s.read("widget-plan-7.layout/original.md")))
+        );
+        assert_ne!(handed(&keep), Some(Handed::of(7, &marked)));
+        for (request, issue) in [(s.at("request"), ""), (String::new(), "7")] {
+            put(&s.at("request"), "7");
+            assert!(handed(&keep).is_some());
+            put(&request, issue);
+            assert_eq!(handed(&keep), None, "{request:?} {issue:?}");
+            assert!(!s.has(&format!("keep/{HANDED}")));
+        }
+        s.write("request", &"x".repeat(20_000));
+        put(&s.at("request"), "7");
+        assert_eq!(handed(&keep), None);
+        // A turn with no layout takes an earlier note away too.
+        s.write("request", body);
+        put(&s.at("request"), "7");
+        note_handed(&s.at("keep"), None).unwrap();
+        assert_eq!(handed(&keep), None);
     }
 
     /// A request the mask changed goes over masked, and the keep notes it
@@ -1360,17 +1482,20 @@ mod tests {
     #[test]
     fn a_request_the_mask_changed_is_noted_without_its_value() {
         let s = Scratch::new("original-masked");
+        let right = right(&s).unwrap();
         fs::create_dir_all(s.0.join("keep")).unwrap();
         let token = "github_pat_ABC123DEF456GHI789JOK012";
         s.write("request", &format!("Use {token} to read it.\n"));
         put_layout(
-            &s.at("layout"),
+            &right,
+            &s.at(LAID),
             "/w.layout",
             &s.at("request"),
             &s.at("keep"),
+            "",
         )
         .unwrap();
-        let kept = s.read("layout/original.md");
+        let kept = s.read("widget-plan-7.layout/original.md");
         assert!(!kept.contains(token), "{kept}");
         assert!(s.has(&format!("keep/{MASKED}")));
         assert!(!s.read(&format!("keep/{MASKED}")).contains("ABC123"));
@@ -1390,13 +1515,16 @@ mod tests {
             assert!(!as_written(t).1, "{t:?}");
         }
         let s = Scratch::new("original-emoji");
+        let right = right(&s).unwrap();
         fs::create_dir_all(s.0.join("keep")).unwrap();
         s.write("request", "Family \u{1F468}\u{200D}\u{1F469} here\n");
         put_layout(
-            &s.at("layout"),
+            &right,
+            &s.at(LAID),
             "/w.layout",
             &s.at("request"),
             &s.at("keep"),
+            "",
         )
         .unwrap();
         assert!(!s.has(&format!("keep/{MASKED}")));
@@ -1415,18 +1543,21 @@ mod tests {
         assert!(planner_keeps(&"ä".repeat(16_000)));
         assert!(!planner_keeps(&"🙂".repeat(8_200)));
         let s = Scratch::new("original-long");
+        let right = right(&s).unwrap();
         fs::create_dir_all(s.0.join("keep")).unwrap();
         s.write("request", &"x".repeat(20_000));
         let put = put_layout(
-            &s.at("layout"),
+            &right,
+            &s.at(LAID),
             "/w.layout",
             &s.at("request"),
             &s.at("keep"),
+            "",
         )
         .unwrap();
         assert_eq!(put.original, None);
-        assert!(!s.has("layout/original.md"));
-        assert!(s.has("layout/plan-template.md"));
+        assert!(!s.has("widget-plan-7.layout/original.md"));
+        assert!(s.has("widget-plan-7.layout/plan-template.md"));
     }
 
     /// The shipped layout keeps to what pi-rukas takes (docs/headless.md of
@@ -1591,7 +1722,33 @@ mod tests {
         );
     }
 
-    fn at_end(paths: &[String; 6]) -> Turn<'_> {
+    /// The layout folder of a turn of #7.
+    const LAID: &str = "widget-plan-7.layout";
+
+    /// The right to the folders of a turn of #7 in `s`, on a docker that has the containers
+    /// that the file `there` names.
+    fn right(s: &Scratch) -> Result<Right, NoRight> {
+        use tehas_core::issue_folders::Folders;
+        let docker = s.0.join(tehas_core::sandbox::DOCKER);
+        let body = format!("#!/bin/sh\ncat '{}' 2>/dev/null; :\n", s.at("there"));
+        tehas_core::testing::write_exe(&docker, body).unwrap();
+        let lock = s.0.join("lock");
+        let _held = tehas_core::lock::try_lock(&lock).unwrap();
+        // Held as long as the test's process is there.
+        std::mem::forget(_held);
+        let folders = Folders::of_a_turn(&s.at("widget"), 7);
+        tehas_core::left_containers::right_of_a_turn(
+            &docker.to_string_lossy(),
+            &folders,
+            &lock,
+            None,
+        )
+    }
+
+    fn at_end<'a>(
+        paths: &'a [String; 7],
+        right: &'a dyn Fn() -> Result<Right, NoRight>,
+    ) -> Turn<'a> {
         Turn {
             issue: "7",
             session: "abc-123",
@@ -1600,19 +1757,21 @@ mod tests {
             tree: &paths[2],
             state: &paths[3],
             images: &paths[4],
-            layout: "",
+            layout: &paths[6],
             log: &paths[5],
+            right,
         }
     }
 
-    fn paths(s: &Scratch) -> [String; 6] {
+    fn paths(s: &Scratch) -> [String; 7] {
         [
             "out.json",
             "keep",
-            "tree",
-            "tree.state",
-            "tree.images",
+            "widget-plan-7",
+            "widget-plan-7.state",
+            "widget-plan-7.images",
             "log.jsonl",
+            LAID,
         ]
         .map(|p| s.at(p))
     }
@@ -1620,12 +1779,17 @@ mod tests {
     fn ended(name: &str, rc: i32, doc: &str, session: &str) -> (Scratch, u8) {
         let s = Scratch::new(name);
         s.write("keep/draft", "");
-        s.write(&format!("tree/{SESSIONS}/abc-123/session.json"), "{}");
-        s.write("tree.state/cache", "");
-        s.write("tree.images/manifest.json", "{}");
+        s.write(
+            &format!("widget-plan-7/{SESSIONS}/abc-123/session.json"),
+            "{}",
+        );
+        s.write("widget-plan-7.state/cache", "");
+        s.write("widget-plan-7.images/manifest.json", "{}");
+        s.write(&format!("{LAID}/plan-template.md"), "x");
         s.write("doc.json", doc);
         let p = paths(&s);
-        let mut turn = at_end(&p);
+        let ask = || right(&s);
+        let mut turn = at_end(&p, &ask);
         turn.session = session;
         let code = finish(&turn, rc, &s.at("doc.json"), unix_now());
         (s, code)
@@ -1642,9 +1806,10 @@ mod tests {
         );
         assert_eq!(s.read("keep/exit"), "11\n");
         assert_eq!(s.read("keep/plan-sessions/abc-123/session.json"), "{}");
-        assert!(!s.has("tree"));
-        assert!(!s.has("tree.state"));
-        assert!(!s.has("tree.images"));
+        assert!(!s.has("widget-plan-7"));
+        assert!(!s.has("widget-plan-7.state"));
+        assert!(!s.has("widget-plan-7.images"));
+        assert!(!s.has(LAID));
         assert!(!s.has("out.json.new"));
     }
 
@@ -1686,9 +1851,9 @@ mod tests {
     /// wherever the cut falls.
     #[test]
     fn the_why_of_a_failed_turn_is_masked_before_it_is_cut() {
-        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
         let clean = |text: &str| {
-            for piece in ["first-h", "4417", "second-h", "9026"] {
+            for piece in ["first-h", "4q17", "second-h", "9z26"] {
                 assert!(!text.contains(piece), "{piece} is in {text}");
             }
         };

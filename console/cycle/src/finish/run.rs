@@ -70,7 +70,8 @@ const KEPT_HEAD: &str = "refs/kept/HEAD";
 const EXCLUDE_MAX: u64 = 1 << 16;
 
 /// A step the run could not do: the rule's own sentence, which the issue is
-/// told, and what the command said, which only the log keeps.
+/// told, and what is told of the command, which the log keeps. People read that log, and
+/// the events answer from it, so none of the command's words are in it.
 pub struct Why {
     pub(super) why: String,
     pub(super) said: String,
@@ -84,8 +85,7 @@ impl Why {
         }
     }
 
-    /// The command's first line, cut to 300 characters, kept apart from the
-    /// rule: on a conflict it quotes a commit subject the cycle wrote. The rule
+    /// What is told of the command, kept apart from the rule. The rule
     /// takes only the words of `end_fault::words`, which say whether GitHub
     /// failed, and those of the run about a call that it ended at its time. A
     /// command that met its bound of memory stands before any rule: it answered
@@ -96,13 +96,11 @@ impl Why {
         } else if let Some(late) = d.late() {
             self.why = format!("{}: {late}", self.why);
         }
-        if let Some(w) = d.said() {
-            let words = tehas_core::end_fault::words(&w);
-            if !words.is_empty() {
-                self.why = format!("{} ({words})", self.why);
-            }
-            self.said = w.chars().take(300).collect();
+        let words = tehas_core::end_fault::words(&d.first_line().unwrap_or_default());
+        if !words.is_empty() {
+            self.why = format!("{} ({words})", self.why);
         }
+        self.said = d.said().unwrap_or_default();
         self
     }
 
@@ -182,7 +180,7 @@ fn read(h: &mut dyn Host, repo: &Path, what: Read, args: &[&str]) -> Done {
 /// was ended because it came to more.
 fn write(h: &mut dyn Host, repo: &Path, limit: &Limit, args: &[&str]) -> Result<Done, Why> {
     let done = git(h, repo, args, Call::Writes(limit));
-    if done.status.is_none() && done.err.starts_with(GROWN) {
+    if done.status.is_none() && done.ours.as_deref() == Some(GROWN) {
         let most = limit.most();
         return Err(Why::only(format!(
             "what git writes for the branch is more than a run has room for, {} files and folders or {} MiB in all. The workspace stays",
@@ -411,8 +409,7 @@ const NO_REPOSITORY: &str = " does not appear to be a git repository";
 /// apart from a folder that is no repository in no other way.
 fn not_started(sent: &Done) -> Option<String> {
     let line = sent.err.lines().find(|l| l.starts_with("docker: "))?;
-    let line = tehas_core::text::masked(line);
-    (!sent.ok()).then(|| line.chars().take(300).collect())
+    (!sent.ok()).then(|| tehas_core::broken_off::told(line.as_bytes()))
 }
 
 /// Whether the workspace is alone: no container that runs has it mounted, so
@@ -493,12 +490,12 @@ fn preflight(
     )?;
     if !fetched.ok() {
         return Err(
-            Why::new(format!("origin/{} could not be fetched", plan.default)).said(&fetched),
+            Why::new(format!("{} could not be fetched", plan.unread_base())).said(&fetched),
         );
     }
     read(h, repo, Read::Commit, &[&onto]).let_say(&format!(
-        "origin/{} is not a branch of the remote",
-        plan.default
+        "{} is not a branch of the remote",
+        plan.unread_base()
     ))?;
     let room = look.room(&onto)?;
     limit.grant(room);

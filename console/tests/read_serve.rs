@@ -589,7 +589,8 @@ fn a_socket_in_a_folder_of_the_container_is_78_and_named() {
 fn an_address_that_is_none_is_78_and_a_program_or_a_pin_that_is_missing_is_1() {
     let host = Host::new("read-serve-missing");
     host.0.minimal(&["TEHAS_HOST_ADDR=factory.lan"]);
-    host.refuses(78, "TEHAS_HOST_ADDR");
+    // Harm: the journal kept the value, and a secret can stand there by mistake.
+    host.refuses(78, "TEHAS_HOST_ADDR is not an address");
     host.0.minimal(&[]);
     host.0.home_file("versions.env", "");
     host.refuses(1, "run install.sh");

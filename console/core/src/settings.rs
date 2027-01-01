@@ -38,6 +38,56 @@ pub const INSTANCE_SETTINGS: [&str; 4] = [
 /// derivation from the host, not a count a poll may guess.
 pub const DISPATCHER_ALSO: [&str; 3] = ["TEHAS_HOME", "TEHAS_INSTANCE_DIR", "TEHAS_MAX_CYCLES"];
 
+/// The line that refuses the value of a setting: the one place that makes it. A reason
+/// never quotes a word that failed its rule, and it goes through the mask all the same,
+/// whole or not at all: a secret can stand in the wrong setting, and what a service says
+/// stays in the journal.
+pub fn invalid(name: &str, why: &str) -> String {
+    format!("{name} is not valid: {}", crate::text::masked_seen(why))
+}
+
+/// A word of a setting that failed its rule, as a reason names it: the word, where it is
+/// a plain one and shorter than any secret that the mask holds, and else `place`. The
+/// mask is no help here, as it does not know every secret by its look.
+pub fn failed_word(word: &str, place: &str) -> String {
+    if is_short(word) { word } else { place }.to_string()
+}
+
+/// A setting whose value cannot be used, as a line names it: with the value where that is
+/// one that [`failed_word`] says, and else by its name alone.
+pub fn named(name: &str, value: &str) -> String {
+    if is_short(value) {
+        format!("{name}={value}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// The folder of a setting as a line names it: its path, which a person has to go to, or
+/// the setting where the value is no path.
+pub fn folder(name: &str, value: &str) -> String {
+    if value.starts_with('/') {
+        value.to_string()
+    } else {
+        named(name, value)
+    }
+}
+
+/// The file that a line sends a person to, from the folder of the instance: its path, or
+/// the name of the setting where that holds no path.
+pub fn instance_file(dir: &str) -> String {
+    match dir {
+        "" => "?/instance.env".to_string(),
+        path if path.starts_with('/') => format!("{path}/instance.env"),
+        _ => "the instance.env of TEHAS_INSTANCE_DIR".to_string(),
+    }
+}
+
+fn is_short(word: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
+    !word.is_empty() && word.len() < crate::secret::SHORTEST_SECRET && word.bytes().all(plain)
+}
+
 /// A name set to nothing, or to spaces only, as `tehas_require` counts it.
 fn first_unset<'a>(names: &[&'a str], get: impl Fn(&str) -> String) -> Option<&'a str> {
     names
@@ -52,9 +102,8 @@ pub fn require(names: &[&str]) -> Result<(), u8> {
     let get = |name: &str| env::var_os(name).map_or(String::new(), |v| v.to_string_lossy().into());
     match first_unset(names, get) {
         Some(name) => {
-            let dir = get("TEHAS_INSTANCE_DIR");
-            let dir = if dir.is_empty() { "?" } else { &dir };
-            eprintln!("tehas: {name} is not set (see {dir}/instance.env)");
+            let file = instance_file(&get("TEHAS_INSTANCE_DIR"));
+            eprintln!("tehas: {name} is not set (see {file})");
             Err(exit::SETTINGS)
         }
         None => Ok(()),
@@ -147,11 +196,20 @@ pub fn checkout() -> Result<(), String> {
 /// checkout with the three names it reads given, so a case needs no
 /// environment of its own.
 fn checkout_at(dir: &str, repo: &str, instance: &str) -> Result<(), String> {
+    let wanted = if rules::is_repo(repo) {
+        repo
+    } else {
+        "the repository of TEHAS_REPO"
+    };
     if dir.is_empty() || !Path::new(dir).join(".git").is_dir() {
-        let shown = if dir.is_empty() { "(unset)" } else { dir };
-        let instance = if instance.is_empty() { "?" } else { instance };
+        let shown = if dir.is_empty() {
+            "(unset)".to_string()
+        } else {
+            folder("TEHAS_WORK_REPO", dir)
+        };
+        let file = instance_file(instance);
         return Err(format!(
-            "tehas: no product checkout at {shown}: clone {repo} there, or set TEHAS_WORK_REPO in {instance}/instance.env"
+            "tehas: no product checkout at {shown}: clone {wanted} there, or set TEHAS_WORK_REPO in {file}"
         ));
     }
     let url = git_line(dir, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
@@ -162,7 +220,9 @@ fn checkout_at(dir: &str, repo: &str, instance: &str) -> Result<(), String> {
     }
     let url = if url.is_empty() { "nothing" } else { url };
     Err(format!(
-        "tehas: {dir} is a checkout of {url}, not of {repo}"
+        "tehas: {} is a checkout of {}, not of {wanted}",
+        folder("TEHAS_WORK_REPO", dir),
+        crate::text::address(url)
     ))
 }
 
@@ -189,13 +249,13 @@ pub fn branch_at(set: &str, dir: &str, instance: &str) -> Result<String, String>
     let name = name.strip_prefix("origin/").unwrap_or(&name);
     if name.is_empty() {
         let shown = if dir.is_empty() {
-            "the product checkout"
+            "the product checkout".to_string()
         } else {
-            dir
+            folder("TEHAS_WORK_REPO", dir)
         };
-        let instance = if instance.is_empty() { "?" } else { instance };
+        let file = instance_file(instance);
         return Err(format!(
-            "tehas: the default branch of {shown} is unknown: run install.sh, or set TEHAS_BRANCH in {instance}/instance.env"
+            "tehas: the default branch of {shown} is unknown: run install.sh, or set TEHAS_BRANCH in {file}"
         ));
     }
     Ok(name.to_string())
@@ -246,6 +306,34 @@ mod tests {
     use super::*;
     use std::fs;
     use std::process::Stdio;
+
+    /// The rules quote nothing. Where one does, the mask stands behind it.
+    #[test]
+    fn a_reason_with_a_token_in_it_is_masked_whole() {
+        let looks = ["ghp", "_kV7qm2Zr9tLw4xB8nC3dF6gH1jK5pQ0sT7uY"].concat();
+        assert_eq!(
+            invalid("TEHAS_X", &format!("not {looks}")),
+            "TEHAS_X is not valid: ***"
+        );
+        assert_eq!(
+            invalid("TEHAS_X", "expected on or off"),
+            "TEHAS_X is not valid: expected on or off"
+        );
+    }
+
+    #[test]
+    fn a_failed_word_is_said_below_the_length_of_a_secret() {
+        for word in ["Abcdefg", "10s", "8x", "-1", "2.5g"] {
+            assert_eq!(failed_word(word, "word 2"), word);
+            assert_eq!(named("TEHAS_X", word), format!("TEHAS_X={word}"));
+        }
+        assert_eq!(folder("TEHAS_X", "/srv/a-long-name"), "/srv/a-long-name");
+        for word in ["Abcdefgh", "Abcdefghi", "", "a:b", "a b", "\u{e9}t\u{e9}"] {
+            assert_eq!(failed_word(word, "word 2"), "word 2", "{word}");
+            assert_eq!(named("TEHAS_X", word), "TEHAS_X", "{word}");
+            assert_eq!(folder("TEHAS_X", word), "TEHAS_X", "{word}");
+        }
+    }
 
     #[test]
     fn a_repository_is_owner_and_name_under_the_ceiling() {
@@ -388,6 +476,19 @@ mod tests {
                 "git@github.com:notacme/widget.git",
                 "git@github.com:notacme/widget",
             ),
+            // The account and the password in it are not said.
+            (
+                "https://bot:kV7-qm2Zr9_tLw4x@h.example/acme/other.git",
+                "https://h.example/acme/other",
+            ),
+            (
+                "https://kV7-qm2Zr9@tLw4x@h.example:8443/acme/other",
+                "https://h.example:8443/acme/other",
+            ),
+            (
+                "https://bot:kV7/qm2@h.example/acme/other",
+                "https://h.example/acme/other",
+            ),
         ] {
             let at = checkout_of(url);
             let dir = said(&at.path().display().to_string());
@@ -467,6 +568,24 @@ mod tests {
         let dir = said(&at.path().display().to_string());
         assert_eq!(branch_at("", &dir, "/i"), Ok("main".to_string()));
         assert_eq!(branch_at("release", &dir, "/i"), Ok("release".to_string()));
+    }
+
+    /// Harm: a secret in one of these settings stood in the line, and so in a log.
+    #[test]
+    fn a_line_names_the_setting_of_a_folder_or_repository_that_cannot_be_used() {
+        assert_eq!(instance_file(""), "?/instance.env");
+        assert_eq!(instance_file("/i"), "/i/instance.env");
+        let bad = "hunter2hunter";
+        let file = "the instance.env of TEHAS_INSTANCE_DIR";
+        assert_eq!(instance_file(bad), file);
+        assert_eq!(
+            branch_at("", bad, bad),
+            Err(format!("tehas: the default branch of TEHAS_WORK_REPO is unknown: run install.sh, or set TEHAS_BRANCH in {file}"))
+        );
+        assert_eq!(
+            checkout_at(bad, bad, bad),
+            Err(format!("tehas: no product checkout at TEHAS_WORK_REPO: clone the repository of TEHAS_REPO there, or set TEHAS_WORK_REPO in {file}"))
+        );
     }
 
     #[test]

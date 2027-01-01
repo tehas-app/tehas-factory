@@ -4,7 +4,7 @@
 //! Usage:
 //!   tehas-lean lean-test --root <dir> <file>
 //!   tehas-lean lean-roster --root <dir> --report <file> [--limit <seconds>]
-//!         [--at-once <programs>]
+//!         [--at-once <programs>] [--base <branch>]
 //!   tehas-lean lean-format <file>
 //!
 //! Cargo runs each test program of a roster as `tehas-lean run-program`.
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tehas_lean::lean::Limits;
 use tehas_lean::{
-    files, lean, program,
+    choose, files, lean, program,
     workspace::{fetched, targets},
 };
 
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("tehas-lean: usage: tehas-lean lean-test --root <dir> <file>");
             eprintln!(
-                "       tehas-lean lean-roster --root <dir> --report <file> [--limit <seconds>]"
+                "       tehas-lean lean-roster --root <dir> --report <file> [--limit <seconds>] [--base <branch>]"
             );
             eprintln!("       tehas-lean lean-format <file>");
             ExitCode::from(64)
@@ -90,8 +90,9 @@ fn lean_format(args: &[String]) -> ExitCode {
 
 fn lean_roster(args: &[String]) -> ExitCode {
     const USAGE: &str = "tehas-lean: usage: tehas-lean lean-roster --root <dir> --report <file> \
-                         [--limit <seconds>] [--at-once <programs>]";
+                         [--limit <seconds>] [--at-once <programs>] [--base <branch>]";
     let mut limits = Limits::default();
+    let mut base = None;
     let (args, more) = args.split_at(args.len().min(4));
     let known = more.chunks(2).all(|pair| match pair {
         [flag, n] if flag == "--limit" => n.parse().map(|n| limits.seconds = n).is_ok(),
@@ -99,6 +100,10 @@ fn lean_roster(args: &[String]) -> ExitCode {
             .parse::<std::num::NonZeroUsize>()
             .map(|n| limits.at_once = Some(n.get()))
             .is_ok(),
+        [flag, branch] if flag == "--base" => {
+            base = Some(branch.as_str());
+            true
+        }
         _ => false,
     });
     let ([f1, root, f2, report], true) = (args, known) else {
@@ -130,5 +135,18 @@ fn lean_roster(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    ExitCode::from(lean::run_roster(&root, &all, Path::new(report), limits))
+    let asked = match choose::roster(&root, &all, base) {
+        Ok(asked) => asked,
+        Err(why) => {
+            eprintln!("lean-roster: refused: {why}");
+            return ExitCode::from(2);
+        }
+    };
+    ExitCode::from(lean::run_roster(
+        &root,
+        &all,
+        &asked,
+        Path::new(report),
+        limits,
+    ))
 }

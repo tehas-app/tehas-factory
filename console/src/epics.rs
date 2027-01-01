@@ -89,7 +89,7 @@ pub fn main(given: &[String]) -> u8 {
         return 64;
     };
     if repo.split_once('/').is_none() {
-        eprintln!("console epics: {repo} is not owner/name");
+        eprintln!("console epics: the repository given is not owner/name");
         return 64;
     }
     let mut site = match settled_site("console epics", repo) {
@@ -245,7 +245,7 @@ pub fn command(given: &[String]) -> u8 {
         return 78;
     }
     if repo.split_once('/').is_none() {
-        eprintln!("tehas epics: {repo} is not owner/name");
+        eprintln!("tehas epics: TEHAS_REPO is not owner/name");
         return 64;
     }
     let mut site = match settled_site("tehas epics", &repo) {

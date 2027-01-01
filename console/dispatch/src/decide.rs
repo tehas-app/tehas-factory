@@ -518,6 +518,8 @@ pub struct Decision {
     pub demand_planning: Vec<(u64, String)>,
     /// The issues whose cycle starts, in order.
     pub picked: Vec<u64>,
+    /// The issue whose retry this decision ended on, before it came to the others.
+    pub ends_on: Option<u64>,
     /// Facts the snapshot lacked that this decision needed. When any is
     /// named, the caller reads them and decides again.
     pub needs: Vec<&'static str>,
@@ -1312,7 +1314,7 @@ impl<'a> Poll<'a> {
                 }
                 Some(types) if !types.contains(t) => {
                     return Err(self.fail(
-                        format!("ERROR: TEHAS_ISSUE_TYPES maps improvement to {t}, which is no issue type of {}'s owner: name one in {}/instance.env, or leave improvement out for the tehas:improvement label", c.repo, c.instance_dir),
+                        format!("ERROR: TEHAS_ISSUE_TYPES maps improvement to {}, which is no issue type of {}'s owner: name one in {}/instance.env, or leave improvement out for the tehas:improvement label", tehas_core::settings::failed_word(t, "a word"), c.repo, c.instance_dir),
                         78,
                     ))
                 }
@@ -2154,6 +2156,10 @@ impl<'a> Poll<'a> {
     fn branch_check(&mut self) -> Option<(Why, String)> {
         let c = self.c;
         if c.branch_check.is_empty() {
+            // What the last poll noted of a check that is no longer set goes with it.
+            if !self.dry && !self.s.branch_note.is_empty() {
+                self.act(Action::BranchNote(String::new()));
+            }
             return None;
         }
         let state = match &self.s.checks {
@@ -2179,10 +2185,7 @@ impl<'a> Poll<'a> {
                 None,
                 format!("the check {name} on {branch} at {sha} has not finished: cycles start"),
             ),
-            Check::None => (
-                None,
-                format!("{branch} has no check named {name} on its head commit: cycles start"),
-            ),
+            Check::None => (None, no_check(branch, name)),
             // The runs finished and none says it passed: the poll does not
             // know what ended the gate, so nothing starts on it unsaid. The
             // note of the same words goes to state/branch-check, where the
@@ -2199,7 +2202,10 @@ impl<'a> Poll<'a> {
             }
             Check::Unreadable => (
                 None,
-                format!("the check {name} on {branch} could not be read: cycles start"),
+                format!(
+                    "the check {} on {branch} could not be read: cycles start",
+                    tehas_core::settings::failed_word(name, "of TEHAS_BRANCH_CHECK")
+                ),
             ),
             Check::StillRed(r) => {
                 let why = if r.cut {
@@ -4322,7 +4328,7 @@ impl<'a> Poll<'a> {
             self.log(log_line::wait(n, "its cycle is still running"));
             return Ok(None);
         }
-        if self.waits_for_container(n) {
+        if self.waits_outside(n) {
             return Ok(None);
         }
         if self.read_only_ran(n) || self.refine_holds(n, labels) {
@@ -4574,13 +4580,14 @@ impl<'a> Poll<'a> {
         false
     }
 
-    /// Whether a start of `n` would wait for a container, said. Each of the four that make
-    /// a [`Start`] asks this before anything of it is picked, so that an issue that waits
-    /// takes no place from another and nothing of it is spent.
-    fn waits_for_container(&mut self, n: u64) -> bool {
+    /// Whether a start of `n` would wait for a container or was stopped by the gate, said.
+    /// Each of the four that make a [`Start`] asks this before anything of it is picked, so
+    /// that an issue that waits takes no place from another and nothing of it is spent.
+    fn waits_outside(&mut self, n: u64) -> bool {
         let why = match self.s.container_left.get(&n) {
             _ if self.s.docker_silent => "docker did not say whether a container of it is left",
             Some(why) => why,
+            None if self.s.gate_stopped.contains(&n) => "the gate did not let its retry through",
             None => return false,
         };
         let line = format!("{why}, so nothing starts; the next poll looks again");
@@ -4690,6 +4697,28 @@ fn blockers(body: &str) -> Option<Vec<u64>> {
         return Some(out);
     }
     None
+}
+
+/// The note of a branch without the check that the instance names.
+fn no_check(branch: &str, name: &str) -> String {
+    let short = tehas_core::settings::failed_word(name, "");
+    let check = if short.is_empty() {
+        "of the name in TEHAS_BRANCH_CHECK".to_string()
+    } else {
+        format!("named {short}")
+    };
+    format!("{branch} has no check {check} on its head commit: cycles start")
+}
+
+#[test]
+fn a_check_that_is_not_there_is_named_by_its_setting_where_it_is_long() {
+    let end = "on its head commit: cycles start";
+    assert_eq!(
+        no_check("main", "verify"),
+        format!("main has no check named verify {end}")
+    );
+    let long = format!("main has no check of the name in TEHAS_BRANCH_CHECK {end}");
+    assert_eq!(no_check("main", "hunter2hunter"), long);
 }
 
 #[cfg(test)]

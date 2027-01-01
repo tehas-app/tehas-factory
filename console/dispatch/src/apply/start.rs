@@ -775,6 +775,9 @@ impl Writer {
         if let Some(question) = question {
             self.park_unask(n, question, log);
         }
+        if self.lifted.contains(&n) {
+            self.lift_spend(n, log);
+        }
         if let Some(key) = super::ticket(n) {
             self.claim_rest(n, &key, &removed, assign, log);
         }
@@ -1438,6 +1441,17 @@ impl Writer {
         }
     }
 
+    /// The person's lift of the gate's hold that this start went by, off the kept
+    /// book, right behind the claim: a start that stops before it leaves the lift, and
+    /// the next poll starts by it.
+    fn lift_spend(&self, n: u64, log: &mut Vec<String>) {
+        if let Err(e) = crate::gatestep::spend(&self.home, n) {
+            log.push(format!(
+                "WARN: #{n}: the lift of its gate hold could not be spent ({e}); it carries one more start"
+            ));
+        }
+    }
+
     /// withdraw: the approval of a start that gave up before its cycle ran,
     /// off the record. A label's is recorded again by the next poll, since
     /// the label stays. The host's approval is the only record of a start of
@@ -1525,7 +1539,8 @@ impl Writer {
             (true, Some(who)) => who,
             _ => return,
         };
-        let owner = self.host.owner.clone();
+        let owner =
+            tehas_core::settings::failed_word(&self.host.owner, "the account of TEHAS_ASSIGNEE");
         match self.send(
             n,
             &Write::Assign {

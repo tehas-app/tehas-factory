@@ -302,7 +302,10 @@ fn setting_path(text: &str, name: &str) -> Result<Option<PathBuf>, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b));
     if !ok {
-        return Err(format!("{name} is not an absolute path: {value}"));
+        return Err(format!(
+            "{} is not an absolute path",
+            tehas_core::settings::named(name, &value)
+        ));
     }
     Ok(Some(PathBuf::from(value)))
 }
@@ -314,8 +317,11 @@ impl Instance {
     fn of_this_run() -> Result<Instance, String> {
         let dir = instance_dir().ok_or_else(|| "HOME is not set".to_string())?;
         let file = dir.file(kept::INSTANCE_ENV);
-        let text = fs::read_to_string(&file)
-            .map_err(|_| format!("{} could not be read (run tehas setup)", file.display()))?;
+        let text = fs::read_to_string(&file).map_err(|_| {
+            let at = file.to_string_lossy();
+            let at = tehas_core::settings::folder("the instance.env of TEHAS_INSTANCE_DIR", &at);
+            format!("{at} could not be read (run tehas setup)")
+        })?;
         let home = match std::env::var_os("TEHAS_HOME") {
             // A name of its own, even an empty one, is the caller's: the
             // settings library exports TEHAS_HOME, so an empty one is a host

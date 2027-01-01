@@ -27,8 +27,8 @@
 use crate::cycle_notes::Note;
 use crate::file::{write_atomic, Temp};
 use crate::finish_folder;
-use crate::lock::held_in_process;
-use crate::sandbox;
+use crate::lock::{held_in_process, holders};
+use crate::{sandbox, units};
 use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -47,6 +47,7 @@ const OLDER: &str = ".before-retry.old";
 const STARTING: &str = ".starting";
 const STATE: &str = ".state";
 const IMAGES: &str = ".images";
+const LAYOUT: &str = ".layout";
 
 /// A tree set aside.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,14 +60,14 @@ pub struct Aside {
 /// A folder, told from every other one: an inode is given out again once its folder is
 /// gone, with another time of birth.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Tree {
+pub(crate) struct Tree {
     inode: u64,
     /// In nanoseconds.
     born: String,
 }
 
 /// The folder at `path`. None where the file system has no time of birth.
-fn tree_at(path: &Path) -> Option<Tree> {
+pub(crate) fn tree_at(path: &Path) -> Option<Tree> {
     let m = fs::symlink_metadata(path).ok().filter(|m| m.is_dir())?;
     let born = m.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(Tree {
@@ -102,7 +103,7 @@ pub fn last_start_has(lock: &Path, workspace: &Path) {
 /// workspace is the work of a cycle before, whatever becomes of this start, also behind
 /// a power cut. A second time does nothing. Nothing may start after an Err.
 pub fn begin(lock: &Path) -> io::Result<()> {
-    if !locked(lock) {
+    if !locked(lock, None) {
         return Err(io::Error::other(Kept::Unlocked.to_string()));
     }
     gone(&record(lock))?;
@@ -148,6 +149,8 @@ pub struct Folders {
     issue: u64,
     workspace: PathBuf,
     scratch: Option<PathBuf>,
+    /// They are those of a planning turn.
+    turn: bool,
 }
 
 impl Folders {
@@ -169,7 +172,30 @@ impl Folders {
             workspace: PathBuf::from(format!("{work_dir}-{issue}")),
             scratch: (!scratch_dir.is_empty())
                 .then(|| Path::new(scratch_dir).join(format!("{base}-{issue}"))),
+            turn: false,
         }
+    }
+
+    /// Of a planning turn of `issue`: its tree, state, images and layout. None holds work: what a
+    /// session keeps is outside them.
+    pub fn of_a_turn(work_dir: &str, issue: u64) -> Folders {
+        Folders {
+            turn: true,
+            ..Folders::with_scratch(&format!("{work_dir}-plan"), "", issue)
+        }
+    }
+
+    pub fn issue(&self) -> u64 {
+        self.issue
+    }
+
+    /// Each tree of the issue that may be there: the workspace, those set aside, and the
+    /// clones in preparation.
+    pub(crate) fn trees(&self) -> io::Result<Vec<PathBuf>> {
+        let mut all = vec![self.workspace.clone()];
+        all.extend(self.aside()?.into_iter().map(|a| a.path));
+        all.extend(self.starting()?);
+        Ok(all)
     }
 
     pub fn workspace(&self) -> &Path {
@@ -256,6 +282,11 @@ impl Folders {
         self.beside(IMAGES)
     }
 
+    /// What the first planning turn is given of tehas: its layout and the request.
+    pub fn layout(&self) -> PathBuf {
+        self.beside(LAYOUT)
+    }
+
     /// The /tmp of the cycle's container, where it is a folder of the host.
     pub fn scratch(&self) -> Option<&Path> {
         self.scratch.as_deref()
@@ -278,6 +309,15 @@ impl Folders {
             Some(scratch) => (scratch.clone(), Kind::NoWork),
             None => {
                 let root = works.join(path.strip_prefix(works).ok()?.components().next()?);
+                if self.turn {
+                    let own = [
+                        self.workspace.clone(),
+                        self.state(),
+                        self.images(),
+                        self.layout(),
+                    ];
+                    return (own.contains(&root) && path == root).then_some((Kind::NoWork, true));
+                }
                 let finish = finish_folder::root_of(path, &self.workspace).map(|_| Kind::NoWork);
                 let kind = finish.or_else(|| kind_of(&self.end_of(&root)?))?;
                 (root, kind)
@@ -310,7 +350,7 @@ fn kind_of(end: &str) -> Option<Kind> {
     match end {
         "" => Some(Kind::Workspace),
         ASIDE | OLDER => Some(Kind::Aside(None)),
-        STATE | IMAGES => Some(Kind::NoWork),
+        STATE | IMAGES | LAYOUT => Some(Kind::NoWork),
         _ => {
             let (name, t) = end.rsplit_once('.')?;
             let t = plain(t)?;
@@ -467,20 +507,52 @@ impl Wait {
 pub struct Right {
     folders: Folders,
     lock: PathBuf,
+    unit: Option<String>,
 }
 
-fn locked(lock: &Path) -> bool {
-    held_in_process(lock, Path::new("/proc/self"))
+/// `unit`: this process runs in that unit, which took the lock and may not have handed it
+/// down.
+fn locked(lock: &Path, unit: Option<&str>) -> bool {
+    unit.map_or_else(
+        || locked_by(lock, |_| false),
+        |unit| {
+            locked_by(lock, |pid| {
+                let cgroups = fs::read_to_string(format!("/proc/{pid}/cgroup"));
+                cgroups.is_ok_and(|text| units::is_in(&text, unit))
+            })
+        },
+    )
+}
+
+/// Whether this process holds the lock, or one that is `ours` by its number does.
+fn locked_by(lock: &Path, ours: impl Fn(u32) -> bool) -> bool {
+    held_in_process(lock, Path::new("/proc/self")) || holders(lock).iter().any(|h| ours(h.pid))
 }
 
 /// The right to the folders of an issue whose lock `lock` this process holds, taken
 /// here or handed down to it.
 pub fn ask(docker: &str, folders: &Folders, lock: &Path, wait: Wait) -> Result<Right, Kept> {
-    if !locked(lock) {
+    ask_in(docker, folders, lock, None, wait)
+}
+
+/// [`ask`] for a planning turn, whose unit takes its lock: this process runs in `unit`.
+/// One started by a dispatcher of 2.2 does not hand it down, so the lock counts where a
+/// process of that unit holds it.
+pub fn ask_in(
+    docker: &str,
+    folders: &Folders,
+    lock: &Path,
+    unit: Option<&str>,
+    wait: Wait,
+) -> Result<Right, Kept> {
+    if !locked(lock, unit) {
         return Err(Kept::Unlocked);
     }
     let all = sandbox::containers_within(docker, wait.bound, wait.grace).ok_or(Kept::Silent)?;
-    let of_it = |name: &String| sandbox::is_container_of(name, folders.issue);
+    let of_it = |name: &String| match folders.turn {
+        true => *name == sandbox::turn_container(folders.issue),
+        false => sandbox::is_container_of(name, folders.issue),
+    };
     let there: Vec<String> = all.into_iter().filter(of_it).collect();
     if !there.is_empty() {
         return Err(Kept::There(there));
@@ -488,6 +560,7 @@ pub fn ask(docker: &str, folders: &Folders, lock: &Path, wait: Wait) -> Result<R
     Ok(Right {
         folders: folders.clone(),
         lock: lock.to_path_buf(),
+        unit: unit.map(str::to_string),
     })
 }
 
@@ -497,7 +570,7 @@ impl Right {
     }
 
     fn covers(&self, path: &Path) -> io::Result<(Kind, bool)> {
-        if !locked(&self.lock) {
+        if !locked(&self.lock, self.unit.as_deref()) {
             return Err(io::Error::other(Kept::Unlocked.to_string()));
         }
         self.folders.holds(path).ok_or_else(|| {
@@ -1106,6 +1179,35 @@ mod tests {
         assert!(ws.is_dir());
     }
 
+    /// The harm: a turn takes its folders while another process works in them, or while
+    /// nobody keeps one from starting. A lock of another process is its own only where it
+    /// runs in the unit that took it.
+    #[test]
+    fn a_lock_that_another_process_holds_counts_for_its_unit_alone() {
+        use std::process::{Command, Stdio};
+        let d = TestDir::new("folders-unit");
+        let lock = d.join("7.lock");
+        let both = |lock: &Path| [locked_by(lock, |_| false), locked_by(lock, |_| true)];
+        assert_eq!(both(&lock), [false, false], "no file");
+        let file = fs::File::create(&lock).unwrap();
+        assert_eq!(both(&lock), [false, false], "free");
+        file.lock().unwrap();
+        assert_eq!(both(&lock), [true, true], "held here");
+        // The descriptor of this process goes with the command.
+        let mut other = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::from(file))
+            .spawn()
+            .unwrap();
+        let said = both(&lock);
+        let asked = locked_by(&lock, |pid| pid == other.id());
+        let elsewhere = locked(&lock, Some("tehas-plan-7.service"));
+        drop(other.stdin.take());
+        other.wait().unwrap();
+        assert_eq!(said, [false, true], "held by another process");
+        assert!(asked && !elsewhere, "by the holder's own unit");
+    }
+
     #[test]
     fn a_right_reaches_the_folders_of_its_issue_and_nothing_else() {
         let h = host("folders-reach");
@@ -1139,5 +1241,26 @@ mod tests {
             assert!(fs::symlink_metadata(work.join(yes)).is_err(), "{yes}");
         }
         assert!(out.join("kept").is_dir());
+    }
+
+    /// The harm: a planning turn takes the folder of another issue, or of a cycle, for one
+    /// of its own four.
+    #[test]
+    fn a_turn_has_its_four_folders_whole_and_no_other() {
+        let turn = Folders::of_a_turn("/w/widget", 7);
+        for own in ["", ".state", ".images", ".layout"] {
+            let own = PathBuf::from(format!("/w/widget-plan-7{own}"));
+            assert_eq!(turn.holds(&own), Some((Kind::NoWork, true)), "{own:?}");
+            assert_eq!(turn.holds(&own.join("in")), None, "{own:?}");
+        }
+        for other in [
+            "widget-7",
+            "widget-7.state",
+            "widget-plan-8",
+            "widget-plan-7.git",
+            "",
+        ] {
+            assert_eq!(turn.holds(&Path::new("/w").join(other)), None, "{other}");
+        }
     }
 }
