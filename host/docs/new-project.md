@@ -219,8 +219,14 @@ below says.
   [before a cycle may merge](#before-a-cycle-may-merge).
   To pause the merges of every cycle of the product, open a ticket in its
   repository with the label `merge-paused`, spelt so, in small letters. No
-  cycle merges while that ticket is open: each green pull request waits for a
-  person. Close the ticket, or take the label off, and cycles merge again.
+  cycle merges once GitHub lists that ticket: each green pull request waits for
+  a person. Close the ticket, or take the label off, and cycles merge again.
+  GitHub can take a while to list a label that was just put on, so a cycle that
+  is about to merge may still merge. To be sure, switch merging off: take
+  `TEHAS_CYCLE_MERGE` out of `instance.env`. That counts for the cycles that
+  start from then on. One that runs already read it at its start: put the label
+  `needs-human-attention` on its issue or its pull request, which the host reads
+  anew right before the merge, or end it with `tehas stop <issue>`.
 - `verify.fast` and `verify.full` are shell commands run from the repository
   root, fast first. With the file there, lean does not read `.pi/verify-cmd`.
   `tehas work` still asks for `.pi/verify-cmd`, `package.json` or `Cargo.toml`
