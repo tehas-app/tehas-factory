@@ -644,9 +644,13 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   twice. Each of these costs a session and one more run of the project's gate,
   within the cycle's time limit. So with a long gate a cycle can take much longer
   than one that finds nothing, and can end at the limit.
-- Only a serious finding that a check proves holds the change. The others are
-  listed in the pull request, or in a comment on it that says "None of them holds
-  the change". Read them before you merge.
+- Merging by itself is off unless you switch it on. Read the list of findings in
+  each pull request before you merge, also in one that is marked ready. It can be
+  ready with a serious finding that no check proved, and with a proven one of
+  grade HIGH that the old code has too, where lean had no repair left. A proven
+  finding of grade CRITICAL, and a proven serious fault that the change itself
+  brings, hold it back. The list stands in the pull request, or in a comment on
+  it that says "None of them holds the change".
 - It ends one of three ways. Landed: lean merged the pull request (exit 0).
   Handed back: lean stopped and says why (exit 10); tehas parks the issue with
   that reason, or, for a green pull request lean calls `ready`, moves it to

@@ -61,7 +61,10 @@ The second goes on with the session and gives the file's content as the
 operator's answer. Each turn is one run of pi-rukas's headless runner,
 `pi-rukas-headless plan`, as the container's command. It exits when the
 planner has questions (11), has drafted a plan to confirm (12), or thinks the
-plan duplicates open work (10). An answer to a
+plan duplicates open work (10). It also exits 11 when the issue's title holds
+only a word for a kind of work, such as `Bug`: the question then asks for a
+title that names the change and a new session, for a reply cannot mend it. An
+answer to a
 drafted plan that chose **Update this issue**
 runs no container: the turn reads the issue's title and body and hands the
 drafted plan, kept in the `--keep` directory as `draft.json`, to the

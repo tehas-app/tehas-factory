@@ -57,6 +57,9 @@ const TAKE_ALL_THE_SAME: &str = "You can take the plan all the same, or reply to
 const WITHHELD: &str = "Tehas does not offer this plan as the text of an issue";
 const WITHHELD_NEXT: &str =
     "Reply to change the plan, and the next turn drafts it again, or end the session.";
+/// What a turn that made no title is asked. pi-rukas keeps the words a session
+/// began with, so a reply cannot mend them: the next turn would end the same.
+const NO_NAME: &str = "pi-rukas could not make a title for the plan: the title of this issue begins with a word for a kind of work, such as `Bug` or `Feature`, and does not say what the work is. A reply does not change that. Give the issue a title that names the change, end this planning session, and apply `tehas:plan` again.";
 const DUPLICATE: &str ="pi-rukas thinks this plan duplicates open work. Reply to say why it does not, or end the session.";
 
 pub fn main(given: &[String]) -> u8 {
@@ -138,6 +141,16 @@ fn clear(d: &Value, spec: &str) -> bool {
         .is_some_and(Vec::is_empty)
         && !spec.trim().is_empty()
         && holds_whole(&clip_plan(spec), spec)
+}
+
+/// Whether the runner ended a turn for a title that is only a word for a kind
+/// of work, from pi-rukas 3.4 on: it says so as its status, or as its failure
+/// alone.
+fn no_title(d: &Value) -> bool {
+    [d.get("status"), d.pointer("/failure/reason")]
+        .into_iter()
+        .flatten()
+        .any(|v| v == "stub-title")
 }
 
 /// The document of a turn's end.
@@ -234,6 +247,7 @@ pub fn outcome(rc: i64, session: &str, keep: &Path, doc: &str) -> Result<String,
             let text = format!("{said}\n\n### {title}\n\n{}", clip_plan(&spec));
             (text, json!({"question": warned(warning, open + DRAFTED), "options": [{"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}]}))
         }
+        11 if no_title(&d) => (String::new(), ask(NO_NAME.into())),
         11 if qs.len() == 1 => (said, ask(asked[0].clone())),
         11 if qs.len() > 1 => (
             said,
@@ -687,6 +701,22 @@ mod tests {
         assert_eq!(two["question"]["question"], "The planner asked 2 questions. Answer each by its number in a reply.\n\n1. A?\n\n2. B?");
         let dup = parsed(&outcome(10, "s", &k, r#"{"text":"Like #3."}"#).unwrap());
         assert_eq!(dup["question"]["question"], DUPLICATE);
+    }
+
+    /// The two answers of pi-rukas 3.4 for a title such as `Bug`: a turn's own,
+    /// with its text, and the one of a failure, which has none.
+    #[test]
+    fn a_turn_that_made_no_title_tells_the_person_what_to_do() {
+        let k = keep();
+        for doc in [
+            r#"{"exitCode":11,"status":"stub-title","text":"The descriptor produced only a type-word title.","questions":[],"failure":{"reason":"stub-title","detail":"the descriptor \"Bug\" produced a stub title; nothing was filed"}}"#,
+            r#"{"exitCode":11,"filed":false,"failure":{"reason":"stub-title"}}"#,
+        ] {
+            let v = parsed(&outcome(11, "s", &k, doc).unwrap());
+            assert_eq!(v["question"]["question"], NO_NAME, "{doc}");
+            assert_eq!(v["question"]["options"], json!([]), "{doc}");
+            assert_eq!(v["text"], "", "{doc}");
+        }
     }
 
     #[test]

@@ -778,6 +778,10 @@ fn turn_of(
     ] {
         env::remove_var(name);
     }
+    // pi-rukas writes into the draft why it could not read the default branch.
+    // With its probe on that names the folder and the whole git command; off,
+    // git's first line of error alone. Only its planner reads this switch.
+    env::set_var("PI_ENSEMBLE_PLAN_BASE_PROBE", "0");
     let who = Identity {
         tree: &repo,
         name: &bot_name,
