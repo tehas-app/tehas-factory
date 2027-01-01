@@ -56,7 +56,9 @@ case "$1" in
     [ ! -e "$T/on.empty" ] || exit 0
     [ ! -e "$T/on.zero" ] || { echo "     Summary [   0.000s] 0 tests run: 0 passed, 0 skipped"; exit 0; }
     echo "    Starting 3 tests across 2 binaries (4 tests skipped)"
-    echo "        PASS [   7.250s] crate-a tests::slowest"
+    echo "        PASS [  45.000s] crate-a tests::slowest"
+    echo "        PASS [  29.990s] crate-a tests::under"
+    [ ! -e "$T/on.many" ] || for i in $(seq 31 55); do echo "        PASS [  $i.000s] crate-c tests::t$i"; done
     echo "        PASS [   0.010s] crate-a tests::quick"
     if [ -e "$T/on.bad" ]; then
       echo "        FAIL [   0.004s] crate-b tests::bad"
@@ -174,10 +176,19 @@ fresh && touch "$T/on.notrun"
 ends 0 "$gate"
 t_contains "$t_out" "ok    the workspace's tests (3 passed, 4 ignored, 2 test binaries)"
 t_lacks "$t_out" "unbound variable"
-t_contains "$t_out" "note  slow test: 7.250 s crate-a tests::slowest"
+t_contains "$t_out" "note  slow test: 45.000 s crate-a tests::slowest"
+t_lacks "$t_out" "tests::under"
+t_lacks "$t_out" "more over 30 s"
 t_contains "$t_out" "skip  a_law (no manager; no place)"
 t_contains "$t_out" "ok    the documentation tests"
 t_contains "$(cat "$T/ran")" "--no-fail-fast"
+
+t_case "the gate names the 20 slowest tests over 30 s, slowest first, and counts the rest"
+fresh && touch "$T/on.many"
+ends 0 "$gate"
+t_eq "$(grep -c '^note  slow test: ' <<<"$t_out")" 20
+t_eq "$(grep -m 1 '^note  slow test: ' <<<"$t_out")" "note  slow test: 55.000 s crate-c tests::t55"
+t_contains "$t_out" "note  slow tests: 6 more over 30 s"
 
 t_case "a failing nextest run prints the words of the failure before its step line"
 fresh && touch "$T/on.bad"
