@@ -10,7 +10,7 @@
 //! with api/questions.sample.json (every question that waits) and
 //! api/questions.after.json (every question after a number). None reads
 //! anything of GitHub. What the poll does
-//! with an answer is the dispatcher's: console/dispatch/tests/dispatch_answer.rs.
+//! with an answer is the dispatcher's: console/dispatch/tests/it/dispatch_answer.rs.
 //!
 //! To write the samples again after a change to the object:
 //!   TEHAS_SAMPLES_WRITE=1 cargo test --locked -p console --test answer

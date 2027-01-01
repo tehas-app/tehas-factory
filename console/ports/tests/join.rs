@@ -765,7 +765,7 @@ fn a_ticket_and_its_history_are_one_read_as_the_ask_or_its_depth_names() {
 #[test]
 fn an_unread_mark_keeps_its_digest_and_its_events_in_the_join_answer() {
     // Mirrors the adapter's end-to-end pin in
-    // console/dispatch/tests/dispatch_poll.rs,
+    // console/dispatch/tests/it/dispatch_poll.rs,
     // `the_page_gave_no_timelines_and_the_issue_a_cycle_holds_is_not_re_read`.
     // The queue's ask names the running mark in `marks_not_read`; the
     // adapter drops it from the labels the page vouches by and from the

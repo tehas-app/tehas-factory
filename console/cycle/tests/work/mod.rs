@@ -2324,7 +2324,7 @@ done
     /// front of the fake. To change the faults between runs, call this
     /// again with the same world: the new stand takes the place of the
     /// old one. What it does is what
-    /// `console/dispatch/tests/dispatch_adapter_reads.rs` does by hand:
+    /// `console/dispatch/tests/it/dispatch_adapter_reads.rs` does by hand:
     /// the served sockets and their environment pair onto every later
     /// run, the adapter feature, the empty home file the feature check
     /// reads, and no gh of its own on the PATH: the denied recorder of the

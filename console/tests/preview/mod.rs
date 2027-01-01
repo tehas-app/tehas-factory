@@ -604,7 +604,7 @@ fn walk(dir: &Path) -> usize {
 // the ports' fake world: the marker of the command-line stub is cleared the
 // way the laws of `console/tests/cycle_front.rs` clear it, the marker of the
 // adapter host stands in the home the way the laws of
-// `console/dispatch/tests/dispatch_adapter_reads.rs` plant it, the store is
+// `console/dispatch/tests/it/dispatch_adapter_reads.rs` plant it, the store is
 // installed so the project's pin answers, and one site of the fake world
 // serves every run of the law. The fake's own words are the point: a read
 // answers what the world holds, a person's edit between reads is the world

@@ -68,7 +68,7 @@ allowed = [
   # only DENIED and UNREACHED, the list of tools every test stubs to fail; nothing runs them. A gh call here must not hide behind this
   "console/core/src/testing.rs",
   # only the words of a 1.x journal row in the poll's adapter read laws: '{"gh":["issue","edit",...]}', the shape the settle reads to know what the old write intended. Nothing runs gh there; the shape is what the laws test.
-  "console/dispatch/tests/dispatch_adapter_reads.rs",
+  "console/dispatch/tests/it/dispatch_adapter_reads.rs",
   # only the lines of `gh` that pi-rukas writes, as text that cargo xtask gh-lines compares with api/forge/subset.toml; it runs tehas-forge under that name with no socket behind it, never gh; a GitHub call here must not hide behind this
   "console/xtask/src/gh_lines.rs",
   "console/xtask/src/gh_lines/**",
@@ -258,7 +258,7 @@ allowed = [
   # only a gh error line in the sample dispatch.log the MCP log tools read and mask; nothing runs gh
   "console/mcp/tests/fixtures/logs/dispatch.log",
   # only the words of a 1.x journal row in the poll's adapter read laws: '{\"gh\":[...]}', the shape the settle reads to know what the old write intended. Nothing runs gh there; the shape is what the laws test.
-  "console/dispatch/tests/dispatch_adapter_reads.rs",
+  "console/dispatch/tests/it/dispatch_adapter_reads.rs",
   # only the lines of `gh` that pi-rukas writes, as text that cargo xtask gh-lines compares with api/forge/subset.toml, in this check's own tests; it runs tehas-forge under that name with no socket behind it, never gh; a GitHub call here must not hide behind this
   "console/xtask/src/gh_lines/**",
   "console/xtask/src/gh_lines/command_tests.rs",

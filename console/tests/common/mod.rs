@@ -958,7 +958,7 @@ impl World {
 
     /// Serve the fake `site` to every program this host runs from here on:
     /// the same seam the dispatch harness builds by hand
-    /// (console/dispatch/tests/common/mod.rs). A second call takes the place
+    /// (console/dispatch/tests/it/common/mod.rs). A second call takes the place
     /// of the first; every served host stays alive.
     pub fn serve(&self, site: FakeWorld) -> Stand {
         self.serve_with(site, |f| f)

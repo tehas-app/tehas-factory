@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one test target's file, for pi-rukas's lean driver: the
 # verify.test of .pi/work.json. `tehas-lean lean-test` (console/xtask/lean/src/lean.rs).
-# Of a shared file, as console/dispatch/tests/common/mod.rs, it runs the test
+# Of a shared file, as console/dispatch/tests/it/common/mod.rs, it runs the test
 # targets that read it; one that does not compile with it does not count.
 #
 #   scripts/lean-test.sh <file>

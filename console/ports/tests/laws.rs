@@ -1485,7 +1485,7 @@ fn board_as_blockers_faults_each_number() {
 #[test]
 fn board_the_marks_an_ask_reads_no_events_of_stand_where_the_adapter_leaves_them() {
     // Mirrors the adapter's end-to-end pin in
-    // console/dispatch/tests/dispatch_poll.rs,
+    // console/dispatch/tests/it/dispatch_poll.rs,
     // `the_page_gave_no_timelines_and_the_issue_a_cycle_holds_is_not_re_read`:
     // the queue names the running mark in `marks_not_read` and pays no
     // apart read for its events. On the adapter that exemption moves no
