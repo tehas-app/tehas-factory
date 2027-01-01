@@ -2,9 +2,11 @@
 //!
 //! It is the host's clock. A build with debug assertions, the tests', starts
 //! it at `TEHAS_DISPATCH_TEST_NOW` when that is set, and it runs on from there
-//! as the host's runs, so a wait still ends. A value that is not a Unix time
-//! stops the program. install.sh builds --release, which has no code that
-//! reads the variable.
+//! as the host's runs, so a wait still ends. The program reads it once with
+//! [`settle`] before it takes a lock or writes, and a value that is not a
+//! Unix time stops it there with 78, as the store stops on
+//! `TEHAS_STORE_TEST_NOW`. install.sh builds --release, which has no code
+//! that reads the variable.
 
 use crate::decide::iso;
 use std::ffi::OsStr;
@@ -14,15 +16,34 @@ use std::sync::OnceLock;
 #[cfg(debug_assertions)]
 const TEST_NOW: &str = "TEHAS_DISPATCH_TEST_NOW";
 
+/// How far the clock is ahead of the host's, read once.
+static AHEAD: OnceLock<i64> = OnceLock::new();
+
+/// Reads the clock's setting once. The error is the line that says the value
+/// is no Unix time; the program stops on it with 78.
+pub fn settle() -> Result<(), String> {
+    let real = tehas_core::time::now();
+    let got = ahead(given().as_deref(), real)?;
+    let _ = AHEAD.set(got);
+    Ok(())
+}
+
+/// The variable as the environment gives it.
+#[cfg(debug_assertions)]
+fn given() -> Option<std::ffi::OsString> {
+    std::env::var_os(TEST_NOW)
+}
+
+/// A release build reads nothing.
+#[cfg(not(debug_assertions))]
+fn given() -> Option<std::ffi::OsString> {
+    None
+}
+
 /// The time now, in Unix seconds.
 pub(crate) fn now() -> i64 {
-    static AHEAD: OnceLock<i64> = OnceLock::new();
     let real = tehas_core::time::now();
-    #[cfg(debug_assertions)]
-    let given = std::env::var_os(TEST_NOW);
-    #[cfg(not(debug_assertions))]
-    let given: Option<std::ffi::OsString> = None;
-    real + AHEAD.get_or_init(|| ahead(given.as_deref(), real).unwrap_or_else(|e| panic!("{e}")))
+    real + AHEAD.get_or_init(|| ahead(given().as_deref(), real).unwrap_or_else(|e| panic!("{e}")))
 }
 
 /// The same as the dispatcher's logs write it.

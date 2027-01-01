@@ -142,6 +142,45 @@ fn a_checkout_of_another_repository_stops_everything() {
     drop(served);
 }
 
+/// Every file under `dir` with what it holds.
+fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                all.insert(p.clone(), fs::read(&p).unwrap_or_default());
+            }
+        }
+    }
+    all
+}
+
+/// A test build's clock that is no Unix time stops the poll with 78 before
+/// its lock and before any write, as the store stops on its own clock.
+#[test]
+fn a_test_clock_that_is_no_unix_time_stops_the_poll_with_78_and_writes_nothing() {
+    let (w, served) = host("guard");
+    let home = w.checkout().join("../..");
+    for bad in ["soon", "0", "-1", "17e8"] {
+        let before = tree(&home);
+        w.env("TEHAS_DISPATCH_TEST_NOW", bad);
+        let r = w.poll();
+        assert_eq!(r.rc, 78, "{bad:?}: {}", r.out);
+        has(
+            &r.out,
+            "tehas-dispatch: TEHAS_DISPATCH_TEST_NOW is not a Unix time",
+        );
+        assert!(tree(&home) == before, "{bad:?}: the home changed");
+        no_gh_ran(&w);
+    }
+    assert!(!w.dispatch_json().exists());
+    drop(served);
+}
+
 #[test]
 fn origin_ending_in_a_longer_name_is_not_acme_widget() {
     let (w, served) = host("guard");

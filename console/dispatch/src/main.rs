@@ -92,7 +92,16 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let dry = match ask(&a) {
+    let asked = ask(&a);
+    // A test build's clock is read before any settings, lock or write: a
+    // value that is no Unix time stops every road with 78 (rule 2).
+    if matches!(asked, Ask::Poll { .. } | Ask::Refresh) {
+        if let Err(why) = tehas_dispatch::clock::settle() {
+            eprintln!("tehas-dispatch: {why}");
+            std::process::exit(78);
+        }
+    }
+    let dry = match asked {
         Ask::Help => {
             tehas_core::outln!("{}", usage());
             return;
