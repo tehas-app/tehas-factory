@@ -373,7 +373,8 @@ if [ -z "${TEHAS_VERIFY_FRESH:-}" ] && key=$(tree_key "${1:-}") && [ -n "$key" ]
     cat "$kept/$key"
     exit 0
   fi
-  TEHAS_VERIFY_FRESH=1 "$root/scripts/verify.sh" "$@" | tee "$tmp/lines"
+  # tree: the steps may still replay a pass of their own (keep_step below).
+  TEHAS_VERIFY_FRESH=tree "$root/scripts/verify.sh" "$@" | tee "$tmp/lines"
   rc=${PIPESTATUS[0]}
   if [ "$rc" = 0 ] && ! grep -q "^note  $stale" "$tmp/lines" &&
     [ "$(tree_key "${1:-}")" = "$key" ] && mkdir -p "$kept"; then
@@ -452,6 +453,7 @@ node_blocks() { # output-file
 }
 
 report() { # name rc output-file [why]
+  local replayed
   { echo "== $1: exit $2" && cat "$3" && echo; } >>"$tmp/log" 2>/dev/null
   if [ "$2" != 0 ]; then
     echo "FAIL  $1"
@@ -465,7 +467,8 @@ report() { # name rc output-file [why]
   if [ -n "${4:-}" ]; then
     echo "skip  $1 ($4)"
   else
-    echo "ok    $1"
+    replayed=$(grep '^kept: ' "$3" | tail -n 1)
+    echo "ok    $1${replayed:+ ($replayed)}"
   fi
 }
 
@@ -591,6 +594,21 @@ elif [ "$strict" = 1 ]; then
 else
   echo "skip  the build of tehas-core without the parsers (cargo is not installed)"
 fi
+# A step that passed on the same inputs is replayed rather than run: the
+# workspace's tests, the documentation tests, each shell test file and the
+# front page's tests (console/xtask/src/cached_step.rs, the inputs of each in
+# console/xtask/src/select.rs). The laws of this host run apart, every time.
+keeper=
+if [ "${TEHAS_VERIFY_FRESH:-tree}" = tree ] && has cargo &&
+  cargo build --locked --quiet --offline -p tehas-xtask --manifest-path console/Cargo.toml >/dev/null 2>&1 &&
+  cp "$built/debug/xtask" "$tmp/xtask" 2>/dev/null; then
+  keeper=$tmp/xtask
+fi
+keep_step() { # name command...
+  local name=$1
+  shift
+  if [ -n "$keeper" ]; then "$keeper" cached-step --name "$name" -- "$@"; else "$@"; fi
+}
 # The pinned nextest, or cargo test. Only CI refuses the second: a host's
 # product check runs this gate too, and no host installs nextest.
 nextest=0 no_runner=0 pinned=$(sed -n 's/^NEXTEST_VERSION=//p' host/versions.env 2>/dev/null)
@@ -631,12 +649,24 @@ nextest_run() {
     # 100: a test failed. Anything else is for the whole run to judge.
     [ "$?" != 100 ] || return 100
   fi
-  "${run[@]}" "${keep_on[@]}" >"$tmp/cargo" 2>&1 || rc=$?
+  local apart=
+  [ -z "$keeper" ] || apart=$("$keeper" cached-step --name workspace-tests --apart)
+  if [ -n "$apart" ]; then
+    keep_step workspace-tests "${run[@]}" "${keep_on[@]}" -E "not ($apart)" >"$tmp/cargo" 2>&1 || rc=$?
+  else
+    "${run[@]}" "${keep_on[@]}" >"$tmp/cargo" 2>&1 || rc=$?
+  fi
   # A run that did not come to its summary says nothing of them.
   if grep -q '^ *Summary \[' "$tmp/cargo"; then
     sed -n '/^ *Summary \[/,$p' "$tmp/cargo" |
       awk '/^ +[A-Z]+[A-Z0-9 -]* \[ *[0-9.]+s\] / && !/^ *Summary/ {print $NF}' | sort -u >"$last.$$" &&
       mv -f "$last.$$" "$last"
+  fi
+  if [ -n "$apart" ] && { [ "$rc" = 0 ] || [ "$stop" = 0 ]; }; then
+    local laws=0
+    "${run[@]}" "${keep_on[@]}" -E "$apart" >"$tmp/laws" 2>&1 || laws=$?
+    cat "$tmp/laws" >>"$tmp/cargo"
+    [ "$laws" = 0 ] || rc=$laws
   fi
   return "$rc"
 }
@@ -658,7 +688,7 @@ tests_job() {
   status cargo "$rc"
   [ "$rc" = 0 ] || [ "$stop" = 0 ] || return "$rc"
   local doc=0
-  cargo test --doc --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/doc" 2>&1 || doc=$?
+  keep_step documentation-tests cargo test --doc --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/doc" 2>&1 || doc=$?
   # Crates that are programs alone have no documentation tests to run.
   if grep -q '^error: no library targets found' "$tmp/doc"; then
     doc=0
@@ -847,9 +877,11 @@ elif [ -n "$cargo_pid" ]; then
     # "test result:" line per test program.
     if [ "$nextest" = 1 ]; then
       none='cargo nextest exited 0 and printed no "Summary" line: no test ran'
-      tally=$(awk '/^ *Starting [0-9]+ tests? across/ {b = $5}
-        /^ *Summary \[/ {s = 1; for (i = 2; i <= NF; i++) {if ($i ~ /^passed/) p = $(i - 1); if ($i ~ /^skipped/) k = $(i - 1)}}
-        END {if (s) printf "%d passed, %d ignored, %d test binaries", p, k, b}' "$tmp/cargo")
+      # A second summary is the laws of this host's, run apart: what the
+      # first skipped, less what the second ran, is what both ignored.
+      tally=$(awk '/^ *Starting [0-9]+ tests? across/ && !b {b = $5}
+        /^ *Summary \[/ {s++; for (i = 2; i <= NF; i++) {if ($i ~ /^passed/) p += $(i - 1); if ($i ~ /^skipped/) k[s] = $(i - 1); if ($i ~ /^run:/) n[s] = $(i - 2)}}
+        END {if (s) printf "%d passed, %d ignored, %d test binaries", p, k[1] - n[2], b}' "$tmp/cargo")
     else
       none='cargo test exited 0 and printed no "test result:" line: no test ran'
       tally=$(awk '/^test result: /{n++; p+=$4; i+=$8} END{if(n) printf "%d passed, %d ignored, %d test binaries", p, i, n}' "$tmp/cargo")
@@ -927,9 +959,9 @@ exec {alive_w}>&- {alive_r}<&-
 if [ "$changed" = 1 ] && [ "${#nodes[@]}" = 0 ]; then
   echo "skip  the front page's tests (no test of the change)"
 elif [ "$changed" = 1 ] && has node; then
-  step "the front page's tests of the change" node --test "${nodes[@]}"
+  step "the front page's tests of the change" keep_step front-page-tests node --test "${nodes[@]}"
 elif has node; then
-  step "the front page's tests" node --test test/*_test.mjs
+  step "the front page's tests" keep_step front-page-tests node --test test/*_test.mjs
 elif [ "$full" = 1 ]; then
   echo "FAIL  the front page's tests (node is not installed)"
   failed=1
