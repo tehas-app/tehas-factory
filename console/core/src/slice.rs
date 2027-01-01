@@ -1598,9 +1598,20 @@ mod proofs {
         }
     }
 
+    /// `wait` with a time that is set well, for the proof below.
+    fn ten_seconds() -> Result<Duration, String> {
+        Ok(Duration::from_secs(10))
+    }
+
     /// The one path of usable Kani can afford: past it are systemctl's map
-    /// and the text of the messages.
+    /// and the text of the messages. `wait` is on the path, and it reads a
+    /// setting and makes the text of an error, which Kani does not get
+    /// through, so `ten_seconds` stands in for it. Not covered here: what
+    /// `wait` answers, and that `usable` gives back its error. Tests hold
+    /// both, `a_wrong_time_of_the_slice_check_names_itself` and the one
+    /// behind it in console/tests/dev.rs.
     #[kani::proof]
+    #[kani::stub(super::wait, ten_seconds)]
     fn usable_without_an_answer_of_systemctl_is_refused() {
         assert!(usable(&Stub, "2g", "4") == Err("systemctl gave no answer".into()));
     }
