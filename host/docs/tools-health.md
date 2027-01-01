@@ -345,8 +345,8 @@ what cycles run, `image` the name of that image (`PI_ENSEMBLE_IMAGE` itself),
 `version` what that image's `pi-rukas-headless --capabilities` answers (asked
 once per image), and `latest` the release of the commit the host follows.
 Under `detail`, which is pi-rukas's own and may change, `follow` is
-`PI_RUKAS_FOLLOW` (the instance's over `versions.env`), `target` the commit it
-names now (asked upstream at most once an hour, and once more as soon as the
+`PI_RUKAS_FOLLOW` (the instance's over `versions.env`; `branch:?` for a long
+name while no commit answers to it), `target` the commit it names now (asked upstream at most once an hour, and once more as soon as the
 image is on another commit than the answer kept, so an image built from a
 release that came out within the hour gets its own target at the next status
 run), and `clone` the commit of `~/tehas/repos/pi-rukas`. `behind` is true

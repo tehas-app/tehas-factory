@@ -88,7 +88,8 @@ fn fallback(host: &str, addr: &str) -> Option<String> {
     let loopback = format!("127.0.0.1:{}", rules::GATE_PORT);
     (addr == loopback && host != "127.0.0.1" && rules::gate_default(host) == loopback).then(|| {
         format!(
-            "TEHAS_HOST_ADDR is {host}, which the gate cannot listen on; listening on {loopback}, so the edge cannot reach the plugins' views (503)"
+            "the gate cannot listen on {}; listening on {loopback}, so the edge cannot reach the plugins' views (503)",
+            tehas_core::settings::named("TEHAS_HOST_ADDR", host)
         )
     })
 }
@@ -349,12 +350,13 @@ fn served(
 ) -> Result<(Vec<Pin>, HashMap<String, Grants>), String> {
     let mut grants = HashMap::new();
     for name in pinned.iter().map(|p| &p.entry.name) {
-        let line = env(&tehas_core::plugin::grants_setting(name));
+        let setting = tehas_core::plugin::grants_setting(name);
+        let line = env(&setting);
         if line.is_empty() {
             continue;
         }
         let g = tehas_core::plugin::grants(&line)
-            .map_err(|why| format!("the grants of {name} are not valid: {why}"))?;
+            .map_err(|why| tehas_core::settings::invalid(&setting, &why))?;
         grants.insert(name.clone(), g);
     }
     Ok((pinned.into_iter().filter_map(|p| p.pin).collect(), grants))
@@ -392,12 +394,12 @@ fn main() {
         .parse()
         .unwrap_or(tehas_core::plugin::MAX_DEFAULT);
     let pinned = tehas_core::plugin::pinned_of(&env, max)
-        .unwrap_or_else(|why| stop(&format!("TEHAS_PLUGINS is not valid: {why}")));
+        .unwrap_or_else(|why| stop(&tehas_core::settings::invalid("TEHAS_PLUGINS", &why)));
     // A plugin the instance turned off is kept and not served: the gate
     // takes no name of TEHAS_PLUGINS_OFF, and its catalog holds the
     // rest by enablement.json.
     let off = tehas_core::plugin::off_list(&env("TEHAS_PLUGINS_OFF"))
-        .unwrap_or_else(|why| stop(&format!("TEHAS_PLUGINS_OFF is not valid: {why}")));
+        .unwrap_or_else(|why| stop(&tehas_core::settings::invalid("TEHAS_PLUGINS_OFF", &why)));
     let pinned: Vec<_> = pinned
         .into_iter()
         .filter(|p| !off.iter().any(|n| n == &p.entry.name))
@@ -530,6 +532,14 @@ mod tests {
         assert_eq!((pins[0].commit.as_str(), grants.len()), (c.as_str(), 1));
         let (pins, grants) = of("").expect("no line");
         assert!(pins.is_empty() && grants.is_empty());
+        // The line that does not read says no secret that stands in it.
+        let why = of(&format!("{c} hunter2hunter")).unwrap_err();
+        assert!(
+            why.starts_with("TEHAS_PLUGIN_GRANTS_STATS is not valid: grant 1"),
+            "{why}"
+        );
+        let looks = ["ghp", "_kV7qm2Zr9tLw4xB8nC3dF6gH1jK5pQ0sT7uY"].concat();
+        assert!(!of(&looks).unwrap_err().contains(&looks));
         assert!(
             of("v2.0.0 view").is_err(),
             "a line that does not read stops"
@@ -686,9 +696,10 @@ mod tests {
         let line = fallback("0.0.0.0", "127.0.0.1:8095").unwrap();
         assert_eq!(
             line,
-            "TEHAS_HOST_ADDR is 0.0.0.0, which the gate cannot listen on; listening on 127.0.0.1:8095, so the edge cannot reach the plugins' views (503)"
+            "the gate cannot listen on TEHAS_HOST_ADDR=0.0.0.0; listening on 127.0.0.1:8095, so the edge cannot reach the plugins' views (503)"
         );
-        assert!(fallback("tehas.example", "127.0.0.1:8095").is_some());
+        let line = fallback("tehas.example", "127.0.0.1:8095").unwrap();
+        assert!(line.contains(" on TEHAS_HOST_ADDR; "), "{line}");
         // The loopback asked for, or an address the host has: nothing to say.
         assert_eq!(fallback("127.0.0.1", "127.0.0.1:8095"), None);
         let private = std::net::Ipv4Addr::new(10, 0, 0, 7);

@@ -1006,7 +1006,10 @@ it from the product checkout (`TEHAS_WORK_REPO`) to its `origin`, to the branch
 the sandbox's own push check names. The token reaches git through its
 environment, never a command line. It prints `Cycle token:  OK (<login> can push
 to origin)`. A refused push, or no token, prints `Cycle token:  CANNOT PUSH`,
-the app's login, git's last lines and what the app needs, and the run exits 1.
+the app's login, the faults of a fixed list that git named, such as `returned
+error: 403`, or `its own words are not shown`, and what the app needs, and the run
+exits 1. A push that ended while another program still held its answer prints
+`Cycle token:  NOT PROVEN` with that reason, and the run exits 1 too.
 On a [read-only](/operating#read-only) instance the token is made and not
 pushed with, since it may not push: `Cycle token:  OK (read-only: <login> may
 not push, so no push was asked)`.

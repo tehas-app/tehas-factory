@@ -53,7 +53,7 @@ impl Lender for Lends {
 
 /// A made-up secret of the environment. The mask reads that once for a process,
 /// so it is set before a road of any case stands.
-const SECRET: &str = "first-half-4417\nsecond-half-9026";
+const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
 
 fn with_secret() {
     static SET: std::sync::Once = std::sync::Once::new();
@@ -448,7 +448,7 @@ fn words_with_secret() -> [String; 3] {
 /// nothing of the secret.
 fn wrote_masked(w: &World, times: usize) {
     let wrote = format!("{:?}", w.wrote());
-    for piece in ["first-h", "4417", "second-h", "9026"] {
+    for piece in ["first-h", "4q17", "second-h", "9z26"] {
         assert!(!wrote.contains(piece), "{piece} is in {wrote}");
     }
     let masked = wrote.matches("login *** refused").count();

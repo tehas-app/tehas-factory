@@ -32,6 +32,8 @@ enum Smoke {
     Silent,
     /// The turn answered, but vipune wrote to stderr on one CPU of a cpuset.
     Noisy,
+    /// Docker made the container and did not start it, twice: nothing is known of the image.
+    Unstarted,
 }
 
 impl Smoke {
@@ -41,6 +43,7 @@ impl Smoke {
             Smoke::Crashed => "crashed",
             Smoke::Silent => "silent",
             Smoke::Noisy => "noisy",
+            Smoke::Unstarted => "docker did not start its container",
         }
     }
 }
@@ -94,7 +97,7 @@ fn smoke_verdict(text: &str) -> Smoke {
 /// result (stdout) on one stream. A lean turn ends by itself, so nothing cuts
 /// the stream short: `timeout` bounds the turn, and the verdict reads the whole
 /// of what it printed.
-fn smoke_run(image: &str) -> Vec<String> {
+fn smoke_run(image: &str, name: &str) -> Vec<String> {
     let turn = format!(
         "cd /tmp && git init -q r && cd r \
  && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m x \
@@ -108,6 +111,8 @@ fn smoke_run(image: &str) -> Vec<String> {
         "--init",
         "--network",
         "none",
+        "--name",
+        name,
         "--memory",
         "2g",
         "--pids-limit",
@@ -130,7 +135,7 @@ fn smoke_run(image: &str) -> Vec<String> {
 /// the pin. The thread count the image sets stops it, so the run sets none
 /// of its own. Their stdout goes nowhere, so the whole output of a good
 /// image is the `quiet` line.
-fn vipune_run(image: &str, uid: &str, cpu: u32) -> Vec<String> {
+fn vipune_run(image: &str, uid: &str, cpu: u32, name: &str) -> Vec<String> {
     let turn = "db=$(mktemp -d) && export HF_HUB_OFFLINE=1 \
  && vipune add 'the sandbox smoke run' --json --db-path \"$db/smoke.db\" >/dev/null \
  && vipune search 'sandbox smoke run' --json --limit 1 --db-path \"$db/smoke.db\" >/dev/null \
@@ -143,6 +148,8 @@ fn vipune_run(image: &str, uid: &str, cpu: u32) -> Vec<String> {
         "--init",
         "--network",
         "none",
+        "--name",
+        name,
         "--memory",
         "2g",
         "--pids-limit",
@@ -219,45 +226,98 @@ fn merged_head(cmd: &mut Command) -> io::Result<Vec<u8>> {
     call::both_until_its_end(cmd.stdin(Stdio::null()), most).map(|(_, said, _)| said)
 }
 
+/// What docker printed of `words`, which it has 40 s for.
+fn docker(words: &[String]) -> io::Result<Vec<u8>> {
+    let mut cmd = Command::new("timeout");
+    cmd.args(["-k", "5", "40", "docker"]).args(words);
+    merged_head(&mut cmd)
+}
+
+/// What the run `words` printed, in a container of the name it is given, which has `what` in
+/// it: docker may still be at the end of the run before. None: docker made the container and
+/// did not start it, as on a disk that stands still, twice. Docker is asked only where the
+/// output is not `good`, and only such a run is made again: one that started is judged by
+/// what it printed. What was not started is taken away, or it could still start.
+fn ran(
+    docker: impl Fn(&[String]) -> io::Result<Vec<u8>>,
+    what: &str,
+    words: impl Fn(&str) -> Vec<String>,
+    good: impl Fn(&[u8]) -> bool,
+) -> io::Result<Option<Vec<u8>>> {
+    for time in 1..=2 {
+        let name = format!("tehas-smoke-{}-{what}-{time}", std::process::id());
+        let said = docker(&words(&name))?;
+        if good(&said) {
+            return Ok(Some(said));
+        }
+        // The list alone answers while a start hangs: an inspect waits for the start.
+        let only = format!("name=^{name}$");
+        let state = ["ps", "--all", "--filter", &only, "--format", "{{.State}}"];
+        if docker(&state.map(String::from))?.trim_ascii() != b"created" {
+            return Ok(Some(said));
+        }
+        eprintln!("tehas-cycle: docker made the container {name} and did not start it");
+        let gone = docker(&["rm", "--force", &name].map(String::from));
+        if !gone.is_ok_and(|said| said.trim_ascii() == name.as_bytes()) {
+            eprintln!("tehas-cycle: nor did it remove {name}; if it stays, remove it by that name");
+        }
+    }
+    Ok(None)
+}
+
 /// The `tehas-cycle sandbox smoke-run <image> <uid>` verb: the turn of
 /// `smoke_run` in <image>, bounded at 40 s, and the verdict on what it printed;
 /// then, on an answered run, the vipune check of `vipune_run` as <uid>, bounded
-/// the same, which must print `quiet` alone. Prints `answered`, `crashed`,
-/// `silent` or `noisy` and ends 0 only for `answered`. Docker's own status is
-/// not read: the output decides. It reads no settings.
+/// the same, which must print `quiet` alone. Each is made once more where docker did not
+/// start its container ([`ran`]). Prints the word of a [`Smoke`] and ends 0 only for
+/// `answered`. Docker's own status is not read: the output decides. It reads no settings.
 fn smoke_run_verb(image: &str, uid: &str) -> i32 {
     if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) {
         eprintln!("tehas-cycle: sandbox smoke-run takes a numeric uid, not {uid:?}");
         return 64;
     }
-    let bounded = |words: Vec<String>| {
-        let mut cmd = Command::new("timeout");
-        cmd.args(["-k", "5", "40", "docker"]).args(words);
-        merged_head(&mut cmd)
+    let Some(verdict) = smoked(docker, image, uid) else {
+        return 1;
     };
-    let bytes = match bounded(smoke_run(image)) {
-        Ok(bytes) => bytes,
+    tehas_core::outln!("{}", verdict.word());
+    i32::from(verdict != Smoke::Answered)
+}
+
+/// What the two runs that `docker` makes say of `image`. None, and said: one could not be
+/// asked for.
+fn smoked(
+    docker: impl Fn(&[String]) -> io::Result<Vec<u8>> + Copy,
+    image: &str,
+    uid: &str,
+) -> Option<Smoke> {
+    let judged = |said: &[u8]| smoke_verdict(&String::from_utf8_lossy(said));
+    let answered = |said: &[u8]| judged(said) == Smoke::Answered;
+    let mut verdict = match ran(docker, "turn", |name| smoke_run(image, name), answered) {
+        Ok(said) => said.map_or(Smoke::Unstarted, |said| judged(&said)),
         Err(e) => {
             eprintln!("tehas-cycle: the smoke run of {image} could not be started: {e}");
-            return 1;
+            return None;
         }
     };
-    let mut verdict = smoke_verdict(&String::from_utf8_lossy(&bytes));
     if verdict == Smoke::Answered {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let Some(cpu) = highest_cpu(&status) else {
             eprintln!("tehas-cycle: no CPU this process may run on is named in /proc/self/status");
-            return 1;
+            return None;
         };
-        let vipune = |cpu: u32| match bounded(vipune_run(image, uid, cpu)) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(e) => format!("{e}\n"),
+        let quiet = |said: &[u8]| vipune_quiet(&String::from_utf8_lossy(said));
+        let vipune = |cpu: u32| {
+            let words = |name: &str| vipune_run(image, uid, cpu, name);
+            match ran(docker, &format!("vipune-{cpu}"), words, quiet) {
+                Ok(said) => said.map(|said| String::from_utf8_lossy(&said).into_owned()),
+                Err(e) => Some(format!("{e}\n")),
+            }
         };
         let mut cpu = cpu;
         let mut out = vipune(cpu);
         // dockerd may refuse a CPU the build runs on: its list is from its
         // start. Any one CPU shows a lost thread count, so try one it takes.
-        if let Some(docker) = docker_cpus(&out) {
+        if let Some(docker) = out.as_deref().and_then(docker_cpus) {
             let ours = allowed_cpus(&status).unwrap_or_default();
             match shared_cpu(&ours, &docker) {
                 Some(other) => {
@@ -270,14 +330,17 @@ fn smoke_run_verb(image: &str, uid: &str) -> i32 {
                 ),
             }
         }
-        if !vipune_quiet(&out) {
-            eprintln!("tehas-cycle: vipune in {image} on CPU {cpu} of a cpuset printed:");
-            eprint!("{out}");
-            verdict = Smoke::Noisy;
+        match out {
+            None => verdict = Smoke::Unstarted,
+            Some(out) if !vipune_quiet(&out) => {
+                eprintln!("tehas-cycle: vipune in {image} on CPU {cpu} of a cpuset printed:");
+                eprint!("{out}");
+                verdict = Smoke::Noisy;
+            }
+            Some(_) => {}
         }
     }
-    tehas_core::outln!("{}", verdict.word());
-    i32::from(verdict != Smoke::Answered)
+    Some(verdict)
 }
 
 fn print(words: &[String]) -> i32 {
@@ -503,10 +566,10 @@ mod tests {
 
     #[test]
     fn the_run_is_one_offline_work_turn_with_its_own_bound() {
-        let words = smoke_run("tehas/pi-rukas:260101-0000");
+        let words = smoke_run("tehas/pi-rukas:260101-0000", "n");
         let held: Vec<&str> = words.iter().map(String::as_str).collect();
         assert_eq!(
-            held[..13],
+            held[..15],
             [
                 "run",
                 "--pull=never",
@@ -514,6 +577,8 @@ mod tests {
                 "--init",
                 "--network",
                 "none",
+                "--name",
+                "n",
                 "--memory",
                 "2g",
                 "--pids-limit",
@@ -523,9 +588,9 @@ mod tests {
                 "tehas/pi-rukas:260101-0000",
             ]
         );
-        assert_eq!(held[13], "-c");
-        assert_eq!(held.len(), 15);
-        let turn = held[14];
+        assert_eq!(held[15], "-c");
+        assert_eq!(held.len(), 17);
+        let turn = held[16];
         assert!(turn.contains("git init"), "{turn}");
         assert!(turn.contains("--allow-empty"), "{turn}");
         assert!(
@@ -546,12 +611,102 @@ mod tests {
         }
     }
 
+    /// A docker that made `slow` containers and did not start them, says `out` of the others
+    /// and `state` of a container it is asked for: what [`ran`] gives, and what it asked.
+    fn asked(slow: usize, out: &str, state: &str) -> (Option<String>, Vec<String>) {
+        let asked = std::cell::RefCell::new(Vec::<String>::new());
+        let docker = |words: &[String]| {
+            let mut asked = asked.borrow_mut();
+            asked.push(words.join(" "));
+            let runs = asked.iter().filter(|w| w.starts_with("run ")).count();
+            let said = match (&*words[0], runs <= slow) {
+                ("run", true) => "",
+                ("run", false) => out,
+                ("ps", true) => "created\n",
+                ("ps", false) => state,
+                _ => "",
+            };
+            Ok(said.as_bytes().to_vec())
+        };
+        let words = |name: &str| ["run", name].map(String::from).to_vec();
+        let got = ran(docker, "x", words, |said| said == b"good").unwrap();
+        let got = got.map(|said| String::from_utf8(said).unwrap());
+        (got, asked.into_inner())
+    }
+
+    #[test]
+    fn a_run_that_docker_did_not_start_is_made_once_more_and_no_other_is() {
+        let name = |time: u8| format!("tehas-smoke-{}-x-{time}", std::process::id());
+        let run = |time| format!("run {}", name(time));
+        let ask = |time| {
+            let name = name(time);
+            format!("ps --all --filter name=^{name}$ --format {{{{.State}}}}")
+        };
+        let gone = |time| format!("rm --force {}", name(time));
+        let (first, second) = (1, 2);
+        assert_eq!(
+            asked(0, "good", ""),
+            (Some("good".into()), vec![run(first)])
+        );
+        // It started: running still, or ended and taken away by docker.
+        for state in ["running\n", "exited\n", ""] {
+            let once = vec![run(first), ask(first)];
+            assert_eq!(
+                asked(0, "bad", state),
+                (Some("bad".into()), once),
+                "{state}"
+            );
+        }
+        let again = vec![run(first), ask(first), gone(first), run(second)];
+        assert_eq!(asked(1, "good", ""), (Some("good".into()), again.clone()));
+        let judged = [again.clone(), vec![ask(second)]].concat();
+        assert_eq!(asked(1, "bad", "exited\n"), (Some("bad".into()), judged));
+        let twice = [again, vec![ask(second), gone(second)]].concat();
+        assert_eq!(asked(2, "good", ""), (None, twice));
+    }
+
+    /// What is said of a good image where docker does not start the first `turns` of its
+    /// turns and the first `checks` of its vipune checks, and how often it was asked for each.
+    #[test]
+    fn a_good_image_is_not_blamed_for_a_container_that_never_started() {
+        let of = |turns: usize, checks: usize| {
+            let asked = std::cell::RefCell::new([0, 0]);
+            let slow = std::cell::Cell::new(false);
+            let docker = |words: &[String]| {
+                let check = words.iter().any(|w| w == "--cpuset-cpus");
+                let said = match &*words[0] {
+                    "run" => {
+                        let mut asked = asked.borrow_mut();
+                        asked[usize::from(check)] += 1;
+                        slow.set(asked[usize::from(check)] <= [turns, checks][usize::from(check)]);
+                        match (slow.get(), check) {
+                            (true, _) => "",
+                            (false, true) => "quiet\n",
+                            (false, false) => LEAN_ANSWER,
+                        }
+                    }
+                    "ps" if slow.get() => "created\n",
+                    _ => "",
+                };
+                Ok(said.as_bytes().to_vec())
+            };
+            let verdict = smoked(docker, "tehas/x:1", "1000").unwrap();
+            (verdict.word(), asked.into_inner())
+        };
+        let never = "docker did not start its container";
+        assert_eq!(of(0, 0), ("answered", [1, 1]));
+        assert_eq!(of(1, 0), ("answered", [2, 1]));
+        assert_eq!(of(0, 1), ("answered", [1, 2]));
+        assert_eq!(of(2, 0), (never, [2, 0]));
+        assert_eq!(of(0, 2), (never, [1, 2]));
+    }
+
     #[test]
     fn the_vipune_run_is_on_one_cpu_as_the_cycle_user_and_offline() {
-        let words = vipune_run("tehas/pi-rukas:260101-0000", "1000", 7);
+        let words = vipune_run("tehas/pi-rukas:260101-0000", "1000", 7, "n");
         let held: Vec<&str> = words.iter().map(String::as_str).collect();
         assert_eq!(
-            held[..20],
+            held[..22],
             [
                 "run",
                 "--pull=never",
@@ -559,6 +714,8 @@ mod tests {
                 "--init",
                 "--network",
                 "none",
+                "--name",
+                "n",
                 "--memory",
                 "2g",
                 "--pids-limit",
@@ -575,8 +732,8 @@ mod tests {
                 "-c",
             ]
         );
-        assert_eq!(held.len(), 21);
-        let turn = held[20];
+        assert_eq!(held.len(), 23);
+        let turn = held[22];
         assert!(turn.contains("vipune add "), "{turn}");
         assert!(turn.contains("vipune search "), "{turn}");
         assert_eq!(

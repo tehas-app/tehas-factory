@@ -58,8 +58,10 @@ a path inside a checkout, whose files change with each merge.
 **The cleaner.** `tehasbot clean`, from `tehas-clean.timer` once an hour, removes
 what the host can make again once nothing has touched it for
 `TEHAS_CLEAN_AFTER` hours (24 unless the instance says otherwise): the build
-output of a kept workspace - every directory anywhere under it whose name is one
-of `TEHAS_CLEAN_DIRS`, the toolchain names listed in [Commands](/tools) - and the
+output of a kept workspace - the directories under it whose name is one
+of `TEHAS_CLEAN_DIRS`, the toolchain names listed in [Commands](/tools), when git
+ignores all that is in them, but none inside a directory with a dot that is not in the
+list - and the
 cycle's `cache`, its copy of the code index. The same step walks the trees beside
 the workspace that hold build output of their own: `tehas-<issue>.before-retry.<time>`,
 the workspaces that retries set aside, and the worktrees of a cycle under either - a
@@ -79,8 +81,9 @@ for the age rule, in a tree a cycle wrote. Git and the bound around it are named
 by absolute path and run under a cleared environment that reads no config file at
 all, and the answer is used only when it names an existing directory under
 `~/tehas/work`; an issue is left whole when git cannot answer. It follows no
-symlink, and enters no dot-name, which is what
-keeps those trees out of the removal. It holds the issue's lock while it removes,
+symlink, and enters no directory with a dot but one that `TEHAS_CLEAN_DIRS` names,
+which by the default list keeps those trees out of the walk; one that holds a repository
+stays under any name. It holds the issue's lock while it removes,
 so no cycle starts under it, and it removes nothing for an issue whose lock file
 is not there to hold, or whose lock the probe cannot tell: a link, a directory or
 a lock no one can open is read as a lock a cycle holds, because a lock is held by
@@ -1795,7 +1798,12 @@ few seconds, bare or, from pi-rukas 1.0, inside a `log` line, the run ends there
 such line, or a result that says its runner crashed, is refused and the build
 exits 1. A refused platform image leaves the uid tag where it was. A refused
 instance layer, like a layer that does not build, leaves it on this build's
-platform image, without the layer, and the build's last line says so. After a started turn the smoke run adds a memory with vipune and
+platform image, without the layer, and the build's last line says so. On a disk that
+stands still docker can make the container and not start it within those 40 seconds. Such
+a run says nothing of the image: the container is removed and the run made once more, and
+where docker does not start that one either the build refuses the image with
+`docker did not start its container`. A container that docker does not remove while the
+disk stands still is named, to be removed by hand if it stays. Build again when the disk answers. After a started turn the smoke run adds a memory with vipune and
 searches it back, in a second container with no network, as the build's uid,
 on one CPU of a cpuset (`--cpuset-cpus`, the highest CPU the build may run
 on). dockerd checks that CPU against the list it read when it started, so in
@@ -2349,10 +2357,11 @@ do](#what-a-container-may-not-do) among them.
 ### What the mask reads
 
 The mask hides these values of `~/.config/tehas` in a text that holds them
-character for character, or as JSON writes them in a string, with a name or
-without one. The console goes through it on the host. A cycle's other logs, its
-transcript, result and preflight among them, are kept as they were printed, and
-are masked when the console, `tehas export` or the MCP server shows them:
+character for character, or as a JSON text writes them in a string, whatever
+escapes it uses and also inside another JSON text, with a name or without one.
+The console goes through it on the host. A cycle's other logs, its transcript,
+result and preflight among them, are kept as they were printed, and are masked
+when the console, `tehas export` or the MCP server shows them:
 
 | File | What is hidden |
 | --- | --- |
@@ -2361,12 +2370,24 @@ are masked when the console, `tehas export` or the MCP server shows them:
 | `models.json` | The keys written out in it |
 | `adapter-app.pem`, `github-app.pem`, `deploy_key` | A private key by its shape, from its header to its footer |
 
+Where a value stands with escapes (`\"`, `\n`, `\/`, `\u00e9`) the mask hides the
+value alone when it knows its place, and else shows the line as `***` whole; an
+entry of a transcript is one line. Where the
+text also held a secret or a key of several lines, the mask cannot tell which
+line it is: then all of the text is left out, and one line in its place says so.
+A secret of letters and digits alone is seldom written with escapes, so choose
+such a one where you can.
+
 What it does not catch:
 
-- A value in another form: in base64, with a URL's percent signs, in JSON that
-  escapes more than it must (`\/`, `\u00e9`), or split over two entries of a
-  log or two fields, such as a title and a text. An emoji is written by such
-  numbers too. Where you choose a secret yourself, use letters and digits alone.
+- A value in another form: in base64, with a URL's percent signs, with the
+  quoting of a shell or of CSV, in JSON three deep, with an escape directly behind
+  a lone backslash, or split over two entries of
+  a log or two fields, such as a title and a text.
+- A secret that is known by the name before it alone and stands on the line after
+  the name, when the line with the name was left out before the two were joined.
+- The other lines of a value of several lines, when one of them was left out by a
+  program that did not know that value.
 - A value of several lines whose lines are quoted with `> `, indented, or joined
   by spaces.
 - What follows a blank, a quote or one of `,` `;` `&` `}` `\` in a secret that

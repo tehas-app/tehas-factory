@@ -8,6 +8,7 @@
 mod work;
 
 use std::fs;
+use std::path::Path;
 use work::{absent, git_out, git_rc, has, World};
 
 /// Twenty commits on main and a branch of the product beside it.
@@ -36,6 +37,10 @@ fn a_new_cycles_workspace_holds_the_default_branch_alone_at_the_depth_the_instan
         git_out(&w.upstream, &["rev-parse", "main"])
     );
     assert_eq!(count(&w), "3");
+    // The cleaner goes by the host's own record of it.
+    let tip = git_out(&w.upstream, &["rev-parse", "main"]);
+    let start = tehas_core::started_from::read(&w.home, 7, Path::new(&w.ws));
+    assert_eq!(start.unwrap(), [tip]);
     assert_eq!(
         git_out(&w.ws, &["rev-parse", "--is-shallow-repository"]),
         "true"
@@ -169,6 +174,10 @@ fn a_pull_request_picked_up_again_its_head_reviewed_earlier_beyond_the_depth_is_
         git_out(&w.ws, &["rev-parse", "--is-shallow-repository"]),
         "true"
     );
+    // The head has files of its own, so it is on record beside the tip.
+    let tip = git_out(&w.upstream, &["rev-parse", "main"]);
+    let start = tehas_core::started_from::read(&w.home, 7, Path::new(&w.ws));
+    assert_eq!(start.unwrap(), [head, tip]);
 }
 
 #[test]
@@ -183,4 +192,7 @@ fn a_refresh_whose_head_the_checkout_does_not_hold_starts_no_container_78_and_sa
         "the workspace of the refresh of pull request #50 cannot hold the commit its branch started from",
     );
     assert_eq!(w.refresh_conflict(), "");
+    // A commit that the checkout has not would keep the cleaner from every answer.
+    let record = tehas_core::home::Home::new(&w.home).cycle_note(7, "started-from");
+    assert!(!record.exists());
 }

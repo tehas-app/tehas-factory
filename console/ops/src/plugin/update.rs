@@ -239,7 +239,7 @@ pub fn regate(x: &mut dyn Exec) -> Result<(), String> {
     if d.ok {
         return Ok(());
     }
-    Err(format!("systemctl could not restart {GATE}: {}", d.err))
+    Err(format!("systemctl could not restart {GATE}: {}", d.told()))
 }
 
 /// `live/plugins.json` as it is read back: its entries, each kept as it was.
@@ -1957,7 +1957,7 @@ pub(super) mod tests {
         let said = step(&mut x, &home, &home, &get);
         assert_eq!(
             said.lines,
-            ["plugins: systemctl could not restart tehas-plugin-gate.service: unit failed"]
+            ["plugins: systemctl could not restart tehas-plugin-gate.service: its own words are not shown"]
         );
         assert!(!said.refused);
         let mut x = Fake::new();
@@ -2628,13 +2628,13 @@ pub(super) mod tests {
     #[test]
     fn a_value_in_a_refusal_is_in_no_line_of_the_step() {
         let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
-        let hides = |said: &Said, says: &str| {
+        let hides = |said: &Said, says: &str, told: &str| {
             let all = format!("{said:?}");
             assert!(said.refused && !all.contains(&token[4..20]), "{all}");
-            let line = |l: &String| l.contains(&format!("{says}***"));
+            let line = |l: &String| l.contains(&format!("{says}{told}"));
             assert!(said.lines.iter().any(line), "{says}: {all}");
             let came = said.came[0].refusal.as_deref().expect("refused");
-            assert_eq!(came, "***");
+            assert!(came.ends_with(told), "{came}");
         };
         let (home, mut x, settings) = viewed("plugin-update-masked");
         x.on("ls-tree -r", stopped(Over::Late));
@@ -2642,15 +2642,13 @@ pub(super) mod tests {
         let kept = State::refused(C, "no WORD here").json();
         fs::write(&file, kept.replace("WORD", &token)).unwrap();
         let said = step(&mut x, &home, &home, &on(&settings));
-        hides(&said, "it stays as it was, refused and left off: ");
+        hides(&said, "it stays as it was, refused and left off: ", "***");
 
         let (home, mut x, settings) = viewed("plugin-update-masked-now");
-        let mut failed = ok("");
-        failed.ok = false;
-        failed.err = format!("fatal: no {token} here");
-        x.on("ls-tree -r", failed);
+        x.on("ls-tree -r", fails(&format!("fatal: no {token} here")));
         let said = step(&mut x, &home, &home, &on(&settings));
-        hides(&said, "refused and left off: ");
+        let told = tehas_core::broken_off::NOT_SHOWN;
+        hides(&said, "the commit's files could not be listed: ", told);
         let kept = fs::read_to_string(prepare::dir(&home, "floorplan").join("state.json"));
         assert!(!kept.unwrap().contains(&token[4..20]));
     }

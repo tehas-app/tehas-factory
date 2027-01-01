@@ -776,7 +776,7 @@ mod tests {
             let (rc, why) = got.unwrap_err();
             assert_eq!(rc, 1);
             assert!(why.starts_with("the settings are written, but "), "{why}");
-            assert!(why.contains("unit failed"), "{why}");
+            assert!(why.contains("could not restart"), "{why}");
             assert_eq!(why.contains("enablement.json"), verb == Verb::Disable);
             assert!(!f.menu().contains(r#""a""#), "the menu was tried");
             assert_ne!(f.file(), f.text);

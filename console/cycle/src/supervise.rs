@@ -31,7 +31,7 @@ use crate::apply;
 use crate::host::{self, Start};
 use crate::start::attempt_shaped;
 use serde_json::Value;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::num::NonZeroU64;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -439,8 +439,7 @@ fn supervise(
     stop: &AtomicBool,
 ) -> (i32, bool) {
     let log = home.join(format!("logs/dispatch-work-{}.log", g.issue));
-    let out = OpenOptions::new().create(true).append(true).open(&log);
-    let Ok(out) = out else {
+    let Ok(out) = crate::prepare::open_log(&log) else {
         return (1, stop.load(Ordering::SeqCst));
     };
     let Ok(err) = out.try_clone() else {

@@ -31,7 +31,6 @@
 "console/core/src/finish_folder.rs" = { count = 1, why = "the end of a container that a killed finish left, bounded, by the id that docker gave with a folder of this factory" }
 "console/core/src/git_call.rs" = { count = 5, why = "the one place that starts git on the host, with the hooks and the monitor of a checkout turned off" }
 "console/core/src/git_pins.rs" = { count = 1, why = "the questions to git before a call, its version and the names of the hooks, by the run road of call.rs" }
-"console/core/src/left_containers.rs" = { count = 2, why = "docker says which folders of the host a container has, bounded, and the end of those that outlived their cycle and have one of this factory, by their ids, each under its issue's lock" }
 "console/core/src/models.rs" = { count = 1, why = "curl asks the host's endpoint for its model list" }
 "console/core/src/plugin/apart.rs" = { count = 1, why = "the program starts itself again to parse a plugin's code, so code that ends the parser ends no command" }
 "console/core/src/plugin/exec.rs" = { count = 1, why = "a plugin's hook runs as a child of its own" }
@@ -86,7 +85,7 @@
 "console/src/front.rs" = { count = 2, why = "the front execs the program it was given" }
 "console/src/main.rs" = { count = 1, why = "the adapter's child host" }
 "console/src/plan/start.rs" = { count = 1, why = "the cycle's own program as its child" }
-"console/src/plan/turn.rs" = { count = 4, why = "docker runs a turn, and cp carries its images" }
+"console/src/plan/turn.rs" = { count = 3, why = "docker runs a turn, and cp carries its images" }
 "console/src/platform.rs" = { count = 2, why = "timeout bounds the platform's fetch, and git reads the checkout in an environment of its own" }
 "console/src/preview/build.rs" = { count = 4, why = "docker builds a preview" }
 "console/src/preview/run.rs" = { count = 2, why = "docker runs a preview" }
@@ -107,7 +106,7 @@
 "console/core/src/file.rs" = { count = 1, why = "id prints one number and starts no other program" }
 "console/core/src/models.rs" = { count = 2, why = "curl starts no other program" }
 "console/core/src/plugin/apart.rs" = { count = 1, why = "tehas itself, read by the frame with a time limit, and its whole group is ended" }
-"console/core/src/plugin/exec.rs" = { count = 2, why = "NOT CURED: the git and the gate step of a plugin run under timeout, and what they say on standard error is read until the last holder is gone: tehas-app/tehas-factory#6244; the other is git cat-file, read by the length it names" }
+"console/core/src/plugin/exec.rs" = { count = 2, why = "both streams of a program in one loop, which ends with the program and five seconds more; the other is git cat-file, read by the length it names" }
 "console/core/src/plugin/gitcall.rs" = { count = 1, why = "git reads the local clone with fixed settings and starts no other program" }
 "console/core/src/sandbox.rs" = { count = 2, why = "id, and git that asks the local checkout: neither leaves a program running" }
 "console/core/src/slice.rs" = { count = 1, why = "nproc starts no other program" }
@@ -126,7 +125,6 @@
 "console/ops/src/settings.rs" = { count = 1, why = "nproc starts no other program" }
 "console/ops/src/setup.rs" = { count = 4, why = "steps of a setup, which a person waits for at a terminal, and git that asks the local checkout" }
 "console/ops/src/setup/product.rs" = { count = 1, why = "git asks the local checkout; a filter that the checkout names, which its status can run, it waits for itself" }
-"console/ops/src/update/push.rs" = { count = 1, why = "NOT CURED: the push that an update tries is read until the last holder of its output is gone: tehas-app/tehas-factory#6243" }
 "console/ops/src/update/release.rs" = { count = 1, why = "minisign starts no other program" }
 "console/plugin/src/gate/catalog.rs" = { count = 1, why = "git reads a local repository" }
 "console/src/plan/start.rs" = { count = 1, why = "tehas-cycle says the limits of a container and starts nothing that stays" }

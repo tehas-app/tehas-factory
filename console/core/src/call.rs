@@ -3,6 +3,7 @@
 //! The poll's calls and a cycle's go through here, so the two read one failure
 //! the same way.
 
+use crate::broken_off::Said;
 use crate::exit;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -455,7 +456,7 @@ fn drain(from: &mut impl Read, most: Option<u64>, to: &Mutex<Stream>) {
 
 /// How long the output of a command that has ended is still read: what a program that
 /// it left behind holds open is not waited for beyond this.
-const AFTER: Duration = Duration::from_secs(5);
+pub(crate) const AFTER: Duration = Duration::from_secs(5);
 
 /// The status of a command as a shell gives it.
 fn shells(status: std::process::ExitStatus) -> i32 {
@@ -465,46 +466,80 @@ fn shells(status: std::process::ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
+/// What was read of a stream until a moment.
+struct Told {
+    said: Vec<u8>,
+    /// There was more than it was to keep.
+    cut: bool,
+    /// The stream had ended by then.
+    whole: bool,
+}
+
+/// A stream that is read on a thread of its own while its command runs, `most` bytes of
+/// it at most. Past them it is closed, so a command that goes on writing gets a SIGPIPE
+/// and no reader.
+struct Heard {
+    said: Arc<Mutex<(Vec<u8>, bool)>>,
+    over: std::sync::mpsc::Receiver<std::io::Result<()>>,
+}
+
+impl Heard {
+    fn of(mut from: impl Read + Send + 'static, most: usize) -> Heard {
+        let said = Arc::new(Mutex::new((Vec::new(), false)));
+        let (done, over) = std::sync::mpsc::channel();
+        let into = Arc::clone(&said);
+        std::thread::spawn(move || {
+            let mut part = [0u8; 8192];
+            let ended = loop {
+                match from.read(&mut part) {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => {
+                        let mut kept = into.lock().unwrap_or_else(|e| e.into_inner());
+                        let room = most - kept.0.len();
+                        kept.0.extend_from_slice(&part[..n.min(room)]);
+                        if n > room {
+                            kept.1 = true;
+                            break Ok(());
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => break Err(e),
+                }
+            };
+            drop(from);
+            let _ = done.send(ended);
+        });
+        Heard { said, over }
+    }
+
+    /// What was read by `until`. Err: a read failed, which is no answer.
+    fn by(self, until: Instant) -> std::io::Result<Told> {
+        let left = until.saturating_duration_since(Instant::now());
+        let whole = match self.over.recv_timeout(left) {
+            Ok(ended) => ended.map(|()| true)?,
+            Err(_) => false,
+        };
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Told {
+            said: std::mem::take(&mut said.0),
+            cut: said.1,
+            whole,
+        })
+    }
+}
+
 /// `from` read, `most` bytes of it at most, until `child` has ended and [`AFTER`] is
-/// over: its status, what was read, and whether there was more. Past `most` bytes the
-/// stream is closed, so a command that goes on writing gets a SIGPIPE and no reader.
-/// What the command itself wrote is in the pipe when it ends, so only the words of a
-/// program that it left behind can be missing. Err: a read failed, which is no answer.
+/// over: its status, and what [`Heard::by`] gives. What the command itself wrote is in
+/// the pipe when it ends, so only the words of a program that it left behind can be
+/// missing.
 fn until_its_end(
     child: &mut std::process::Child,
-    mut from: impl Read + Send + 'static,
+    from: impl Read + Send + 'static,
     most: usize,
-) -> std::io::Result<(i32, Vec<u8>, bool)> {
-    let said = Arc::new(Mutex::new((Vec::new(), false)));
-    let (done, over) = std::sync::mpsc::channel::<std::io::Result<()>>();
-    let into = Arc::clone(&said);
-    std::thread::spawn(move || {
-        let mut part = [0u8; 8192];
-        let ended = loop {
-            match from.read(&mut part) {
-                Ok(0) => break Ok(()),
-                Ok(n) => {
-                    let mut kept = into.lock().unwrap_or_else(|e| e.into_inner());
-                    let room = most - kept.0.len();
-                    kept.0.extend_from_slice(&part[..n.min(room)]);
-                    if n > room {
-                        kept.1 = true;
-                        break Ok(());
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => break Err(e),
-            }
-        };
-        drop(from);
-        let _ = done.send(ended);
-    });
+) -> std::io::Result<(i32, Told)> {
+    let heard = Heard::of(from, most);
     let status = child.wait()?;
-    if let Ok(ended) = over.recv_timeout(AFTER) {
-        ended?;
-    }
-    let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
-    Ok((shells(status), std::mem::take(&mut said.0), said.1))
+    Ok((shells(status), heard.by(Instant::now() + AFTER)?))
 }
 
 /// Both streams of a command as one text, `most` bytes of it at most, with its status
@@ -517,17 +552,44 @@ pub fn both_until_its_end(cmd: &mut Command, most: usize) -> std::io::Result<(i3
     let child = cmd.spawn();
     // The command holds the writers; the read ends only once they are closed.
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    until_its_end(&mut child?, from, most)
+    let (rc, told) = until_its_end(&mut child?, from, most)?;
+    Ok((rc, told.said, told.cut))
 }
 
-/// The same of its standard output alone, all of it.
-pub fn out_until_its_end(cmd: &mut Command) -> std::io::Result<(i32, Vec<u8>)> {
+/// The same of its standard output alone, all of it, and whether the output ended too:
+/// where it did not, a program that was left behind holds it, and there may be more.
+pub fn out_until_its_end(cmd: &mut Command) -> std::io::Result<(i32, Vec<u8>, bool)> {
     let mut child = cmd.stdout(Stdio::piped()).spawn()?;
     let Some(from) = child.stdout.take() else {
         return Err(std::io::Error::other("it has no output to read"));
     };
-    let (rc, said, _) = until_its_end(&mut child, from, usize::MAX)?;
-    Ok((rc, said))
+    let (rc, told) = until_its_end(&mut child, from, usize::MAX)?;
+    Ok((rc, told.said, told.whole))
+}
+
+/// Why an answer is none, though its command ended well.
+pub const HELD: &str =
+    "a program that it left running holds its output, so its answer may not be whole";
+
+/// The answer of a command, its standard output, and what it said on its standard error.
+/// Err also where it ended well and its output did not end with it: such an answer may not
+/// be whole. A program left behind may hold the standard error for as long as it likes. Both
+/// are read until the command has ended and [`AFTER`] is over, and no longer.
+pub fn answer_until_its_end(cmd: &mut Command) -> std::io::Result<(i32, Vec<u8>, Said)> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(std::io::Error::other("it has no output to read"));
+    };
+    let (answer, words) = (Heard::of(out, usize::MAX), Heard::of(err, usize::MAX));
+    let rc = shells(child.wait()?);
+    let until = Instant::now() + AFTER;
+    let answer = answer.by(until)?;
+    if rc == 0 && !answer.whole {
+        return Err(std::io::Error::other(HELD));
+    }
+    let words = words.by(until)?;
+    let said = Said::of(&words.said, words.whole && answer.whole);
+    Ok((rc, answer.said, said))
 }
 
 /// The same of its standard error, each line given to `each` as it comes. `each` may take
@@ -1176,11 +1238,38 @@ mod tests {
         let left = "sleep 90 & echo out; echo err >&2; exit 3";
         let (rc, said, cut) = both_until_its_end(&mut sh(left), 100).unwrap();
         assert_eq!((rc, said, cut), (3, b"out\nerr\n".to_vec(), false));
-        let (rc, said) = out_until_its_end(sh(left).stderr(Stdio::null())).unwrap();
-        assert_eq!((rc, said), (3, b"out\n".to_vec()));
+        let (rc, said, whole) = out_until_its_end(sh(left).stderr(Stdio::null())).unwrap();
+        assert_eq!((rc, said, whole), (3, b"out\n".to_vec(), false));
+        let (_, said, whole) = out_until_its_end(&mut sh("echo out")).unwrap();
+        assert_eq!((said, whole), (b"out\n".to_vec(), true));
+        // One that ends soon after the command is waited for, and the answer is whole.
+        let late = "{ sleep 1; echo late; } & echo out";
+        let (_, said, whole) = out_until_its_end(&mut sh(late)).unwrap();
+        assert_eq!((said, whole), (b"out\nlate\n".to_vec(), true));
+        // An answer beside its words: the words may be held, a good answer may not.
+        let words = "sleep 90 >/dev/null & echo out; echo err >&2";
+        let (rc, said, words) = answer_until_its_end(&mut sh(words)).unwrap();
+        assert_eq!((rc, said), (0, b"out\n".to_vec()));
+        assert_eq!(words, Said::of(b"err\n", false));
+        let held = "sleep 90 2>/dev/null & echo out";
+        assert!(answer_until_its_end(&mut sh(held)).is_err());
+        let (rc, _, words) = answer_until_its_end(&mut sh(left)).unwrap();
+        assert_eq!((rc, words), (3, Said::of(b"err\n", false)));
+        // Both streams are held, and the wait for them is one.
+        let once = || {
+            let began = Instant::now();
+            let _ = answer_until_its_end(&mut sh(left)).unwrap();
+            began.elapsed() < AFTER * 2 - Duration::from_secs(1)
+        };
+        assert!((0..3).any(|_| once()));
+        let (_, _, words) = answer_until_its_end(&mut sh("echo err >&2")).unwrap();
+        assert_eq!(words, Said::of(b"err\n", true));
         let mut lines = Vec::new();
         let rc = errors_until_its_end(sh(left).stdout(Stdio::null()), |l| lines.push(l.into()));
         assert_eq!((rc.unwrap(), lines), (3, vec!["err".to_string()]));
+        // One that a signal ended has the status that a shell gives it: `timeout -k` ends so.
+        let (rc, _, _) = both_until_its_end(&mut sh("kill -KILL $$"), 100).unwrap();
+        assert_eq!(rc, 137);
         // One that it left talking, for a minute and a half, does not hold the reader either.
         let talks = "for i in $(seq 900); do echo more >&2; sleep 0.1; done & exit 4";
         let rc = errors_until_its_end(sh(talks).stdout(Stdio::null()), |_| {});
@@ -1200,6 +1289,13 @@ mod tests {
         assert_eq!((rc.unwrap(), slow.join(" ")), (5, "1 2 3 4 5".into()));
         let (_, said, cut) = both_until_its_end(&mut sh("echo abcdef"), 4).unwrap();
         assert_eq!((said, cut), (b"abcd".to_vec(), true));
+        // One that has just the room it needs is whole.
+        let (_, said, cut) = both_until_its_end(&mut sh("printf abcd"), 4).unwrap();
+        assert_eq!((said, cut), (b"abcd".to_vec(), false));
+        // The same of a text that comes in two parts, neither of them past it alone.
+        let parts = "echo abc; sleep 1; echo def";
+        let (_, said, cut) = both_until_its_end(&mut sh(parts), 5).unwrap();
+        assert_eq!((said, cut), (b"abc\nd".to_vec(), true));
         // A read that fails is no answer, though the program ended well.
         struct Breaks;
         impl Read for Breaks {
@@ -1209,6 +1305,18 @@ mod tests {
         }
         let mut child = sh("exit 0").spawn().unwrap();
         assert!(until_its_end(&mut child, Breaks, 4).is_err());
+        // One that a signal broke off is asked again.
+        struct Again(bool);
+        impl Read for Again {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.0) {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                Ok(0)
+            }
+        }
+        let mut child = sh("exit 0").spawn().unwrap();
+        assert!(until_its_end(&mut child, Again(true), 4).unwrap().1.whole);
         assert!(both_until_its_end(&mut Command::new("/nonexistent"), 4).is_err());
         assert!(out_until_its_end(&mut Command::new("/nonexistent")).is_err());
         assert!(errors_until_its_end(&mut Command::new("/nonexistent"), |_| {}).is_err());

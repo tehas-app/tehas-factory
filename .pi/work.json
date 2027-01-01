@@ -57,6 +57,8 @@
       "scripts/select-tests.sh",
       "console/xtask/lean/",
       "scripts/architecture.py",
+      "scripts/test-lines.max",
+      "scripts/bash-lines.max",
       ".tehas/tehas.toml"
     ]
   }

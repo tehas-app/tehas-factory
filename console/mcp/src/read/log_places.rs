@@ -1,7 +1,8 @@
 //! Who reads a log, and how many log answers are in memory ("A slow reader
 //! holds nobody back" in the specification). To read and mask a log there is
 //! one turn, which goes round by key and is given back before the answer is
-//! sent. An answer is counted from its turn until its last byte is sent.
+//! sent. An answer is counted from its turn until its last byte is sent. Who masks
+//! a log for its size alone takes a turn too, but has no such answer.
 //!
 //! A turn can take longer than a read waits. So a key that is sent away with
 //! `busy` has a claim: it stays in the line for a while, and a key that had its
@@ -77,7 +78,7 @@ impl State {
 
     /// A read of the key `id` comes and waits, or is refused at once. A key
     /// waits with one read at a time.
-    fn come(&mut self, id: &str, now: Instant) -> Result<(), Refusal> {
+    fn come(&mut self, id: &str, answers: bool, now: Instant) -> Result<(), Refusal> {
         self.end_claims(now);
         // Before the room: a claim over the read that waits would let in a third.
         if self
@@ -87,7 +88,7 @@ impl State {
         {
             return Err(Refusal::TooMany);
         }
-        if let Err(why) = self.has_room(id) {
+        if let Some(why) = self.has_room(id).err().filter(|_| answers) {
             return Err(self.send_away(id, why, now));
         }
         match self.line.iter_mut().find(|one| one.id == id) {
@@ -101,17 +102,19 @@ impl State {
     }
 
     /// What becomes of the waiting read of `id`; None while it is to wait on.
-    fn turn(&mut self, id: &str, now: Instant) -> Option<Result<(), Refusal>> {
+    fn turn(&mut self, id: &str, answers: bool, now: Instant) -> Option<Result<(), Refusal>> {
         self.end_claims(now);
         if self.is_masking || self.next() != Some(id) {
             return None;
         }
         // Others had their turns since this one came.
-        if let Err(why) = self.has_room(id) {
+        if let Some(why) = self.has_room(id).err().filter(|_| answers) {
             return Some(Err(self.send_away(id, why, now)));
         }
         self.is_masking = true;
-        self.answers.push(id.to_string());
+        if answers {
+            self.answers.push(id.to_string());
+        }
         self.line.retain(|one| one.id != id);
         self.has_had(id);
         Some(Ok(()))
@@ -178,12 +181,24 @@ impl LogPlaces {
 
     /// A turn for the key `id`, waited for, and the place of its answer.
     pub(super) fn take(&self, id: &str) -> Result<(Turn<'_>, Held<'_>), Refusal> {
+        let turn = self.wait_for(id, true)?;
+        let id = id.to_string();
+        Ok((turn, Held { places: self, id }))
+    }
+
+    /// A turn for the key `id` whose answer holds nothing of the log.
+    pub(super) fn take_for_size(&self, id: &str) -> Result<Turn<'_>, Refusal> {
+        self.wait_for(id, false)
+    }
+
+    /// `answers` says whether the log is in the answer, so that it needs room.
+    fn wait_for(&self, id: &str, answers: bool) -> Result<Turn<'_>, Refusal> {
         let until = Instant::now() + self.wait;
         let mut state = self.state();
-        state.come(id, Instant::now())?;
+        state.come(id, answers, Instant::now())?;
         let said = loop {
             let now = Instant::now();
-            if let Some(said) = state.turn(id, now) {
+            if let Some(said) = state.turn(id, answers, now) {
                 break said;
             }
             if now >= until {
@@ -196,10 +211,7 @@ impl LogPlaces {
         };
         // Without this one another may be the next.
         self.changed.notify_all();
-        said.map(|()| {
-            let id = id.to_string();
-            (Turn(self), Held { places: self, id })
-        })
+        said.map(|()| Turn(self))
     }
 
     /// The answers in memory and the keys that wait.
@@ -361,11 +373,11 @@ mod tests {
         }
 
         fn come(&mut self, id: &str, second: u64) -> Result<(), Refusal> {
-            self.state.come(id, self.at(second))
+            self.state.come(id, true, self.at(second))
         }
 
         fn turn(&mut self, id: &str, second: u64) -> Option<Result<(), Refusal>> {
-            self.state.turn(id, self.at(second))
+            self.state.turn(id, true, self.at(second))
         }
 
         /// It comes and has the turn at once.
@@ -507,6 +519,22 @@ mod tests {
         assert_eq!(refused(&places, "a"), Some(Refusal::Busy));
         assert!(places.take("b").is_ok());
         assert!(places.take("a").is_ok());
+    }
+
+    // Harm: a key whose slow reader holds its answers is told no run, or the size of a
+    // log is taken while another log is masked.
+    #[test]
+    fn a_size_needs_a_turn_and_no_room() {
+        let places = LogPlaces::new(Duration::from_millis(100));
+        let full = [0; ANSWERS].map(|_| "a".to_string());
+        places.state().answers.extend(full.clone());
+        let sized = places.take_for_size("a").ok().unwrap();
+        assert_eq!(places.state().answers, full);
+        let second = places.take_for_size("b").map(drop);
+        assert_eq!(second, Err(Refusal::Busy));
+        drop(sized);
+        assert!(places.take_for_size("b").is_ok());
+        assert_eq!(refused(&places, "a"), Some(Refusal::TooMany));
     }
 
     #[test]

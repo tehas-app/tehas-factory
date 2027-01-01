@@ -281,7 +281,7 @@ mod tests {
             assert!(pins(&bad).is_err(), "{bad}");
         }
         assert_eq!(pins("floorplan").unwrap_err(), shape);
-        let name = "\"Floor\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first";
+        let name = "Floor is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first";
         assert_eq!(
             pins(&format!("Floor=https://h.example/x@{C}")).unwrap_err(),
             name
@@ -310,12 +310,12 @@ mod tests {
         }
         assert_eq!(
             pins(&format!("{} {}", floorplan(), floorplan())).unwrap_err(),
-            "floorplan is named twice"
+            "word 2 is named twice"
         );
         for word in SECRET_WORDS {
             assert_eq!(
                 pins(&format!("{word}=https://h.example/x@{C}")).unwrap_err(),
-                format!("{word} is a word tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}: choose another name", word.to_ascii_uppercase())
+                format!("choose another name than {word}, which tehas-industry takes for a secret in a setting's name, so it would refuse TEHAS_PLUGIN_GRANTS_{}", word.to_ascii_uppercase())
             );
         }
         assert!(pins(&format!("keyring=https://h.example/x@{C}")).is_ok());
@@ -347,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn an_address_that_can_name_another_repository_is_refused_with_the_one_to_write() {
+    fn an_address_that_can_name_another_repository_is_refused_and_not_said() {
         for (path, plain) in [
             ("one/../two/plugin", "two/plugin"),
             ("./two/plugin", "two/plugin"),
@@ -361,12 +361,7 @@ mod tests {
         ] {
             let at = format!("https://h.example:8443/{path}");
             let why = entries_of(&format!("a={at}@{C}"), 1).unwrap_err();
-            assert!(
-                why.starts_with(&format!("a: the path of {at} has ")),
-                "{why}"
-            );
-            let end = format!(": write https://h.example:8443/{plain}");
-            assert!(why.ends_with(&end), "{path}: {why}");
+            assert_eq!(why, "a: the path of its address has an empty, . or .. part, so it can name another repository than it reads as: write it without");
             let plain = format!("a=https://h.example:8443/{plain}@{C}");
             assert!(entries_of(&plain, 1).is_ok(), "{plain}");
         }

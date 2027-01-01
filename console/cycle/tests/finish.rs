@@ -394,3 +394,60 @@ fn a_finish_that_is_killed_leaves_a_folder_that_goes_once_its_git_has_ended() {
     until("its git has ended", || w.t().join("lived").exists());
     until("the folder is nobody's", || killed(&w) == 1);
 }
+
+/// A git that has ended and left a helper: the finish, the line of the poll and the events
+/// answer tell of it by the faults that it named, and show none of its words.
+#[test]
+fn a_finish_shows_no_words_of_a_git_that_was_broken_off() {
+    let half = "madeUp01";
+    for (says, first) in [
+        (
+            format!("fatal: no https://robot:{half}"),
+            "its own words are not shown",
+        ),
+        (
+            format!("Connection refused\\nfatal: ghp_{half}"),
+            "Connection refused (rest hidden)",
+        ),
+    ] {
+        let mut w = world_of("finish-half");
+        let world = tehas_ports::fake::World::new();
+        let (_served, _site) = w.serves(&world);
+        let real = s(&w.t().join("bin/git"));
+        fs::rename(&real, w.t().join("bin/git.whole")).unwrap();
+        let leaves = format!(
+            "#!/bin/sh\ncase \" $* \" in *' fetch '*) (printf '{says}' >&2; exec setsid sleep 40) & exit 1;; esac\nexec {real}.whole \"$@\"\n"
+        );
+        write_exe(w.t().join("bin/git"), leaves).unwrap();
+        let r = finish(&w);
+        assert_eq!(r.rc, 1, "{}", r.out);
+        has(&r.out, &format!("the command said: {first}"));
+        let ran = tehas_core::call::Ran {
+            status: Some(r.rc),
+            out: String::new(),
+            err: r.out.clone(),
+            truncated: false,
+            unread: false,
+        };
+        let line = tehas_dispatch::finish::said(7, &ran).expect("the poll has a line of it");
+        has(&line, first);
+        let home = Home::new(&w.home);
+        fs::create_dir_all(w.home.join("logs")).unwrap();
+        // The poll's own line, and the finish's as it came, which has no time.
+        let log = format!("2026-12-31T00:00:00Z {line}\n{}\n", r.out);
+        fs::write(w.home.join("logs/dispatch.log"), log).unwrap();
+        let dirs = mcp::tools::Dirs {
+            live: home.live_dir(),
+            sessions: w.home.join("mcp"),
+            logs: w.home.join("logs"),
+            links: mcp::tools::no_links,
+        };
+        let asks = mcp::args::Args::from(serde_json::json!({}));
+        let events = mcp::tools::call(&dirs, "factory_events", &asks).unwrap();
+        let events = format!("{events:?}");
+        has(&events, first);
+        for text in [&r.out, &line, &events] {
+            assert!(!text.contains(half), "{text}");
+        }
+    }
+}

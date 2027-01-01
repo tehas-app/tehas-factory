@@ -623,10 +623,13 @@ fn a_program_that_ends_before_its_tests_are_done_is_red() {
     }
 }
 
-/// As the tests of this crate, whose children are test programs too.
+/// As the tests of this crate, whose children are test programs too. The child
+/// writes a second later, when the verdict of `z` stands: libtest writes a
+/// verdict in three pieces, and a child's words between them would tear it.
 #[test]
 fn a_verdict_that_a_child_writes_is_none_of_the_program_s() {
     let text = "#[test]\nfn own() {\n    \
+                std::thread::sleep(std::time::Duration::from_secs(1));\n    \
                 std::process::Command::new(\"printf\").arg(\"\\ntest inner ... ok\\n\")\n        \
                 .status().unwrap();\n}\n#[test]\nfn z() {}\n";
     let t = Tree::new("foreign", &[("a/tests/own.rs", text)]);
@@ -866,4 +869,299 @@ fn the_folder_of_a_killed_command_goes_with_the_next_one() {
     let left = fs::read_dir(&temp).unwrap();
     let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, ["tehas-lean-other"]);
+}
+
+/// `git` in `dir`, which must succeed.
+fn git(dir: &Path, args: &[&str]) {
+    let out = testing::git()
+        .args(["-c", "user.name=lean", "-c", "user.email=lean@localhost"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// A tree whose packages `a` and `b` have a test each, with `files` beside
+/// them, committed as the target branch `origin/main`.
+fn committed(name: &str, files: &[(&str, &str)]) -> Tree {
+    let t = Tree::new(
+        name,
+        &[("a/tests/ok.rs", PASSES), ("b/tests/ok.rs", PASSES)],
+    );
+    let ignored = "/console/target/\n/bin/\n/calls\n/fetched\n/report.xml\n/base/\n";
+    t.write(".gitignore", ignored);
+    for (file, text) in files {
+        t.write(file, text);
+    }
+    git(&t.0, &["init", "-q", "-b", "main"]);
+    git(&t.0, &["add", "-A"]);
+    git(&t.0, &["commit", "-q", "-m", "base"]);
+    git(&t.0, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    t
+}
+
+/// [`committed`], then a commit that touches `b`'s source.
+fn changed_in_b(name: &str) -> Tree {
+    let t = committed(name, &[]);
+    t.write("console/b/src/main.rs", "fn main() { println!() }\n");
+    git(&t.0, &["commit", "-q", "-am", "head"]);
+    t
+}
+
+/// The roster of `dir`, a checkout of `t`'s repository, against `base`.
+fn roster_at(t: &Tree, dir: &Path, base: &str) -> (Option<i32>, Vec<String>) {
+    let report = dir.join("report.xml");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tehas-lean"));
+    c.args(["lean-roster", "--root"]).arg(dir);
+    c.arg("--report").arg(&report).args(["--base", base]);
+    let (code, _) = ran(c.env("PATH", t.path()));
+    let mut tests = named(&fs::read_to_string(&report).unwrap_or_default());
+    tests.retain(|t| t != "lean-roster::scratch (nothing left) true");
+    (code, tests)
+}
+
+const B_OK: [&str; 3] = [
+    "b::ok (build) true",
+    "b::ok (tests) true",
+    "b::ok passes true",
+];
+
+const A_OK: [&str; 3] = [
+    "a::ok (build) true",
+    "a::ok (tests) true",
+    "a::ok passes true",
+];
+
+/// Lean runs the roster at the head, then at the base, and compares the two:
+/// the base, which has no change of its own, runs what the head chose.
+#[test]
+fn a_roster_runs_the_tests_of_the_crates_the_change_touched_and_the_base_the_same() {
+    let t = changed_in_b("light");
+    assert_eq!(
+        roster_at(&t, &t.0, "origin/main"),
+        (Some(0), B_OK.map(String::from).to_vec())
+    );
+    let base = t.0.join("base");
+    let at = base.display().to_string();
+    git(
+        &t.0,
+        &["worktree", "add", "-q", "--detach", &at, "origin/main"],
+    );
+    assert_eq!(
+        roster_at(&t, &base, "origin/main"),
+        (Some(0), B_OK.map(String::from).to_vec())
+    );
+}
+
+/// Lean runs the roster at its base when a test failed at the head, and takes
+/// a test that failed only at the head for the head's. The base runs what
+/// the head chose and passes, so the head's red stands: the base is no
+/// checkout that the roster refuses, and could not excuse it if it were, for
+/// lean reads a roster with no report as none.
+#[test]
+fn the_base_after_a_red_head_runs_the_head_s_choice_and_passes() {
+    let t = committed("red-head", &[]);
+    t.write("console/b/tests/ok.rs", RED);
+    git(&t.0, &["commit", "-q", "-am", "red"]);
+    let (code, tests) = roster_at(&t, &t.0, "origin/main");
+    assert_eq!(code, Some(1), "{tests:?}");
+    assert!(
+        tests.contains(&"b::ok fails false".to_string()),
+        "{tests:?}"
+    );
+    let base = t.0.join("base");
+    let at = base.display().to_string();
+    git(
+        &t.0,
+        &["worktree", "add", "-q", "--detach", &at, "origin/main"],
+    );
+    assert_eq!(
+        roster_at(&t, &base, "origin/main"),
+        (Some(0), B_OK.map(String::from).to_vec())
+    );
+}
+
+/// A file that moves from `a` to `b` changed both crates: git's diff takes
+/// it for a rename and names the new place alone, unless told not to.
+#[test]
+fn a_file_that_moves_from_one_crate_to_another_runs_the_tests_of_both() {
+    let t = committed("moved", &[("console/a/src/moved.rs", "pub fn f() {}\n")]);
+    git(
+        &t.0,
+        &["mv", "console/a/src/moved.rs", "console/b/src/moved.rs"],
+    );
+    git(&t.0, &["commit", "-q", "-m", "moved"]);
+    let (code, mut tests) = roster_at(&t, &t.0, "origin/main");
+    tests.sort();
+    let want: Vec<String> = A_OK.iter().chain(&B_OK).map(|t| t.to_string()).collect();
+    assert_eq!((code, tests), (Some(0), want));
+}
+
+/// A name that is not ASCII, which git quotes unless asked for `-z`, is in
+/// its crate, and not the change of no crate.
+#[test]
+fn a_file_whose_name_is_not_ascii_is_in_its_crate() {
+    let t = committed("not-ascii", &[]);
+    t.write("console/b/src/m\u{e4}\u{e4}r\u{e4}.rs", "pub fn f() {}\n");
+    git(&t.0, &["add", "-A"]);
+    git(&t.0, &["commit", "-q", "-m", "head"]);
+    assert_eq!(
+        roster_at(&t, &t.0, "origin/main"),
+        (Some(0), B_OK.map(String::from).to_vec())
+    );
+}
+
+#[test]
+fn a_roster_with_no_merge_base_runs_every_target() {
+    let t = changed_in_b("whole");
+    let (code, tests) = roster_at(&t, &t.0, "origin/none");
+    assert_eq!(code, Some(0));
+    assert_eq!(tests.len(), 6, "{tests:?}");
+}
+
+/// A rerun at the same commit with a change not yet committed runs that
+/// change's crates as well as those the commit chose.
+#[test]
+fn a_rerun_with_a_change_not_committed_runs_its_crate_too() {
+    let t = changed_in_b("dirty");
+    assert_eq!(roster_at(&t, &t.0, "origin/main").1, B_OK);
+    t.write("console/a/src/main.rs", "fn main() { println!() }\n");
+    let (code, mut tests) = roster_at(&t, &t.0, "origin/main");
+    tests.sort();
+    let mut want = vec![
+        "a::ok (build) true",
+        "a::ok (tests) true",
+        "a::ok passes true",
+    ];
+    want.extend(B_OK);
+    let want: Vec<String> = want.into_iter().map(String::from).collect();
+    assert_eq!((code, tests), (Some(0), want));
+}
+
+/// The workspace's manifest builds every crate, so a change to it runs every
+/// target, not only those of the crate changed beside it.
+#[test]
+fn a_change_to_the_workspace_manifest_runs_every_target() {
+    let t = changed_in_b("manifest");
+    let manifest = fs::read_to_string(t.0.join("console/Cargo.toml")).unwrap();
+    t.write("console/Cargo.toml", &(manifest + "# a change\n"));
+    git(&t.0, &["commit", "-q", "-am", "manifest"]);
+    let (code, tests) = roster_at(&t, &t.0, "origin/main");
+    assert_eq!(code, Some(0));
+    assert_eq!(tests.len(), 6, "{tests:?}");
+}
+
+/// A target that is not chosen and does not build, with the name of one that
+/// is: the chosen one runs by its package and passes.
+#[test]
+fn a_chosen_target_beside_a_broken_twin_it_did_not_choose_passes() {
+    let t = changed_in_b("twin");
+    t.write("console/a/tests/ok.rs", BROKEN);
+    git(&t.0, &["commit", "-q", "-am", "broken"]);
+    git(&t.0, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    t.write("console/b/src/main.rs", "fn main() { print!(\"\") }\n");
+    git(&t.0, &["commit", "-q", "-am", "head"]);
+    assert_eq!(
+        roster_at(&t, &t.0, "origin/main"),
+        (Some(0), B_OK.map(String::from).to_vec())
+    );
+}
+
+/// A head whose choice cannot be made, here for `cargo metadata` fails after
+/// the targets were listed, runs every target and leaves that for the base,
+/// not the smaller choice an earlier run at the same commit left.
+#[test]
+fn a_head_that_cannot_choose_leaves_every_target_for_the_base() {
+    let t = changed_in_b("unchosen");
+    assert_eq!(roster_at(&t, &t.0, "origin/main").1, B_OK);
+    let wrap = t.0.join("bin/wrap");
+    fs::create_dir_all(&wrap).unwrap();
+    // The second `cargo metadata` fails, the one that chooses; the first
+    // listed the targets, and those after it answer.
+    let n = t.0.join("bin/metadata-calls");
+    let stub = format!(
+        "#!/bin/sh\nif [ \"$1\" = metadata ]; then\n  \
+         echo >>'{n}'\n  [ \"$(wc -l <'{n}')\" -eq 2 ] && exit 101\nfi\n\
+         exec '{cargo}' \"$@\"\n",
+        n = n.display(),
+        cargo = t.0.join("bin/cargo").display(),
+    );
+    testing::write_exe(wrap.join("cargo"), stub).unwrap();
+    let report = t.0.join("report.xml");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tehas-lean"));
+    c.args(["lean-roster", "--root"]).arg(&t.0);
+    c.arg("--report")
+        .arg(&report)
+        .args(["--base", "origin/main"]);
+    let path = format!("{}:{}", wrap.display(), t.path());
+    let (code, said) = ran(c.env("PATH", path));
+    assert!(said.contains("cargo metadata failed"), "{said}");
+    assert_eq!(code, Some(0));
+    let mut head = named(&fs::read_to_string(&report).unwrap());
+    head.retain(|t| t != "lean-roster::scratch (nothing left) true");
+    assert_eq!(head.len(), 6, "{head:?}");
+    let base = t.0.join("base");
+    let at = base.display().to_string();
+    git(
+        &t.0,
+        &["worktree", "add", "-q", "--detach", &at, "origin/main"],
+    );
+    let (code, tests) = roster_at(&t, &base, "origin/main");
+    assert_eq!(code, Some(0));
+    assert_eq!(tests.len(), 6, "{tests:?}");
+}
+
+/// What the roster of `t` against `base` said, its code, and whether it
+/// wrote a report.
+fn refused_at(t: &Tree, base: &str) -> (Option<i32>, String, bool) {
+    let report = t.0.join("report.xml");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tehas-lean"));
+    c.args(["lean-roster", "--root"]).arg(&t.0);
+    c.arg("--report").arg(&report).args(["--base", base]);
+    let (code, said) = ran(c.env("PATH", t.path()));
+    (code, said, report.exists())
+}
+
+/// A base that is HEAD itself, the change committed and nothing else: the
+/// work is in the base, nothing is compared, and the roster refuses.
+#[test]
+fn a_base_that_is_head_with_the_change_committed_is_refused() {
+    let t = changed_in_b("at-head");
+    let (code, said, report) = refused_at(&t, "HEAD");
+    assert_eq!((code, report), (Some(2), false), "{said}");
+    let why = "refused: the work is already in HEAD: nothing differs from the merge base \
+               with it, so there is nothing to compare";
+    assert!(said.contains(why), "{said}");
+}
+
+/// A target branch that holds the head's work already, and more after it.
+#[test]
+fn a_base_branch_that_holds_the_work_already_is_refused() {
+    let t = changed_in_b("held");
+    t.write("console/a/src/main.rs", "fn main() { println!() }\n");
+    git(&t.0, &["commit", "-q", "-am", "more"]);
+    git(&t.0, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&t.0, &["checkout", "-q", "HEAD~1"]);
+    let (code, said, report) = refused_at(&t, "origin/main");
+    assert_eq!((code, report), (Some(2), false), "{said}");
+    assert!(
+        said.contains("the work is already in origin/main"),
+        "{said}"
+    );
+}
+
+/// A change not yet committed, against a base that is HEAD, is the change.
+#[test]
+fn a_change_not_committed_against_a_base_that_is_head_runs_its_crate() {
+    let t = changed_in_b("by-hand");
+    t.write("console/a/src/main.rs", "fn main() { println!() }\n");
+    let want = [
+        "a::ok (build) true",
+        "a::ok (tests) true",
+        "a::ok passes true",
+    ];
+    let want = want.map(String::from).to_vec();
+    assert_eq!(roster_at(&t, &t.0, "HEAD"), (Some(0), want));
 }

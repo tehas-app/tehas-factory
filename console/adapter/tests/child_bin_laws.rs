@@ -174,8 +174,8 @@ fn staged_program() -> (PathBuf, PathBuf) {
     let bin = base.join("bin");
     fs::create_dir_all(&bin).expect("a base");
     let program = bin.join("tehas-adapter");
-    fs::copy(env!("CARGO_BIN_EXE_tehas-adapter"), &program).expect("the program copies");
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the program runs");
+    tehas_core::testing::copy_exe(env!("CARGO_BIN_EXE_tehas-adapter"), &program)
+        .expect("the program copies");
     copy_tree(Path::new(&stage), &bin.join("adapter"));
     (program, base)
 }

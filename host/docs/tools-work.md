@@ -224,8 +224,9 @@ one without a record, such as one of an older version, or on a file system that 
 time of birth.
 
 The one thing that goes sooner is build output: a directory named in
-`TEHAS_CLEAN_DIRS` goes at the end of a cycle wherever it lies in the tree, with
-what is not committed in it.
+`TEHAS_CLEAN_DIRS` goes at the end of a cycle only when git ignores all that is in it and
+nothing of it was tracked when the cycle started
+([tehasbot clean](/tools-clean#tehasbot-clean)).
 
 What is bound here is the body and the title: the record carries the hash of
 each, and a start is refused when either is not the approved one. The
@@ -327,7 +328,9 @@ product's dependencies in the workspace, in a container of the sandbox image
 with the cycle's limits and security options, the workspace and no token (see
 [the contract](/new-project#what-the-product-repository-must-provide)). An
 install that fails, or a tool the image lacks, starts no cycle: exit 78, with
-the install's last lines, which are in the log's `.preflight` file too.
+the install's last lines, masked, in the run log. The `.preflight` file beside the
+cycle's log has all of them as they were printed. The factory's account alone can read
+the two (mode 600).
 The time limit is `TEHAS_WORK_TIMEOUT`. The push check, the install, the clone
 and every `docker stop` have bounds of their own, listed under
 [time limits](/host#time-limits). [The host](/host#limits-and-concurrency)

@@ -18,7 +18,6 @@ use crate::changelog::{collect, list, Refusal};
 use crate::tag::section;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use tehas_core::version::{self, Stage};
 
 /// The arguments of the task: the name and the changelog, `-` for stdin.
@@ -391,16 +390,7 @@ pub struct Fail(pub String);
 
 /// What git says in `dir`, None when it fails.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let o = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    o.status
-        .success()
-        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    tehas_lean::git::git(dir, args).ok()
 }
 
 /// The tag before `tag` in the repository at `dir`, None when it has none.

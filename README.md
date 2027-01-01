@@ -133,7 +133,15 @@ scripts/verify.sh --full     # plus the workspace's format and lints (rustfmt, c
 
 The gate needs bash, git, jq, shellcheck, curl and cargo; the full gate also needs
 node. It uses no network and no sandbox image, except that cargo fetches the
-workspace's crates the first time. A Rust test makes its scratch
+workspace's crates the first time and the architecture test fetches the public
+standard's line once per run. That test (`scripts/architecture.py`, against the
+merge base) runs under `TEHAS_VERIFY_STANDARD_SECONDS`, a whole number of
+seconds from 1 to 99999 in ASCII digits (120 when unset; empty or anything else
+fails the step), and passes only with the script's own `## Architecture test`
+heading as a whole line of its output. A tree that names no standard it enforces
+is a skip line, and fails in CI and with `--full`. A kept pass of an unchanged
+tree is replayed only after that test passes again, at a standard it could
+reach, as the standard can move. A Rust test makes its scratch
 directories with `tehas_core::testdir::TestDir`, which removes them when the
 test ends; the gate fails when the workspace's tests leave anything in their
 TMPDIR. Their line counts the tests that passed, and the gate fails when

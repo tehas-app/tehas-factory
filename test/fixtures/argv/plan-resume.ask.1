@@ -2,7 +2,7 @@ run
 --pull=never
 --rm
 --entrypoint
-test
+sh
 tehas/pi-rukas:uid@UID@
--x
-/usr/local/bin/tehas-git-credential
+-c
+[ -x /usr/local/bin/tehas-git-credential ] || exit 3

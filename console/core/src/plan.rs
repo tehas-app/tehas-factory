@@ -97,7 +97,22 @@ pub fn clip_plan(spec: &str) -> String {
     if spec.chars().nth(CLIP).is_none() {
         return spec.to_string();
     }
-    clip(&masked(spec), "the plan")
+    // The question that shows it is cut once more, and that cut would not know of a line
+    // that is left out here: with one, nothing of the plan is given but the note.
+    if crate::mask::text_whole(spec, usize::MAX, &|_| true) == "***" {
+        return format!("***\n\n{NOTE}");
+    }
+    masked_to(spec, CLIP)
+}
+
+/// A plan masked, and cut at `most` characters with the note of it.
+fn masked_to(plan: &str, most: usize) -> String {
+    let (said, cut) = crate::mask::text_made(plan, most, &str::to_string);
+    if cut {
+        format!("{said}\n\n{NOTE}")
+    } else {
+        said
+    }
 }
 
 /// A value as jq's `(. // "") | tostring` gives it.
@@ -780,15 +795,8 @@ fn keep_spec(plan: &str, was: &str) -> String {
     let new = plan.trim_end_matches(['\n', '\r']);
     // Masked first where it is cut, as in `clip_plan`.
     let new = match new.chars().nth(CLIP - overhead) {
-        Some(_) => clip(&masked(new), "the plan"),
+        Some(_) => masked_to(new, CLIP - overhead),
         None => new.to_string(),
-    };
-    let new = match new.char_indices().nth(CLIP - overhead) {
-        Some((at, _)) => format!(
-            "{}\n\n(cut: the plan is longer than a comment holds)",
-            &new[..at]
-        ),
-        None => new,
     };
     if new.is_empty() {
         return block;
@@ -831,8 +839,12 @@ pub fn text_over(draft: &Value, was: &Value) -> (String, String) {
 /// Whether `body` holds all of the drafted plan `spec`. Asked of the text that
 /// is written, so it sees a cut whatever made it: the plan's own length, or the
 /// block above it. Line ends at the end of either are no part of the plan, and
-/// a body whose plan was masked to be measured holds the masked plan.
+/// a body whose plan was masked to be measured holds the masked plan. No body holds a
+/// plan whole of which the mask leaves out a line: a person reads that one first.
 pub fn holds_whole(body: &str, spec: &str) -> bool {
+    if crate::mask::leaves_out(spec) {
+        return false;
+    }
     let ends = ['\n', '\r'];
     let body = body.trim_end_matches(ends);
     let holds = |plan: &str| body.ends_with(crate::text::disarm(plan).trim_end_matches(ends));
@@ -1545,19 +1557,31 @@ mod tests {
     /// block over it. A plan that is not cut stays as its draft has it.
     #[test]
     fn a_plan_is_masked_before_it_is_cut() {
-        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
         // The mask reads the environment once for a process, so the case runs
         // in one of its own that has the secret.
         if std::env::var("MADEUP_SECRET").is_err() {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "plan::tests::a_plan_is_masked_before_it_is_cut"])
                 .env("MADEUP_SECRET", SECRET)
+                .env("MADEUP_WIDE_SECRET", "wide\u{1f600}part-2210")
                 .output()
                 .unwrap();
             let said = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && said.contains("1 passed"), "{said}");
             return;
         }
+        // With a line of the plan left out it is whole nowhere, as it came or masked.
+        let holed = "Do it.\n\nlogin wide\\ud83d\\ude00part-2210 at once.\n\nThen go.";
+        let shown = masked(holed);
+        assert!(
+            !shown.contains("2210") && shown.contains("Then go."),
+            "{shown}"
+        );
+        for body in [holed, &shown] {
+            assert!(!holds_whole(body, holed), "{body}");
+        }
+        assert!(holds_whole("Do it.\n\nThen go.", "Do it.\n\nThen go."));
         let was = json!({"title": "search", "body": spec_body("What the person wrote.")});
         let block = spec_block(was["body"].as_str().unwrap()).unwrap();
         let under = CLIP - (block.chars().count() + 3 + 2 * NOTE.len());
@@ -1578,7 +1602,7 @@ mod tests {
                 }
                 for body in cuts {
                     assert!(body.ends_with(NOTE), "{cut} {before}");
-                    for piece in ["first-h", "4417", "second-h", "9026"] {
+                    for piece in ["first-h", "4q17", "second-h", "9z26"] {
                         assert!(!body.contains(piece), "{piece} at {before} of {cut}");
                     }
                 }
@@ -1642,6 +1666,9 @@ mod tests {
         assert_eq!(keep_spec(&fits, &was), format!("{block}\n\n{fits}"));
         let over = keep_spec(&format!("{}x", fits), &was);
         assert!(over.ends_with(NOTE));
+        // One that fits is not masked here either: it is masked where it is shown.
+        let named = format!("{}ghp_{} at once.", "Do it. ".repeat(900), "Q".repeat(36));
+        assert_eq!(keep_spec(&named, &was), format!("{block}\n\n{named}"));
         // The pair no writer reaches today, checked rather than assumed: a
         // `new` that holds none of its own but would end up beside the kept
         // block twice is not a body, so the plan stands as it is.

@@ -167,13 +167,10 @@ pub fn named(
 
 /// One question's end. Only what git ended well is an answer.
 fn told(done: &Done, tag: &str) -> Tag {
-    if let Some(why) = &done.why {
-        return Tag::Silent(why.clone());
-    }
     match done.exit {
         Some(0) => answer(&done.text(), tag),
         Some(TIMED_OUT) => Tag::Silent(format!("nothing came in {} seconds", fetch::TAG_LIMIT)),
-        _ => Tag::unanswered(&done.err),
+        _ => Tag::Silent(done.told()),
     }
 }
 
@@ -269,13 +266,39 @@ mod tests {
         assert!(x.0[0].iter().all(|c| c.git == Git::Stranger));
     }
 
+    /// An answer that another program still holds may lack the tag's line. It is a silence,
+    /// which changes nothing, and never the word that the tag is gone, which is kept.
     #[test]
-    fn the_reason_of_a_silence_is_the_end_of_gits_words() {
+    fn a_tag_is_not_gone_where_another_program_holds_the_answer() {
+        struct Says(&'static str);
+        impl Exec for Says {
+            fn run(&mut self, _: &Cmd) -> Done {
+                let line = format!("{} echo '{A}\tHEAD'", self.0);
+                super::super::exec::Host.run(&Cmd::new("sh", vec!["-c".into(), line]))
+            }
+            fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
+                cmds.iter().map(|c| self.run(c)).collect()
+            }
+        }
+        let said = |before| ask(&mut Says(before), &[(URL, "v1.2.0")]).remove(0);
+        assert!(
+            !matches!(said(""), Tag::Silent(_)),
+            "it answers without the tag"
+        );
+        let held = said("sleep 60 2>/dev/null &");
+        assert!(
+            matches!(&held, Tag::Silent(why) if why.contains("may not be whole")),
+            "{held:?}"
+        );
+    }
+
+    #[test]
+    fn the_reason_of_a_silence_is_the_fault_that_git_named() {
         let err = "fatal: unable to access 'https://h.example/a/long/path/of/a/plugin/': Could not resolve host: h.example";
         let Tag::Silent(why) = told(&exited(128, "", err), "v1.2.0") else {
             panic!("an answer");
         };
-        assert!(why.contains("Could not resolve host: h.example"), "{why}");
+        assert_eq!(why, "Could not resolve host (rest hidden)");
     }
 
     #[test]

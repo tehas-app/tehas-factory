@@ -71,9 +71,9 @@ pub const GIF: &[u8] = b"GIF89aGIFDATA";
 #[allow(dead_code)] // each test file uses a part of this module
 pub const WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
 
-/// What the docker stub says for a push check the sandbox refused.
+/// What is told of what the docker stub says for a push check the sandbox refused.
 #[allow(dead_code)] // each test file uses a part of this module
-pub const PUSH_SAYS: &str = "fatal: could not read from remote repository";
+pub const PUSH_TOLD: &str = "read from remote repository (rest hidden)";
 
 /// What the cycle's container is given (AGENTS.md rule 4): its variables, by
 /// name, in the order the shell tests list them.
@@ -268,7 +268,7 @@ exit 0"#;
 /// `$T/image.labels` and `$T/image.label` the image's reads, and `$T/cid` is
 /// written to a cid file, refused when one is there already. What the
 /// container of a cycle does is `$T/container.sh`. The variables CAPS_RC,
-/// PUSH_RC, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
+/// PUSH_RC, PUSH_SAYS, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow, push-log-shut,
 /// install-slow, caps-held, caps-slow, image-held, rm-slow, rm-fails, not-started, docker-silent, stop-hangs and
 /// kill-hangs, change how a verb answers; not-started holds the seconds until it fails.
 /// `$T/containers` holds the names of the containers that are there.
@@ -309,7 +309,7 @@ printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env.$$"
 # (tehas-app/tehas-factory#5087).
 case " $* " in
   *"-x /usr/local/bin/tehas-git-credential "*)
-    [ ! -e "$T/helper.absent" ] || exit 1
+    [ ! -e "$T/helper.absent" ] || exit 3
     exit 0 ;;
   # What gh is in the image: the answer in $T/image.gh, no switch without one.
   *" -c [ -x /opt/tehas/forge/cli-switch "*) exit "$(cat "$T/image.gh" 2>/dev/null || echo 3)" ;;
@@ -330,8 +330,9 @@ case " $* " in
   *" push --dry-run "*)
     [ ! -e "$T/push-hangs" ] || exec "$(command -pv sleep)" 300
     [ ! -e "$T/push-slow" ] || slow
+    [ ! -e "$T/push-log-shut" ] || "$(command -pv chmod)" 000 /proc/self/fd/2
     [ "${PUSH_RC:-0}" != 125 ] || { echo "docker: Error response from daemon: failed to create task" >&2; exit 125; }
-    [ "${PUSH_RC:-0}" = 0 ] || { echo "fatal: could not read from remote repository" >&2; exit "$PUSH_RC"; } ;;
+    [ "${PUSH_RC:-0}" = 0 ] || { printf '%s\n' "${PUSH_SAYS:-fatal: could not read from remote repository}" >&2; exit "$PUSH_RC"; } ;;
   *" --entrypoint bash "*)
     [ ! -e "$T/install-slow" ] || slow
     [ -z "${INSTALL_SAYS:-}" ] || echo "$INSTALL_SAYS" >&2
@@ -1678,7 +1679,7 @@ done
     /// The words of the docker call that checks the push before the cycle:
     /// the one that pushes the preflight refspec, found by what it is, not
     /// by its place. The helper question of the start asks the image with
-    /// its own `--entrypoint test` run (tehas-app/tehas-factory#5087), and
+    /// its own `--entrypoint sh` run (tehas-app/tehas-factory#5087), and
     /// stands before the check; the refspec line belongs to the check alone.
     pub fn preflight_args(&self) -> Vec<String> {
         self.docker_call(&["HEAD:refs/heads/tehas-preflight"])

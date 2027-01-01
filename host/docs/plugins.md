@@ -58,8 +58,12 @@ A held issue stands in the kept gate book, which is what the status
 page's held book and the crash loop alert read, and a person's lift,
 `tehas phase lift <issue>`, always works, with the operator down or not:
 it touches only that book and the start goes by with the door never
-asked. The lift carries one start; after that a later no-answer can hold
-the issue again. Nothing turns the gate on by itself. A plugin pinned at a
+asked. The lift carries one start and is spent when that start has marked
+the issue as running: a start that something else stops before then leaves
+the lift for the next poll. After that a later no-answer can hold the issue
+again. A retry that the gate refuses or holds, after an answer or after a
+provider outage, is not spent and waits; the other issues go on in the
+same poll. Nothing turns the gate on by itself. A plugin pinned at a
 version can hold every start [without a start hook](#pin-a-version).
 No release carries the operator's program yet, so on a host every such
 start is held until a person lifts it.
@@ -221,8 +225,12 @@ setting.
    A reason can hold a secret, a private address or a private name, and tehas
    masks such a reason. Where the mask hides something in it, `***` stands in
    its place, with words such as `Could not resolve host` where the reason had
-   them. To read what git says, fetch the plugin's repository by hand on the
-   host.
+   them. Of the words of another program, such as git, a reason shows only
+   the faults of a fixed list that stood in them, such as `Could not resolve
+   host (rest hidden)`. Where none did, it says `its own words are not
+   shown`. Behind it stands the command that gives those words, to run by
+   hand on the host, and as whom, but for one whose files are gone by then, as
+   those of a pack that is refused, or that does not print.
 
 A new commit grants nothing until both lines name it again. Run `tehas
 plugin review <name> <commit>` on it first: it says what changed since the

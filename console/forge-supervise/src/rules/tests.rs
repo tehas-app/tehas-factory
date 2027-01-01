@@ -69,6 +69,21 @@ fn text(s: &str) -> Option<String> {
     Some(s.to_string())
 }
 
+/// A text with a marker is refused too where the mask left nothing of it.
+#[test]
+fn a_marked_text_of_which_nothing_is_left_is_refused() {
+    let marked = Some("<!-- tehas: -->");
+    assert!(matches!(
+        checked(&[marked], &[Some("***")]),
+        Err(Why::Marker)
+    ));
+    assert!(matches!(
+        checked(&[None, marked], &[None, marked]),
+        Err(Why::Marker)
+    ));
+    assert!(checked(&[Some("plain")], &[Some("***")]).is_ok());
+}
+
 #[test]
 fn an_open_with_a_title_and_a_body_is_an_open() {
     assert_eq!(

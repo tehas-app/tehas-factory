@@ -326,8 +326,12 @@ fn cycles_idle(home: &Path, wait: &str) -> Result<(), u8> {
         }
     });
     if held.is_none() {
+        let all = tehas_core::settings::failed_word(
+            &format!("{wait}s"),
+            "the time of TEHAS_INDEX_LOCK_WAIT",
+        );
         warn(&format!(
-            "a poll held the dispatcher's lock for {wait}s, nothing was indexed; run it again in a moment"
+            "a poll held the dispatcher's lock for {all}, nothing was indexed; run it again in a moment"
         ));
         return Err(tehas_core::exit::NO);
     }

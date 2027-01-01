@@ -2403,10 +2403,7 @@ fn table_beside(
     }
     let entry = FromEntry::of(&one.entry).map_err(refused)?;
     if repository.is_some_and(|r| !tehas_core::release::repo_ok(r)) {
-        return Err(refused(format!(
-            "TEHAS_REPO {} is not owner/name",
-            repository.unwrap_or_default()
-        )));
+        return Err(refused("TEHAS_REPO is not owner/name".to_string()));
     }
     let operations = read(operations::OPERATIONS)?;
     let table = Table::load(&routes, operations.as_deref(), &entry, repository).map_err(refused)?;
@@ -2430,7 +2427,7 @@ fn repository_of(repository: Option<&str>) -> Result<&str, String> {
                 .to_string(),
         ),
         Some(r) if !tehas_core::release::repo_ok(r) => {
-            Err(format!("TEHAS_REPO {r} is not owner/name"))
+            Err("TEHAS_REPO is not owner/name".to_string())
         }
         Some(r) => Ok(r),
     }

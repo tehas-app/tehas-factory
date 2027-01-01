@@ -210,7 +210,8 @@ pub fn checked(
     };
     for (name, value) in pairs {
         if let Some(value) = value {
-            rules::check(name, value).map_err(|why| refused(format!("{name}={value}: {why}")))?;
+            rules::check(name, value)
+                .map_err(|why| refused(tehas_core::settings::invalid(name, &why)))?;
         }
         if !env_file::plain(&text, name) {
             return Err(refused(format!(
@@ -269,9 +270,9 @@ pub fn checked(
         // A value of nothing and no value are one to every reader.
         if got.as_deref().unwrap_or_default() != want.unwrap_or_default() {
             return Err(refused(format!(
-                "{file} with {} gives {name}={}: another line sets it; edit instance.env and run tehas setup",
-                want.map_or(format!("no line of {name}"), |v| line(name, v)),
-                got.unwrap_or_default()
+                "{file} with {} gives {}: another line sets it; edit instance.env and run tehas setup",
+                want.map_or(format!("no line of {name}"), |v| tehas_core::settings::named(name, v)),
+                tehas_core::settings::named(name, &got.unwrap_or_default())
             )));
         }
     }

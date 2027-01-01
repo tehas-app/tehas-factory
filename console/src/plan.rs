@@ -1243,7 +1243,7 @@ mod tests {
     /// without the secret.
     #[test]
     fn a_plan_with_a_secret_is_shown_without_it() {
-        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
         // The mask reads the environment once for a process, so the case runs
         // again in one of its own that has the secret.
         if std::env::var("MADEUP_SECRET").is_err() {
@@ -1282,7 +1282,7 @@ mod tests {
                 assert_eq!(asked.contains(WITHHELD), refused, "{asked}");
                 let text = doc["text"].as_str().unwrap();
                 assert!(text.contains("(cut: the plan is longer"), "{text:.200}");
-                for piece in ["first-h", "4417", "second-h", "9026"] {
+                for piece in ["first-h", "4q17", "second-h", "9z26"] {
                     assert!(!text.contains(piece), "{piece} is shown");
                 }
             }

@@ -1229,8 +1229,27 @@ fn keys(n: usize) -> String {
     format!("{n} {}", if n == 1 { "key" } else { "keys" })
 }
 
+/// What a person should know of the rights that a new key has: what each shows, and
+/// once what the mask does not know. `status` shows no line of a log.
+fn shows(rights: &[Right]) -> Vec<&'static str> {
+    let shown = |right: &Right| {
+        match right {
+        Right::Status => None,
+        Right::Events => Some("events shows lines of the dispatcher's log"),
+        Right::Runs => Some("runs shows the provider and the model as they were set, and lines from the log of a run that stopped"),
+        Right::Logs => Some("logs shows all that the models, their tools, git, docker and Pi wrote in a run"),
+    }
+    };
+    let mut lines: Vec<_> = rights.iter().filter_map(shown).collect();
+    if !lines.is_empty() {
+        lines.push("the mask does not know a password that stands in a setting not made for one: look over your settings first");
+    }
+    lines
+}
+
 /// Do what is asked and print it: the answer on standard output, and with
-/// `--json` a person's words on standard error.
+/// `--json` a person's words on standard error. What the rights of a new key show
+/// is on standard error either way.
 fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), Stop> {
     match ask {
         Ask::Make { name, rights, days } => {
@@ -1249,6 +1268,9 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
                 tell(format_args!(
                     "tehas read-key: {had}; this key is not shown again"
                 ));
+            }
+            for line in shows(rights) {
+                tell(format_args!("tehas read-key: {line}"));
             }
         }
         Ask::List => {
