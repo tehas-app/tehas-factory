@@ -599,7 +599,7 @@ impl Drop for World {
 impl World {
     /// The denied recorder holds no line: no law of this file asks GitHub.
     /// The law that means to prove it says so itself; the rest rest on the
-    /// world's Drop, as the harness of `tests/common` does.
+    /// world's Drop, as the harness of `tests/it/common` does.
     fn denied_nothing(&self) {
         let said = fs::read_to_string(self.dir.join("denied")).unwrap_or_default();
         assert!(

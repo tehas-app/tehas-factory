@@ -25,7 +25,7 @@ pub mod text;
 
 /// Who credits each approval of a test's snapshot, shared with the fixtures.
 #[cfg(test)]
-#[path = "../tests/common/credits.rs"]
+#[path = "../tests/it/common/credits.rs"]
 mod case_credits;
 
 pub use decide::{decide, decide_held, Action, Decision, PlanStep};
