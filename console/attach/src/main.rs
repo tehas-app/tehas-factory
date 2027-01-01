@@ -362,6 +362,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{flagged, operator_site};
+    use std::process::Command;
     use std::sync::Arc;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::Socket;
@@ -397,6 +398,42 @@ mod tests {
         let (pos, values) = flagged("said", &valid, ["--reads", "--build"]).unwrap();
         assert_eq!(pos, ["dir", "what"]);
         assert_eq!(values, ["all", "script"]);
+    }
+
+    #[test]
+    fn bad_flags_make_the_program_exit_64() {
+        let exe = std::env::current_exe().expect("the test harness");
+        let attach = exe
+            .ancestors()
+            .skip(1)
+            .map(|dir| dir.join("attach"))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("no attach program above {}", exe.display()));
+        for (args, expected) in [
+            (
+                &["said", "--unknown"][..],
+                "attach: usage: said does not know --unknown\n",
+            ),
+            (
+                &["said", "--reads", "all", "--unknown"][..],
+                "attach: usage: said does not know --unknown\n",
+            ),
+            (
+                &["said", "--reads"][..],
+                "attach: usage: --reads needs a value\n",
+            ),
+        ] {
+            let out = Command::new(&attach)
+                .args(args)
+                .output()
+                .expect("attach runs");
+            assert_eq!(out.status.code(), Some(64), "{args:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).starts_with(expected),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     /// The closed environment the checker is started with passes the tests'
