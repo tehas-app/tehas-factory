@@ -633,6 +633,37 @@ fn asked(args: &Args) -> Result<Asked, ReadError> {
 /// The session a call names, and why its logs could not be looked for.
 type Named = (Session, Option<BadSource>);
 
+/// The names and the reason the folder could not be read. The folder is
+/// looked at as well as `log_names` being read, so a missing folder keeps its
+/// own refusal. An entry error is unreadable even when its kind is `NotFound`:
+/// the folder opened, and only this look can say that it is gone.
+fn log_names_answer(
+    logs: &Path,
+    answer: std::io::Result<Vec<String>>,
+) -> (Vec<String>, Option<BadSource>) {
+    let opening = std::fs::read_dir(logs).err();
+    let (names, unread) = match answer {
+        Ok(names) => {
+            let unread = opening.map(|error| BadSource {
+                file: SourceFile::LogDir,
+                fault: Fault::opening(error),
+            });
+            (names, unread)
+        }
+        Err(_) => {
+            let fault = opening.map_or(Fault::Unreadable, Fault::opening);
+            (
+                Vec::new(),
+                Some(BadSource {
+                    file: SourceFile::LogDir,
+                    fault,
+                }),
+            )
+        }
+    };
+    (names, unread)
+}
+
 /// The running cycle of `issue` as `live/running.json` has it, started at
 /// `started` when that is given, as a record of the snapshot's shape. Its logs
 /// are found by the stamps of their names. Its id is built from the store's
@@ -658,17 +689,16 @@ fn running(
     else {
         return Ok(Err(file.unread));
     };
-    let names = log_names(&dirs.logs);
-    let found = running_log_files(&dirs.logs, &names, "work", issue as i64, t, tools::now());
+    let (names, unread) = log_names_answer(&dirs.logs, log_names(&dirs.logs));
+    let found = if unread.is_some() {
+        Vec::new()
+    } else {
+        running_log_files(&dirs.logs, &names, "work", issue as i64, t, tools::now())
+    };
     let logs = found
         .into_iter()
         .map(|(word, name, _)| LogRow::found(word, name))
         .collect();
-    // A folder that does not open gives no names, as an empty one does.
-    let unread = std::fs::read_dir(&dirs.logs).err().map(|e| BadSource {
-        file: SourceFile::LogDir,
-        fault: Fault::opening(e),
-    });
     Ok(Ok((Session::running_cycle(issue, t, logs), unread)))
 }
 
@@ -1475,6 +1505,34 @@ fn piece(text: &str, offset: usize, n: usize) -> (usize, usize) {
 mod tests {
     use super::*;
     use tehas_core::mask::mask;
+
+    #[test]
+    fn a_log_names_error_is_an_unread_folder_even_when_it_opens() {
+        let dir = tehas_core::testdir::TestDir::new("log-names-error");
+        let logs = dir.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        let error = std::io::Error::new(std::io::ErrorKind::NotFound, "entry vanished");
+        let (names, unread) = log_names_answer(&logs, Err(error));
+        assert!(names.is_empty());
+        assert_eq!(
+            unread,
+            Some(BadSource {
+                file: SourceFile::LogDir,
+                fault: Fault::Unreadable,
+            })
+        );
+
+        std::fs::remove_dir(&logs).unwrap();
+        let (names, unread) = log_names_answer(&logs, log_names(&logs));
+        assert!(names.is_empty());
+        assert_eq!(
+            unread,
+            Some(BadSource {
+                file: SourceFile::LogDir,
+                fault: Fault::Missing,
+            })
+        );
+    }
 
     #[test]
     fn each_word_allows_one_name() {

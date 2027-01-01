@@ -7,6 +7,8 @@
 //! too: the writer lists an ended run's logs with it, and the reader finds a
 //! running cycle's logs with it.
 
+use std::ffi::OsString;
+use std::io;
 use std::path::Path;
 
 /// What a field holds, spelled once for both sides: the column kind the writer
@@ -203,14 +205,27 @@ fn regular_size(p: &Path) -> Option<u64> {
         .map(|m| m.len())
 }
 
-/// The names in the logs directory, read once for all runs.
-pub fn log_names(logs: &Path) -> Vec<String> {
-    std::fs::read_dir(logs)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect()
+/// The names in the logs directory, read once for all runs. A missing folder
+/// is empty; a folder that cannot be read, or an entry that cannot be read,
+/// is an error. A name that is not UTF-8 is left out as before.
+pub fn log_names(logs: &Path) -> io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(logs) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    names(entries.map(|entry| entry.map(|entry| entry.file_name())))
+}
+
+/// The UTF-8 names of `entries`, without a partial answer when one fails.
+fn names(entries: impl Iterator<Item = io::Result<OsString>>) -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in entries {
+        if let Ok(name) = entry?.into_string() {
+            found.push(name);
+        }
+    }
+    Ok(found)
 }
 
 /// The log files of a run that exist as regular files: (word, file name,
@@ -332,19 +347,41 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_logs_folder_is_empty_and_a_file_is_an_error() {
+        let dir = crate::testdir::TestDir::new("log-names");
+        assert_eq!(
+            log_names(&dir.path().join("missing")).unwrap(),
+            Vec::<String>::new()
+        );
+        let file = dir.path().join("logs");
+        std::fs::write(&file, "not a folder").unwrap();
+        assert!(log_names(&file).is_err());
+    }
+
+    #[test]
+    fn an_entry_error_discards_the_names_read_before_it() {
+        let entries = vec![
+            Ok(OsString::from("first")),
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+        ];
+        let error = names(entries.into_iter()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
     fn a_running_cycle_takes_no_stamp_before_its_start() {
         let dir = crate::testdir::TestDir::new("running-logs");
         let logs = dir.path();
         let t = 1_794_000_000;
         let before = crate::time::stamp(t - 30);
         std::fs::write(logs.join(format!("work-9-{before}.jsonl")), "x").unwrap();
-        let names = log_names(logs);
+        let names = log_names(logs).unwrap();
         // An ended run that started at t would take it; the running cycle not.
         assert_eq!(log_files(logs, &names, "work", 9, t, None, t + 60).len(), 1);
         assert!(running_log_files(logs, &names, "work", 9, t, t + 60).is_empty());
         let own = crate::time::stamp(t);
         std::fs::write(logs.join(format!("work-9-{own}.jsonl")), "y").unwrap();
-        let names = log_names(logs);
+        let names = log_names(logs).unwrap();
         let found = running_log_files(logs, &names, "work", 9, t, t + 60);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1, format!("work-9-{own}.jsonl"));

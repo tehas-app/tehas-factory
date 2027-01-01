@@ -4236,7 +4236,7 @@ fn run_logs(
     ended: Option<i64>,
     now: i64,
 ) -> Vec<(String, String, u64)> {
-    let names = crate::sessions::log_names(logs);
+    let names = crate::sessions::log_names(logs).unwrap();
     crate::sessions::log_files(logs, &names, kind, issue, started, ended, now)
 }
 

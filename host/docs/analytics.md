@@ -377,7 +377,10 @@ failure cause is as stored, which is masked. A planning session also has
 there are none. A line of another shape, or of a hundred thousand bytes or
 more, is skipped, and a file that is not a plain file, or one past a MiB, is
 no file. The command exits 70 when the
-database cannot be read.
+database cannot be read. A missing `~/tehas/logs` folder is empty. If that
+folder exists but cannot be read, including an entry failure after some names,
+the command exits 70, names the folder and the reason on standard error, and
+with `--out` leaves the earlier `sessions.jsonl` unchanged.
 
 With `--out` the lines go to `<directory>/sessions.jsonl` instead of standard
 output, mode 600 in a directory of mode 700, made from a name of this run and
