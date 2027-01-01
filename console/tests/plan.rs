@@ -31,7 +31,8 @@ use tehas_core::testing::PIRUKAS_JSON;
 const RUNNER: &str = plan_world::RUNNER;
 
 /// The variables a work cycle's container gets, by name: a turn is given
-/// exactly these, and its own two more where it has images or an issue.
+/// exactly these, [`PROBE`], and its own two more where it has images or an
+/// issue.
 const CYCLE_VARS: &[&str] = &[
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_KEY_0",
@@ -53,6 +54,9 @@ const CYCLE_VARS: &[&str] = &[
     "PI_ENSEMBLE_VERIFY_TIMEOUT_MS",
     "PI_ENSEMBLE_WORKSPACE_ROOT",
 ];
+
+/// What a turn is told and a cycle is not: pi-rukas's planner alone reads it.
+const PROBE: &str = "PI_ENSEMBLE_PLAN_BASE_PROBE";
 
 fn write(p: impl AsRef<Path>, text: &str) {
     let p = p.as_ref();
@@ -530,6 +534,7 @@ exit $?"#,
     #[track_caller]
     fn env_names_are(&self, more: &[&str]) {
         let mut want: Vec<String> = CYCLE_VARS.iter().map(|s| s.to_string()).collect();
+        want.push(PROBE.into());
         want.extend(more.iter().map(|s| s.to_string()));
         let got: Vec<String> = self
             .after("-e")
@@ -1023,6 +1028,7 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
     p.w.minimal(&[
         "PI_ENSEMBLE_PLAN_SESSION_DIR=/elsewhere",
         "PI_ENSEMBLE_PLAN_CACHE_TTL_MS=60000",
+        "PI_ENSEMBLE_PLAN_BASE_PROBE=1",
     ]);
     p.w.fx("fx/left", "tehas-plan-7\n");
     let r = p.plan(&p.turn());
@@ -1036,6 +1042,8 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
         0
     );
     lacks(&p.turn_args().join("\n"), "/elsewhere");
+    // Off whatever the instance says: on, a draft can name folders of the host.
+    assert_eq!(p.passed(PROBE), "0");
 
     p.only_documented_options();
     let args = p.turn_args();
@@ -1287,10 +1295,12 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
         .collect();
     assert_eq!(handoff.len(), 4);
     has(&work_args.join("\n"), "--cidfile");
-    assert_eq!(
-        env_names_sorted(&plan_options),
-        env_names_sorted(&work_options)
-    );
+    // The planner's own switch, with its `-e`, is all a turn has more.
+    let mut planned = env_names_sorted(&plan_options);
+    let own = format!("{PROBE}=0");
+    let at = planned.iter().position(|word| *word == own).unwrap();
+    planned.drain(at - 1..=at);
+    assert_eq!(planned, env_names_sorted(&work_options));
     assert_eq!(
         p.tail(),
         format!(

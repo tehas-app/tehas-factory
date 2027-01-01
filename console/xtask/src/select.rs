@@ -1,6 +1,7 @@
 //! Name the checks a change needs, from the paths it touched. It is the
 //! selection behind `scripts/verify.sh --changed`, the gate a developer runs
-//! while working. The full gate stays what the driver and CI run.
+//! while working, and with `--light` behind `scripts/verify.sh --light`. The
+//! full gate stays what CI and the runs after the merge run.
 //!
 //! Each path is relative to the root of the checkout. One line per check:
 //!
@@ -46,9 +47,32 @@
 //! through a shared library such as lib/config.sh, they are omitted and named
 //! in an omit line.
 //!
+//! The light selection, `--light` (`scripts/verify.sh --light`, which the lean
+//! driver runs as verify.full on a cycle's work before its pull request, never
+//! the builder; the pull request's checks, the batches and the run after the
+//! merge keep the rest), maps the same way but less:
+//!
+//!   - console/: only the crate the path is in, not those that depend on it;
+//!     console/core/ is tehas-core alone. The programs of `RUNS` the wanted
+//!     crates' tests run, and the Kani rule, stay. A manifest, the lock, a path
+//!     in no crate: cargo, as above.
+//!   - Tests: only those the change names directly, as for any other path: a
+//!     changed test file, the test files that name a changed helper or
+//!     fixture, those that name the file. Not those that name console/ or take
+//!     a program, nor every shell test for a crate the settings reach, nor the
+//!     tests that name only the path's directory; for a path under console/
+//!     not the tests whose file name starts with its stem either (install.rs
+//!     is not test/install_*_test.sh), heavy or not. A front page file, under
+//!     host/fun/, as above: the tests, shell and node, that name its
+//!     directory too, for they read its files by it.
+//!   - A path no test names: no check at all, the gate's other steps alone.
+//!     The gate's own files still ask for the full gate.
+//!
 //! When unsure it asks for more, never less. A test that reaches a file by a
-//! name built at run time is missed here; the full gate the driver and CI run
-//! still has it.
+//! name built at run time is missed here; the plain gate still has it, which
+//! a batch's pull request, a push to a gated branch and the release gate run
+//! (.github/workflows/verify.yml, release-gate.yml). An ordinary pull request
+//! runs --changed and the lean driver --light, and neither has it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -146,11 +170,14 @@ fn read_crates(json: &str) -> Option<Crates> {
 }
 
 /// The crate a path under console/ is in, or None when only the whole
-/// workspace will do. The root package owns console/ itself, so only its two
-/// source directories count as in it.
-fn crate_of<'a>(crates: &'a Crates, p: &str) -> Option<&'a String> {
+/// workspace will do: core/ is that too, except in the light selection. The
+/// root package owns console/ itself, so only its two source directories count
+/// as in it.
+fn crate_of<'a>(crates: &'a Crates, p: &str, light: bool) -> Option<&'a String> {
     let rest = p.strip_prefix("console/")?;
-    if rest.starts_with("core/") || (rest.contains('/') && rest.ends_with("/Cargo.toml")) {
+    if (rest.starts_with("core/") && !light)
+        || (rest.contains('/') && rest.ends_with("/Cargo.toml"))
+    {
         return None;
     }
     if rest.starts_with("src/") || rest.starts_with("tests/") {
@@ -342,9 +369,10 @@ impl<'r> Suite<'r> {
     /// The files of <files> that name <p>. A command's bare name is a common
     /// word (install, update, work), so it counts only after its directory
     /// (libexec/update), after the command that runs it (tehas update), or as
-    /// the start of a test file's name (update_release_test.sh). A file name
-    /// with a dot in it is specific enough to count as a word on its own.
-    fn names(&mut self, p: &str, files: &[String]) -> Vec<String> {
+    /// the start of a test file's name (update_release_test.sh), the last only
+    /// <by_stem>. A file name with a dot in it is specific enough to count as a
+    /// word on its own.
+    fn names(&mut self, p: &str, files: &[String], by_stem: bool) -> Vec<String> {
         let base = base_name(p);
         let stem = stem(base);
         let parent = p
@@ -363,7 +391,7 @@ impl<'r> Suite<'r> {
                 continue;
             }
             let name = base_name(f);
-            if named_for(name, &stem) || name == format!("{stem}_test.mjs") {
+            if by_stem && (named_for(name, &stem) || name == format!("{stem}_test.mjs")) {
                 hit.push(f.clone());
             }
         }
@@ -371,12 +399,12 @@ impl<'r> Suite<'r> {
     }
 
     /// The test files that name <p>, and those that name a helper that names
-    /// it.
-    fn naming(&mut self, p: &str) -> Vec<String> {
+    /// it; a test file's name that starts with <p>'s stem counts only <by_stem>.
+    fn naming(&mut self, p: &str, by_stem: bool) -> Vec<String> {
         let tests = self.tests.clone();
         let helpers = self.helpers.clone();
-        let mut hit = self.names(p, &tests);
-        for h in self.names(p, &helpers) {
+        let mut hit = self.names(p, &tests, by_stem);
+        for h in self.names(p, &helpers, by_stem) {
             let word = base_name(&h).to_string();
             for f in &tests {
                 if has_word(self.text(f), word.as_bytes()) {
@@ -400,6 +428,7 @@ fn is_gate(p: &str) -> bool {
 pub fn select(
     root: &Path,
     paths: &[String],
+    light: bool,
     metadata: impl FnOnce() -> Option<String>,
 ) -> Vec<String> {
     let mut suite = Suite::new(root);
@@ -429,7 +458,16 @@ pub fn select(
                 if let Some(read) = metadata.take() {
                     crates = read().as_deref().and_then(read_crates);
                 }
-                match crates.as_ref().and_then(|c| crate_of(c, p).map(|n| (c, n))) {
+                match crates
+                    .as_ref()
+                    .and_then(|c| crate_of(c, p, light).map(|n| (c, n)))
+                {
+                    Some((_, name)) if light => {
+                        wanted.insert(name.clone());
+                        if has_a_proof(root, p) {
+                            wanted.insert("tehas-xtask".to_string());
+                        }
+                    }
                     Some((c, name)) => {
                         // A crate the settings reach, by metadata or by the
                         // list above, changes the settings of every command.
@@ -447,18 +485,22 @@ pub fn select(
                     }
                 }
             }
-            let tests = suite.tests.clone();
-            for f in tests {
-                if every_shell_test && !f.ends_with(".mjs") {
-                    picked.insert(f);
-                    continue;
+            // The light selection takes the tests that name the file, below,
+            // as for any other path.
+            if !light {
+                let tests = suite.tests.clone();
+                for f in tests {
+                    if every_shell_test && !f.ends_with(".mjs") {
+                        picked.insert(f);
+                        continue;
+                    }
+                    let t = suite.text(&f);
+                    if has(t, "console/") || runs_a_program(t) {
+                        picked.insert(f);
+                    }
                 }
-                let t = suite.text(&f);
-                if has(t, "console/") || runs_a_program(t) {
-                    picked.insert(f);
-                }
+                continue;
             }
-            continue;
         }
         let p = match p.strip_prefix("test/fixtures/") {
             Some(rest) => format!("test/fixtures/{}", rest.split('/').next().unwrap_or("")),
@@ -467,27 +509,35 @@ pub fn select(
         };
 
         // The heavy files whose name starts with the path's, which it tests
-        // directly.
-        let own = stem(base_name(&p));
-        for f in &suite.tests {
-            if named_for(base_name(f), &own) {
-                direct.insert(f.clone());
+        // directly. Not for a file of the light selection under console/: a
+        // stem there (install.rs, update.rs) is a command's name, and the
+        // tests of the command are not the file's; only a test that names
+        // its path, or a test file the change touches, runs for it.
+        let by_stem = !(light && p.starts_with("console/"));
+        if by_stem {
+            let own = stem(base_name(&p));
+            for f in &suite.tests {
+                if named_for(base_name(f), &own) {
+                    direct.insert(f.clone());
+                }
             }
         }
-        let mut hit = suite.naming(&p);
+        let mut hit = suite.naming(&p, by_stem);
         if p.starts_with("test/") && p.ends_with(".sh") {
             direct.extend(hit.iter().cloned());
         }
+        // The light selection keeps the directory rule for the front page
+        // alone, whose tests read its files by their directory.
         if let Some((dir, _)) = p.rsplit_once('/') {
-            if dir.contains('/') {
-                hit.extend(suite.naming(dir));
+            if dir.contains('/') && (!light || p.starts_with("host/fun/")) {
+                hit.extend(suite.naming(dir, true));
             }
         }
         if !hit.is_empty() {
             picked.extend(hit);
             continue;
         }
-        if p.starts_with("docs/") || (p.ends_with(".md") && !p.contains('/')) {
+        if light || p.starts_with("docs/") || (p.ends_with(".md") && !p.contains('/')) {
             continue;
         }
         return full(format!("no test names {p}"));

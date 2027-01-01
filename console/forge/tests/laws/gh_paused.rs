@@ -15,7 +15,7 @@ use crate::common::{run, run_gh};
 use crate::gh::{first, told};
 use crate::served::Forge;
 
-/// pi-rukas 3.2.0's question before a merge, word for word: the line that
+/// pi-rukas 3.4.0's question before a merge, word for word: the line that
 /// extension/src/forge-commands.ts:155 builds for the call at
 /// extension/src/merge-check/audit.ts:286, as its shell splits it.
 const PAUSED: [&str; 10] = [
@@ -180,10 +180,39 @@ fn the_label_is_a_filter_and_a_row_without_it_is_refused() {
     assert!(err.contains("unread inconsistent"), "{err}");
 }
 
-/// pi-rukas 3.2.0's own question, through the gh of a cycle: taken, and
+/// Each `--label` of a line is asked of the adapter, in the line's order: an
+/// issue has to carry them all.
+#[test]
+fn every_label_of_a_line_is_asked() {
+    let filter = p::Filter {
+        open: Some(true),
+        carrying: vec![paused(), Mark::Project(MarkName::new("later").unwrap())],
+        ..p::Filter::default()
+    };
+    let line = [
+        "issue",
+        "list",
+        "--label",
+        "merge-paused",
+        "--label",
+        "later",
+        "--limit",
+        "100",
+        "--json",
+        "number",
+    ];
+    let limit = std::num::NonZeroU32::new(100).unwrap();
+    first(
+        &line,
+        good(Took::<p::TicketDigest>::default()),
+        (Port::Tickets, "recent", (filter, limit)),
+    );
+}
+
+/// pi-rukas 3.4.0's own question, through the gh of a cycle: taken, and
 /// answered with every field it reads.
 #[test]
-fn pi_rukas_3_2_asks_its_own_line_and_is_answered() {
+fn pi_rukas_3_4_asks_its_own_line_and_is_answered() {
     let world = project(&[(1, true, true), (2, false, true), (3, true, false)]);
     let forge = Forge::on(&world);
     let (status, out, err) = run_gh(&forge.sock, &PAUSED);

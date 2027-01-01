@@ -1,7 +1,7 @@
 ;; The fs probe: a component that imports `fs` and `log` of the world
 ;; tehas:plugin@2.0.0 and exports each again, so a law calls a host
 ;; function the way a plugin does, through the canonical ABI, into the
-;; operator's link of it (tests/fs_laws.rs). `after` answers 7: a run that
+;; operator's link of it (tests/it/fs_laws.rs). `after` answers 7: a run that
 ;; calls it proves the run went on after its host calls.
 
 (component

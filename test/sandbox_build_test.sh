@@ -24,7 +24,7 @@ t_contains "$(t_calls docker)" "--build-arg=OO_VERSION=$(sed -n 's/^OO_VERSION=/
 t_lacks "$(t_calls docker | sed 's/ --pull=never / /')" "pull"
 t_contains "$(t_calls docker)" "--build-arg PI_RUKAS_IMAGE=$base --build-arg PI_RUKAS_COMMIT=$head"
 t_contains "$(t_calls docker)" "tag tehas/pi-rukas:"
-t_contains "$t_out" "with pi-rukas $head (release v3.2.80), issue images: 1, also tagged tehas/pi-rukas:uid$uid"
+t_contains "$t_out" "with pi-rukas $head (release v3.4.80), issue images: 1, also tagged tehas/pi-rukas:uid$uid"
 # A plain build does not ask what the current image is on.
 t_lacks "$(t_calls docker)" "image inspect"
 # A clone that already holds the commit is not fetched.
@@ -296,7 +296,7 @@ reset
 echo "$head" >"$fx/label"
 t_run "$build --if-moved"
 t_eq "$t_rc" 0
-t_contains "$t_out" "tehas/pi-rukas:uid$uid is on $head, release v3.2.80"
+t_contains "$t_out" "tehas/pi-rukas:uid$uid is on $head, release v3.4.80"
 t_lacks "$(t_calls docker)" "build"
 
 t_case "with --if-moved an image on another commit is rebuilt"
@@ -311,7 +311,7 @@ reset
 echo "$old" >"$fx/label"
 t_run "$build --check"
 t_eq "$t_rc" 3
-t_contains "$t_out" "is on $old, release v3.2.80 is $head"
+t_contains "$t_out" "is on $old, release v3.4.80 is $head"
 t_eq "$(t_calls docker | grep -c -e '^build' -e '^pull')" 0
 
 t_case "--check of an image with no label says so"

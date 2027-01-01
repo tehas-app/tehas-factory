@@ -106,6 +106,6 @@ The tools, their arguments and the limits are in [The MCP server](/mcp-server).
   `tehas:improvement` was filed by the factory. It is a proposal like any
   agent's issue: a person
   decides, and a person applies `tehas:ready`.
-- **Merging.** Nothing merges on its own.
+- **Merging.** Nothing merges on its own unless a person switched that on.
 - **Secrets and accounts** when installing: the bot's token, the allow list and
   the model endpoint are the owner's to choose.

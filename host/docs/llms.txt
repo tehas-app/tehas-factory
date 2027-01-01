@@ -8,7 +8,7 @@
 > Tehas is The Lean Software Factory, and a Pi software factory: an issue
 > goes in and a reviewed pull request comes out, built by the Pi coding agent and pi-rukas in a sandbox, on
 > self-hosted models. Issues and labels are the only control plane. A
-> human merges; tehas never merges, deploys or touches production. This host is
+> human merges, unless a cycle may; tehas never deploys or touches production. This host is
 > one running factory and its operating manual.
 
 ## What tehas is
@@ -23,8 +23,8 @@
   runner: `pi-rukas-headless work-lean` for a cycle, `pi-rukas-headless plan` for
   a planning turn. Lean has been the only driver since 2.4.
 - pi-rukas (https://github.com/trail-openers/pi-rukas) is the Pi extension
-  that runs the work cycle: explore, plan, develop, the repository's own gates,
-  an adversarial pass, a pull request and a six-pass review.
+  that runs the work cycle: a developer and a finisher, the repository's own
+  gate, two reviewers, a pull request and a review that proves its findings.
 - One instance is one host serving one product repository, with as many cycles side by side as `TEHAS_MAX_CYCLES` (the host's CPUs minus one by default) and the slice's room allow.
 - The same host takes work by hand: a person with an account there types
   `tehas dev` and gets an interactive Pi session with pi-rukas in the cycle's

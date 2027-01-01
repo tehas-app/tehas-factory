@@ -335,7 +335,7 @@ fn list(given: &Given<'_>) -> Option<Job> {
 /// first. Each label goes to the adapter as a filter, so the limit counts
 /// only the issues that carry them all; a row that does not carry one, or is
 /// not of the state asked, is no answer to the question, and nothing is
-/// printed. A list that is not answered is never an empty one.
+/// printed: a question that is not answered ends with an error.
 fn labelled(given: &Given<'_>) -> Option<Job> {
     let (open, limit, fields) = (open(given)?, given.limit()?, given.fields(VIEW)?);
     let names: Vec<String> = given.values("--label").map(str::to_string).collect();

@@ -1,4 +1,4 @@
-;; A driver that answers its ctx as it was given (tests/drive.rs): it
+;; A driver that answers its ctx as it was given (tests/it/drive.rs): it
 ;; exports `run` of tehas:plugin/driver@2.0.0.
 
 (component

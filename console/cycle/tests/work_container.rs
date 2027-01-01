@@ -18,7 +18,7 @@ use std::process::Command;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testing::DOCKER_BIN;
 use work::{
-    absent, count_of, git_out, has, lacks, security_line, security_of, security_tmpfs,
+    absent, count_of, git_out, has, lacks, root, security_line, security_of, security_tmpfs,
     unknown_options, Run, World, DOCKER_OPTS, GONE, HOLD, RUNNER, SECURITY_OPTS, WANT,
 };
 
@@ -535,6 +535,25 @@ fn the_console_masks_the_host_of_a_roles_own_provider_too() {
         &progress_line(&w),
         "--private models.lan --private elsewhere.lan --private bot@example.com",
     );
+}
+
+/// No cycle goes by the severity bar any more. An instance.env of 2.3 that still sets one
+/// starts its cycle all the same, by the inputs that the runner of 3.4 lists.
+#[test]
+fn an_instance_that_still_sets_the_severity_bar_starts_a_cycle() {
+    let w = World::new("severity-bar");
+    let real = root().join("test/fixtures/headless-3.4.0/capabilities.json");
+    let real: serde_json::Value = serde_json::from_str(&fs::read_to_string(real).unwrap()).unwrap();
+    w.caps_edit(|caps| caps["inputs"] = real["inputs"].clone());
+    for bar in ["CRITICAL", "MEDIUM", "no severity"] {
+        w.minimal(&[&format!("PI_ENSEMBLE_REVIEW_THRESHOLD=\"{bar}\"")]);
+        ok2(&w.work7());
+        assert!(env_names(&w).contains(&"PI_ENSEMBLE_REVIEW_THRESHOLD".to_string()));
+    }
+    // A name that the runner does not list stops the start, so the list was asked.
+    w.minimal(&["PI_ENSEMBLE_REVIEW_THRESHOLDS=MEDIUM"]);
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
 }
 
 #[test]

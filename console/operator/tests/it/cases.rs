@@ -16,7 +16,7 @@ fn words(w: &[&str]) -> Vec<String> {
 
 fn run(asks: &[&str], filter: Option<&str>) -> Result<Vec<Case>, String> {
     let operator = Operator::new(1).expect("an operator");
-    let wat = include_str!("cases/cases.wat");
+    let wat = include_str!("../cases/cases.wat");
     let component = Component::new(operator.engine(), wat).expect("the test compiles");
     let asks = cases::asks(&words(asks), &[]).expect("the asks read");
     let limits = Limits::for_timeout(Duration::from_secs(30));
@@ -114,7 +114,7 @@ fn plugin(asks: &str, tests: &[(&str, &str)]) -> tehas_core::testdir::TestDir {
 
 #[test]
 fn a_folder_runs_each_test_in_the_order_of_their_names_under_the_manifests_grants() {
-    let wat = include_str!("cases/cases.wat");
+    let wat = include_str!("../cases/cases.wat");
     let d = plugin(
         r#""product""#,
         &[
@@ -152,7 +152,7 @@ fn a_folder_with_no_manifest_that_reads_or_no_test_runs_nothing_and_says_why() {
 fn a_test_reached_through_a_link_does_not_run() {
     let d = plugin(r#""product""#, &[]);
     let real = d.join("real.wasm");
-    std::fs::write(&real, include_str!("cases/cases.wat")).unwrap();
+    std::fs::write(&real, include_str!("../cases/cases.wat")).unwrap();
     std::os::unix::fs::symlink(&real, d.join("dist/test/a.wasm")).unwrap();
     let ran = cases::folder(&d, None).unwrap();
     assert_eq!(ran[0].failure.as_deref(), Some("not a regular file"));

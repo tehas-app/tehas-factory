@@ -889,8 +889,8 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    `v_versions`. In `runs.how`, `retry-tick` becomes `reply` and `fixer`
    becomes `millwright`, and with step 7 `label` becomes `approved`; in
    `runs.outcome`, `pr` becomes `offered` with step 7.
-5. **pi-rukas.** A checkout follows pi-rukas's 3.2 line
-   (`PI_RUKAS_FOLLOW=release:3.2`). 2.0 needs pi-rukas v0.15.9 or later.
+5. **pi-rukas.** A checkout follows pi-rukas's 3.4 line
+   (`PI_RUKAS_FOLLOW=release:3.4`). 2.0 needs pi-rukas v0.15.9 or later.
    From 2.1 the sandbox base needs the bundles of pi-rukas, so pi-rukas
    v0.16.11 or later, the first that can build them. 2.1 runs the classic
    driver as the verb `work-classic`, which pi-rukas has from v0.17.0, so its

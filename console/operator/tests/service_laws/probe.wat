@@ -3,7 +3,7 @@
 ;; `run.module`, exports each again so a law reaches them the way a plugin
 ;; does, through the canonical ABI, and exports the driver: `run` of
 ;; tehas:plugin/driver@2.0.0 answers the one gate allow this repository's
-;; schema gives, so the door's own path (tests/service_laws.rs) runs a
+;; schema gives, so the door's own path (tests/it/service_laws.rs) runs a
 ;; whole ask of it. `after` answers 7: a run that calls it proves the run
 ;; went on after its host calls.
 

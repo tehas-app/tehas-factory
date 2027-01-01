@@ -1,8 +1,7 @@
 {
   "version": 1,
   "verify": {
-    "fast": "scripts/verify.sh --changed",
-    "full": "scripts/verify.sh",
+    "full": "scripts/verify.sh --light",
     "tierMinutes": 300,
     "test": "scripts/lean-test.sh {file}",
     "format": "scripts/lean-format.sh {file}",

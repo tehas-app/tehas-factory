@@ -5,7 +5,7 @@
 //! never on an earlier look. The same table runs with openat2 forced off,
 //! where every open goes through the walk one part at a time.
 
-mod links;
+use crate::links;
 
 use std::fs;
 use std::os::unix::fs as unix_fs;

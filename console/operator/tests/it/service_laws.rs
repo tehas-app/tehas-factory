@@ -32,7 +32,7 @@ use tehas_operator::service::{
 };
 use tehas_operator::Operator;
 
-mod door_keeper;
+use crate::door_keeper;
 
 /// The probe, committed compiled as the plugin's entry bytes stand in a
 /// commit: it imports every port the door links, exports each again, and
@@ -41,7 +41,7 @@ mod door_keeper;
 /// of a component ask before it compiles them, so the asks carry the
 /// binary and not the text; the source stands beside it at
 /// `service_laws/probe.wat`, for the reader of the fixture alone.
-const PROBE: &[u8] = include_bytes!("service_laws/probe.wasm");
+const PROBE: &[u8] = include_bytes!("../service_laws/probe.wasm");
 
 /// The gate's allow, as the probe's driver answers it.
 const ALLOW: &[u8] = br#"{"api":1,"answer":"allow"}"#;
@@ -1168,7 +1168,7 @@ fn the_right_peer_gets_the_drivers_answer() {
 /// and reaches the model.
 #[test]
 fn the_door_narrows_a_viewer_run() {
-    let probe = wat::parse_str(include_str!("service_laws/viewer_probe.wat"))
+    let probe = wat::parse_str(include_str!("../service_laws/viewer_probe.wat"))
         .expect("the probe is a component");
     let (_service, path, keep) = open_door(
         Operator::new(4).expect("an operator"),

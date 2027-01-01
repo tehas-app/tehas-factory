@@ -579,15 +579,16 @@ fn the_mask_alone_is_standard_input_to_standard_output() {
     );
 }
 
-// The mask alone holds a piece of its input at a time, however long the
-// input is: the most it takes is read from the kernel while the console
-// waits for the end of what it was given, all of it read but the last piece.
+// The mask alone holds a piece of its input at a time, however long the input is: the second
+// 32 MiB take no more than the first. What it holds itself is asked of the kernel behind each
+// MiB, the pages that stand in no file: those of the program's own file come and go with the
+// host, and are the larger part of all that it has in memory.
 #[test]
 fn the_mask_alone_holds_a_bounded_memory_however_long_its_input() {
     use std::io::{BufRead, BufReader, Write};
     let token = format!("ghp_{}", "A1b2".repeat(9));
     let lines = format!("12:00:00 agent the cycle reads a file\npush with {token} failed\n");
-    let times = (32 << 20) / lines.len();
+    let (half, a_mib) = (32, (1 << 20) / lines.len());
     let mut console = Command::new(CONSOLE)
         .arg("--mask")
         .stdin(Stdio::piped())
@@ -609,19 +610,32 @@ fn the_mask_alone_holds_a_bounded_memory_however_long_its_input() {
         }
         (n, other)
     });
-    for _ in 0..times {
-        input.write_all(lines.as_bytes()).unwrap();
-    }
-    let status = fs::read_to_string(format!("/proc/{}/status", console.id())).unwrap();
-    let most: u64 = status
-        .lines()
-        .find_map(|line| line.strip_prefix("VmHWM:"))
-        .and_then(|kb| kb.trim().trim_end_matches(" kB").trim().parse().ok())
-        .unwrap();
+    let maps = format!("/proc/{}/smaps_rollup", console.id());
+    let held = || -> u64 {
+        let maps = fs::read_to_string(&maps).unwrap();
+        let own = maps
+            .lines()
+            .find_map(|line| line.strip_prefix("Anonymous:"));
+        let kb = own.and_then(|own| own.trim().strip_suffix(" kB"));
+        kb.and_then(|kb| kb.trim().parse().ok()).unwrap()
+    };
+    let mut most_of_half = || {
+        let behind_each = (0..half).map(|_| {
+            for _ in 0..a_mib {
+                input.write_all(lines.as_bytes()).unwrap();
+            }
+            held()
+        });
+        behind_each.max().unwrap()
+    };
+    let (first, second) = (most_of_half(), most_of_half());
     drop(input);
     assert_eq!(console.wait().unwrap().code(), Some(0));
-    assert_eq!(reader.join().unwrap(), (2 * times, 0));
-    assert!(most < 36 << 10, "the mask took {most} kB for 32 MiB");
+    assert_eq!(reader.join().unwrap(), (2 * 2 * half * a_mib, 0));
+    // One huge page more is the kernel's own choice.
+    let said = format!("the mask held {first} kB in the first 32 MiB, {second} kB in the second");
+    assert!(first > 0 && first < 16 << 10, "{said}");
+    assert!(second <= first + (2 << 10), "{said}");
 }
 
 // tehas-cycle work is tested with a stub for the console, and the console with

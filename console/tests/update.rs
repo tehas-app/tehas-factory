@@ -1410,7 +1410,7 @@ fn a_build_that_ignores_its_term_is_killed_and_the_update_still_answers() {
     has(
         &h.calls("timeout"),
         &format!(
-            "-k 60 1800 {}/sandbox/build.sh --if-moved",
+            "-k 60 7200 {}/sandbox/build.sh --if-moved",
             h.home.display()
         ),
     );
@@ -1451,6 +1451,26 @@ fn a_versions_env_with_no_pi_rukas_follow_leaves_the_image_alone() {
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(h.calls("build"), "");
+}
+
+/// A line of its own that an earlier 2.4 took holds the host on that pi-rukas,
+/// and the manual of this version speaks of another: the update says so.
+#[test]
+fn an_update_says_that_the_host_s_own_line_keeps_an_older_pi_rukas() {
+    const SAID: &str = "pi-rukas: PI_RUKAS_FOLLOW=release:3.0 in instance.env keeps this host on pi-rukas 3.0, while the manual speaks of 3.4: before 3.3 lean takes back the test files that a run writes, and before 3.2 no merge-paused ticket stops a merge. Take the line out to follow 3.4, and run tehas update again";
+    let now = format!("PI_RUKAS_FOLLOW={}", tehas_core::rukas::LINES.follow);
+    for (line, said) in [("PI_RUKAS_FOLLOW=release:3.0", true), (now.as_str(), false)] {
+        let mut h = host("stays", 0, "");
+        h.instance_with(&[MINIMAL, &[line]].concat());
+        let r = h.update(&[]);
+        assert_eq!(r.rc, 0, "{line}: {}", r.out);
+        assert_eq!(
+            r.out.lines().filter(|l| *l == SAID).count(),
+            usize::from(said),
+            "{line}: {}",
+            r.out
+        );
+    }
 }
 
 #[test]

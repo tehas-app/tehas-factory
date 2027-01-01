@@ -1,7 +1,7 @@
 ;; The module laws probe: a component that imports `load` and the methods
 ;; of `tehas:plugin/wasm` and `module` of `tehas:plugin/run` of the world
 ;; tehas:plugin@2.0.0 and exports each again, so the laws of
-;; `tests/module_laws.rs` reach the operator's real rows the way a plugin
+;; `tests/it/module_laws.rs` reach the operator's real rows the way a plugin
 ;; does, through the canonical ABI. Each export answers its row's own
 ;; result. A loaded handle is kept in `$h` by `load`, so the method
 ;; exports follow the load that answered it; the handle is one the rows

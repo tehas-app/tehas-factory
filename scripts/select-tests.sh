@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Name the checks a change needs, from the paths it touched: the selection
-# behind `scripts/verify.sh --changed`. `xtask select-tests`, built from this
-# tree's workspace; console/xtask/src/select.rs says how paths map and what
-# each line means (full, test, node, cargo, crate, omit).
+# behind `scripts/verify.sh --changed`, and with --light the light one behind
+# `scripts/verify.sh --light`. `xtask select-tests`, built from this tree's
+# workspace; console/xtask/src/select.rs says how paths map and what each line
+# means (full, test, node, cargo, crate, omit).
 #
-#   scripts/select-tests.sh <path>...
+#   scripts/select-tests.sh [--light] <path>...
 #
 # Each path is relative to the root of the checkout.
 #

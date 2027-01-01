@@ -502,12 +502,12 @@ esac
 EOF
 }
 # The source of the workspace's crates without what a build here left beside
-# it: every member, so install.sh reads the workspace as a checkout has it.
+# it: every member of the members line of console/Cargo.toml, as a checkout has it.
 t_console_source() {
   local member from=${2:-$T_ROOT}
   mkdir -p "$1/console"
   cp -R "$from/console/Cargo.toml" "$from/console/Cargo.lock" "$from/console/src" "$1/console/"
-  for member in adapter adapter-api analytics attach core cycle dispatch forge forge-supervise front mcp operator ops plugin plugin-api plugin-gate plugin-manifest ports store xtask xtask/lean; do
+  for member in $(sed -n 's/^members = \[\(.*\)\]$/\1/p' "$from/console/Cargo.toml" | tr -d '",'); do
     mkdir -p "$1/console/$member"
     cp -R "$from/console/$member/Cargo.toml" "$from/console/$member/src" "$1/console/$member/"
     [ ! -d "$from/console/$member/assets" ] || cp -R "$from/console/$member/assets" "$1/console/$member/"

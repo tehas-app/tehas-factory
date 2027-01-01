@@ -241,7 +241,7 @@ the check out in silence (see [What a poll costs](/operating#what-a-poll-costs))
 | `TEHAS_PLAN_MAX_TURNS`          | `20`                                     | Turns a planning session may take before it is ended. A whole number of at least 1, at most 9 digits. The poll reads it again by the same rule and stops with 78 on a value it cannot read |
 | `TEHAS_PLAN_TIMEOUT`            | `7200`                                   | Seconds before one planning turn is given up. At most 7200, 2 hours: the unit of a turn runs to that limit plus a quarter of an hour (see [the host manual](/host#time-limits)) |
 | `PI_ENSEMBLE_HOST_ALIASES`      | empty                                    | `name:address` pairs the sandbox must resolve, comma separated, such as `models.example:192.0.2.10`. A name is letters, digits, `.` and `-`; an address is an IPv4 or IPv6 address, the IPv6 one bare or in brackets, or `host-gateway`. Docker's `name=address` form is taken too. Anything else stops every command with 78, and no container is started with it |
-| `PI_ENSEMBLE_REVIEW_THRESHOLD`  | unset                                    | Optional. The code-review severity that blocks a change in a cycle: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`. Read by pi-rukas, not by tehas, and it wins over the severity the product's doctrine (`AGENTS.md` or `CLAUDE.md`) states. Unset, or anything other than those four words: pi-rukas ignores it and uses the severity that doctrine states, and when it states none pi-rukas's default: MEDIUM up to v0.14.49, HIGH from v0.14.50. tehas does not check this value and does not stop with 78 over it. A `CRITICAL` finding blocks whatever this says |
+| `PI_ENSEMBLE_REVIEW_THRESHOLD`  | unset                                    | Since 2.4 it changes nothing of how a cycle is judged: see [Review and merge](/operating#4-review-and-merge). A host whose `instance.env` still has the line starts cycles as before. Only the code review that a person asks for in a session of `tehas dev` goes by it: the severity that blocks there, `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`. Read by pi-rukas; tehas does not check the value |
 | `PI_ENSEMBLE_IMAGE`             | `tehas/pi-rukas:uid<uid>`                | The sandbox image. Only its tag is the instance's to change: `sandbox/build.sh` tags what it builds under the default repository, and `tehasbot clean` takes the dated tags of that name, so a setting with another repository leaves the build's dated tags uncleaned |
 
 Beside the two in the table, `TEHAS_GITHUB_APP_KEY` is read as
@@ -319,8 +319,7 @@ polyfill adds an input, it does not open one the runner keeps to itself. The
 labels are read only when the runner's answer lacks an input, and the run log
 says each input a polyfill took. Unlike a
 `TEHAS_*` setting, a malformed value here is not refused with 78: it reaches
-pi-rukas and pi-rukas decides what to do with it, which for
-`PI_ENSEMBLE_REVIEW_THRESHOLD` is to ignore it. The channel also carries
+pi-rukas and pi-rukas decides what to do with it. The channel also carries
 pi-rukas levers that loosen a cycle's own guards, `PI_ENSEMBLE_PROTECTED_PATHS`
 and `PI_ENSEMBLE_POLICY_JUDGE` among them. tehas sets neither, and setting one
 is a person's decision on the instance, never something a cycle can do for
@@ -366,13 +365,16 @@ command with 78 and a line that names it and not its value.
 
 ## The gates (run by the cycle, usable by hand)
 
-A product names its gates in `.pi/verify-cmd`, `.pi/verify-cmd-full` and
-`.pi/smoke-cmd`, and may name a developer's gate in `.pi/verify-cmd-fast`: the
-first line that is not empty or a comment is the command. Run them by hand
+The gate that a cycle runs is `verify.fast` and `verify.full` of the product's
+[`.pi/work.json`](/new-project#the-lean-drivers-settings). For a person a product
+names its gates in `.pi/verify-cmd`, `.pi/verify-cmd-full`, `.pi/smoke-cmd` and
+`.pi/verify-cmd-fast` too, and no cycle runs these: the first line that is not
+empty or a comment is the command. Run them by hand
 from the root of a clone of the product. For the example product:
 
 ```
 scripts/verify.sh --changed  # by hand: the lint, the architecture test against the merge base with the branch the work targets, format and lints, then shellcheck and the tests of what the change touched; stops at the first failure
+scripts/verify.sh --light    # the lean driver's verify.full (.pi/work.json), run on a cycle's work when the builder finishes (the builder never runs verify.sh): as --changed, but the tests of only the crates a file changed in and only the shell tests the change names; a path no test names runs no test, the gate's own files the full gate
 scripts/verify.sh            # fast: the lint, the architecture test (as --changed runs it), the workspace's format and lints (rustfmt, clippy), the build of tehas-core without the parsers and of the half of tehas-adapter-api that callers link, shellcheck, the shell tests, the workspace's tests, and the front page's tests where node is
 scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, cargo or node fails rather than being skipped
 ```
@@ -411,7 +413,7 @@ checkout alone while the gate runs, or run it again. It fails with git's own
 words where git could not read the checkout when the run began, and is skipped
 only where there is no git checkout at all.
 
-Four laws in `console/operator/tests/gate_real_laws.rs` stand the operator's
+Four laws in `console/operator/tests/it/gate_real_laws.rs` stand the operator's
 units under your user's own service manager. The three that start the
 operator's service need a manager that can hide the homes from a unit and give
 it private devices: a host that keeps user namespaces from ordinary programs
@@ -426,17 +428,15 @@ once at the same commit on a host that can, from `console/`, with a short
 a law that cannot run fail with its reason, as any value but 0 does:
 
 ```
-TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test gate_real_laws
+TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test it gate_real_laws::
 ```
 
-`.pi/verify-cmd-fast` is `scripts/verify.sh --changed`, for the classic driver
-alone: the lean driver reads `.pi/work.json`, and its builder checks as
-`AGENTS.md` says. The classic driver tells a
-cycle's developer to run that command and not `.pi/verify-cmd`, and its driver
-runs it and then `.pi/verify-cmd` on every tree it gates: each worktree, the
-consolidated tree and the base commit. So the whole gate still runs before a
-pull request opens, and CI runs it again. CI runs the gate strict: there too
-a missing rustfmt or clippy is a failure and not a skip, as under `--full`.
+In the `.pi/work.json` of tehas there is no `verify.fast`, and `verify.full` is
+`scripts/verify.sh --light`; a cycle's builder checks as `AGENTS.md` says. So the
+light gate runs before a pull request is ready. CI runs `scripts/verify.sh --changed`
+on that pull request, and the whole gate on the pull request of the train that takes
+it in. CI runs the gate strict: there too a missing rustfmt or clippy is a failure
+and not a skip, as under `--full`.
 
 `.github/workflows/verify.yml` runs on every pull request into `main` or a
 `release/` branch and on every push to them ([Branches](/tools-releases#branches)).

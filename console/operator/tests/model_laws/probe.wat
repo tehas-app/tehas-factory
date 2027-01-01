@@ -1,7 +1,7 @@
 ;; The model probe: a component that imports `model` of the world
 ;; tehas:plugin@2.0.0 and exports `chat` again, so a law calls the host
 ;; function the way a plugin does, through the canonical ABI, into the
-;; operator's link of it (tests/model_laws.rs). `after` answers 7: a run
+;; operator's link of it (tests/it/model_laws.rs). `after` answers 7: a run
 ;; that calls it proves the run went on after its host call.
 
 (component

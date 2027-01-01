@@ -62,7 +62,7 @@ fn laws_with<R>(
             })
             .collect::<Vec<_>>(),
     );
-    let component = Component::new(operator.engine(), include_str!("module_laws/probe.wat"))
+    let component = Component::new(operator.engine(), include_str!("../module_laws/probe.wat"))
         .expect("the probe compiles");
     let mut imports = Imports::new(operator);
     add_wasm(&mut imports, entries.clone()).expect("the rows link");
@@ -92,7 +92,7 @@ fn laws_logging<R>(
             .collect::<Vec<_>>(),
     );
     let operator = Operator::new(1).expect("an operator");
-    let component = Component::new(operator.engine(), include_str!("module_laws/probe.wat"))
+    let component = Component::new(operator.engine(), include_str!("../module_laws/probe.wat"))
         .expect("the probe compiles");
     let mut imports = Imports::new(&operator);
     add_wasm(&mut imports, entries.clone()).expect("the rows link");

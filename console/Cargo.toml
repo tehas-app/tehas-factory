@@ -13,8 +13,8 @@
 # and the development tasks behind scripts/ in xtask/, with lean's test
 # commands apart in xtask/lean/, as well.
 [workspace]
-members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "mcp", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-manifest", "ports", "store", "xtask", "xtask/lean"]
-default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "mcp", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-manifest", "ports", "store", "xtask", "xtask/lean"]
+members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "mcp", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-host", "plugin-manifest", "ports", "store", "xtask", "xtask/lean"]
+default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "mcp", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-host", "plugin-manifest", "ports", "store", "xtask", "xtask/lean"]
 
 [workspace.package]
 # The toolchain floor for the workspace: the version host/versions.env
