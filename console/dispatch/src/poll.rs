@@ -75,7 +75,7 @@ fn failed_read(home: &Path, dry: bool, line: &str) {
     if !dry {
         tehas_core::adapter_fails::note_label(
             home,
-            tehas_core::time::now(),
+            crate::clock::now(),
             "the adapter's answer could not be read",
         );
     }
@@ -742,7 +742,7 @@ pub fn run_poll(
             let digits = !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit());
             if let Some(t) = at.parse::<u64>().ok().filter(|_| digits) {
                 if at.len() <= 12
-                    && tehas_core::time::now().saturating_sub(t as i64) > HANG as i64
+                    && crate::clock::now().saturating_sub(t as i64) > HANG as i64
                     && (dry || first(&stuck) != at)
                 {
                     say(&format!("WARN: the dispatcher's lock has been held since {}, more than {HANG}s: a poll hangs, and no poll runs until it ends", iso(t)));
@@ -761,7 +761,7 @@ pub fn run_poll(
     if !dry {
         let _ = std::fs::remove_file(layout.state(State::DispatchAgain));
     }
-    if std::fs::write(&taken, format!("{}\n", tehas_core::time::now())).is_err() {
+    if std::fs::write(&taken, format!("{}\n", crate::clock::now())).is_err() {
         say(&format!("WARN: could not write {}", taken.display()));
     }
     if !store_ready(home) {
@@ -787,7 +787,7 @@ pub fn run_poll(
     let started = tehas_core::time::now_f64();
     let adopted = adopt_login(home, settings);
     let settings = adopted.as_ref().unwrap_or(settings);
-    let mut w = writer(home, settings, 0, tehas_core::time::now(), events);
+    let mut w = writer(home, settings, 0, crate::clock::now(), events);
     // Before the decision, so that an issue whose container stays takes no place.
     let docker = tehas_core::sandbox::DOCKER;
     beside(
@@ -847,7 +847,7 @@ pub fn run_poll(
     if let Some(words) = tehas_adapter_api::caller::query_refused() {
         say(&format!("WARN: {words}"));
         if !dry {
-            tehas_core::adapter_fails::note_label(home, tehas_core::time::now(), &words);
+            tehas_core::adapter_fails::note_label(home, crate::clock::now(), &words);
         }
     }
     let ports = w.port_calls.load(std::sync::atomic::Ordering::Relaxed) as u32;
@@ -974,7 +974,7 @@ fn body(
                 // A question the industry does not know is kept once for
                 // the poll, at its end.
                 if !dry && *kind != tehas_ports::UNKNOWN_QUERY {
-                    tehas_core::adapter_fails::note_label(home, tehas_core::time::now(), kind);
+                    tehas_core::adapter_fails::note_label(home, crate::clock::now(), kind);
                 }
             } else {
                 failed_read(home, dry, &f.line);
@@ -1366,7 +1366,7 @@ fn epics_of(
 fn finishes(home: &Path, settings: &Settings, snap: &Snapshot) -> BTreeSet<u64> {
     use crate::finish::LABEL;
     use tehas_core::events::Events;
-    let now = tehas_core::time::now();
+    let now = crate::clock::now();
     let due = tehas_core::end_fault::all(home).into_iter();
     let due = due.filter(|r| r.due(now) == tehas_core::end_fault::Due::Now);
     let asked = |i: &Issue| match &i.work {
@@ -1699,7 +1699,7 @@ fn finish_step(
     let mut asks = Vec::new();
     let numbers = numbers.into_iter().filter(|n| !d.unread.contains(n));
     let (persons, others) = numbers.partition(|n| by_person(root.credits, *n));
-    for n in turns(persons, others, tehas_core::time::now()) {
+    for n in turns(persons, others, crate::clock::now()) {
         let issue = &snap["issues"][n.to_string()];
         let labels = issue["work"]["labels"]
             .as_array()
@@ -1803,7 +1803,7 @@ fn auto_finish_step(
         .collect();
     // A cycle that cannot be seen may be running: every record is held.
     let unseen = locks.is_none();
-    let now = tehas_core::time::now();
+    let now = crate::clock::now();
     let mut cases = Vec::new();
     for rec in records {
         let n = rec.issue;

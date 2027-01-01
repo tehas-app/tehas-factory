@@ -194,7 +194,7 @@ pub fn judge<R: Reads + ?Sized>(
         };
         Some((*n, Some(&item.ticket)))
     });
-    let epics = in_turn(epics, tehas_core::time::now());
+    let epics = in_turn(epics, crate::clock::now());
     for (n, ticket) in open.chain(epics.into_iter().map(|n| (n, None))) {
         let whole = ticket.filter(|t| !t.history.more && !cut.contains(&n.get()));
         let history = if let Some(t) = whole {
