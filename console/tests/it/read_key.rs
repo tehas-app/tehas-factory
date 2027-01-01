@@ -198,7 +198,7 @@ fn a_key_that_could_not_be_shown_is_taken_out_again() {
         assert_eq!(out.status.code(), Some(1), "{said}");
         assert!(said.contains("taken out again"), "{said}");
         let listed = h.tehas(&[], &["read-key", "list", "--json"]);
-        assert_eq!(crate::json(&listed, "read-key-list").keys, []);
+        assert_eq!(crate::read_key::json(&listed, "read-key-list").keys, []);
         for words in [
             &["read-key", "list"][..],
             &["read-key", "remove", "--all"],

@@ -9,7 +9,7 @@
 
 /// GitHub's words, so the stub gh answers the users-id question with the
 /// very word the tests read the calls against (tests/it/adapter_words).
-pub use crate::adapter_words;
+pub(crate) use crate::adapter_words;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

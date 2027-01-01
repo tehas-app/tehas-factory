@@ -11,7 +11,7 @@
 //! `calls/<name>`.
 
 /// GitHub's words, each written once (tests/it/adapter_words).
-pub use crate::adapter_words;
+pub(crate) use crate::adapter_words;
 
 pub use crate::built::built;
 

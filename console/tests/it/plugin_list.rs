@@ -157,7 +157,7 @@ fn the_list_answers_while_the_feature_is_off() {
 /// The schema check the core's tests hold api/ to.
 mod fits {
     use serde_json::{json, Value};
-    include!("../core/src/plugin/schema/fits.rs");
+    include!("../../core/src/plugin/schema/fits.rs");
 }
 
 /// With the feature off the list answers with JSON its schema holds,
