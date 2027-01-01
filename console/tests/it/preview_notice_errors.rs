@@ -1,6 +1,6 @@
 //! `tehasbot preview`: the notice when GitHub does not answer or take it,
 //! and when there is no preview. A run that stops before it reaches GitHub,
-//! and a host with no console, are in console/tests/preview_early.rs. The
+//! and a host with no console, are in console/tests/it/preview_early.rs. The
 //! host answers the code-host reads over the operator's socket, from the
 //! ports' fake world: an answer that is no pull request is a fault of the
 //! site, and a write GitHub does not take is a fault on the write. Run as a

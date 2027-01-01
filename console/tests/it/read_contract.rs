@@ -24,7 +24,7 @@ use tehas_ports::events::FaultClass;
 /// A route by the schema of its answer: the right it needs, the tool with the
 /// same facts, the tool's fields that the answer has not, and the field at the
 /// top that it calls by another name. Its address is in api/surface-2.4.txt,
-/// which console/tests/surface.rs holds to the document.
+/// which console/tests/it/surface.rs holds to the document.
 struct Route {
     answer: &'static str,
     right: &'static str,

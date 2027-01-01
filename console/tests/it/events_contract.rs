@@ -394,7 +394,7 @@ fn the_work_order_schema_is_the_ports_type_and_every_copy_is_it() {
         "https://json-schema.org/draft/2020-12/schema"
     );
     let d = def["description"].as_str().unwrap_or_default();
-    assert!(d.contains("console/tests/events_contract.rs"), "{d}");
+    assert!(d.contains("console/tests/it/events_contract.rs"), "{d}");
     assert!(d.contains("nothing fills it yet"), "{d}");
     for (id, ok) in [
         ("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b", true),
@@ -467,7 +467,7 @@ fn every_schema_is_2020_12_and_names_this_test() {
             format!("https://github.com/tehas-app/tehas-factory/api/{name}")
         );
         let d = s["description"].as_str().unwrap_or_default();
-        assert!(d.contains("console/tests/events_contract.rs"), "{name}");
+        assert!(d.contains("console/tests/it/events_contract.rs"), "{name}");
         if s.get("$ref").is_none() {
             assert_eq!(s["additionalProperties"], false, "{name} is closed");
         }

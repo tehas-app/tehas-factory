@@ -1,6 +1,6 @@
 //! `tehas console` as a host runs it: the plain answer, the file that is
 //! not there, and the home that is not there. The `--json` answer and its
-//! samples stand in console/tests/json_contract.rs; the tail rules beside
+//! samples stand in console/tests/it/json_contract.rs; the tail rules beside
 //! the source in src/snapshot.rs.
 
 use std::fs;

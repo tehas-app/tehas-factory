@@ -649,35 +649,35 @@ const SURFACES: &[Surface] = &[
 /// prints, and that test. `open` is a file the docs server serves, whose
 /// schema is left open; `own` an object whose own test walks its fields.
 const PINNED: &[(&str, &str, &str)] = &[
-    ("status", "console/tests/status_contract.rs", "own"),
+    ("status", "console/tests/it/status_contract.rs", "own"),
     ("refresh", "console/dispatch/tests/dispatch_refresh.rs", ""),
     ("analytics-copy", "console/analytics/tests/command.rs", ""),
-    ("state-copy", "console/tests/state.rs", ""),
-    ("state-load", "console/tests/state.rs", ""),
-    ("disk-cycles", "console/tests/disk.rs", "own"),
-    ("host-messages", "console/tests/host_message.rs", ""),
+    ("state-copy", "console/tests/it/state.rs", ""),
+    ("state-load", "console/tests/it/state.rs", ""),
+    ("disk-cycles", "console/tests/it/disk.rs", "own"),
+    ("host-messages", "console/tests/it/host_message.rs", ""),
     ("wake", "console/src/wake.rs", ""),
     ("blockers", "console/src/blockers.rs", ""),
     ("preview", "console/src/preview/list.rs", ""),
     ("epics", "console/src/epics.rs", ""),
-    ("settings-rules", "console/tests/settings_rules.rs", "own"),
-    ("host-bridge", "console/tests/host_bridge.rs", "open"),
-    ("answer", "console/tests/answer.rs", ""),
-    ("question", "console/tests/answer.rs", ""),
-    ("questions", "console/tests/answer.rs", ""),
-    ("plugin-ctx", "console/tests/json_contract.rs", ""),
+    ("settings-rules", "console/tests/it/settings_rules.rs", "own"),
+    ("host-bridge", "console/tests/it/host_bridge.rs", "open"),
+    ("answer", "console/tests/it/answer.rs", ""),
+    ("question", "console/tests/it/answer.rs", ""),
+    ("questions", "console/tests/it/answer.rs", ""),
+    ("plugin-ctx", "console/tests/it/json_contract.rs", ""),
     ("plugin-test", "console/ops/src/plugin/test.rs", ""),
     ("plugin-check", "console/ops/src/plugin/check.rs", ""),
 ];
 
-/// Held by Rust tests of their own: console/tests/api.rs holds
+/// Held by Rust tests of their own: console/tests/it/api.rs holds
 /// api.schema.json; console/core/src/plugin/, console/plugin-manifest/src/,
 /// console/ops/src/plugin.rs and
-/// console/tests/events_contract.rs the plugins, the adapter's route table
+/// console/tests/it/events_contract.rs the plugins, the adapter's route table
 /// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
 /// plugin's view, and the last the work order id every surface names;
-/// console/tests/remote_contract.rs the runner commands' objects;
-/// console/tests/read_contract.rs those of the read interface and its
+/// console/tests/it/remote_contract.rs the runner commands' objects;
+/// console/tests/it/read_contract.rs those of the read interface and its
 /// commands;
 /// console/core/src/plugin/vetted.rs the vetted list and its signers, and
 /// the law `the_named_hosts_file_fits_its_schema` of this file the hosts
@@ -956,7 +956,7 @@ fn each_surface_schema_is_2020_12_closed_and_names_its_tests() {
             s.name
         );
         let description = text_of(&schema, "description");
-        has(&description, "console/tests/json_contract.rs");
+        has(&description, "console/tests/it/json_contract.rs");
     }
 }
 
@@ -1490,7 +1490,7 @@ fn starts_text() -> String {
 /// The one `df` answer every disk sample wants: 40 GiB free, for every path
 /// but the scratch disk, of which it says nothing: that entry is the
 /// sample's "df answered nothing", with no figure and a `why`, as
-/// console/tests/disk.rs plants it. The path is not under the run's tree:
+/// console/tests/it/disk.rs plants it. The path is not under the run's tree:
 /// two paths of one file system are one entry (console/ops/src/disk.rs,
 /// same_dev), so a scratch under the tree would be folded into the home's
 /// entry. The same rule folds the home and /tmp.
@@ -1541,7 +1541,7 @@ fn host(name: &str) -> World {
 }
 
 /// A lock held on `path` until the value drops: a cycle's lock, as a running
-/// cycle holds it for the whole of its run (console/tests/drain.rs).
+/// cycle holds it for the whole of its run (console/tests/it/drain.rs).
 fn locked(path: &Path) -> fs::File {
     let f = OpenOptions::new()
         .append(true)
@@ -1890,7 +1890,7 @@ fn export_run(w: &World, name: &str) -> String {
 /// cycle leaves behind when it ends says nothing on its own either
 /// (console/ops/src/freeze.rs, and the one probe of console/core/src/lock.rs
 /// that `tehas drain` reads the same way). So `idle` is no lock, no request
-/// and no pause. `asked` is the lock held, as console/tests/drain.rs holds a
+/// and no pause. `asked` is the lock held, as console/tests/it/drain.rs holds a
 /// running cycle's lock, with no request yet, and is read by the freeze that
 /// asks for one. `frozen` adds the two files the watch leaves, and is read
 /// by `tehas freeze` again, which answers it is frozen already. `thaw` is

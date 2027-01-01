@@ -1,5 +1,5 @@
 //! forge.sock of a planning turn's and a dev session's container, seen
-//! from the laws of console/tests/dev.rs and plan_turns.rs: a stand-in of the container's client that writes only
+//! from the laws of console/tests/it/dev.rs and plan_turns.rs: a stand-in of the container's client that writes only
 //! the frames `wire::encode` makes, the bytes the container's own client
 //! writes, and the waits around a command that serves it.
 

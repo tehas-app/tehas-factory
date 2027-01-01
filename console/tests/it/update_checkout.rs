@@ -699,7 +699,7 @@ fn a_failed_run_leaves_the_record_and_nothing_else_in_state() {
     names.sort();
     // The carry is install.sh's, and this run's install.sh is a stub which
     // runs no console: of the pause this state sees nothing, and the carry
-    // proves its own flag in console/tests/update_carry.rs.
+    // proves its own flag in console/tests/it/update_carry.rs.
     assert_eq!(names, ["account-ids", "update-pending", "update.lock"]);
     assert_eq!(
         h.owed_steps(),

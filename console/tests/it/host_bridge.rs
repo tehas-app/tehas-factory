@@ -524,16 +524,16 @@ fn the_contract_freezes_the_host_namespace_and_names_the_tests_that_hold_it() {
         "reads as no host",
         "`bridge: 1`",
         "`api/host-bridge.schema.json`",
-        "`console/tests/host_bridge.rs`",
-        "`console/tests/json_contract.rs`",
+        "`console/tests/it/host_bridge.rs`",
+        "`console/tests/it/json_contract.rs`",
         "`test/host_bridge_test.mjs`",
         "`test/dock_test.mjs`",
     ] {
         has(row, words);
     }
     for f in [
-        "console/tests/host_bridge.rs",
-        "console/tests/json_contract.rs",
+        "console/tests/it/host_bridge.rs",
+        "console/tests/it/json_contract.rs",
         "test/host_bridge_test.mjs",
         "test/dock_test.mjs",
     ] {
@@ -557,7 +557,7 @@ fn the_contract_reserves_the_plugin_pages_namespace_and_names_the_test_that_hold
         "reserved for plugins from 2.1",
         "serves nothing there and answers 404",
         "adds no manual page, route or file there in 2.x",
-        "`console/tests/host_bridge.rs`",
+        "`console/tests/it/host_bridge.rs`",
     ] {
         has(row, words);
     }
