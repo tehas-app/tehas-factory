@@ -1142,9 +1142,21 @@ fn body(
                 continue;
             }
             PlanStep::Would(l, a) => {
-                if d.may_say(a) {
-                    say(&d.log[l]);
+                if !d.may_say(a) {
+                    continue;
                 }
+                let start = d.would.get(a).is_some_and(Action::is_start);
+                if start && !gate.keeps(a) {
+                    continue;
+                }
+                if start && sandbox_owed {
+                    if !said_sandbox {
+                        said_sandbox = true;
+                        say(SANDBOX_OWED_LINE);
+                    }
+                    continue;
+                }
+                say(&d.log[l]);
                 continue;
             }
             PlanStep::SweepLocks => {
