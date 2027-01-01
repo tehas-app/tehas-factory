@@ -660,7 +660,11 @@ const PINNED: &[(&str, &str, &str)] = &[
     ("blockers", "console/src/blockers.rs", ""),
     ("preview", "console/src/preview/list.rs", ""),
     ("epics", "console/src/epics.rs", ""),
-    ("settings-rules", "console/tests/it/settings_rules.rs", "own"),
+    (
+        "settings-rules",
+        "console/tests/it/settings_rules.rs",
+        "own",
+    ),
     ("host-bridge", "console/tests/it/host_bridge.rs", "open"),
     ("answer", "console/tests/it/answer.rs", ""),
     ("question", "console/tests/it/answer.rs", ""),
