@@ -92,7 +92,14 @@ fn taken_out(title: &str, spec: &str, request: Option<(usize, usize)>) -> Option
         out.push('\n');
     }
     if ![title, &out, &rest].iter().any(|t| t.contains(asked)) {
-        out += &format!("{CONTEXT}\n\n{asked}\n\n");
+        // A sentence that reads as a fence would hold all that follows, the
+        // request block too; a backslash keeps it a sentence.
+        let escape = if tehas_core::plan::is_fence(asked) {
+            "\\"
+        } else {
+            ""
+        };
+        out += &format!("{CONTEXT}\n\n{escape}{asked}\n\n");
     }
     if !facts.is_empty() {
         out += &format!("{INVENTORY}\n\n{}\n\n", facts.join("\n"));
@@ -254,5 +261,245 @@ mod tests {
         let Turn { options, asked, .. } = drafted(title, &echoed);
         assert_eq!(options, 0, "{asked}");
         assert!(asked.contains("echoes the planner's context"), "{asked}");
+    }
+
+    /// Every request, every plan and every place of the block in it, in
+    /// fences of 4, 5 and 10 signs, backticks and tildes, LF, CRLF and lone
+    /// CR: the placed block stays line for line and by its hash, the form
+    /// around it is cut as with a plain line in its place, and the check says
+    /// the same of both.
+    #[test]
+    fn a_placed_block_stays_whole_and_the_form_around_it_goes_as_before() {
+        use tehas_core::plan::{checked, original_block, placed_lines, Handed};
+        const MARK: &str = "@@THE BLOCK@@";
+        let (title, plan) = read(FIRST);
+        let (_, plan2) = read(SECOND);
+        let inner_h = Handed::of(3, plan);
+        let nested = format!(
+            "Before.\n\n````pi-original v1 id={} sha256={}\n{plan}\n````\n\nAfter.",
+            inner_h.id, inner_h.sha256
+        );
+        let requests: Vec<String> = vec![
+            plan.into(),
+            plan2.into(),
+            plan.trim_end().into(),
+            format!("\n\n{plan}\n\n"),
+            nested,
+            "## What I want\n\n- a\n- b".into(),
+            "Plain words.".into(),
+            String::new(),
+            plan.replace('\n', "\r\n"),
+            plan.replace('\n', "\r"),
+            "a\u{0}b\n\u{0}\n## Technical context\n\n## Acceptance criteria\n\n- x".into(),
+            format!("{CONTEXT}\n\nDescriptor: q\nType: t\n\n{INVENTORY}\n\n- none [x]\n\n{NEXT}"),
+            "- a line [context param]\n- another [elsewhere]".into(),
+        ];
+        let noaims = plan
+            .replace("## Acceptance criteria", "## Other")
+            .replace("## Expected deliverable", "## Other2");
+        let plans: Vec<String> = vec![
+            plan.into(),
+            plan2.into(),
+            plan.trim_end().into(),
+            noaims,
+            "## Summary\n\nWords.\n\n## Acceptance criteria\n\n- x\n".into(),
+            plan.replace("Type: feature", "Kind: feature"),
+        ];
+        let (mut n, mut placed, mut cut, mut refused, mut nohash) = (0, 0, 0, 0, 0);
+        for r in &requests {
+            let h = Handed::of(7, r);
+            let lf = r.replace("\r\n", "\n").replace('\r', "\n");
+            for p in &plans {
+                let pl: Vec<&str> = p.split('\n').collect();
+                for at in 0..=pl.len() {
+                    for (fence, gap, crlf) in [
+                        ("`````", "", 0),
+                        ("``````````", "\n", 0),
+                        ("~~~~", "", 0),
+                        ("`````", "\n", 1),
+                        ("`````", "", 2),
+                        ("`````", "", 3),
+                    ] {
+                        let mut block = format!(
+                            "{fence}pi-original v1 id={} sha256={}\n{lf}\n{fence}",
+                            h.id, h.sha256
+                        );
+                        if crlf == 2 {
+                            block = block.replace('\n', "\r\n");
+                        }
+                        if crlf == 3 {
+                            block = block.replace('\n', "\r");
+                        }
+                        let put = |b: &str| {
+                            let mut v: Vec<String> = pl.iter().map(|s| s.to_string()).collect();
+                            v.insert(at, format!("{gap}{b}{gap}"));
+                            let s = v.join("\n");
+                            if crlf == 1 {
+                                s.replace("\r\n", "\n").replace('\n', "\r\n")
+                            } else {
+                                s
+                            }
+                        };
+                        let spec = put(&block);
+                        n += 1;
+                        let req = placed_lines(&spec, Some(&h));
+                        let got = without(title, &spec, req);
+                        let Some((o, c)) = req else {
+                            nohash += 1;
+                            let inside =
+                                pl[..at].iter().filter(|l| l.starts_with("```")).count() % 2 == 1;
+                            assert!(crlf == 3 || inside, "not placed: at {at} {fence} {spec:?}");
+                            continue;
+                        };
+                        placed += 1;
+                        // 1. the block, line for line and by its hash
+                        let (o2, c2) = placed_lines(&got, Some(&h))
+                            .unwrap_or_else(|| panic!("BLOCK LOST at {at} {got:?}"));
+                        let (a, b): (Vec<&str>, Vec<&str>) =
+                            (spec.lines().collect(), got.lines().collect());
+                        assert_eq!(a[o..=c], b[o2..=c2], "BLOCK CHANGED");
+                        if crlf == 0 {
+                            assert!(got.contains(&block), "BYTES");
+                        }
+                        let k = original_block(&got).unwrap();
+                        assert!(k.verified && k.text == lf, "HASH");
+                        // 2. the rest, as the base cuts it with a plain line there
+                        let base = without(title, &put(MARK), None);
+                        let back = [&b[..o2], &[MARK], &b[c2 + 1..]].concat().join("\n");
+                        let basel = base.lines().collect::<Vec<_>>().join("\n");
+                        assert_eq!(back, basel, "CUT DIFFERS at {at}");
+                        if got != spec && got.lines().count() != spec.lines().count() {
+                            cut += 1;
+                        }
+                        // 3. the check says the same of both
+                        let x = checked(&json!({"title": title, "spec": got, "handed": h}));
+                        let y = checked(&json!({"title": title, "spec": base.replace(MARK, "")}));
+                        assert_eq!(x.is_ok(), y.is_ok(), "CHECK DIFFERS at {at}: {got}");
+                        let form_left = b[..o2]
+                            .iter()
+                            .chain(&b[c2 + 1..])
+                            .any(|l| l.starts_with(INVENTORY));
+                        let gone = p.contains("Kind: feature") || p.contains("## Other2");
+                        if gone && form_left {
+                            assert!(x.is_err(), "FORM OFFERED at {at}: {got}");
+                        }
+                        if x.is_err() {
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            cut > 500 && refused > 500 && placed > 5000,
+            "bodies {n} placed {placed} cut {cut} refused {refused} not-a-block {nohash}"
+        );
+    }
+
+    /// Through the real offer and the real write: where the block stands
+    /// outside a fence, a plan offered is written with the block whole and
+    /// none of the form, and a plan withheld is not written.
+    #[test]
+    fn the_offer_and_the_write_keep_the_placed_block() {
+        use super::super::turn;
+        use tehas_core::plan::{original_block, Handed};
+        let (title, plan) = read(FIRST);
+        let h = Handed::of(7, plan);
+        let (mut offered, mut withheld) = (0, 0);
+        let pl: Vec<&str> = plan.split('\n').collect();
+        for at in 0..=pl.len() {
+            if pl[..at].iter().filter(|l| l.starts_with("```")).count() % 2 == 1 {
+                continue;
+            }
+            let mut v = pl.clone();
+            let block = format!(
+                "`````pi-original v1 id={} sha256={}\n{plan}\n`````",
+                h.id, h.sha256
+            );
+            v.insert(at, &block);
+            let spec = v.join("\n");
+            let keep = TestDir::new("rd-form");
+            turn::note_handed(keep.to_str().unwrap(), Some(&h)).unwrap();
+            let doc = json!({"text": "Drafted.", "title": title, "spec": spec, "questions": []})
+                .to_string();
+            let out: Value =
+                serde_json::from_str(&outcome(12, "abc", &keep, &doc).unwrap()).unwrap();
+            let was = json!({"title": "A checked division", "body": plan}).to_string();
+            let up: Value = serde_json::from_str(&update("abc", &keep, &was).unwrap()).unwrap();
+            let yes = !out["question"]["options"].as_array().unwrap().is_empty();
+            assert_eq!(yes, up["update"]["body"].is_string(), "at {at}");
+            if yes {
+                offered += 1;
+                let b = up["update"]["body"].as_str().unwrap();
+                let o = original_block(b).unwrap();
+                assert!(o.verified && b.contains(&block), "at {at}");
+                assert!(
+                    !b.replace(&block, "").contains(INVENTORY),
+                    "FORM OFFERED at {at}"
+                );
+            } else {
+                withheld += 1;
+            }
+        }
+        assert!(
+            offered > 0 && withheld > 0,
+            "offered {offered} withheld {withheld}"
+        );
+    }
+
+    /// A descriptor sentence that reads as a fence, as of an issue titled
+    /// `~~~ ...`, stays a sentence: as a fence of its own it would hold the
+    /// rest of the plan, the request block with it, and the block would be
+    /// checked as the planner's words.
+    #[test]
+    fn a_descriptor_that_reads_as_a_fence_holds_no_block_after_it() {
+        use super::super::turn;
+        use tehas_core::plan::{placed_lines, Handed};
+        let (title, plan) = read(FIRST);
+        let h = Handed::of(7, plan);
+        let block = format!(
+            "`````pi-original v1 id={} sha256={}\n{plan}\n`````",
+            h.id, h.sha256
+        );
+        for sentence in [
+            "~~~ Divide with care",
+            "```` Divide with care",
+            "~~~~",
+            "~~~",
+        ] {
+            let spec = plan
+                .replace(
+                    "Descriptor: A checked division (issue #24)",
+                    &format!("Descriptor: {sentence}"),
+                )
+                .replace(NEXT, &format!("{NEXT}\n\n{block}"));
+            let request = placed_lines(&spec, Some(&h));
+            assert!(request.is_some(), "{sentence}");
+            let got = without(title, &spec, request);
+            assert!(
+                placed_lines(&got, Some(&h)).is_some(),
+                "the block is held in a fence: {got}"
+            );
+            assert!(
+                got.contains(&format!("{CONTEXT}\n\n\\{sentence}\n\n")),
+                "{got}"
+            );
+            // The walk does hold it after the bare sentence.
+            let bare = got.replace(&format!("\\{sentence}"), sentence);
+            assert!(placed_lines(&bare, Some(&h)).is_none(), "{sentence}");
+
+            let keep = TestDir::new("plan-form");
+            turn::note_handed(keep.to_str().unwrap(), Some(&h)).unwrap();
+            let doc = json!({"text": "Drafted.", "title": title, "spec": spec, "questions": []});
+            let out: Value =
+                serde_json::from_str(&outcome(12, "abc", &keep, &doc.to_string()).unwrap())
+                    .unwrap();
+            let options = out["question"]["options"].as_array().unwrap().len();
+            assert_eq!(options, 1, "{sentence}: {}", out["question"]["question"]);
+            let was = json!({"title": "A checked division", "body": plan}).to_string();
+            let up: Value = serde_json::from_str(&update("abc", &keep, &was).unwrap()).unwrap();
+            let body = up["update"]["body"].as_str().unwrap();
+            assert!(body.contains(&block), "{sentence}: {body}");
+        }
     }
 }
