@@ -148,14 +148,9 @@ pub fn containers_of(docker: &str, issue: u64) -> Option<Vec<String>> {
     of(issue, containers(docker))
 }
 
-/// The most that [`containers_of_at_a_stop`] takes: `bound` and `grace`.
+/// The most that a list of the containers takes at the end of a cycle that was stopped,
+/// which has seconds: `bound` and `grace`.
 pub const LISTED_AT_A_STOP: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(1)];
-
-/// [`containers_of`] for the end of a cycle that was stopped, which has seconds.
-pub fn containers_of_at_a_stop(docker: &str, issue: u64) -> Option<Vec<String>> {
-    let [bound, grace] = LISTED_AT_A_STOP;
-    of(issue, containers_within(docker, bound, grace))
-}
 
 fn of(issue: u64, all: Option<Vec<String>>) -> Option<Vec<String>> {
     let mut all = all?;
