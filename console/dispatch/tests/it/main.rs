@@ -1,0 +1,64 @@
+//! The dispatcher's tests, one program: a module per former test file, and
+//! the helpers they share as modules of it once. A change in a crate they
+//! read links one program instead of one per file.
+
+mod common;
+mod quiet;
+mod refresh;
+
+mod adapter_env;
+mod closed_stdout;
+mod dispatch_adapter_reads;
+mod dispatch_answer;
+mod dispatch_approval;
+mod dispatch_auto_finish;
+mod dispatch_checkout;
+mod dispatch_closed_issue;
+mod dispatch_control;
+mod dispatch_cost;
+mod dispatch_ended;
+mod dispatch_finish;
+mod dispatch_finish_ask;
+mod dispatch_guard;
+mod dispatch_idle_cost;
+mod dispatch_image_hold;
+mod dispatch_images;
+mod dispatch_item_text;
+mod dispatch_lean;
+mod dispatch_left_container;
+mod dispatch_limit;
+mod dispatch_lost;
+mod dispatch_millwright;
+mod dispatch_park;
+mod dispatch_park_record;
+mod dispatch_pause_label;
+mod dispatch_person_marks;
+mod dispatch_plan;
+mod dispatch_plan_answer;
+mod dispatch_plan_answers;
+mod dispatch_plan_kept;
+mod dispatch_plan_store;
+mod dispatch_plan_turns;
+mod dispatch_poll;
+mod dispatch_queue;
+mod dispatch_queue_room;
+mod dispatch_reask;
+mod dispatch_red;
+mod dispatch_refine;
+mod dispatch_refresh;
+mod dispatch_refresh_hold;
+mod dispatch_room;
+mod dispatch_room_holds;
+mod dispatch_slots;
+mod dispatch_start;
+mod dispatch_start_confirm;
+mod dispatch_sweep;
+mod dispatch_sweep_locks;
+mod dispatch_sweep_quiet;
+mod dispatch_taken_off;
+mod dispatch_turns;
+mod dry_asks;
+mod fixtures;
+mod gate_ask_laws;
+mod page_text;
+mod settings_secret_poll;

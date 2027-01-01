@@ -4,7 +4,7 @@
 # reads through. The command reads its work item through the code host port
 # and answers through the board port of the site its wiring holds; the laws
 # that serve a site and answer the asks of --pr stand in Rust
-# (console/dispatch/tests/dispatch_refresh.rs). No case here calls the
+# (console/dispatch/tests/it/dispatch_refresh.rs). No case here calls the
 # provider: a run that reached for gh finds the one of test/lib.sh that no
 # stub stands in for, and its case fails.
 # shellcheck disable=SC2016  # snippets are expanded by the shell under test

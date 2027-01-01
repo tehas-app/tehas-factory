@@ -1,7 +1,7 @@
 //! The record of a cycle whose last step of the end failed,
 //! state/cycles/<issue>.end-failed.json: the step and whose fault the
 //! failure was, told by the typed answer. The poll that finishes it is
-//! console/dispatch/tests/dispatch_auto_finish.rs.
+//! console/dispatch/tests/it/dispatch_auto_finish.rs.
 
 mod common;
 

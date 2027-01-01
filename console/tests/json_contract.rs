@@ -650,7 +650,11 @@ const SURFACES: &[Surface] = &[
 /// schema is left open; `own` an object whose own test walks its fields.
 const PINNED: &[(&str, &str, &str)] = &[
     ("status", "console/tests/status_contract.rs", "own"),
-    ("refresh", "console/dispatch/tests/dispatch_refresh.rs", ""),
+    (
+        "refresh",
+        "console/dispatch/tests/it/dispatch_refresh.rs",
+        "",
+    ),
     ("analytics-copy", "console/analytics/tests/command.rs", ""),
     ("state-copy", "console/tests/state.rs", ""),
     ("state-load", "console/tests/state.rs", ""),

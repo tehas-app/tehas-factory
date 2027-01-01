@@ -525,7 +525,7 @@ fn timed_laws_run_alone_and_the_longest_starts_before_the_rest() {
         ("a/tests/graphql_laws.rs", "t"),
         ("a/tests/page_bound.rs", "p"),
         ("b/tests/gate_bound.rs", "g"),
-        ("b/tests/dispatch_taken_off.rs", "f"),
+        ("b/tests/it/main.rs", "f"),
     ] {
         t.write(&format!("console/{file}"), &notes(what, &t.0));
     }

@@ -395,7 +395,7 @@ fn every_call_that_hands_a_text_to_a_road_says_what_of_a_setting_it_can_hold() {
     let laws = [
         "tests/posted_roads.rs",
         "cycle/tests/settings_secret_cycle.rs",
-        "dispatch/tests/settings_secret_poll.rs",
+        "dispatch/tests/it/settings_secret_poll.rs",
     ];
     let laws = laws.map(|f| fs::read_to_string(root().join(f)).unwrap());
     for (file, call, _, holds, law) in WORDS {

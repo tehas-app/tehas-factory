@@ -21,7 +21,7 @@
 //!
 //! Every other record moved. A v0.30 install imported the old files, and this
 //! release does not: the poll stops at 78 while one is left
-//! (console/dispatch/tests/dispatch_guard.rs). The export copy an ended
+//! (console/dispatch/tests/it/dispatch_guard.rs). The export copy an ended
 //! session left, state/plan-<n>.turn, is neither imported nor guarded: nothing
 //! reads it.
 //!
