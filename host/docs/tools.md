@@ -373,6 +373,7 @@ from the root of a clone of the product. For the example product:
 
 ```
 scripts/verify.sh --changed  # by hand: the lint, the architecture test against the merge base with the branch the work targets, format and lints, then shellcheck and the tests of what the change touched; stops at the first failure
+scripts/verify.sh --light    # the lean driver's verify.full (.pi/work.json), run on a cycle's work when the builder finishes (the builder never runs verify.sh): as --changed, but the tests of only the crates a file changed in and only the shell tests the change names; a path no test names runs no test, the gate's own files the full gate
 scripts/verify.sh            # fast: the lint, the architecture test (as --changed runs it), the workspace's format and lints (rustfmt, clippy), the build of tehas-core without the parsers and of the half of tehas-adapter-api that callers link, shellcheck, the shell tests, the workspace's tests, and the front page's tests where node is
 scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, cargo or node fails rather than being skipped
 ```

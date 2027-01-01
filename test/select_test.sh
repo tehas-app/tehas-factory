@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/select-tests.sh, the paths-to-checks map behind
-# `scripts/verify.sh --changed`, on the real workspace, and for that mode of the
-# gate. How each path maps is tested beside the code, in
+# `scripts/verify.sh --changed` and --light, on the real workspace, and for
+# those modes of the gate. How each path maps is tested beside the code, in
 # console/xtask/src/select/tests.rs. The gate's cases run over a scratch
 # checkout with fake test files of its own, so what is selected does not depend
 # on the real suite.
@@ -372,6 +372,28 @@ t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the workspace's tests"
 t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
+
+t_case "verify.sh --light tests less than --changed: the crate a file changed in and the tests that name it"
+gitrepo
+fake c_test.sh "reads src/db.rs"
+fake db_x_test.sh "nothing"
+t_run "cd '$repo' && git add -A && git -c user.name=t -c user.email=t@t commit -qm c && git update-ref refs/remotes/origin/main HEAD"
+workspace console/store/src/db.rs
+t_run "cd '$repo' && bash scripts/verify.sh --changed"
+t_eq "$t_rc" 0
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p report -p store -p summary -p tehas-cycle -p tehas-dispatch -p tehas-plugin-gate"
+for f in a b c db_x; do
+  [ -e "$T/ran-${f}_test.sh" ] || t_bad "--changed: ${f}_test.sh did not run"
+done
+rm -f "$T"/ran-* "$T/cargo-args"
+t_run "cd '$repo' && bash scripts/verify.sh --light"
+t_eq "$t_rc" 0
+t_contains "$t_out" "ok    the tests of store"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p store"
+[ -e "$T/ran-c_test.sh" ] || t_bad "--light: c_test.sh, which names the file, did not run"
+for f in a b db_x; do
+  [ ! -e "$T/ran-${f}_test.sh" ] || t_bad "--light: ${f}_test.sh ran"
+done
 
 t_case "the plain and the full gate test the whole workspace, whatever the change"
 for mode in "" --full; do
