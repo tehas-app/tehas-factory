@@ -50,7 +50,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_time_now_is_the_clock_of_the_host_in_the_cores_format() {
+    fn the_time_now_is_the_clock_of_the_shell_in_the_cores_format() {
         let before = tehas_core::time::now();
         let at = tehas_core::time::from_iso(&iso_now()).unwrap();
         assert!(before <= at && at <= tehas_core::time::now());
