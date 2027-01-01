@@ -86,7 +86,8 @@
 # the pool as it bounds cargo test. nextest ends a test that hangs
 # (console/.config/nextest.toml), later by TEHAS_TEST_SPEED when it is above
 # 1. In a run that stops, the tests that failed in the last run on this build
-# directory run first. The five slowest are named.
+# directory run first. Every test over 30 s is named, slowest first: the 20
+# slowest, then a count of the rest.
 # The shell tests keep their scratch in memory where /dev/shm has the room.
 # Prints one line per step. The workspace's tests get an empty TMPDIR
 # of their own, and anything they leave in it fails the gate: a test makes
@@ -620,9 +621,9 @@ nextest_run() {
   # A slower machine (TEHAS_TEST_SPEED, scripts/test.sh) gives a test as many
   # times the period of console/.config/nextest.toml before it is ended.
   local period
-  period=$(awk -v s="${TEHAS_TEST_SPEED:-}" 'BEGIN {if (s ~ /^[0-9]+(\.[0-9]+)?$/ && s > 1) printf "%d", 60 * s + 0.999}')
+  period=$(awk -v s="${TEHAS_TEST_SPEED:-}" 'BEGIN {if (s ~ /^[0-9]+(\.[0-9]+)?$/ && s > 1) printf "%d", 30 * s + 0.999}')
   if [ -n "$period" ]; then
-    sed "s/period = \"60s\"/period = \"${period}s\"/" console/.config/nextest.toml >"$tmp/nextest.toml"
+    sed "s/period = \"30s\"/period = \"${period}s\"/" console/.config/nextest.toml >"$tmp/nextest.toml"
     run+=(--config-file "$tmp/nextest.toml")
   fi
   again=$(grep -E '^[A-Za-z0-9_:]+$' "$last" 2>/dev/null | head -n 50 | sed 's/.*/test(=&)/' | paste -sd '+' -)
@@ -872,7 +873,9 @@ elif [ -n "$cargo_pid" ]; then
     # The tally counts a law this host cannot run as passed: it is named here.
     sed -nE 's/^ *SKIPPED ([A-Za-z0-9_:]+): (.*)$/skip  \1 (\2)/p' "$tmp/cargo" | sort -u
     [ "$nextest" = 0 ] || sed -nE 's/^ *(PASS|FAIL) \[ *([0-9.]+)s\] (.*)$/\2 \3/p' "$tmp/cargo" |
-      awk '!seen[$0]++' | sort -rn | head -n 5 | sed -E 's/^([0-9.]+) (.*)$/note  slow test: \1 s \2/'
+      awk '!seen[$0]++ && $1 > 30' | sort -rn |
+      awk 'NR <= 20 {print "note  slow test: " $1 " s " substr($0, length($1) + 2); next} {n++}
+        END {if (n) print "note  slow tests: " n " more over 30 s"}'
     tests_rc=$rc
     if [ "$nextest" = 1 ]; then
       if [ -e "$tmp/doc.rc" ]; then
