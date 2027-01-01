@@ -859,7 +859,7 @@ impl Writer {
         }
         self.waits.push_str(&format!("{key}\n"));
         self.waits_kept(log);
-        let most = tehas_core::time::now() + tehas_core::journal::settle::CALL_WHOLE;
+        let most = crate::clock::now() + tehas_core::journal::settle::CALL_WHOLE;
         let ended = hold.ended.min(most);
         let from = tehas_core::journal::settle::Settles::of(ended, self.settle_seconds).from();
         log.push(format!(
@@ -1453,7 +1453,7 @@ impl Writer {
             }
         }
         let trying = tried.unwrap_or_else(|| Tried {
-            tried: tehas_core::time::now(),
+            tried: crate::clock::now(),
             say: say.to_string(),
         });
         if let Some(dir) = path.parent() {
@@ -1485,7 +1485,7 @@ impl Writer {
             return Some(None);
         };
         let at = notes.iter().find(|c| c.id.as_str() == id)?.created.secs();
-        let now = tehas_core::time::now();
+        let now = crate::clock::now();
         Some(Some((id, at.clamp(tried.min(now), now))))
     }
 

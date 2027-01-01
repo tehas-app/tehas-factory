@@ -424,12 +424,12 @@ impl Writer {
         let made = match found {
             Some(Some(found)) => Some(found),
             Some(None) => {
-                end.tried.get_or_insert_with(tehas_core::time::now);
+                end.tried.get_or_insert_with(crate::clock::now);
                 let made = match self.ending_kept(n, end) {
                     true => self.say_marked(n, &say, Vec::new(), log),
                     false => None,
                 };
-                made.map(|id| (id, tehas_core::time::now()))
+                made.map(|id| (id, crate::clock::now()))
             }
             None => None,
         };

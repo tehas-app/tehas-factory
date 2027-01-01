@@ -347,7 +347,7 @@ impl Writer {
             let intended = intended(&a);
             // A time further on than now is of a clock that was ahead.
             let since = a.get("intended_at").and_then(Value::as_i64);
-            let age = since.map(|t| tehas_core::time::now() - t);
+            let age = since.map(|t| crate::clock::now() - t);
             if intended && age.is_some_and(|s| (0..=rules::CALL_WHOLE).contains(&s)) {
                 continue;
             }
@@ -583,7 +583,7 @@ impl Writer {
     /// was stamped by a clock that was ahead: the call may then run as long
     /// from the first poll that saw it, and the row waits no longer.
     fn ended_seen(&mut self, row: &Hold) -> i64 {
-        let (now, ended) = (tehas_core::time::now(), row.ended);
+        let (now, ended) = (crate::clock::now(), row.ended);
         let ahead = format!("{} ahead ", named(row));
         let seen = self
             .waits
@@ -712,7 +712,7 @@ impl Writer {
         };
         let bound = Bound::new(100).expect("100 is a bound");
         // The clock itself: the poll's own time is older than this read.
-        let began = tehas_core::time::now();
+        let began = crate::clock::now();
         let found = match rules::read(write, h, At::new(attempted as i64), bound) {
             Some(found) => match settles.told(write, found, began, again) {
                 Told::Settled(found) => Some(found),
@@ -765,7 +765,7 @@ impl Writer {
         let again = row.get("again") == Some(&Value::Bool(true));
         match serde_json::from_value::<Write>(write.clone()) {
             Ok(write) => self.found_write(&write, attempted, settles, again && write.sets_state()),
-            Err(_) if tehas_core::time::now() >= settles.from() => {
+            Err(_) if crate::clock::now() >= settles.from() => {
                 Found::ForPerson("its write could not be read")
             }
             Err(_) => Found::Unread("its write could not be read".into()),

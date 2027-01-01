@@ -65,7 +65,7 @@ impl Writer {
                 return None;
             }
         };
-        let now = tehas_core::time::now();
+        let now = crate::clock::now();
         let finish = end_fault::read(&home, n);
         let finish = finish.is_some_and(|r| !matches!(r.due(now), Due::Never(_)));
         // Notes that do not read are dropped by the poll itself.
