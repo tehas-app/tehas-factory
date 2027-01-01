@@ -4,9 +4,6 @@
 //! answer (D2). The answers of the site are the ports' fake, served as the
 //! operator's site.
 
-// The laws here serve the fake through `Numbered`, so the shared
-// `served_world` of the harness is unused in this one binary; the shared
-// module carries the one allowance for it.
 use crate::common;
 
 use common::planning::*;

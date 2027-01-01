@@ -787,10 +787,8 @@ fn read_build(messages: &str) -> Build {
 }
 
 /// The targets that start before the others, with more tests at once: the
-/// program that takes longest by far, and waits for most of it, would
-/// otherwise end long after the rest. One that is no longer here changes
-/// nothing.
-/// The crates' one-program targets, `tests/it/`, are the longest, so they start first.
+/// crates' one-program targets, `tests/it/`, take longest, and would
+/// otherwise end long after the rest. A name no target has changes nothing.
 const FIRST: &[&str] = &["it"];
 
 /// Runs the programs of `asked`: those of laws on time alone, one program and
