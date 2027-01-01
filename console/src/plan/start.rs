@@ -775,25 +775,26 @@ fn turn_of(
         "PI_ENSEMBLE_PLAN_ISSUE",
         "PI_ENSEMBLE_PLAN_SESSION_DIR",
         "PI_ENSEMBLE_PLAN_CACHE_TTL_MS",
+        "PI_ENSEMBLE_PLAN_BASE_PROBE",
     ] {
         env::remove_var(name);
     }
-    // pi-rukas writes into the draft why it could not read the default branch.
-    // With its probe on that names the folder and the whole git command; off,
-    // git's first line of error alone. Only its planner reads this switch.
-    env::set_var("PI_ENSEMBLE_PLAN_BASE_PROBE", "0");
     let who = Identity {
         tree: &repo,
         name: &bot_name,
         email: &bot_email,
     };
-    let envs = sandbox::env_options(
+    let mut envs = sandbox::env_options(
         Kind::Turn,
         &who,
         &sandbox::ensemble(Kind::Turn),
         &sandbox::tokens(),
     )
     .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
+    // pi-rukas writes into the draft why it could not read the default branch.
+    // With its probe on that names the folder and the whole git command; off,
+    // git's first line of error alone. Only its planner reads this switch.
+    envs.extend(["-e".into(), "PI_ENSEMBLE_PLAN_BASE_PROBE=0".into()]);
     let hosts = sandbox::network(&var("PI_ENSEMBLE_HOST_ALIASES"))
         .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
 

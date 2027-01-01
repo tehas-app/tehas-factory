@@ -1295,10 +1295,12 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
         .collect();
     assert_eq!(handoff.len(), 4);
     has(&work_args.join("\n"), "--cidfile");
-    assert_eq!(
-        env_names_sorted(&plan_options),
-        env_names_sorted(&work_options)
-    );
+    // The planner's own switch, with its `-e`, is all a turn has more.
+    let mut planned = env_names_sorted(&plan_options);
+    let own = format!("{PROBE}=0");
+    let at = planned.iter().position(|word| *word == own).unwrap();
+    planned.drain(at - 1..=at);
+    assert_eq!(planned, env_names_sorted(&work_options));
     assert_eq!(
         p.tail(),
         format!(

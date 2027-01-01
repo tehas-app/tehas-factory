@@ -7,7 +7,7 @@
 - A pull request can be ready with a serious finding that no check proved, and with a proven one of grade HIGH that the old code has too, where lean had no repair left. They are listed in the pull request or in a comment on it. A proven finding of grade CRITICAL, and a proven serious fault that the change itself brings, hold it back. Before, an unproven serious finding left the pull request a draft.
 - Lean runs `.pi/worktree-setup` also in a checkout of the base commit, when it has to know whether a gate that is red was red before the change. A script that fails there, or takes longer than 10 minutes, ends the run, and the cycle hands back.
 - A planning session whose issue has only a word for a kind of work as its title, such as `Bug`, asks for a title that names the change, and for a new session.
-- A planning turn sets `PI_ENSEMBLE_PLAN_BASE_PROBE=0`, whatever `instance.env` says: a draft that could not be made from the default branch then gives the reason as it did with pi-rukas 3.0.
+- A planning turn sets `PI_ENSEMBLE_PLAN_BASE_PROBE=0`, whatever `instance.env` says: a draft that could not read the default branch gives git's first line of error as the reason, as with pi-rukas 3.0, without the folder and the git command that 3.4 would add.
 - Before a cycle merges, pi-rukas asks for an open issue with the label `merge-paused` and does not merge while one is open, or while it cannot ask. The `gh` of a cycle answers it: `issue list` takes `--label`, which narrows the list before the limit, and a question it cannot answer ends with an error, never with an empty list.
 - The time limits stay as they were: the cycle's deadline, `TEHAS_CHILD_TIMEOUT` for each session and `verify.tierMinutes` of `.pi/work.json` for each check.
 
