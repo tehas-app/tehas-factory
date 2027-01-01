@@ -191,11 +191,12 @@ under cargo test, more slowly, and in CI its absence fails the gate. In a work c
 run `scripts/verify.sh --changed` before you say a change is done, and quote
 its output. While you work, run only the tests of what you are changing:
 `cargo test --locked -p <crate> --test <file> <name>` from `console/`, or
-one shell test file with `scripts/test.sh test/<file>`. Run
+one shell test file with `scripts/test.sh test/<file>`. In a cycle, run
 `scripts/verify.sh --changed` once, when the change is done, not after each
 edit. Do not run the whole gate yourself: the driver runs it on your
 work when you finish, and in a cycle's container it takes many minutes.
-Working by hand, run the whole gate once on the final state.
+Working by hand, open the pull request with your targeted runs quoted: the CI
+run on it is the gate. Do not run `scripts/verify.sh` yourself before it.
 
 Development builds carry no debug info: a panic names its file and line, a
 backtrace only its functions. When you need the lines, run the one test with
