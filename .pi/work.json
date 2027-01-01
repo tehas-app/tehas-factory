@@ -11,6 +11,7 @@
       "console/adapter/tests",
       "console/adapter-api/tests",
       "console/analytics/tests",
+      "console/attach/tests",
       "console/core/tests",
       "console/cycle/tests",
       "console/dispatch/tests",
