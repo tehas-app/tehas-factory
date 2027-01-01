@@ -3251,6 +3251,39 @@ fn a_comments_retry_leaves_out_what_does_not_count() {
     );
 }
 
+/// The bot's own words are left out of a retry where nothing else would keep
+/// them out: it is listed, its user id is on record and it may write.
+#[test]
+fn a_comments_retry_leaves_out_the_words_of_a_bot_that_would_count() {
+    use tehas_ports::{AccountKind, Standing};
+    let mut t = world();
+    t.w.host.allowed = vec!["alice".into(), "tehas-bot".into()];
+    let at = fake_at("2026-10-26T09:05:00Z");
+    let w = open_issues()
+        .ticket(7, |i| {
+            i.note(1, "alice", at, "counts")
+                .note(2, "tehas-bot", at, "Tehas cycle stopped.")
+        })
+        .change(30, "feature/issue-7-x", |c| {
+            c.talk(3, "tehas-bot", at, "The review found these.")
+                .review(4, "tehas-bot", at, "a finding")
+                .note(5, "tehas-bot", at, "a note", "src/x.rs", 88)
+        })
+        .with_account("alice", AccountKind::Person, Standing::Write)
+        .with_account("tehas-bot", AccountKind::Bot, Standing::Write);
+    let w = on_record(&t, w, &["alice", "tehas-bot"]);
+    reads_from(&mut t, &w);
+    let r = t.apply(json!([comments_retry()]));
+    let ctx = input_of(&t)["retry_context"].clone();
+    let texts: Vec<&str> = ctx
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["counts"], "{:?}", r.log);
+}
+
 /// A review, a note on a file and a comment of a pull request count for a
 /// retry by the user id of their writer too, and the log names who is left out.
 #[test]
