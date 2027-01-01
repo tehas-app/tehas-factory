@@ -618,8 +618,12 @@ pub struct World {
     /// environment whole, as the poll's mask does, puts a pair in itself.
     pub odd: RefCell<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
     held: RefCell<Vec<File>>,
-    /// The dispatcher's clock at the last run: each run is a second on.
+    /// The dispatcher's clock at the end of the last run: the latest time
+    /// that run could have stamped.
     clock: Cell<i64>,
+    /// The run under way: its start on the dispatcher's clock, and the
+    /// host's second when it started.
+    begun: Cell<Option<(i64, i64)>>,
 }
 
 impl World {
@@ -669,6 +673,7 @@ impl World {
             odd: RefCell::new(vec![]),
             held: RefCell::new(vec![]),
             clock: Cell::new(0),
+            begun: Cell::new(None),
         };
         for name in tehas_core::testing::DENIED {
             write_exe(
@@ -1078,12 +1083,13 @@ impl World {
         c
     }
 
-    /// The dispatcher's time at the next run: a second after the last run's,
-    /// never behind the host's clock and at most `MOST_AHEAD` ahead of it
-    /// (`clock_step`). A change a test makes at this time is newer than every
-    /// run before it. When the lead is used up it waits for the host's next
-    /// second.
+    /// The dispatcher's time at the next run: a second after the end of the
+    /// last run, never behind the host's clock and at most `MOST_AHEAD` ahead
+    /// of it (`clock_step`). A change a test makes at this time is newer than
+    /// every stamp of the runs before it. When the lead is used up it waits
+    /// for the host's next second.
     pub fn now(&self) -> i64 {
+        self.ended();
         loop {
             if let Some(at) = clock_step(self.clock.get(), tehas_core::time::now()) {
                 return at;
@@ -1096,10 +1102,11 @@ impl World {
         }
     }
 
-    /// Waits until the host's clock has reached the last run's time. A
+    /// Waits until the host's clock has reached the end of the last run. A
     /// command that reads the host's clock, as `tehas status` does, skips a
     /// stamp from its future: after this it sees what the runs stamped.
     pub fn host_caught_up(&self) {
+        self.ended();
         while tehas_core::time::now() < self.clock.get() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
@@ -1109,14 +1116,27 @@ impl World {
     fn tick(&self) -> i64 {
         let at = self.now();
         self.clock.set(at);
+        self.begun.set(Some((at, tehas_core::time::now())));
         at
+    }
+
+    /// The run under way has ended, or is taken as ended now: the clock
+    /// moves to the latest time it could have stamped (`run_end`). A poll
+    /// left running (`poll_begun`) ends here at the next run.
+    fn ended(&self) {
+        if let Some((at, host)) = self.begun.take() {
+            let end = run_end(at, host, tehas_core::time::now());
+            self.clock.set(self.clock.get().max(end));
+        }
     }
 
     /// `tehasbot dispatch <words>`, through the console as on a host.
     pub fn dispatch(&self, words: &[&str]) -> Run {
         let mut c = self.command(&self.t.join("front/bin/tehasbot").to_string_lossy());
         c.arg("dispatch").args(words);
-        run(c)
+        let r = run(c);
+        self.ended();
+        r
     }
 
     /// One poll started and left to the law, what it says in `poll.out`.
@@ -1140,7 +1160,9 @@ impl World {
     pub fn sh(&self, snippet: &str) -> Run {
         let mut c = self.command(&self.bash);
         c.args(["-c", snippet]);
-        run(c)
+        let r = run(c);
+        self.ended();
+        r
     }
 
     /// What a stub was called with, one call per line.
@@ -3661,6 +3683,30 @@ const _: () = assert!(MOST_AHEAD < tehas_core::journal::settle::CALL_WHOLE);
 pub fn clock_step(last: i64, host: i64) -> Option<i64> {
     let next = (last + 1).max(host);
     (next <= host + MOST_AHEAD).then_some(next)
+}
+
+/// The latest time a run that started at `at` on the dispatcher's clock,
+/// with the host at `host`, could have stamped when the host is at `now`. The
+/// dispatcher reads its lead once (`clock::settle`) at a host second of
+/// `host` or later, and stamps at a host second of `now` or earlier: its
+/// stamps run on at most as many seconds as the host's clock did.
+pub fn run_end(at: i64, host: i64, now: i64) -> i64 {
+    at + (now - host).max(0)
+}
+
+/// A run that ends in the host's second it started in stamps its start; one
+/// that lasts into later seconds stamps up to as many seconds on, however
+/// short or long it was. The end is never past the cap the start was under.
+#[test]
+fn a_run_ends_as_many_seconds_on_as_the_host_went() {
+    let host = 1_800_000_000;
+    assert_eq!(run_end(host + 5, host, host), host + 5);
+    assert_eq!(run_end(host + 5, host, host + 1), host + 6);
+    assert_eq!(run_end(host + 5, host, host + 3), host + 8);
+    let at = host + MOST_AHEAD;
+    for went in 0..100 {
+        assert!(run_end(at, host, host + went) <= host + went + MOST_AHEAD);
+    }
 }
 
 /// Many runs in a few host seconds: every step is a second on and within the
