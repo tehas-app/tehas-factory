@@ -193,10 +193,18 @@ pub fn outcome(rc: i64, session: &str, keep: &Path, doc: &str) -> Result<String,
                 t => text_of(t),
             };
             let (block, spec) = runner_block(&text_of(d.get("spec")));
-            let spec = form::without(&title, &spec);
+            // The request tehas handed the planner, by tehas's own note: the
+            // one block of it the check of this draft leaves to the person,
+            // and the planner's form is never taken out of.
+            let handed = turn::handed(keep);
+            let request = tehas_core::plan::placed_lines(&spec, handed.as_ref());
+            let spec = form::without(&title, &spec, request);
             let mut draft = json!({"title": text_of(d.get("title")), "spec": spec});
             if let Some(block) = block {
                 draft["block"] = json!(block);
+            }
+            if let Some(handed) = handed {
+                draft["handed"] = json!(handed);
             }
             std::fs::write(keep.join("draft.json"), format!("{draft}\n"))
                 .map_err(|_| "the drafted plan could not be kept".to_string())?;
@@ -491,6 +499,113 @@ mod tests {
         assert!(!k.join(turn::MASKED).exists());
         let v = parsed(&outcome(11, "abc", &k, asked).unwrap());
         assert_eq!(v["text"], "Q.");
+    }
+
+    /// A draft is kept with the note of the request its first turn handed
+    /// over, so the offer, the tick and the dispatcher all leave that one
+    /// block to the person; with no note, the same draft is withheld.
+    #[test]
+    fn a_kept_draft_carries_the_request_handed_over() {
+        let earlier = "Descriptor: what the issue is\n\n## Prior context inventory\n\n- the file";
+        let h = tehas_core::plan::Handed::of(7, earlier);
+        let spec = format!(
+            "## Deliverables\n\n1. Search is faster.\n\n````pi-original v1 id={} sha256={}\n{earlier}\n````",
+            h.id, h.sha256
+        );
+        let doc =
+            json!({"text": "Drafted.", "title": "feat: faster search", "spec": spec}).to_string();
+        let k = keep();
+        let v = parsed(&outcome(12, "abc", &k, &doc).unwrap());
+        assert_eq!(v["question"]["options"], json!([]), "{v}");
+        assert!(read_draft(&k).unwrap().get("handed").is_none());
+        turn::note_handed(k.to_str().unwrap(), Some(&h)).unwrap();
+        let v = parsed(&outcome(12, "abc", &k, &doc).unwrap());
+        assert_eq!(
+            v["question"]["options"][0]["label"],
+            tehas_core::plan::UPDATE,
+            "{v}"
+        );
+        assert_eq!(read_draft(&k).unwrap()["handed"], json!(h));
+        let was = json!({"title": "search", "body": "fast"}).to_string();
+        let v = parsed(&update("abc", &k, &was).unwrap());
+        assert!(
+            v["update"]["body"].as_str().unwrap().contains(earlier),
+            "{v}"
+        );
+    }
+
+    /// A plan body around the request's block, as pi-rukas lays it out.
+    fn placed(text: &str, h: &tehas_core::plan::Handed) -> String {
+        format!("<details data-pi=\"spec\">\n<summary>The contract, for machines (pi-spec v1)</summary>\n\n```pi-spec v1\n---\n{{\"intent\":\"x\",\"original\":{{\"id\":\"{0}\",\"sha256\":\"{1}\"}}}}\n```\n\n</details>\n\n<details data-pi=\"original\">\n<summary>The request as it was approved</summary>\n\n````pi-original v1 id={0} sha256={1}\n{text}\n````\n\n</details>\n\n## Summary\n\nSearch becomes faster.\n\n## Acceptance criteria\n\n- It is fast\n", h.id, h.sha256)
+    }
+
+    /// A request that is an earlier plan in the planner's own form: the form
+    /// inside the person's block is theirs, and the draft keeps it whole, so
+    /// its hash still holds when the issue is read back.
+    #[test]
+    fn a_request_that_is_an_earlier_filed_plan_is_kept_whole() {
+        let draft = include_str!("../core/tests/drafts/e2e-fixture-24-1.drafted.md");
+        let request = draft.split_once("\n\n").unwrap().1;
+        let h = tehas_core::plan::Handed::of(7, request);
+        let spec = placed(request, &h);
+        assert!(tehas_core::plan::original_block(&spec).unwrap().verified);
+        let k = keep();
+        turn::note_handed(k.to_str().unwrap(), Some(&h)).unwrap();
+        let doc = json!({"text": "Drafted.", "title": "feat: faster search", "spec": spec, "questions": []}).to_string();
+        let v = parsed(&outcome(12, "abc", &k, &doc).unwrap());
+        let d = read_draft(&k).unwrap();
+        let kept = d["spec"].as_str().unwrap();
+        let was = json!({"title": "search", "body": request}).to_string();
+        let u = parsed(&update("abc", &k, &was).unwrap());
+        let body = u["update"]["body"].as_str().unwrap_or("");
+        assert_eq!(kept, spec, "the draft was changed inside the request");
+        assert_eq!(
+            v["question"]["options"][0]["label"],
+            tehas_core::plan::UPDATE,
+            "{v}"
+        );
+        assert_eq!(
+            tehas_core::plan::read_back(("t", body), ("t", body)),
+            tehas_core::plan::ReadBack::Holds
+        );
+    }
+
+    /// The planner's own form outside the request's block is still taken
+    /// out, also when the request has a heading of its own before it.
+    #[test]
+    fn the_planners_form_outside_the_request_is_taken_out() {
+        let draft = include_str!("../core/tests/drafts/e2e-fixture-24-1.drafted.md");
+        let (title, plan) = draft.split_once("\n\n").unwrap();
+        let request = "## What I want\n\nA checked division.";
+        let h = tehas_core::plan::Handed::of(7, request);
+        let block = format!(
+            "````pi-original v1 id={} sha256={}\n{request}\n````\n\n",
+            h.id, h.sha256
+        );
+        let spec = plan.replacen(
+            "## Context & motivation",
+            &format!("{block}## Context & motivation"),
+            1,
+        );
+        let k = keep();
+        turn::note_handed(k.to_str().unwrap(), Some(&h)).unwrap();
+        let doc =
+            json!({"text": "Drafted.", "title": title, "spec": spec, "questions": []}).to_string();
+        let v = parsed(&outcome(12, "abc", &k, &doc).unwrap());
+        assert_eq!(
+            v["question"]["options"][0]["label"],
+            tehas_core::plan::UPDATE,
+            "{v}"
+        );
+        let kept = read_draft(&k).unwrap()["spec"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(kept.contains(&block), "{kept}");
+        assert!(
+            !kept.contains("## Prior context inventory") && !kept.contains("Type: feature"),
+            "{kept}"
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! the plan, as with an open point.
 
 use crate::textcheck::{check_body, check_title, Reason, Refusal};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// The option of a drafted plan that makes it the issue's text: the planner
@@ -327,7 +328,17 @@ pub fn checked(draft: &Value) -> Result<(), Refused> {
         check_title(&text_of(draft.get("title")), &text_of(draft.get("spec")))
             .map_err(Refused::of)?;
     }
-    check_body(&text_of(draft.get("spec"))).map_err(Refused::of)
+    // The person's request, in the one block tehas placed, is theirs and not
+    // the plan's: it may hold an earlier planned body, marks and all.
+    let handed = draft
+        .get("handed")
+        .and_then(|v| Handed::deserialize(v).ok())
+        .filter(Handed::in_shape);
+    check_body(&without_placed(
+        &text_of(draft.get("spec")),
+        handed.as_ref(),
+    ))
+    .map_err(Refused::of)
 }
 
 /// Whether `out` carries an `update` the write could use: an object whose
@@ -567,6 +578,79 @@ pub fn contract_names_original(body: &str) -> Option<bool> {
     Some(original_block(body).is_some_and(|o| {
         o.verified && said("id") == Some(o.id.as_str()) && said("sha256") == Some(o.sha256.as_str())
     }))
+}
+
+/// The original request tehas handed the planner, as the block the planner
+/// places names it: the id pi-rukas mints from the issue the plan is for and
+/// the SHA-256 of the text as handed. The console notes it in the keep when
+/// a first turn hands the request over and puts it into each draft it keeps,
+/// as the draft's `handed`, so every check of that draft knows it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Handed {
+    pub id: String,
+    pub sha256: String,
+}
+
+impl Handed {
+    /// What the planner names the request `text` by when tehas hands it over
+    /// for issue `issue`: pi-rukas's `planOriginal` mints `req-<issue>-1` and
+    /// hashes the text with each line break made LF. A text it does not keep
+    /// whole has no block, and then no `Handed` is noted at all.
+    pub fn of(issue: u64, text: &str) -> Handed {
+        let lf = text.replace("\r\n", "\n").replace('\r', "\n");
+        Handed {
+            id: format!("req-{issue}-1"),
+            sha256: crate::sum::sha256_hex(lf.as_bytes()),
+        }
+    }
+
+    /// Whether a note read back, from the keep or a draft, is in the shape
+    /// pi-rukas writes an id and a hash: a note in another shape is none.
+    pub fn in_shape(&self) -> bool {
+        original_id(&self.id) && original_sha256(&self.sha256)
+    }
+}
+
+/// The one block of the original request that tehas placed in `body`, as
+/// [`without_placed`] finds it: the indexes of its opening and closing lines
+/// in `body.lines()`, or nothing.
+pub fn placed_lines(body: &str, handed: Option<&Handed>) -> Option<(usize, usize)> {
+    let h = handed?;
+    let (info, open, close) = lone_block(body, original_label)?;
+    let (id, sha256) = original_info(&info)?;
+    let lines: Vec<&str> = body.lines().collect();
+    let text = lines[open + 1..close].join("\n");
+    (id == h.id && sha256 == h.sha256 && crate::sum::sha256_hex(text.as_bytes()) == h.sha256)
+        .then_some((open, close))
+}
+
+/// The body the text check reads: `body` without the one block of the
+/// original request that tehas placed, or `body` as it is.
+///
+/// The block is the one [`original_block`] finds, by the same walk of the
+/// fences over the text as written, before any disarm: the only top-level
+/// `pi-original v1` block that closes, its info string exactly the one
+/// pi-rukas writes, naming the id and hash of `handed`, and its text
+/// matching that hash. A second such block makes none of them that block,
+/// so both are read; so is a block with another id or hash, one whose text
+/// is not its hash, and a labelled line inside another fence or a quote,
+/// which is text of what holds it. A person who writes a block cannot match
+/// the hash of the request that holds what they wrote, so only tehas's block
+/// is ever left out. Its lines and fences go, and a blank line stands where
+/// they stood, so the text on either side of it stays apart.
+pub fn without_placed<'a>(body: &'a str, handed: Option<&Handed>) -> std::borrow::Cow<'a, str> {
+    let Some((open, close)) = placed_lines(body, handed) else {
+        return body.into();
+    };
+    // `lines` and `split_inclusive` cut a text at the same line ends, so the
+    // indexes of the walk are the indexes here.
+    let pieces: Vec<&str> = body.split_inclusive('\n').collect();
+    format!(
+        "{}\n{}",
+        pieces[..open].concat(),
+        pieces[close + 1..].concat()
+    )
+    .into()
 }
 
 /// The heading pi-rukas reads as the operator's acceptance criteria in a
@@ -1125,6 +1209,199 @@ mod tests {
         }
         let o = original_block(&format!("```pi-original v1 id=a sha256={h}\nx\n```")).unwrap();
         assert!(o.verified && o.id == "a");
+    }
+
+    /// A body an earlier planner filed: the brief echoed back, a line that
+    /// echoes the context, and the placeholder criteria, each refused alone.
+    const EARLIER_PLAN: &str = "Descriptor: what the issue is\n\n## Prior context inventory\n\n- the request [context param]\n\n## Acceptance criteria\n\n- Derive the testable outcomes from the investigation findings";
+
+    /// The note of what tehas handed the planner for issue 7.
+    fn handed(text: &str) -> Handed {
+        Handed::of(7, text)
+    }
+
+    /// A block of the original request as pi-rukas places it, naming `h`
+    /// and holding `text`, in a fold of tehas's layout.
+    fn placed(text: &str, h: &Handed) -> String {
+        format!(
+            "<details data-pi=\"original\" data-id=\"{}\">\n<summary>The request as it was approved</summary>\n\n````pi-original v1 id={} sha256={}\n{text}\n````\n\n</details>",
+            h.id, h.id, h.sha256
+        )
+    }
+
+    /// A plan around `middle`, which says what the issue is on its own.
+    fn around(middle: &str) -> String {
+        format!(
+            "{}\n\n{middle}\n\n## Summary\n\nThe console keeps the request.\n",
+            spec_body("")
+        )
+    }
+
+    /// What the check says of `body` as a draft that carries `h`.
+    fn check_of(body: &str, h: Option<&Handed>) -> Result<(), Refused> {
+        let mut draft = json!({"title": "feat: keep the request", "spec": body});
+        if let Some(h) = h {
+            draft["handed"] = json!(h);
+        }
+        checked(&draft)
+    }
+
+    fn reason_of(body: &str, h: Option<&Handed>) -> Reason {
+        check_of(body, h).expect_err("expected a refusal").reason
+    }
+
+    #[test]
+    fn the_handed_note_is_the_id_and_hash_the_planner_names() {
+        let h = Handed::of(6212, "a\r\nb\rc\n");
+        assert_eq!(h.id, "req-6212-1");
+        assert_eq!(h.sha256, sha("a\nb\nc\n"));
+        let read = |v: &Value| Handed::deserialize(v).ok().filter(Handed::in_shape);
+        assert_eq!(read(&json!(h)), Some(h.clone()));
+        // A note in another shape is none.
+        for v in [
+            json!({"id": "Req-1", "sha256": h.sha256}),
+            json!({"id": "req-1", "sha256": "00"}),
+            json!({"id": "req-1"}),
+            json!("req-1"),
+        ] {
+            assert_eq!(read(&v), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn the_placed_original_block_is_not_checked() {
+        for (quoted, reason) in [
+            (EARLIER_PLAN, Reason::Briefed),
+            ("Descriptor: x\n\n## Prior context inventory", Reason::Briefed),
+            ("The issue is named.\n- the request [context param]", Reason::Echoed),
+            (
+                "## Acceptance criteria\n\n- Derive the testable outcomes from the investigation findings",
+                Reason::Placeholder,
+            ),
+        ] {
+            let h = handed(quoted);
+            let body = around(&placed(quoted, &h));
+            // Without the note every block is text, as before.
+            assert_eq!(reason_of(&body, None), reason, "{body}");
+            // Handed over by tehas, it is the person's and the plan stands.
+            assert_eq!(check_of(&body, Some(&h)), Ok(()), "{body}");
+            // So with line ends of CR and LF.
+            let crlf = body.replace('\n', "\r\n");
+            assert_eq!(check_of(&crlf, Some(&h)), Ok(()), "{crlf:?}");
+        }
+        // The write of the plan asks the same check.
+        let h = handed(EARLIER_PLAN);
+        let was = json!({"title": "search", "body": "fast"});
+        let draft = json!({"title": "feat: keep the request", "spec": around(&placed(EARLIER_PLAN, &h)), "handed": h});
+        assert!(made(&draft, &was, "Said.").is_ok());
+    }
+
+    #[test]
+    fn a_second_original_block_is_checked() {
+        let h = handed(EARLIER_PLAN);
+        let mine = |text: &str, id: &str| {
+            format!(
+                "````pi-original v1 id={id} sha256={}\n{text}\n````",
+                sha(text)
+            )
+        };
+        for second in [
+            // A person's block of their own after tehas's.
+            mine("The person asked for it.", "req-8-1"),
+            // A copy of tehas's block.
+            placed(EARLIER_PLAN, &h),
+            // A block with the same id and a text of its own.
+            mine("The person asked for it.", &h.id),
+        ] {
+            let body = around(&format!("{}\n\n{second}", placed(EARLIER_PLAN, &h)));
+            assert_eq!(reason_of(&body, Some(&h)), Reason::Briefed, "{body}");
+            // In either order.
+            let body = around(&format!("{second}\n\n{}", placed(EARLIER_PLAN, &h)));
+            assert_eq!(reason_of(&body, Some(&h)), Reason::Briefed, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_block_whose_hash_or_id_is_not_the_handed_one_is_checked() {
+        let h = handed(EARLIER_PLAN);
+        // Its text is not the hash it names, which is the handed one.
+        let edited = format!("{EARLIER_PLAN}\n\nAnd one more line.");
+        let body = around(&placed(&edited, &h));
+        assert_eq!(reason_of(&body, Some(&h)), Reason::Briefed, "{body}");
+        // Its text is its hash, but not the handed one.
+        let other = handed(&edited);
+        let body = around(&placed(&edited, &other));
+        assert_eq!(reason_of(&body, Some(&h)), Reason::Briefed, "{body}");
+        // The handed text and hash under another id.
+        let moved = Handed {
+            id: "req-8-1".into(),
+            sha256: h.sha256.clone(),
+        };
+        let body = around(&placed(EARLIER_PLAN, &moved));
+        assert_eq!(reason_of(&body, Some(&h)), Reason::Briefed, "{body}");
+        // A draft with no note, or one in another shape, skips nothing.
+        let body = around(&placed(EARLIER_PLAN, &h));
+        let draft =
+            json!({"title": "feat: keep the request", "spec": body, "handed": {"id": h.id}});
+        assert_eq!(
+            checked(&draft).expect_err("refused").reason,
+            Reason::Briefed
+        );
+    }
+
+    #[test]
+    fn a_block_inside_another_fence_or_a_quote_is_checked() {
+        let h = handed(EARLIER_PLAN);
+        let block = placed(EARLIER_PLAN, &h);
+        let quoted: String = block.lines().map(|l| format!("> {l}\n")).collect();
+        let indented: String = block.lines().map(|l| format!("    {l}\n")).collect();
+        for body in [
+            // A wrapper of a longer run, with a label or bare.
+            format!("`````markdown\n{block}\n`````"),
+            format!("`````\n{block}\n`````"),
+            format!("~~~\n{block}\n~~~"),
+            // A person's quote of it, and an indented copy, which is code.
+            quoted,
+            indented,
+            // In a list item.
+            block.lines().map(|l| format!("- {l}\n")).collect(),
+        ] {
+            // Read as text, as it is without the note: refused for what it
+            // holds.
+            let body = around(&body);
+            let without = check_of(&body, None);
+            assert!(without.is_err(), "{body}");
+            assert_eq!(check_of(&body, Some(&h)), without, "{body}");
+        }
+    }
+
+    #[test]
+    fn the_text_around_the_placed_block_is_checked_as_before() {
+        let h = handed("The person asked for search.");
+        let block = placed("The person asked for search.", &h);
+        // The brief's marks around it, one on each side.
+        let body = format!("Descriptor: x\n\n{block}\n\n## Prior context inventory");
+        assert_eq!(reason_of(&body, Some(&h)), Reason::Briefed, "{body}");
+        // Both before it, and both after it.
+        let body = format!("Descriptor: x\n\n## Prior context inventory\n\n{block}");
+        assert_eq!(reason_of(&body, Some(&h)), Reason::Briefed, "{body}");
+        let body = format!("{block}\n\nDescriptor: x\n\n## Prior context inventory");
+        assert_eq!(reason_of(&body, Some(&h)), Reason::Briefed, "{body}");
+        // A context line echoed, and the placeholder criteria, outside it.
+        let body = around(&format!("{block}\n\n- the request [context param]"));
+        assert_eq!(reason_of(&body, Some(&h)), Reason::Echoed, "{body}");
+        let body = around(&format!(
+            "{block}\n\n## Acceptance criteria\n\n- Derive the testable outcomes from the investigation findings"
+        ));
+        assert_eq!(reason_of(&body, Some(&h)), Reason::Placeholder, "{body}");
+        // A body of nothing but the request holds no plan.
+        let bare = format!(
+            "````pi-original v1 id={} sha256={}\nThe person asked for search.\n````",
+            h.id, h.sha256
+        );
+        assert_eq!(reason_of(&bare, Some(&h)), Reason::Unfilled, "{bare}");
+        // A plan around it with words of its own stands.
+        assert_eq!(check_of(&around(&block), Some(&h)), Ok(()));
     }
 
     #[test]

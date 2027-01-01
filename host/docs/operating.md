@@ -1411,7 +1411,9 @@ dispatcher's log says so.
    `Descriptor:` and `Type:`, and a section `Prior context inventory` that
    repeats the request and the briefs it was given. Tehas takes the form out
    before it shows the plan. What the inventory holds from elsewhere stays,
-   and so does the rest of the plan. A plan whose form looks different, or
+   and so does the rest of the plan. Your request in the block tehas had the
+   planner place stays as you wrote it, even when it is an earlier plan in
+   that form. A plan whose form looks different, or
    that has no criteria, is left as the planner wrote it, and the checks
    below refuse it.
    - **Update this issue** makes the plan, exactly as shown, proposals
@@ -1797,6 +1799,14 @@ too long for the planner to keep is left out, and the layout still applies.
 When the planner refuses the layout, the session ends its turn with a comment
 that says so, and no plan is written; the layout and the image then do not
 match, so update both. With an older planner a session plans as before.
+
+The check that refuses a plan which echoes the planner's brief or holds its
+placeholders reads the whole plan except your request in the one block tehas
+had the planner place: the block whose id and hash are those of the request
+the session handed over, and whose text matches that hash. Your request may
+quote an earlier plan and still be kept. A second request block, a block with
+another id or hash, and one written inside another block or a quote are read
+as any other text of the plan.
 
 After a plan is written onto the issue, tehas reads the issue back. The plan
 counts only when the issue holds it as it was written, with its request block
