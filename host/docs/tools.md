@@ -641,6 +641,12 @@ for a run that must say what another host would have done. A host with no
 `prlimit` cannot run the checks: the run says so and stops with 2, as it does
 for a missing cargo, because every task of it would end `126`.
 
+A test file that failed leaves its scratch folder, and the run prints
+`test.sh: kept until the next run:` with the path of each: what the test wrote
+can be read there. The next run under the same `TMPDIR` removes them. With
+`TEHAS_TEST_KEEP=0` they go at once; `scripts/verify.sh` sets that, for its
+scratch goes when it ends.
+
 Each task is stopped after `TEHAS_TEST_FILE_TIMEOUT` seconds and counts as a
 failure, named with `timed out`. A file that hangs therefore costs the timeout
 and nothing more, and the run still prints its block. Without the setting the

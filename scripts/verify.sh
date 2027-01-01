@@ -726,7 +726,7 @@ shell_step="shellcheck and the shell tests"
 shell_job() {
   local rc=0
   watch_gate
-  export TMPDIR=$shell_tmp
+  export TMPDIR=$shell_tmp TEHAS_TEST_KEEP=0 # the scratch goes with this run
   [ -z "$shell_most" ] || export TEHAS_TEST_JOBS=$shell_most
   if [ "$changed" = 0 ]; then
     scripts/test.sh >"$tmp/shell" 2>&1 || rc=$?

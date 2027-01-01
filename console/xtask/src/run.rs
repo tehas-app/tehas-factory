@@ -735,6 +735,32 @@ struct Root {
     _lock: File,
 }
 
+impl Root {
+    /// Ends the root but for the folders that red test files left in it
+    /// (`test/lib.sh` names them `tehas-test.*`), and gives those. The lock
+    /// stays beside them and is free once this process ends, so the next run
+    /// under the same TMPDIR removes the root with them.
+    fn keep_red(self) -> Vec<PathBuf> {
+        let mut kept = Vec::new();
+        for e in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            let folder = e.file_type().is_ok_and(|t| t.is_dir());
+            if folder && name.as_bytes().starts_with(b"tehas-test.") {
+                kept.push(e.path());
+            } else if folder {
+                let _ = fs::remove_dir_all(e.path());
+            } else if name != "lock" {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+        if !kept.is_empty() {
+            kept.sort();
+            std::mem::forget(self);
+        }
+        kept
+    }
+}
+
 impl Drop for Root {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
@@ -1317,11 +1343,21 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
             first: None,
         });
     }
+    // Before the block, which is the last thing a run prints.
+    if bad.is_empty() || env("TEHAS_TEST_KEEP").as_deref() == Some("0") {
+        drop(run_root);
+    } else {
+        for folder in run_root.keep_red() {
+            putln(&format!(
+                "test.sh: kept until the next run: {}",
+                clean(&folder.to_string_lossy())
+            ));
+        }
+    }
     let lines = block(lint_failed, &bad, &skipped);
     if !lines.is_empty() {
         putln(&lines.join("\n"));
     }
-    drop(run_root);
     u8::from(lint_failed || !bad.is_empty())
 }
 
