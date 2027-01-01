@@ -4,12 +4,13 @@
 //! between the head and the base of a run, and `lean-format` formats one
 //! submitted test before lean freezes it.
 //!
-//! Lean freezes tests as files. A crate's tests are one target,
-//! `tests/it/main.rs`, with a module per file, so a file that is a module of
-//! one target and that no other module of it names through `crate::` runs its
-//! own tests: `--test it`, the names under `<module>::` alone. The roster builds every target in one `cargo test`, which runs
-//! them one after another through src/program.rs: it keeps each program's
-//! output apart, which ties a result to its target.
+//! Lean freezes tests as files. A file is a test target of its own, or a
+//! module of one, as each file of a crate's `tests/it/main.rs` is. A module
+//! runs its own tests alone, by their whole names, only where nothing outside
+//! it can lean on it: see `own_module`. Any other module is a shared file.
+//! The roster builds every target in one `cargo test`, which runs them one
+//! after another through src/program.rs: it keeps each program's output
+//! apart, which ties a result to its target.
 //!
 //! A shared file, such as a `common/mod.rs`, has no run of its own. Lean hands
 //! one over all the same: every `*.rs` in a folder of `verify.testDirs` is a
@@ -27,7 +28,7 @@
 //! built file beside it, so no run of theirs says anything of the source.
 
 use std::cmp::Reverse;
-use std::collections::{btree_map, BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::{File, TryLockError};
 use std::io::{Error, ErrorKind, Write as _};
@@ -74,9 +75,18 @@ pub(crate) fn module_files(main: &Path) -> BTreeSet<PathBuf> {
     module_tree(main).into_keys().collect()
 }
 
-/// [`module_files`], each with its module path in the target: `one` for a
-/// `mod one;` of `main`, `one::deep` for a `mod deep;` of that.
-fn module_tree(main: &Path) -> BTreeMap<PathBuf, Vec<String>> {
+/// How a target reaches one file of its modules.
+#[derive(Debug, Default)]
+struct Reached {
+    /// Each module path it is declared at: `one` for a `mod one;` of the
+    /// target file, `one::deep` for a `mod deep;` of that.
+    paths: Vec<Vec<String>>,
+    /// Whether a declaration of it carries `#[macro_use]`.
+    macro_use: bool,
+}
+
+/// [`module_files`], each with how the target reaches it.
+fn module_tree(main: &Path) -> BTreeMap<PathBuf, Reached> {
     let mut seen = BTreeMap::new();
     // Each file with the folder that its modules are in, and its path.
     let mut todo = vec![(main.to_path_buf(), folder(main), Vec::new())];
@@ -100,8 +110,11 @@ fn module_tree(main: &Path) -> BTreeMap<PathBuf, Vec<String>> {
             };
             let mut named = at_path.clone();
             named.push(m.name);
-            if let btree_map::Entry::Vacant(e) = seen.entry(path) {
-                e.insert(named.clone());
+            let first = !seen.contains_key(&path);
+            let reached: &mut Reached = seen.entry(path).or_default();
+            reached.paths.push(named.clone());
+            reached.macro_use |= m.macro_use;
+            if first {
                 todo.push((at, inner, named));
             }
         }
@@ -109,48 +122,98 @@ fn module_tree(main: &Path) -> BTreeMap<PathBuf, Vec<String>> {
     seen
 }
 
-/// The module of `file` in the one target that reads it, as `one::deep`, where
-/// that module's tests are all a change of `file` can turn: no module outside
-/// it names it, through `crate::` or as the module that declares it. A helper
-/// has none, and its readers run whole.
+/// The module of `file` in the one target that reads it, as `one::deep`,
+/// where that module's own tests are all that a change of `file` can turn.
+/// It fails closed: any doubt makes `file` a shared file, whose readers run
+/// whole. So the module is declared once, with no `#[macro_use]`; no file of
+/// it makes a macro; it has a test; and no file outside it has its name as a
+/// word, but for the line that declares it.
 fn own_module<'a>(root: &Path, all: &'a [Target], file: &str) -> Option<(&'a Target, String)> {
     let file = root.join(file).canonicalize().ok()?;
     let mut found = all.iter().filter_map(|t| {
         let main = root.join(&t.file);
-        let mut tree = module_tree(&main);
-        let path = tree.get(&file)?.clone();
-        tree.insert(main, Vec::new());
-        Some((t, path, tree))
+        let tree = module_tree(&main);
+        tree.contains_key(&file).then_some((t, main, tree))
     });
-    let (t, path, tree) = found.next()?;
+    let (t, main, tree) = found.next()?;
     if found.next().is_some() {
         return None;
     }
-    let (top, last) = (&path[0], &path[path.len() - 1]);
-    let parent = &path[..path.len() - 1];
-    let mut others = tree.iter().filter(|(_, p)| !p.starts_with(&path));
-    let shared = others.any(|(f, p)| {
-        let src = std::fs::read_to_string(f).unwrap_or_default();
-        let mut ways = vec![format!("crate::{top}")];
-        if p.len() == 1 {
-            ways.push(format!("super::{top}"));
-        }
-        if p == parent {
-            ways.push(format!("{last}::"));
-        }
-        ways.iter().any(|way| names(&src, way))
+    let me = &tree[&file];
+    let [path] = me.paths.as_slice() else {
+        return None;
+    };
+    if me.macro_use {
+        return None;
+    }
+    let (name, parent) = (&path[path.len() - 1], &path[..path.len() - 1]);
+    let read = |f: &Path| std::fs::read_to_string(f).unwrap_or_default();
+    let inside = |r: &Reached| r.paths.iter().any(|p| p.starts_with(path));
+    let (mine, others): (Vec<_>, Vec<_>) = tree.iter().partition(|(_, r)| inside(r));
+    let mine: Vec<String> = mine.iter().map(|(f, _)| read(f)).collect();
+    let makes = |src: &String| src.contains("macro_rules!") || src.contains("#[macro_export]");
+    if mine.iter().any(makes) || !mine.iter().any(|src| src.contains("#[test]")) {
+        return None;
+    }
+    let declares = |r: &Reached| r.paths.iter().any(|p| p == parent);
+    let mut outside: Vec<(PathBuf, bool)> = others
+        .iter()
+        .map(|(f, r)| (f.to_path_buf(), declares(r)))
+        .collect();
+    outside.push((main, parent.is_empty()));
+    let shared = outside.iter().any(|(f, declares)| {
+        let src = read(f);
+        let src = match declares {
+            true => undeclared(&src, name),
+            false => src,
+        };
+        has_word(&src, name)
     });
     (!shared).then(|| (t, path.join("::")))
 }
 
-/// Whether `src` has `way` with no name it is a part of. A `way` that ends
-/// in `::` goes on into any name.
-fn names(src: &str, way: &str) -> bool {
+/// `src` without its `mod <name>;` line and the attributes above it.
+fn undeclared(src: &str, name: &str) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    let decl = format!("mod {name};");
+    let is_decl = |l: &str| {
+        let l = l.trim();
+        let l = match l.strip_prefix("pub") {
+            Some(p) if p.starts_with('(') => p.split_once(") ").map_or(l, |(_, m)| m),
+            Some(p) => p.trim_start(),
+            None => l,
+        };
+        l.starts_with(&decl)
+    };
+    let Some(at) = lines.iter().position(|l| is_decl(l)) else {
+        return src.to_string();
+    };
+    let mut from = at;
+    while from > 0 && lines[from - 1].trim().starts_with("#[") {
+        from -= 1;
+    }
+    let kept = lines[..from].iter().chain(&lines[at + 1..]);
+    kept.copied().collect::<Vec<_>>().join("\n")
+}
+
+/// Whether `src` has `word` as a word of its own.
+fn has_word(src: &str, word: &str) -> bool {
     let ident = |c: char| c == '_' || c.is_ascii_alphanumeric();
-    src.match_indices(way).any(|(i, _)| {
-        let on = !way.ends_with(':') && src[i + way.len()..].starts_with(ident);
-        !src[..i].ends_with(ident) && !on
-    })
+    src.match_indices(word)
+        .any(|(i, _)| !src[..i].ends_with(ident) && !src[i + word.len()..].starts_with(ident))
+}
+
+/// What follows `cargo test` and the target for the run: with `module`, its
+/// tests by their whole names.
+fn run_args(module: Option<&str>, names: &[String]) -> Vec<String> {
+    match module {
+        None => Vec::new(),
+        Some(_) => ["--", "--exact"]
+            .map(String::from)
+            .into_iter()
+            .chain(names.iter().cloned())
+            .collect(),
+    }
 }
 
 /// The tests of `listed` in `module` or in a module of it.
@@ -171,6 +234,7 @@ fn folder(file: &Path) -> PathBuf {
 pub struct Module {
     pub name: String,
     pub path: Option<String>,
+    pub macro_use: bool,
 }
 
 impl Module {
@@ -191,17 +255,21 @@ impl Module {
 /// The modules `src` declares in files of their own.
 pub fn modules(src: &str) -> Vec<Module> {
     let mut out = Vec::new();
-    let mut path = None;
+    let (mut path, mut macro_use) = (None, false);
     for l in src.lines().map(str::trim) {
         if let Some(p) = l.strip_prefix("#[path = \"") {
             path = p.split('"').next().map(str::to_string);
+            continue;
+        }
+        if l.starts_with("#[macro_use]") {
+            macro_use = true;
             continue;
         }
         // Another attribute or a comment may stand between the two.
         if l.is_empty() || l.starts_with("#[") || l.starts_with("//") {
             continue;
         }
-        let path = path.take();
+        let (path, macro_use) = (path.take(), std::mem::take(&mut macro_use));
         let l = match l.strip_prefix("pub") {
             Some(p) if p.starts_with('(') => p.split_once(") ").map_or(l, |(_, m)| m),
             Some(p) => p.trim_start(),
@@ -215,6 +283,7 @@ pub fn modules(src: &str) -> Vec<Module> {
             out.push(Module {
                 name: name.to_string(),
                 path,
+                macro_use,
             });
         }
     }
@@ -504,10 +573,7 @@ fn run_marked(
                 let (status, said) = in_folder(|dir| {
                     let out = dir.join("out");
                     let mut cargo = cargo_test(root);
-                    cargo.args(&one);
-                    if module.is_some() {
-                        cargo.args(["--", "--exact"]).args(&names);
-                    }
+                    cargo.args(&one).args(run_args(module, &names));
                     let status = cargo.stdout(File::create(&out)?).status()?;
                     Ok((status, std::fs::read(out)?))
                 })?;
@@ -1442,6 +1508,7 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         Module {
             name: name.into(),
             path: path.map(str::to_string),
+            macro_use: false,
         }
     }
 
@@ -1453,7 +1520,10 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         assert_eq!(
             modules(src),
             [
-                m("plan", Some("plan/mod.rs")),
+                Module {
+                    macro_use: true,
+                    ..m("plan", Some("plan/mod.rs"))
+                },
                 m("seen", None),
                 m("open", None),
                 m("after", None),
@@ -1533,31 +1603,62 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
     }
 
     #[test]
-    fn a_module_of_one_program_runs_its_own_tests_and_a_shared_one_its_readers() {
+    fn a_module_runs_alone_only_where_nothing_outside_it_can_lean_on_it() {
         let d = TestDir::new("lean-own");
-        for (file, text) in [
+        let test = "#[test]\nfn t() {}\n";
+        let main = "mod alone;\nmod alone_more;\nmod grouped1;\nmod grouped2;\n\
+            mod user;\nmod globbed;\nmod globber;\nmod pair;\n\
+            #[macro_use]\nmod mac;\nmod exported;\nmod quiet;\nmod twice;\n\
+            #[path = \"twice.rs\"]\nmod again;\nmod plain;\nmod plain_user;\n";
+        let files = [
+            ("a/tests/it/main.rs", main.to_string()),
+            ("a/tests/it/alone.rs", format!("mod deep;\n{test}")),
+            ("a/tests/it/alone/deep.rs", format!("use super::*;\n{test}")),
+            ("a/tests/it/alone_more.rs", test.to_string()),
+            ("a/tests/it/grouped1.rs", test.to_string()),
+            ("a/tests/it/grouped2.rs", test.to_string()),
             (
-                "a/tests/it/main.rs",
-                "mod helper;\nmod one;\nmod one_more;\n",
+                "a/tests/it/user.rs",
+                "use crate::{grouped1, grouped2};\n".into(),
             ),
-            ("a/tests/it/helper/mod.rs", "pub fn h() {}\n"),
-            ("a/tests/it/one.rs", "use crate::helper;\nmod deep;\n"),
-            ("a/tests/it/one/deep.rs", "use super::*;\n"),
+            ("a/tests/it/globbed.rs", format!("pub fn z() {{}}\n{test}")),
             (
-                "a/tests/it/one_more.rs",
-                "use crate::helper::h;\nuse crate::one_x;\n",
+                "a/tests/it/globber.rs",
+                "use super::*;\nfn f() { globbed::z() }\n".into(),
             ),
+            ("a/tests/it/pair.rs", "mod first;\nmod second;\n".into()),
+            (
+                "a/tests/it/pair/first.rs",
+                format!("pub fn f() {{}}\n{test}"),
+            ),
+            (
+                "a/tests/it/pair/second.rs",
+                "fn g() { super::first::f() }\n".into(),
+            ),
+            (
+                "a/tests/it/mac.rs",
+                format!("macro_rules! m {{ () => {{}} }}\n{test}"),
+            ),
+            (
+                "a/tests/it/exported.rs",
+                format!("#[macro_export]\nmacro_rules! e {{ () => {{}} }}\n{test}"),
+            ),
+            ("a/tests/it/quiet.rs", "pub fn q() {}\n".into()),
+            ("a/tests/it/twice.rs", test.to_string()),
+            ("a/tests/it/plain.rs", format!("pub fn p() {{}}\n{test}")),
+            ("a/tests/it/plain_user.rs", "use crate::plain::p;\n".into()),
             (
                 "b/tests/it/main.rs",
-                "#[path = \"../../../a/tests/it/one_more.rs\"]\nmod twice;\n",
+                "#[path = \"../../../a/tests/it/alone_more.rs\"]\nmod more;\n".into(),
             ),
             (
                 "c/tests/own.rs",
-                "mod common;\nmod apart;\nconst W: &str = common::W;\n",
+                "mod common;\nmod apart;\nconst W: &str = common::W;\n".into(),
             ),
-            ("c/tests/common/mod.rs", ""),
-            ("c/tests/apart.rs", ""),
-        ] {
+            ("c/tests/common/mod.rs", test.to_string()),
+            ("c/tests/apart.rs", test.to_string()),
+        ];
+        for (file, text) in &files {
             write(&d, file, text);
         }
         let all = [
@@ -1565,26 +1666,43 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
             t("b", "it", "b/tests/it/main.rs"),
             t("c", "own", "c/tests/own.rs"),
         ];
-        let own = |file: &str| -> Option<(&str, String)> {
-            own_module(&d, &all, file).map(|(t, m)| (&*t.package, m))
+        let own = |file: &str| -> Option<String> {
+            own_module(&d, &all, &format!("a/tests/it/{file}")).map(|(t, m)| {
+                assert_eq!(t.package, "a");
+                m
+            })
         };
-        assert_eq!(own("a/tests/it/one.rs"), Some(("a", "one".to_string())));
+        assert_eq!(own("alone.rs").as_deref(), Some("alone"));
+        assert_eq!(own("alone/deep.rs").as_deref(), Some("alone::deep"));
+        for (file, why) in [
+            ("grouped1.rs", "a grouped import names it"),
+            ("grouped2.rs", "a grouped import names it"),
+            (
+                "globbed.rs",
+                "a glob of the crate root reaches it by its bare name",
+            ),
+            ("pair/first.rs", "a sibling reaches it through super::"),
+            ("mac.rs", "its declaration has #[macro_use]"),
+            ("exported.rs", "it exports a macro"),
+            ("quiet.rs", "it has no test of its own"),
+            ("twice.rs", "the target declares it twice"),
+            ("plain.rs", "another module names it through crate::"),
+            ("alone_more.rs", "two targets read it"),
+            ("main.rs", "it is the target itself"),
+            ("gone.rs", "there is no such file"),
+        ] {
+            assert_eq!(own(file), None, "{file}: {why}");
+        }
+        let c = |file: &str| own_module(&d, &all, file).map(|(_, m)| m);
         assert_eq!(
-            own("a/tests/it/one/deep.rs"),
-            Some(("a", "one::deep".to_string()))
+            c("c/tests/common/mod.rs"),
+            None,
+            "the file that declares it reads it"
         );
-        assert_eq!(own("a/tests/it/helper/mod.rs"), None, "others name it");
-        assert_eq!(own("a/tests/it/one_more.rs"), None, "two targets read it");
-        assert_eq!(own("a/tests/it/main.rs"), None);
-        assert_eq!(own("a/tests/gone.rs"), None);
-        let declared = "the file that declares it reads it";
-        assert_eq!(own("c/tests/common/mod.rs"), None, "{declared}");
-        assert_eq!(own("c/tests/apart.rs"), Some(("c", "apart".to_string())));
+        assert_eq!(c("c/tests/apart.rs").as_deref(), Some("apart"));
+        let readers = readers(&d, &all, "a/tests/it/plain.rs");
         assert_eq!(
-            readers(&d, &all, "a/tests/it/helper/mod.rs")
-                .iter()
-                .map(|t| &*t.package)
-                .collect::<Vec<_>>(),
+            readers.iter().map(|t| &*t.package).collect::<Vec<_>>(),
             ["a"]
         );
 
@@ -1592,6 +1710,25 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         let listed = listed.map(str::to_string).to_vec();
         assert_eq!(in_module(listed.clone(), "one"), ["one::a", "one::deep::b"]);
         assert_eq!(in_module(listed, "one::deep"), ["one::deep::b"]);
+    }
+
+    #[test]
+    fn a_module_s_run_asks_for_its_tests_by_their_whole_names() {
+        let names = ["one::a".to_string(), "one::deep::b".to_string()];
+        assert_eq!(
+            run_args(Some("one"), &names),
+            ["--", "--exact", "one::a", "one::deep::b"]
+        );
+        assert!(run_args(None, &names).is_empty());
+    }
+
+    #[test]
+    fn a_macro_use_is_read_with_its_module() {
+        let src = "#[macro_use]\n#[path = \"p.rs\"]\nmod a;\nmod b;\n";
+        let got = modules(src);
+        assert_eq!(got.len(), 2);
+        assert!(got[0].macro_use && got[0].path.as_deref() == Some("p.rs"));
+        assert!(!got[1].macro_use);
     }
 
     #[test]
