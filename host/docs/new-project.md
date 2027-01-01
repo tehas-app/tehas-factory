@@ -227,6 +227,8 @@ below says.
   start from then on. One that runs already read it at its start: put the label
   `needs-human-attention` on its issue or its pull request, which the host reads
   anew right before the merge, or end it with `tehas stop <issue>`.
+  That the label stops a merge was tested against a stand-in for GitHub, not yet
+  on a host.
 - `verify.fast` and `verify.full` are shell commands run from the repository
   root, fast first. With the file there, lean does not read `.pi/verify-cmd`.
   `tehas work` still asks for `.pi/verify-cmd`, `package.json` or `Cargo.toml`
