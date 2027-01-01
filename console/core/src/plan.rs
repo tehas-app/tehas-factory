@@ -741,6 +741,12 @@ fn fence_line(line: &str) -> Option<(u8, usize, String)> {
     Some((ch, run, t[run..].trim().to_string()))
 }
 
+/// Whether the walk of a plan body reads `line` as a fence, opening or
+/// closing one: a line that is to stay a sentence must not read so.
+pub fn is_fence(line: &str) -> bool {
+    fence_line(line).is_some()
+}
+
 /// A block's lines with a table rule right after the info string taken off,
 /// and the blank lines at its ends trimmed.
 fn block_text(lines: &[&str]) -> String {
