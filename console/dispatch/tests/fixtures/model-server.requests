@@ -1,3 +1,4 @@
+-q
 -fsS
 -g
 -K
@@ -7,6 +8,7 @@
 url = "http://mesh.test/v1/models"
 header = "Authorization: Bearer main-key"
 --
+-q
 -fsS
 -g
 -K
@@ -16,6 +18,7 @@ header = "Authorization: Bearer main-key"
 url = "http://backup.test/v1/models"
 header = "Authorization: Bearer backup-key"
 --
+-q
 -fsS
 -g
 -K

@@ -365,7 +365,7 @@ fn the_pins_curl_carries_no_credential_and_the_reads_go_on_the_port() {
     assert_eq!(
         kept,
         [format!(
-            "-fsSL --max-time 600 --retry 3 -A tehas-pins -w {} -K - {url}",
+            "-q -fsSL --max-time 600 --retry 3 -A tehas-pins -w {} -K - {url}",
             super::LIMIT_OUT
         )],
         "the curl of a pins download, as it runs"
