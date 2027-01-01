@@ -228,7 +228,6 @@ fn twenty_epics_that_cannot_be_read_keep_no_other_part_from_its_start() {
         if !w.started().is_empty() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1100));
     }
     assert_eq!(w.started(), "30 ", "{out}");
 }

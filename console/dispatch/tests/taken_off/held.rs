@@ -178,7 +178,6 @@ fn a_flood_of_comments_on_twenty_parts_does_not_stop_the_twenty_first() {
         if !w.started().is_empty() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1100));
     }
     assert_eq!(w.started(), "30 ", "{out}");
 }
