@@ -187,7 +187,11 @@ fn a_test_clock_that_is_no_unix_time_stops_the_poll_with_78_and_writes_nothing()
 fn a_test_clock_that_is_no_unix_time_stops_a_refresh_with_78_and_writes_nothing() {
     let (w, served) = host("guard");
     let home = w.checkout().join("../..");
-    let refresh = |words: &str| w.sh(&format!("\"$T/dispatch/libexec/tehas-dispatch\" refresh {words}"));
+    let refresh = |words: &str| {
+        w.sh(&format!(
+            "\"$T/dispatch/libexec/tehas-dispatch\" refresh {words}"
+        ))
+    };
     for bad in ["soon", "0", "-1", "17e8"] {
         let before = tree(&home);
         w.env("TEHAS_DISPATCH_TEST_NOW", bad);
