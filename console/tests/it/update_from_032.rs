@@ -5,9 +5,9 @@
 //! what a v0.32.0 install leaves in the home and an instance that v0.32.0
 //! loads.
 
-use crate::update_host as common;
-use crate::releases::old as old_host;
 use crate::releases;
+use crate::releases::old as old_host;
+use crate::update_host as common;
 
 use common::{root, Host, MINIMAL};
 use old_host::{lines, old_home, settings_hold};

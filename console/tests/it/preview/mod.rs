@@ -8,7 +8,6 @@
 //! One module level allowance carries the dead code of the whole harness:
 //! each preview test file uses a part of it, and nothing outside it is let.
 
-
 use crate::common::*;
 use sha2::{Digest, Sha256};
 use std::fs;

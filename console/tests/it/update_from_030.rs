@@ -6,9 +6,9 @@
 //! home and settings an instance of 0.30.x may set that this release renamed
 //! or removed.
 
-use crate::update_host as common;
-use crate::releases::old as old_host;
 use crate::releases;
+use crate::releases::old as old_host;
+use crate::update_host as common;
 
 use common::{has, root, Host, MINIMAL};
 use old_host::{lines, old_home, settings_hold};

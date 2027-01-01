@@ -5,7 +5,6 @@
 //! that record their arguments in `calls/<name>`. A run is the console's
 //! `update run`, as libexec/update execs it.
 
-
 /// GitHub's words, so the stub gh answers the users-id question with the
 /// very word the tests read the calls against (tests/it/adapter_words).
 pub(crate) use crate::adapter_words;

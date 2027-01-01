@@ -7,9 +7,9 @@
 //! an instance that v2.1.3 loads.
 
 use crate::built;
-use crate::update_host as common;
-use crate::releases::old as old_host;
 use crate::releases;
+use crate::releases::old as old_host;
+use crate::update_host as common;
 
 use common::*;
 use old_host::{lines, old_home, settings_hold};

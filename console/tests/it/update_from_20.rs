@@ -5,8 +5,8 @@
 //! whose newest release this release's sandbox image cannot run stops the
 //! crossing there, whatever the console that runs the update knows.
 
-use crate::update_host as common;
 use crate::releases;
+use crate::update_host as common;
 
 use common::{has, lacks, root, s, Host, MINIMAL};
 use releases::*;
