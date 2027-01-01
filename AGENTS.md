@@ -215,8 +215,14 @@ Do not run `scripts/verify.sh` in a cycle, in any form: the driver runs
 runs later, on the train that takes your pull request in. A command of yours
 is cut after 15 minutes, and a gate can take longer than that in a cycle's
 container, so it would end with no result. A command that is cut can be run
-again: cargo keeps what it built. Working by hand, run the whole gate once on
-the final state.
+again: cargo keeps what it built. Working by hand, open the pull request with
+your targeted runs quoted: the CI run on it is the gate. Do not run
+`scripts/verify.sh` yourself before it. That run is `scripts/verify.sh
+--changed` for an ordinary branch name, the whole gate for a head branch named
+`choo-choore-` or `epic-express-` (`.github/workflows/verify.yml`), so a train,
+a join or a release commit goes up under one of those. A pull request onto a
+branch that CI does not gate, such as a train, gets no run: there, run
+`scripts/verify.sh --changed` once on the final state and quote it.
 
 Development builds carry no debug info: a panic names its file and line, a
 backtrace only its functions. When you need the lines, run the one test with
