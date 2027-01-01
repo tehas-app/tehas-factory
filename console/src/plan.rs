@@ -143,7 +143,7 @@ fn clear(d: &Value, spec: &str) -> bool {
 /// What a turn that made no title is asked. pi-rukas keeps the words a session
 /// began with, so a reply cannot mend them: the next turn would end the same.
 fn no_name() -> String {
-    format!("pi-rukas could not make a title for the plan: the title of this issue begins with a word for a kind of work, such as `Bug` or `Feature`, and does not say what the work is. A reply does not change that. Give the issue a title that names the change, end this planning session, and apply `{}` again.", tehas_core::credit::GrantLabel::Plan.name())
+    format!("pi-rukas could not make a title for the plan: all that it had was a word for a kind of work, such as `Bug` or `Feature`. It takes the words of an issue's title up to the first full stop, semicolon or dash, so `Bug. The page is blank` leaves `Bug`. A reply does not change that. Give the issue a title that begins with what is to change, end this planning session, and apply `{}` again.", tehas_core::credit::GrantLabel::Plan.name())
 }
 
 /// The document of a turn's end.
@@ -701,7 +701,7 @@ mod tests {
         assert_eq!(dup["question"]["question"], DUPLICATE);
     }
 
-    /// The two answers of pi-rukas 3.4 for a title such as `Bug`: a turn's own,
+    /// The two answers of pi-rukas 3.4 for `Bug. The page is blank`: a turn's own,
     /// with its text, and the one of a failure, which has none.
     #[test]
     fn a_turn_that_made_no_title_tells_the_person_what_to_do() {
