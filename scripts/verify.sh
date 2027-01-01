@@ -265,6 +265,10 @@ keep_log() {
     rm -f "$log.new"
     echo "the second writing of the log failed; the first stays: $log" >&2
     return 1
+  elif [ -z "$whole" ] && [ ! -s "$log.new" ]; then
+    rm -f "$log.new"
+    echo "the log could not be written, none is kept: $log" >&2
+    return 1
   fi
   mv -f "$log.new" "$log" || return
   find "$logs" -maxdepth 1 \( -name '*.log' -o -name '*.log.new' \) -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f

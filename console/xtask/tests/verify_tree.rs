@@ -316,3 +316,18 @@ fn a_green_gate_names_the_shell_tests_that_passed() {
     assert_eq!(rc, Some(1), "{said}{err}");
     assert!(!said.contains(note), "{said}");
 }
+
+/// A log that cannot be written leaves no empty file where a reader looks for
+/// it, and the gate says so: here the gate's own record does not read.
+#[test]
+fn a_log_that_cannot_be_written_is_told_and_leaves_no_empty_one() {
+    let (d, tree) = checkout("no-log", "");
+    let cat = "#!/bin/sh\ncase $1 in */log) exit 1 ;; esac\nexec /usr/bin/cat \"$@\"\n";
+    write_exe(d.join("bin/cat"), cat).unwrap();
+    let (rc, said, err) = run(&d, &tree, &[]);
+    assert_eq!(rc, Some(0), "{said}{err}");
+    let told = "the log could not be written, none is kept: ";
+    assert!(err.contains(told), "{said}{err}");
+    let left = fs::read_dir(d.join("logs")).unwrap().count();
+    assert_eq!(left, 0, "{said}{err}");
+}
