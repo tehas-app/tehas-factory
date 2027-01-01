@@ -240,6 +240,14 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     ("TEHAS_KNOWN", "a rehearsal test's placeholder setting"),
     ("TEHAS_ADAPTER_", "the prefix of the service's settings, kept from the child by name"),
+    (
+        "TEHAS_VERIFY_FRESH",
+        "the gate's own: run every step and keep no pass (scripts/verify.sh, xtask cached-step)",
+    ),
+    (
+        "TEHAS_USER_UNITS_REQUIRED",
+        "the gate's own: the laws of this user's service manager fail where it is missing",
+    ),
 ];
 
 /// Every name that starts with one of these.
