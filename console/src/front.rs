@@ -914,7 +914,7 @@ mod tests {
         use tehas_core::features::{Stage, FEATURES};
         // A shipped feature's command stays marked while it is on the open
         // list of console/tests/it/surface.rs, which owns that list.
-        let open = include_str!("../tests/surface.rs");
+        let open = include_str!("../tests/it/surface.rs");
         let pinned = pinned();
         let mut marked: Vec<(&str, &str)> = Vec::new();
         for r in &pinned {
