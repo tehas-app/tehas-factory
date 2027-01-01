@@ -106,7 +106,6 @@ echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "/dev/x 60000000 1 $answer 1% /""#;
 
 /// The values of a minimal valid instance (T_MINIMAL).
-#[allow(dead_code)] // each test file uses a part of this module
 pub const MINIMAL: &[&str] = &[
     "TEHAS_ADAPTER_APP_ID=1",
     "TEHAS_REPO=acme/widget",
@@ -116,19 +115,14 @@ pub const MINIMAL: &[&str] = &[
 ];
 
 /// The sandbox image, without its tag.
-#[allow(dead_code)] // each test file uses a part of this module
 pub const IMAGE: &str = "tehas/pi-rukas";
 /// The base's repository, as the pins name it.
-#[allow(dead_code)] // each test file uses a part of this module
 pub const BASE_REPO: &str = "ghcr.io/up-owner/pi-rukas";
 /// The base of the commit the host follows.
-#[allow(dead_code)] // each test file uses a part of this module
 pub const BASE_IMAGE: &str = "ghcr.io/up-owner/pi-rukas:sha-aaaaaaaaaaaa";
 /// The directory the fixture's worktrees are made in; the cleaner names none.
-#[allow(dead_code)] // each test file uses a part of this module
 pub const WORKTREES: &str = ".worktrees";
 /// The hours of the default age.
-#[allow(dead_code)] // each test file uses a part of this module
 pub const AFTER: u64 = 24;
 
 /// The pins of reset(): one pi-rukas commit, forty a.
@@ -140,53 +134,44 @@ fn pins() -> String {
 }
 
 /// A full image id of 64 `c`.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn id_of(c: char) -> String {
     format!("sha256:{}", c.to_string().repeat(64))
 }
 
 /// The ids of the base's three pulls: the two of earlier releases, and the
 /// commit followed now.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn sha_old1() -> String {
     id_of('b')
 }
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn sha_old2() -> String {
     id_of('c')
 }
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn sha_now() -> String {
     id_of('d')
 }
 
 /// A time `secs` ago in the shape docker answers a creation with.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn docker_time(secs: u64) -> String {
     let t = tehas_core::time::now() - secs as i64;
     tehas_core::time::iso(t).replace('Z', ".000000000Z")
 }
 
 /// Three days ago, as docker dates an image.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn old_time() -> String {
     docker_time(3 * 86400)
 }
 
 /// Now, as docker dates an image.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn young_time() -> String {
     docker_time(0)
 }
 
 /// The free kilobytes of that many gibibytes, as df prints them.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn kb(gib: u64) -> String {
     (gib * 1_048_576).to_string()
 }
 
 /// The checkout of this source.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .canonicalize()
@@ -266,7 +251,6 @@ pub struct Host {
     env: RefCell<Vec<(String, String)>>,
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 impl Host {
     pub fn new(name: &str) -> Host {
         let t = TestDir::new(&format!("clean-{name}"));
@@ -920,7 +904,6 @@ impl Host {
 }
 
 /// What the gitdir of a container's worktree is.
-#[allow(dead_code)] // each test file uses a part of this module
 pub enum Gitdir {
     Dir,
     None,
@@ -938,7 +921,6 @@ impl Drop for Host {
 }
 
 /// A program run to its end, its two streams as one.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn run(mut c: Command) -> Run {
     let (mut r, w) = std::io::pipe().unwrap();
     c.stdin(Stdio::null())
@@ -956,13 +938,11 @@ pub fn run(mut c: Command) -> Run {
 }
 
 /// A directory and its parents.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn mkdir(p: impl AsRef<Path>) {
     fs::create_dir_all(p).unwrap();
 }
 
 /// A file with these bytes, its directory made.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn write(p: impl AsRef<Path>, text: &str) {
     let p = p.as_ref();
     if let Some(d) = p.parent() {
@@ -973,7 +953,6 @@ pub fn write(p: impl AsRef<Path>, text: &str) {
 
 /// touch(1) dated `ago`: an empty file where there is nothing, and a link
 /// followed.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn touch_ago(p: impl AsRef<Path>, ago: Duration) {
     let p = p.as_ref();
     let f = if p.exists() {
@@ -986,13 +965,11 @@ pub fn touch_ago(p: impl AsRef<Path>, ago: Duration) {
         .unwrap();
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn touch(p: impl AsRef<Path>) {
     touch_ago(p, Duration::ZERO);
 }
 
 /// Dated three days ago, as `age` of the shell.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn age<P: AsRef<Path>>(paths: &[P]) {
     for p in paths {
         touch_ago(p, Duration::from_secs(3 * 86400));
@@ -1000,7 +977,6 @@ pub fn age<P: AsRef<Path>>(paths: &[P]) {
 }
 
 /// A lock held by this process until the value drops (t_hold).
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn hold(p: impl AsRef<Path>) -> File {
     let p = p.as_ref();
     if let Some(d) = p.parent() {
@@ -1013,7 +989,6 @@ pub fn hold(p: impl AsRef<Path>) -> File {
 
 /// The path is there, a link followed (`[ -e ]`).
 #[track_caller]
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn there(p: impl AsRef<Path>) {
     let p = p.as_ref();
     assert!(p.exists(), "{} should be there", p.display());
@@ -1021,7 +996,6 @@ pub fn there(p: impl AsRef<Path>) {
 
 /// The path is not there (`[ -e ]` fails).
 #[track_caller]
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn gone(p: impl AsRef<Path>) {
     let p = p.as_ref();
     assert!(!p.exists(), "{} should be gone", p.display());
@@ -1029,7 +1003,6 @@ pub fn gone(p: impl AsRef<Path>) {
 
 /// The path is a link.
 #[track_caller]
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn link(p: impl AsRef<Path>) {
     let p = p.as_ref();
     assert!(p.is_symlink(), "{} should be a link", p.display());
@@ -1037,7 +1010,6 @@ pub fn link(p: impl AsRef<Path>) {
 
 /// The path is a directory.
 #[track_caller]
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn dir(p: impl AsRef<Path>) {
     let p = p.as_ref();
     assert!(p.is_dir(), "{} should be a directory", p.display());
@@ -1045,27 +1017,23 @@ pub fn dir(p: impl AsRef<Path>) {
 
 /// `want` is in `got`.
 #[track_caller]
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn has(got: &str, want: &str) {
     assert!(got.contains(want), "{want:?} is not in:\n{got}");
 }
 
 /// `want` is not in `got`.
 #[track_caller]
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn lacks(got: &str, want: &str) {
     assert!(!got.contains(want), "{want:?} should not be in:\n{got}");
 }
 
 /// How many lines of `text` hold `want` (`grep -c`).
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn count(text: &str, want: &str) -> usize {
     text.lines().filter(|l| l.contains(want)).count()
 }
 
 /// The exit status of a run, with its output when it is another.
 #[track_caller]
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn rc(r: &Run, want: i32) {
     assert_eq!(r.rc, want, "exit {} and not {want}:\n{}", r.rc, r.out);
 }

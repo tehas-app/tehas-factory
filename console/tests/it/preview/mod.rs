@@ -8,7 +8,6 @@
 //! One module level allowance carries the dead code of the whole harness:
 //! each preview test file uses a part of it, and nothing outside it is let.
 
-#![allow(dead_code)] // each preview test file uses a part of this module
 
 use crate::common::*;
 use sha2::{Digest, Sha256};
@@ -20,7 +19,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tehas_core::testing::EMAIL;
 
 /// One test per value of a shell loop of cases, each named as its case.
-#[allow(unused_macros)] // not every test file has such a loop
 macro_rules! cases {
     ($check:ident { $($name:ident: $($arg:expr),+;)* }) => {
         $(

@@ -212,7 +212,6 @@ pub struct World {
     end_guards: RefCell<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 impl World {
     pub fn new(name: &str) -> World {
         World::build(TestDir::new(&format!("status-{name}")))
@@ -222,7 +221,6 @@ impl World {
     /// for a run whose answer folds paths by device: the disk samples hold
     /// the home and /tmp as one file system, and a scratch tree on another
     /// disk answers two (console/ops/src/disk.rs, same_dev).
-    #[allow(dead_code)] // each test file uses a part of this module
     pub fn new_tmp(name: &str) -> World {
         World::build(TestDir::new_under(
             Path::new("/tmp"),
@@ -1296,7 +1294,6 @@ impl World {
 
     /// A verb of the store with its clock at `epoch`, under the cycles file
     /// `lock`, as `t_started` and `t_history_end` run theirs under a flock.
-    #[allow(dead_code)] // each test file uses a part of this module
     pub fn store_at_locked(&self, epoch: i64, lock: &str, args: &[&str]) -> Run {
         self.store_cmd(args, Some(epoch), Some(lock))
     }
@@ -1507,7 +1504,6 @@ impl World {
 /// Where the two logs of a stand stand: the writes the world took and the
 /// calls the site was asked. `Stand::mark_time` reads it; `Stand::since`
 /// makes the same stand read from there.
-#[allow(dead_code)] // each test file uses a part of this module
 pub struct Since {
     wrote: usize,
     asked: usize,
@@ -1517,7 +1513,6 @@ pub struct Since {
 /// harness keeps the sockets alive beside the stand, so the case may drop
 /// the stand and go on running; `since` makes a view of the same stand
 /// that reads the two logs from a point.
-#[allow(dead_code)] // each test file uses a part of this module
 pub struct Stand {
     /// The fake world served.
     pub world: FakeWorld,
@@ -1532,7 +1527,6 @@ pub struct Stand {
     links: Arc<std::sync::Mutex<links::Seen>>,
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 impl Stand {
     /// Every write the world took, oldest first.
     pub fn writes(&self) -> Vec<Write> {
@@ -1624,7 +1618,6 @@ impl Stand {
 }
 
 /// Whether a write names ticket `key`, blueprint or change `no`.
-#[allow(dead_code)] // each test file uses a part of this module
 fn names_item(
     w: &Write,
     key: &TicketKey,
@@ -1662,7 +1655,6 @@ fn names_item(
     }
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The seed clock of the harness: one fresh now, captured once per test
 /// binary, so that two worlds seeded by one case carry the same stamps
 /// across the edge of a real second. The clock still reads a fresh now
@@ -1675,7 +1667,6 @@ pub fn seed_now() -> i64 {
     *PIN.get_or_init(tehas_core::time::now)
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The served world of a case that names none: `acme/widget` on the seed
 /// clock, with the accounts of `LOGINS` and the factory's own account as
 /// the bot.
@@ -1698,10 +1689,8 @@ pub fn served_world() -> FakeWorld {
 }
 
 /// The sha256 of the body "Words.", which an approval records (T_WSUM).
-#[allow(dead_code)] // each test file uses a part of this module
 pub const WORDS_SUM: &str = "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f";
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The label of one of tehas's words (`Act::Plan`), as host/labels.tsv, the
 /// table's one owner, names it.
 pub fn label_of(word: &str) -> String {
@@ -1862,7 +1851,6 @@ impl World {
     }
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// A template of `tests/fixtures/` rendered: the trailing newline trimmed,
 /// each `@TOKEN@` replaced with its value in order, then a check that no
 /// token is left. A token with no pair names itself in the panic.
@@ -1883,7 +1871,6 @@ pub fn render(tpl: &str, pairs: &[(&str, &str)]) -> String {
     out
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// One page of the adapter's read of the closed tickets of `acme/widget`
 /// (GitHub's id 7001), from `tests/fixtures/closed-page.json`.
 pub fn closed_page(nodes: &[String]) -> String {
@@ -1893,7 +1880,6 @@ pub fn closed_page(nodes: &[String]) -> String {
     )
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// A closed issue as the adapter's read of the closed tickets returns it,
 /// from the templates in `tests/fixtures/`. `closer` says what closed it:
 /// `{"merged":true}` a pull request of this project, merged, which GitHub
@@ -1946,7 +1932,6 @@ pub fn closed(n: u64, closed_at: &str, closer: &str, label: &str) -> String {
     )
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// An issue as the site's search returns it for a digest, with these
 /// labels (comma separated, as the site returns one issue once) and
 /// standing times.
@@ -1972,7 +1957,6 @@ pub fn issue(n: u64, label: &str, state: &str) -> String {
     )
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The search's page of these nodes, one page, no next.
 pub fn search_page(nodes: &[String]) -> String {
     render(
@@ -1981,7 +1965,6 @@ pub fn search_page(nodes: &[String]) -> String {
     )
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The GitHub user id of a login in a test: the sum of its characters.
 pub fn uid(login: &str) -> u64 {
     login
@@ -1991,7 +1974,6 @@ pub fn uid(login: &str) -> u64 {
         .sum()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The ways `value` breaks api/<schema>.schema.json, as test/schema.jq
 /// prints them: "" when it fits.
 pub fn schema_errors(schema: &str, value: &str) -> String {
@@ -2010,7 +1992,6 @@ pub fn schema_errors(schema: &str, value: &str) -> String {
     )
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The ways `value` breaks the schema whose JSON text is `schema`, as
 /// test/schema.jq prints them: "" when it fits.
 pub fn schema_value_errors(schema: &str, value: &str) -> String {
@@ -2028,7 +2009,6 @@ pub fn schema_value_errors(schema: &str, value: &str) -> String {
     )
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// jq -c `filter` of `input`, its output without the last newline.
 pub fn jq(filter: &str, input: &str) -> String {
     jq_checked(&["-c", filter], input)
@@ -2054,13 +2034,11 @@ fn jq_spawn(args: &[&str], input: &str) -> std::process::Output {
     child.wait_with_output().unwrap()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// jq -r `filter` of `input`, its output without the last newline.
 pub fn raw(filter: &str, input: &str) -> String {
     jq_checked(&["-r", filter], input)
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// jq with these arguments of `input`, its standard output without the last
 /// newline. A panic when jq's exit status says no: a filter that failed must
 /// not read on as the empty text it printed.
@@ -2077,7 +2055,6 @@ pub fn jq_checked(args: &[&str], input: &str) -> String {
         .to_string()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// git in `dir`, its output without the last newline. The harness runs the
 /// git of the fixture workspaces; a case says `git`.
 pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -2092,13 +2069,11 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim_end().to_string()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The text of a file, with its path in the message when it cannot be read.
 pub fn read(p: &Path) -> String {
     fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// Every path under `dir`, sorted, as `find .` names them.
 pub fn tree(dir: &Path) -> Vec<String> {
     fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
@@ -2116,7 +2091,6 @@ pub fn tree(dir: &Path) -> Vec<String> {
     out
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The epoch of a time `date -d` reads.
 pub fn epoch(when: &str) -> i64 {
     let out = Command::new("date")
@@ -2127,7 +2101,6 @@ pub fn epoch(when: &str) -> i64 {
     String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// A program run to its end, its two streams as one.
 pub fn run(mut c: Command) -> Run {
     let (mut r, w) = std::io::pipe().unwrap();
@@ -2145,7 +2118,6 @@ pub fn run(mut c: Command) -> Run {
     }
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The JSON text at `pointer` in the JSON `text`, "null" where there is none.
 #[track_caller]
 pub fn json_at(text: &str, pointer: &str) -> String {
@@ -2153,7 +2125,6 @@ pub fn json_at(text: &str, pointer: &str) -> String {
     doc.pointer(pointer).unwrap_or(&Value::Null).to_string()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The JSON `text` without the key at `pointer`, its keys in order.
 #[track_caller]
 pub fn json_without(text: &str, pointer: &str) -> String {
@@ -2165,34 +2136,29 @@ pub fn json_without(text: &str, pointer: &str) -> String {
     doc.to_string()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// `want` is in `got`.
 #[track_caller]
 pub fn has(got: &str, want: &str) {
     assert!(got.contains(want), "{want:?} is not in:\n{got}");
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// `want` is not in `got`.
 #[track_caller]
 pub fn lacks(got: &str, want: &str) {
     assert!(!got.contains(want), "{want:?} should not be in:\n{got}");
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The lines of `text` that start with `prefix`.
 pub fn count_lines(text: &str, prefix: &str) -> usize {
     text.lines().filter(|l| l.starts_with(prefix)).count()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The JSON of a run's output; a panic with the output when it is none.
 #[track_caller]
 pub fn json_of(r: &Run) -> Value {
     serde_json::from_str(&r.out).unwrap_or_else(|e| panic!("no JSON ({e}):\n{}", r.out))
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The twelve calls that are not a turn, from the shell world's loop over
 /// bad words: each is refused with 64 before a container is made. The words
 /// name the files of the world as `@OUT`, `@KEEP`, `@BRIEF` and `@MISSING`.
@@ -2244,24 +2210,18 @@ pub const NOT_A_TURN_CALLS: &[&[&str]] = &[
     ],
 ];
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The places a refused call is read against in the caller's own world:
-/// `calls` is what the check reads (no container recorded); `work`,
-/// `logs` and `out_json` are carried for the caller's own cases, as a
-/// usage refusal may still leave the logs directory.
+/// `calls` is what the check reads (no container recorded), `out_json` the
+/// file a call names.
 pub struct RefusedCalls {
     pub calls: PathBuf,
-    pub work: PathBuf,
-    pub logs: PathBuf,
     pub out_json: PathBuf,
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// Each of `NOT_A_TURN_CALLS` with its placeholders read from `paths`, run
 /// through `run` (which resets its world and runs the plan command): each
 /// must end 64 and record no container call under `paths.calls`, as the
-/// shell read it. `work`, `logs` and `out_json` are carried, not checked
-/// here.
+/// shell read it. `out_json` is carried, not checked here.
 #[track_caller]
 pub fn refused_calls(paths: &RefusedCalls, run: impl Fn(&[&str]) -> Run) {
     let t = paths

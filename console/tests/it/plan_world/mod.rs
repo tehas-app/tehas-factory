@@ -4,7 +4,6 @@
 //! docker stub, the same runner answers, and the same reads of what a turn
 //! left in `calls/`. One owner of this world (R1). A third file,
 //! `read_only_writes.rs`, runs a turn on it for its writes.
-#![allow(dead_code)] // each file uses a part of this module
 
 use crate::common::*;
 use crate::docker_args::security_of;
@@ -141,7 +140,6 @@ pub fn runner_doc(w: &World, rc: u8, doc: &str) {
 }
 
 /// The runner answers one question, and exits 11.
-#[allow(dead_code)] // each plan suite uses a part of this module
 pub fn asked(w: &World) {
     runner_doc(w, 11, ASKED);
 }
@@ -259,7 +257,6 @@ pub fn exactly(w: &World, word: &str) -> usize {
 
 /// The words from the image to the end, as the shell's tail_of printed
 /// them: one line, separated by single spaces, with the last space kept.
-#[allow(dead_code)] // plan.rs reads the tail its own way, through tail_words
 pub fn tail_of(w: &World) -> String {
     let args = turn_args(w);
     let img = image();

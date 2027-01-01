@@ -712,8 +712,6 @@ fn a_call_that_is_not_a_turn_is_refused_before_anything_runs() {
     refused_calls(
         &RefusedCalls {
             calls: p.t().join("calls"),
-            work: p.w.home.join("work"),
-            logs: p.w.home.join("logs"),
             out_json: p.t().join("out.json"),
         },
         |words| {

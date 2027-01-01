@@ -5,7 +5,6 @@
 //! that record their arguments in `calls/<name>`. A run is the console's
 //! `update run`, as libexec/update execs it.
 
-#![allow(dead_code)] // each test file uses a part of this module
 
 /// GitHub's words, so the stub gh answers the users-id question with the
 /// very word the tests read the calls against (tests/it/adapter_words).
@@ -456,12 +455,6 @@ printf '%s\\n' '{SENTINEL}'
         self.instance
             .as_deref()
             .expect("no instance: call instance()")
-    }
-
-    /// The runs have no instance directory, and it is gone.
-    pub fn no_instance(&mut self) {
-        let dir = self.instance.take().expect("no instance to remove");
-        let _ = fs::remove_dir_all(dir);
     }
 
     /// The user ids an install records, of every login of `LOGINS` (t_ids),
