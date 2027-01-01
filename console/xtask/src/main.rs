@@ -2,7 +2,7 @@
 //! scripts/ that exec it.
 //!
 //! Usage:
-//!   xtask select-tests --root <dir> <path>...
+//!   xtask select-tests --root <dir> [--light] <path>...
 //!   xtask collect-changelog --script <path> <argument>...
 //!   xtask release-notes --script <path> <argument>...
 //!   xtask pack-release --script <path> <argument>...
@@ -139,7 +139,7 @@ fn main() -> ExitCode {
         Some("engine-check") => engine_check(&args[1..]),
         Some("resolver-check") => resolver::run(&args[1..]),
         _ => {
-            eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
+            eprintln!("xtask: usage: xtask select-tests --root <dir> [--light] <path>...");
             eprintln!("       xtask pack-release --script <path> <argument>...");
             eprintln!("       xtask tag-release --script <path> <argument>...");
             eprintln!("       xtask tag-deploy --script <path> <argument>...");
@@ -304,19 +304,23 @@ fn adapter_wit(args: &[String]) -> ExitCode {
 }
 
 fn select_tests(args: &[String]) -> ExitCode {
-    let (root, paths) = match args {
-        [flag, root, paths @ ..] if flag == "--root" => (PathBuf::from(root), paths),
+    let (root, rest) = match args {
+        [flag, root, rest @ ..] if flag == "--root" => (PathBuf::from(root), rest),
         _ => {
             eprintln!("xtask: select-tests needs --root <dir>");
             return ExitCode::from(64);
         }
     };
+    let (light, paths) = match rest {
+        [word, paths @ ..] if word == "--light" => (true, paths),
+        _ => (false, rest),
+    };
     if paths.is_empty() {
-        eprintln!("usage: scripts/select-tests.sh <path>...");
+        eprintln!("usage: scripts/select-tests.sh [--light] <path>...");
         return ExitCode::from(64);
     }
     let metadata = || tehas_lean::workspace::cargo_metadata(&root);
-    for line in select::select(&root, paths, metadata) {
+    for line in select::select(&root, paths, light, metadata) {
         tehas_core::outln!("{line}");
     }
     ExitCode::SUCCESS

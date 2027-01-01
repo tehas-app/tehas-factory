@@ -189,6 +189,7 @@ against the standard's rules R1 to R16.
 
 ```
 scripts/verify.sh --changed  # what your change can affect, cheapest step first; stops at the first failure
+scripts/verify.sh --light    # the lean driver's verify.full on a cycle's work, never run by the cycle itself: the crates a file changed in and the tests that name the change; the pull request's checks and the runs after the merge run the rest
 scripts/verify.sh            # the whole gate: name lint, ceilings, format, lints, then the shell tests and the workspace's tests side by side (cargo-nextest), the front page's tests where node is
 scripts/verify.sh --full     # the same, and a missing node, rustfmt or clippy fails rather than skips
 ```

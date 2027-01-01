@@ -33,8 +33,20 @@ impl Tree {
     }
 
     fn pick_with(&self, paths: &[&str], metadata: Option<&str>) -> String {
+        self.run(paths, false, metadata)
+    }
+
+    fn run(&self, paths: &[&str], light: bool, metadata: Option<&str>) -> String {
         let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
-        select(self.0.path(), &paths, || metadata.map(str::to_string)).join("\n")
+        select(self.0.path(), &paths, light, || {
+            metadata.map(str::to_string)
+        })
+        .join("\n")
+    }
+
+    /// The light selection, over the workspace of the real shape.
+    fn pick_light(&self, paths: &[&str]) -> String {
+        self.run(paths, true, Some(WORKSPACE))
     }
 
     fn pick(&self, paths: &[&str]) -> String {
@@ -396,7 +408,7 @@ fn metadata_is_asked_once() {
         "console/mcp/src/a.rs".to_string(),
         "console/store/src/b.rs".to_string(),
     ];
-    select(t.0.path(), &paths, || {
+    select(t.0.path(), &paths, false, || {
         asked += 1;
         None
     });
@@ -611,6 +623,127 @@ fn hidden_files_under_test_are_not_test_files() {
     assert_eq!(t.pick(&["lib/config.sh"]), "test test/a_test.sh");
 }
 
+#[test]
+fn light_tests_only_the_crates_a_file_changed_in() {
+    let t = Tree::new();
+    // Not the crates that depend on it, at any depth.
+    assert_eq!(t.pick_light(&["console/store/src/db.rs"]), "crate store");
+    // core is the crate tehas-core alone, not the whole workspace.
+    assert_eq!(
+        t.pick_light(&["console/core/src/settings/load.rs"]),
+        "crate tehas-core"
+    );
+    // The program a crate's tests run is still built and tested with it.
+    assert_eq!(
+        t.pick_light(&["console/src/main.rs"]),
+        "crate console\ncrate store\ncrate tehas-plugin-gate"
+    );
+    // A manifest or the lock is still the whole workspace.
+    assert_eq!(t.pick_light(&["console/Cargo.lock"]), "cargo");
+    // And a crate with a Kani proof still the tests that hold the list.
+    t.file(crate::kani::FILE, "attach/src/zip.rs zip::proofs::one\n");
+    let more = WORKSPACE.replace(
+        r#"  {"name": "attach","#,
+        r#"  {"name": "tehas-xtask", "manifest_path": "/w/xtask/Cargo.toml", "dependencies": []},
+  {"name": "attach","#,
+    );
+    assert_eq!(
+        t.run(&["console/attach/src/zip.rs"], true, Some(&more)),
+        "crate attach\ncrate tehas-xtask"
+    );
+}
+
+#[test]
+fn light_runs_only_the_tests_the_change_names() {
+    let t = Tree::new();
+    t.fake("a_test.sh", "nothing at all")
+        .fake("b_test.sh", "t_cycle || t_skip")
+        .fake("c_test.sh", "reads console/src/run.rs")
+        .fake("d_test.sh", "reads tools.rs")
+        .fake("e_test.sh", "source \"$T_ROOT/test/stub.sh\"")
+        .fake("f_test.sh", "grep -r x \"$T_ROOT/host/docs\"")
+        .fake("g_test.sh", "test/fixtures/headless-x")
+        .fake(
+            "h_test.sh",
+            "dashjs_text=$(cat \"$T_ROOT/host/fun/views\"/*.js)",
+        )
+        .file("test/stub.sh", "# a helper\n")
+        .file("test/x_view_test.mjs", "// loads console/front/x.js\n")
+        .file("test/y_view_test.mjs", "// loads host/fun/views/\n")
+        .file("test/z_doc_test.mjs", "// reads host/docs/\n");
+    // Not every shell test for a crate the settings reach, nor the tests that
+    // name console/ or run a program: the one that names the file.
+    assert_eq!(
+        t.pick_light(&["console/mcp/src/tools.rs"]),
+        "crate tehas-mcp\ntest test/d_test.sh"
+    );
+    assert_eq!(
+        t.pick_light(&["console/attach/src/main.rs"]),
+        "crate attach"
+    );
+    // A test of the front page that names the file is still one.
+    assert_eq!(
+        t.pick_light(&["console/attach/x.js"]),
+        "crate attach\nnode test/x_view_test.mjs"
+    );
+    // A front page file as --changed: the tests, shell and node, that name
+    // its directory too.
+    assert_eq!(
+        t.pick_light(&["host/fun/views/v.model.js"]),
+        "test test/h_test.sh\nnode test/y_view_test.mjs"
+    );
+    // A changed test file, a helper or a fixture it uses.
+    assert_eq!(t.pick_light(&["test/a_test.sh"]), "test test/a_test.sh");
+    assert_eq!(t.pick_light(&["test/stub.sh"]), "test test/e_test.sh");
+    assert_eq!(
+        t.pick_light(&["test/fixtures/headless-x/a.json"]),
+        "test test/g_test.sh"
+    );
+    // Any other file's directory is not its name, for a node test either.
+    assert_eq!(t.pick_light(&["host/docs/tools.md"]), "");
+}
+
+#[test]
+fn light_takes_a_console_file_by_its_path_not_by_its_stem() {
+    let t = Tree::new();
+    t.fake("install_test.sh", "nothing at all")
+        .fake("install_a_test.sh", "nothing at all")
+        .fake("c_test.sh", "reads core/src/install.rs");
+    // The heavy tests whose name starts with the file's stem are not the
+    // file's: only the test that names its path.
+    assert_eq!(
+        t.pick_light(&["console/core/src/install.rs"]),
+        "crate tehas-core\ntest test/c_test.sh"
+    );
+    // A test file the change touches itself still runs, heavy or not.
+    assert_eq!(
+        t.pick_light(&["console/core/src/install.rs", "test/install_a_test.sh"]),
+        "crate tehas-core\ntest test/c_test.sh\ntest test/install_a_test.sh"
+    );
+}
+
+#[test]
+fn light_takes_a_path_no_test_names_for_no_test_but_the_gate_for_the_full_gate() {
+    let t = Tree::new();
+    t.fake("a_test.sh", "nothing");
+    assert_eq!(t.pick_light(&["host/sandbox/Dockerfile"]), "");
+    assert_eq!(
+        t.pick_light(&["host/sandbox/Dockerfile", "test/a_test.sh"]),
+        "test test/a_test.sh"
+    );
+    for p in [
+        "scripts/verify.sh",
+        "scripts/select-tests.sh",
+        "test/lib.sh",
+        "console/xtask/src/select.rs",
+    ] {
+        assert_eq!(
+            t.pick_light(&[p]),
+            format!("full {p} is part of the gate itself")
+        );
+    }
+}
+
 /// A word it does not take, `--help` too, begins no gate: the script alone in
 /// an empty directory, where any step it began would write a line.
 #[test]
@@ -624,6 +757,7 @@ fn the_gate_refuses_a_word_it_does_not_take_before_any_step() {
         &["--fast"],
         &["--full", "--changed"],
         &["--changed", ""],
+        &["--light", "--changed"],
     ] {
         let o = std::process::Command::new("bash")
             .arg(&script)
@@ -636,7 +770,10 @@ fn the_gate_refuses_a_word_it_does_not_take_before_any_step() {
         let said = String::from_utf8_lossy(&o.stderr);
         assert_eq!(o.status.code(), Some(64), "{words:?}: {said}");
         assert_eq!(String::from_utf8_lossy(&o.stdout), "", "{words:?}");
-        assert!(said.contains("--full and --changed"), "{words:?}: {said}");
+        assert!(
+            said.contains("--full, --changed and --light"),
+            "{words:?}: {said}"
+        );
     }
 }
 
@@ -671,7 +808,7 @@ fn real() -> (&'static std::path::Path, &'static str) {
 
 fn pick_real(path: &str) -> Vec<String> {
     let (root, meta) = real();
-    select(root, &[path.to_string()], || Some(meta.to_string()))
+    select(root, &[path.to_string()], false, || Some(meta.to_string()))
 }
 
 /// The console's law that the gate's refusals say no secret
@@ -815,4 +952,16 @@ fn in_the_real_workspace_a_change_of_a_program_selects_every_crate_whose_tests_r
             "{user} no longer takes {program}; take it off the list: {why}"
         );
     }
+}
+
+/// The lean driver runs the light gate as verify.full, and once: a fast
+/// command beside it ran the tests of every cycle twice.
+#[test]
+fn the_lean_settings_run_the_light_gate_as_full_and_have_no_fast_command() {
+    let text =
+        fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.pi/work.json")).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let verify = &settings["verify"];
+    assert_eq!(verify["full"], "scripts/verify.sh --light", "{verify}");
+    assert!(verify.get("fast").is_none(), "{verify}");
 }
