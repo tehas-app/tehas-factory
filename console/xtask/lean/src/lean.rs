@@ -790,7 +790,8 @@ fn read_build(messages: &str) -> Build {
 /// program that takes longest by far, and waits for most of it, would
 /// otherwise end long after the rest. One that is no longer here changes
 /// nothing.
-const FIRST: &[&str] = &["dispatch_taken_off"];
+/// The crates' one-program targets, `tests/it/`, are the longest, so they start first.
+const FIRST: &[&str] = &["it"];
 
 /// Runs the programs of `asked`: those of laws on time alone, one program and
 /// one test after another, then the others, some at once, those of [`FIRST`]
