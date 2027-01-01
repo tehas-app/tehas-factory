@@ -10,9 +10,9 @@ use tehas_operator::{Ended, Imports, Limits, Operator, MEMORY};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use wasmtime::component::Component;
 
-const STUB: &str = include_str!("limits/stub.wat");
-const SPIN: &str = include_str!("limits/spin.wat");
-const MEMORY_WAT: &str = include_str!("limits/memory.wat");
+const STUB: &str = include_str!("../limits/stub.wat");
+const SPIN: &str = include_str!("../limits/spin.wat");
+const MEMORY_WAT: &str = include_str!("../limits/memory.wat");
 const BOOM: &str = r#"(component
   (core module $M (func (export "boom") unreachable))
   (core instance $m (instantiate $M))

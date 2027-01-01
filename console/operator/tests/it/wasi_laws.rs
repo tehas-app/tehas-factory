@@ -23,7 +23,7 @@ use wasmtime::component::Component;
 
 /// The fixture's bytes: built from the crate beside it, committed as
 /// the branch commits its other probe binaries.
-const WASI_PROBE: &[u8] = include_bytes!("wasi_laws/wasidemo.wasm");
+const WASI_PROBE: &[u8] = include_bytes!("../wasi_laws/wasidemo.wasm");
 
 /// The run's ports: a log the test reads back. The guest imports no fs,
 /// git or model function, so only the log port is reached.
@@ -74,7 +74,7 @@ fn wasi_run(ctx: &str) -> (Result<Result<String, Error>, Ended>, Vec<String>) {
 
 /// The sink probe: a hand-written component that writes its standard
 /// output through the door's own `wasi:io/streams`, its text beside it.
-const SINK_PROBE: &[u8] = include_bytes!("wasi_laws/sink_probe.wat");
+const SINK_PROBE: &[u8] = include_bytes!("../wasi_laws/sink_probe.wat");
 
 /// One run of the sink probe with `ctx`, and the sink its writes went
 /// into: the law reads what the run did to the host's memory from the

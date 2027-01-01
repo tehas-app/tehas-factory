@@ -1,5 +1,5 @@
 ;; A loop that never ends: only the run's time or its fuel stops it
-;; (tests/limits.rs).
+;; (tests/it/limits.rs).
 
 (component
   (core module $Spin

@@ -1,6 +1,6 @@
 # The fuzz corpus of the operator's path checks: each line is a path a
 # plugin may ask for, run against `fs.read`, `fs.list`, `fs.stat` and
-# `fs.write` in tests/fs_laws.rs. A line is one path; `#` lines are
+# `fs.write` in tests/it/fs_laws.rs. A line is one path; `#` lines are
 # comments and empty lines are skipped. No path may read out of the
 # run's roots or leave a file outside them.
 /

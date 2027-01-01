@@ -26,12 +26,24 @@
 #                              scripts/select-tests.sh names, the tests of
 #                              only the crates the change can affect among
 #                              them. It stops at the first step that fails.
-#                              The gate a
-#                              developer runs while working; pi-rukas reads it
-#                              from .pi/verify-cmd-fast. When the selection
+#                              The gate a developer runs while working. When
+#                              the selection
 #                              needs everything, or there is no merge base, it
 #                              runs the steps of scripts/verify.sh, and still
 #                              stops at the first that fails.
+#   scripts/verify.sh --light  --changed with the light selection of
+#                              scripts/select-tests.sh --light: the tests of
+#                              only the crates a file changed in, the shell
+#                              tests only that the change names (a front page
+#                              file's directory as --changed), and a path no
+#                              test names no test at all, the other steps
+#                              alone; the gate's own files still the full gate.
+#                              The lean driver runs it as verify.full
+#                              (.pi/work.json) on a cycle's work when the
+#                              builder finishes, before the pull request; the
+#                              builder never runs verify.sh. The pull
+#                              request's checks, the batches and the runs
+#                              after the merge run the rest.
 #
 # The steps run by cost, the cheapest first. A run that stops at a failure
 # says on a "note" line which steps it left out; the other modes run every
@@ -47,9 +59,10 @@
 # the base already, as when the base is HEAD, holds HEAD, or took a pull
 # request's head by a fast forward, so a pass would check nothing. CI sets it
 # for a pull request (.github/workflows/verify.yml), and a person may. Lean
-# must not: it runs the fast gate again at its base, where nothing differs,
-# and takes a red there for a red the head did not make, whatever failed
-# (trail-openers/pi-rukas#3263). A change not yet committed is the change.
+# must not: where its full tier (--light) goes red at the head, it runs that
+# tier again at its base, where nothing differs, and takes a red there for a
+# red the head did not make, whatever failed (trail-openers/pi-rukas#3263);
+# its roster runs at the base too. A change not yet committed is the change.
 # Every mode runs the architecture test (scripts/architecture.py) with --base
 # the merge base with that branch, on the files git would commit now, untracked
 # ones included. No merge base fails that step, and so does a standard the
@@ -120,13 +133,15 @@ cd "$root" || exit 1
 failed=0
 full=0
 changed=0
+light=0
 stop=0
 case "$#:${1:-}" in
   0: | 1:) ;;
   1:--full) full=1 ;;
   1:--changed) changed=1 stop=1 ;;
+  1:--light) changed=1 light=1 stop=1 ;;
   *)
-    echo "verify.sh: takes one of --full and --changed, or no word, not: $*" >&2
+    echo "verify.sh: takes one of --full, --changed and --light, or no word, not: $*" >&2
     exit 64
     ;;
 esac
@@ -497,8 +512,9 @@ step() { # name command...
 }
 has() { command -v "$1" >/dev/null 2>&1; }
 
-# --changed: the paths the change touched and what scripts/select-tests.sh
-# makes of them. A selection that needs everything turns into the plain gate.
+# --changed and --light: the paths the change touched and what
+# scripts/select-tests.sh makes of them, with --light for the light selection.
+# A selection that needs everything turns into the plain gate.
 cargo_wanted=1 tests=() nodes=() paths=() omitted=() crates=()
 if [ "$changed" = 1 ]; then
   sel=
@@ -508,7 +524,9 @@ if [ "$changed" = 1 ]; then
     for p in "${touched[@]}"; do
       [ -e "$p" ] && paths+=("$p")
     done
-    [ "${#touched[@]}" = 0 ] || sel=$(scripts/select-tests.sh "${touched[@]}") || sel="full the selection failed"
+    words=()
+    [ "$light" = 0 ] || words=(--light)
+    [ "${#touched[@]}" = 0 ] || sel=$(scripts/select-tests.sh "${words[@]}" "${touched[@]}") || sel="full the selection failed"
   fi
   if [[ $sel == full\ * ]]; then
     echo "note  the full gate: ${sel#full }"

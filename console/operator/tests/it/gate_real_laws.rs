@@ -26,18 +26,18 @@ use tehas_core::plugin::exec::Done;
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_core::plugin::supervise;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, tool_of_the_machine, SYSTEMCTL_BIN};
+use tehas_core::testing::{copy_exe, SYSTEMCTL_BIN};
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
 use tehas_dispatch::gatestep::{poll_the_gate_with, GateHold, GateStep};
 use tehas_operator::service::{cred_of, Peer, Service};
 use tehas_operator::Operator;
 
-mod door_keeper;
-mod padded;
-mod user_units;
+use crate::door_keeper;
+use crate::padded;
+use crate::user_units;
 
 use padded::pad;
-use user_units::Needs;
+use user_units::{manager, unit, Needs};
 
 /// The gate probe: one component of the plugin world that compiles,
 /// links every port the door links, and whose driver answers the one
@@ -48,7 +48,7 @@ use user_units::Needs;
 /// test time, and nothing stands between these bytes and the shipped
 /// door's own component loader. The text source sits beside it, at
 /// `service_laws/probe.wat`, for the reader of the fixture alone.
-const PROBE: &[u8] = include_bytes!("service_laws/probe.wasm");
+const PROBE: &[u8] = include_bytes!("../service_laws/probe.wasm");
 /// The browser's script: what a manifest's driver names, and what no
 /// door can compile.
 const DRIVER_JS: &str = "export function run(ctx) { return ctx; }";
@@ -461,8 +461,8 @@ const DROPPED: [(&str, &str); 4] = [
 /// every host, and the guard must not stand aside with them.
 fn check_dropped_name_keys() {
     let shipped = [
-        include_str!("../../../host/plugins/tehas-op.socket"),
-        include_str!("../../../host/plugins/tehas-op.service"),
+        include_str!("../../../../host/plugins/tehas-op.socket"),
+        include_str!("../../../../host/plugins/tehas-op.service"),
     ];
     for (key, why) in DROPPED {
         assert!(
@@ -478,22 +478,6 @@ fn check_dropped_name_keys() {
 #[test]
 fn the_dropped_lines_still_name_shipped_lines() {
     check_dropped_name_keys();
-}
-
-/// The program of this machine: these laws are about a real service manager.
-fn manager() -> PathBuf {
-    tool_of_the_machine(SYSTEMCTL_BIN).unwrap_or_else(|| SYSTEMCTL_BIN.into())
-}
-
-fn unit(words: &[&str]) -> bool {
-    Command::new(manager())
-        .arg("--user")
-        .args(words)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
 }
 
 /// The operator's two units as `host/plugins` holds them, loaded in this
@@ -548,11 +532,11 @@ impl Units {
         let shipped = [
             (
                 "socket",
-                include_str!("../../../host/plugins/tehas-op.socket"),
+                include_str!("../../../../host/plugins/tehas-op.socket"),
             ),
             (
                 "service",
-                include_str!("../../../host/plugins/tehas-op.service"),
+                include_str!("../../../../host/plugins/tehas-op.service"),
             ),
         ];
         let mut files = Vec::new();

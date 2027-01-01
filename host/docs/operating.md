@@ -1392,8 +1392,14 @@ dispatcher's log says so.
    repeats the request and the briefs it was given. Tehas takes the form out
    before it shows the plan. What the inventory holds from elsewhere stays,
    and so does the rest of the plan. Your request in the block tehas had the
-   planner place stays as you wrote it, even when it is an earlier plan in
-   that form. A plan whose form looks different, or
+   planner place stays as the session handed it over, even when it is an
+   earlier plan in that form: word for word, but for what the mask of secrets
+   changed, the invisible characters it drops and a `<!-- tehas:` marker,
+   broken as in the rest of the plan (see
+   [Planning a parked issue](#planning-a-parked-issue)). The sentence after
+   `Descriptor:` stays where the plan says it nowhere else, with a backslash
+   in front where it would read as a code fence, so it cannot hold the rest
+   of the plan. A plan whose form looks different, or
    that has no criteria, is left as the planner wrote it, and the checks
    below refuse it.
    - **Update this issue** makes the plan, exactly as shown, proposals

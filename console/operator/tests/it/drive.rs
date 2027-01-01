@@ -9,7 +9,7 @@ use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::ctx::Ctx;
 use wasmtime::component::Component;
 
-const HOOK: &str = include_str!("../../../api/plugin-ctx.hook.json");
+const HOOK: &str = include_str!("../../../../api/plugin-ctx.hook.json");
 
 fn drive(wat: &str, ctx: &Ctx) -> Result<wasmtime::Result<Result<String, Error>>, Ended> {
     let operator = Operator::new(1).expect("an operator");
@@ -24,7 +24,7 @@ fn drive(wat: &str, ctx: &Ctx) -> Result<wasmtime::Result<Result<String, Error>>
 #[test]
 fn the_driver_is_handed_the_ctx_as_its_json_text() {
     let ctx = Ctx::read(HOOK).expect("the hook's sample reads");
-    let answer = drive(include_str!("drive/echo.wat"), &ctx)
+    let answer = drive(include_str!("../drive/echo.wat"), &ctx)
         .expect("the run ends")
         .expect("the driver is called");
     assert_eq!(answer, Ok(ctx.text()));

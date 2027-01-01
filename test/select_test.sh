@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/select-tests.sh, the paths-to-checks map behind
-# `scripts/verify.sh --changed`, on the real workspace, and for that mode of the
-# gate. How each path maps is tested beside the code, in
+# `scripts/verify.sh --changed` and --light, on the real workspace, and for
+# those modes of the gate. How each path maps is tested beside the code, in
 # console/xtask/src/select/tests.rs. The gate's cases run over a scratch
 # checkout with fake test files of its own, so what is selected does not depend
 # on the real suite.
@@ -218,8 +218,8 @@ own_health=$T_ROOT/console/ops/src/supervise.rs; t_contains "$(grep -A1 current_
 own_ahead=$T_ROOT/console/ops/src/update/ahead.rs; t_contains "$(grep -A4 current_exe "$own_ahead")" 'update::ahead::tests::the_child_that_updates'
 own_engine=$T_ROOT/console/operator/src/main.rs
 t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").join("engine.wasm")'
-own_units=$T_ROOT/console/operator/tests/user_units/mod.rs
-t_eq "$(grep -A1 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args(["--exact", "with_no_program_installed_nothing_listens"])'
+own_units=$T_ROOT/console/operator/tests/it/user_units/mod.rs
+t_eq "$(grep -A3 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args([\n "--exact",\n "gate_real_laws::with_no_program_installed_nothing_listens",'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
   grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_rukas" -e "$own_holds" -e "$own_health" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_apart_git" -e "$own_reader" -e "$own_apart" -e "$own_kinds" -e "$own_window" -e "$own_escaped" -e "$own_ways" -e "$own_memory" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_ahead" -e "$own_cause" -e "$own_panic" -e "$own_engine" -e "$own_units" -e "$own_law" -e "$own_poll" -e "$own_park" -e "$own_store" -e "$own_pairs" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
@@ -372,6 +372,28 @@ t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the workspace's tests"
 t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
+
+t_case "verify.sh --light tests less than --changed: the crate a file changed in and the tests that name it"
+gitrepo
+fake c_test.sh "reads src/db.rs"
+fake db_x_test.sh "nothing"
+t_run "cd '$repo' && git add -A && git -c user.name=t -c user.email=t@t commit -qm c && git update-ref refs/remotes/origin/main HEAD"
+workspace console/store/src/db.rs
+t_run "cd '$repo' && bash scripts/verify.sh --changed"
+t_eq "$t_rc" 0
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p report -p store -p summary -p tehas-cycle -p tehas-dispatch -p tehas-plugin-gate"
+for f in a b c db_x; do
+  [ -e "$T/ran-${f}_test.sh" ] || t_bad "--changed: ${f}_test.sh did not run"
+done
+rm -f "$T"/ran-* "$T/cargo-args"
+t_run "cd '$repo' && bash scripts/verify.sh --light"
+t_eq "$t_rc" 0
+t_contains "$t_out" "ok    the tests of store"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p store"
+[ -e "$T/ran-c_test.sh" ] || t_bad "--light: c_test.sh, which names the file, did not run"
+for f in a b db_x; do
+  [ ! -e "$T/ran-${f}_test.sh" ] || t_bad "--light: ${f}_test.sh ran"
+done
 
 t_case "the plain and the full gate test the whole workspace, whatever the change"
 for mode in "" --full; do

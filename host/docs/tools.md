@@ -374,6 +374,7 @@ from the root of a clone of the product. For the example product:
 
 ```
 scripts/verify.sh --changed  # by hand: the lint, the architecture test against the merge base with the branch the work targets, format and lints, then shellcheck and the tests of what the change touched; stops at the first failure
+scripts/verify.sh --light    # the lean driver's verify.full (.pi/work.json), run on a cycle's work when the builder finishes (the builder never runs verify.sh): as --changed, but the tests of only the crates a file changed in and only the shell tests the change names; a path no test names runs no test, the gate's own files the full gate
 scripts/verify.sh            # fast: the lint, the architecture test (as --changed runs it), the workspace's format and lints (rustfmt, clippy), the build of tehas-core without the parsers and of the half of tehas-adapter-api that callers link, shellcheck, the shell tests, the workspace's tests, and the front page's tests where node is
 scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, cargo or node fails rather than being skipped
 ```
@@ -410,7 +411,7 @@ checkout alone while the gate runs, or run it again. It fails with git's own
 words where git could not read the checkout when the run began, and is skipped
 only where there is no git checkout at all.
 
-Four laws in `console/operator/tests/gate_real_laws.rs` stand the operator's
+Four laws in `console/operator/tests/it/gate_real_laws.rs` stand the operator's
 units under your user's own service manager. The three that start the
 operator's service need a manager that can hide the homes from a unit and give
 it private devices: a host that keeps user namespaces from ordinary programs
@@ -425,13 +426,15 @@ once at the same commit on a host that can, from `console/`, with a short
 a law that cannot run fail with its reason, as any value but 0 does:
 
 ```
-TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test gate_real_laws
+TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test it gate_real_laws::
 ```
 
-In the `.pi/work.json` of tehas `verify.fast` is `scripts/verify.sh --changed` and
-`verify.full` is `scripts/verify.sh`, and a cycle's builder checks as `AGENTS.md`
-says. So the whole gate runs before a pull request is ready, and CI runs it again. CI runs the gate strict: there too
-a missing rustfmt or clippy is a failure and not a skip, as under `--full`.
+In the `.pi/work.json` of tehas there is no `verify.fast`, and `verify.full` is
+`scripts/verify.sh --light`; a cycle's builder checks as `AGENTS.md` says. So the
+light gate runs before a pull request is ready. CI runs `scripts/verify.sh --changed`
+on that pull request, and the whole gate on the pull request of the train that takes
+it in. CI runs the gate strict: there too a missing rustfmt or clippy is a failure
+and not a skip, as under `--full`.
 
 `.github/workflows/verify.yml` runs on every pull request into `main` or a
 `release/` branch and on every push to them ([Branches](/tools-releases#branches)).

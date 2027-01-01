@@ -1,5 +1,5 @@
 ;; A counter in a global: what one run leaves in its instance, the next run
-;; must not see (tests/limits.rs).
+;; must not see (tests/it/limits.rs).
 
 (component
   (core module $Counter

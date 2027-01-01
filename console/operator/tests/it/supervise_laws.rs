@@ -305,7 +305,7 @@ fn the_doors_socket_is_where_the_instances_socket_unit_listens() {
     assert_eq!(supervise::door_socket(&recs, var, &dir), None, "no record");
     records(&recs, &[("0a1b2c3d", &dir.display().to_string())]);
     let sock = supervise::door_socket(&recs, var, &dir).expect("the record names it");
-    let unit = include_str!("../../../host/plugins/tehas-op.socket")
+    let unit = include_str!("../../../../host/plugins/tehas-op.socket")
         .replace("@VAR@", "/var/lib/tehas/0a1b2c3d");
     assert!(
         unit.contains(&format!("\nListenStream={}\n", sock.display())),
