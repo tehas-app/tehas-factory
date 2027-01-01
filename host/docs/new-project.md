@@ -221,8 +221,10 @@ below says.
   open a ticket in its repository with the label `merge-paused`, spelt so, in small letters. No
   cycle merges once GitHub lists that ticket: each green pull request waits for
   a person. Close the ticket, or take the label off, and cycles merge again.
-  GitHub can take a while to list a label that was just put on, so a cycle that
-  is about to merge may still merge. To be sure, switch merging off: take
+  GitHub takes a moment to list a label that was just put on, so a cycle that
+  is about to merge may still merge. In 21 tries of ours on a small repository
+  it took 4 to 12 seconds; GitHub promises no time. To be sure, switch merging
+  off: take
   `TEHAS_CYCLE_MERGE` out of `instance.env`. That counts for the cycles that
   start from then on. One that runs already read it at its start: put the label
   `needs-human-attention` on its issue or its pull request, which the host reads

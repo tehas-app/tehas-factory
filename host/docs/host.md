@@ -2423,6 +2423,19 @@ What it does not catch:
 - The mask does not remember a secret that was replaced. Delete the old one at
   the code host, or where the model is served: it is valid until then, and logs
   may hold it.
+- A token that stands alone before the `@` of an address, as in
+  `https://<token>@<host>/`, where its form is not one of a known code host, and a
+  password in an address that has a `/` in it. Keep no login in the address of a
+  clone. To look once for what was written before, run this where nobody else sees
+  your screen, for it shows each address as it stands, also out of a database:
+
+  ```
+  grep -raoE "https?://[^[:space:]\"'<>]*[^[:space:]\"'<>/]@[A-Za-z0-9.-]+" ~/tehas/logs ~/tehas/live ~/tehas/state ~/tehas/mcp | sort -u
+  ```
+
+  Many lines are harmless, such as a package with an `@` in its path, or one with
+  `***` in it. What counts is an `@` right before the name of the host, with a login
+  between it and the `://`. Replace each login that you find so.
 
 It is a net for accidents, not a wall.
 

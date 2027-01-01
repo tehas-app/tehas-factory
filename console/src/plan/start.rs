@@ -791,9 +791,10 @@ fn turn_of(
         &sandbox::tokens(),
     )
     .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
-    // pi-rukas writes into the draft why it could not read the default branch.
-    // With its probe on that names the folder and the whole git command; off,
-    // git's first line of error alone. Only its planner reads this switch.
+    // pi-rukas notes why it could not read the default branch. From 3.4.0 on
+    // the draft says that it could not, and no more; off, the run's own note
+    // names no folder and no probe of git either, and the branch is looked up
+    // as with 3.0. Only its planner reads this switch.
     envs.extend(["-e".into(), "PI_ENSEMBLE_PLAN_BASE_PROBE=0".into()]);
     let hosts = sandbox::network(&var("PI_ENSEMBLE_HOST_ALIASES"))
         .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
