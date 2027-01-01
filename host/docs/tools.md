@@ -429,10 +429,12 @@ a law that cannot run fail with its reason, as any value but 0 does:
 TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test it gate_real_laws::
 ```
 
-In the `.pi/work.json` of tehas `verify.fast` is `scripts/verify.sh --changed` and
-`verify.full` is `scripts/verify.sh`, and a cycle's builder checks as `AGENTS.md`
-says. So the whole gate runs before a pull request is ready, and CI runs it again. CI runs the gate strict: there too
-a missing rustfmt or clippy is a failure and not a skip, as under `--full`.
+In the `.pi/work.json` of tehas there is no `verify.fast`, and `verify.full` is
+`scripts/verify.sh --light`; a cycle's builder checks as `AGENTS.md` says. So the
+light gate runs before a pull request is ready. CI runs `scripts/verify.sh --changed`
+on that pull request, and the whole gate on the pull request of the train that takes
+it in. CI runs the gate strict: there too a missing rustfmt or clippy is a failure
+and not a skip, as under `--full`.
 
 `.github/workflows/verify.yml` runs on every pull request into `main` or a
 `release/` branch and on every push to them ([Branches](/tools-releases#branches)).

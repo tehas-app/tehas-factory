@@ -189,7 +189,7 @@ against the standard's rules R1 to R16.
 
 ```
 scripts/verify.sh --changed  # what your change can affect, cheapest step first; stops at the first failure
-scripts/verify.sh --light    # the lean driver's verify.full on a cycle's work, never run by the cycle itself: the crates a file changed in and the tests that name the change; the pull request's checks and the runs after the merge run the rest
+scripts/verify.sh --light    # the lean driver's verify.full on a cycle's work, never run by the cycle itself: the crates a file changed in and the tests that name the change; the checks of its pull request are --changed, and the whole gate runs on the train that takes it in
 scripts/verify.sh            # the whole gate: name lint, ceilings, format, lints, then the shell tests and the workspace's tests side by side (cargo-nextest), the front page's tests where node is
 scripts/verify.sh --full     # the same, and a missing node, rustfmt or clippy fails rather than skips
 ```
@@ -210,9 +210,10 @@ scripts/lean-test.sh <file>   # one call for each test file you wrote or changed
 scripts/test.sh <file> <file>   # the test/*_test.sh files you wrote or changed, all in one call
 ```
 
-Do not run `scripts/verify.sh` in a cycle, in any form: the whole check is
-the driver's, which runs it on your work when you finish. A command of yours
-is cut after 15 minutes, and the gate takes longer than that in a cycle's
+Do not run `scripts/verify.sh` in a cycle, in any form: the driver runs
+`scripts/verify.sh --light` on your work when you finish, and the whole gate
+runs later, on the train that takes your pull request in. A command of yours
+is cut after 15 minutes, and a gate can take longer than that in a cycle's
 container, so it would end with no result. A command that is cut can be run
 again: cargo keeps what it built. Working by hand, run the whole gate once on
 the final state.
