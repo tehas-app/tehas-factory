@@ -11,9 +11,10 @@ over HTTPS. The interface is read only: no request changes anything.
 
 It is off until you switch it on, and it answers only a request that carries one of its keys.
 
-**It is new in 2.4, and nobody has tried to break into it yet.** That comes before the first
-beta. Until then use keys that you can lose, with few rights and a short end date, and let
-nobody reach the port who does not have to:
+**It is new in 2.4.** One of us tried to break into it for about an hour, on v2.4.0-alpha.7, and
+found no way through. Nobody from outside has tried, as far as we know. So use keys that you
+can lose, with few rights and a short end date, and let nobody reach the port who does not
+have to:
 
 - **A factory on a host of its own:** leave the port on the loopback address, and come to it
   through a tunnel.

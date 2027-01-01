@@ -1,7 +1,7 @@
 {
   "schemaVersion": 5,
-  "version": "3.2.0",
-  "commit": "c11b43442c92177b7386fdd7db2202b602a27289",
+  "version": "3.4.0",
+  "commit": "f0d93eb55b8976f707771608d6543d96f929fbdc",
   "contracts": {
     "exitCodes": {
       "version": 3,
@@ -1071,6 +1071,12 @@
       "manifestVersion": 1
     },
     {
+      "name": "PI_ENSEMBLE_LEAN_BASELINE_BASE_SETUP",
+      "type": "boolean",
+      "default": true,
+      "scope": "cycle"
+    },
+    {
       "name": "PI_ENSEMBLE_LEAN_DIRECT_CERTIFY",
       "type": "boolean",
       "default": true,
@@ -1096,6 +1102,12 @@
     },
     {
       "name": "PI_ENSEMBLE_LEAN_FULL_TIER_OPERAND",
+      "type": "boolean",
+      "default": true,
+      "scope": "cycle"
+    },
+    {
+      "name": "PI_ENSEMBLE_LEAN_GLOB_LINEAR",
       "type": "boolean",
       "default": true,
       "scope": "cycle"
@@ -1328,6 +1340,12 @@
       "scope": "install"
     },
     {
+      "name": "PI_ENSEMBLE_PLAN_BASE_PROBE",
+      "type": "boolean",
+      "default": true,
+      "scope": "cycle"
+    },
+    {
       "name": "PI_ENSEMBLE_PLAN_BODY_BYTES",
       "type": "integer",
       "default": 4000,
@@ -1373,6 +1391,12 @@
       "name": "PI_ENSEMBLE_PLAN_SESSION_DIR",
       "type": "path",
       "default": null,
+      "scope": "cycle"
+    },
+    {
+      "name": "PI_ENSEMBLE_PLAN_STRAGGLER_GRACE_MS",
+      "type": "duration-ms",
+      "default": 1014000,
       "scope": "cycle"
     },
     {
@@ -1484,6 +1508,12 @@
     },
     {
       "name": "PI_ENSEMBLE_PUBLIC_HYGIENE",
+      "type": "boolean",
+      "default": true,
+      "scope": "cycle"
+    },
+    {
+      "name": "PI_ENSEMBLE_PYPROJECT_KEYED_WALK",
       "type": "boolean",
       "default": true,
       "scope": "cycle"
@@ -2084,17 +2114,17 @@
   },
   "resources": {
     "host": {
-      "cpus": 128,
+      "cpus": 32,
       "cpuSource": "os",
-      "memoryBytes": 265494388736,
-      "memorySource": "os",
+      "memoryBytes": 68719476736,
+      "memorySource": "cgroup-v2",
       "cgroup": "v2",
-      "pidsMax": 271760
+      "pidsMax": 4096
     },
     "budget": {
-      "workstreamSlots": 247,
-      "verifyConcurrency": 64,
-      "lensSlots": 247
+      "workstreamSlots": 64,
+      "verifyConcurrency": 16,
+      "lensSlots": 4
     },
     "limits": {
       "parallelGroups": {
@@ -2106,11 +2136,11 @@
         "source": "default"
       },
       "verifyConcurrency": {
-        "value": 64,
+        "value": 16,
         "source": "budget"
       },
       "lensConcurrency": {
-        "value": 247,
+        "value": 4,
         "source": "budget"
       },
       "spawnCap": {

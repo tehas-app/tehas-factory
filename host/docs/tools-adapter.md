@@ -644,7 +644,7 @@ says so, and the status stays 0. These differ from gh too:
 
 - `issue list` without `--search` has the issue that changed last first, where
   gh has the newest. With `--label` a question that is not answered ends with
-  1 and prints nothing, never an empty list.
+  1 and prints nothing.
 - `--search` takes words alone. A line with a qualifier (`in:title`), a word
   left out (`-word`), a phrase in quotes, `AND`, `OR` or `NOT` is refused with
   64. It looks in titles and texts, where gh looks in comments too, and the adapter leaves out

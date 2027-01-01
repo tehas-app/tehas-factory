@@ -91,9 +91,8 @@ for the rest. Give it:
 - one outcome, small enough for one pull request,
 - a `## Acceptance criteria` section with checkable items,
 - the files or area involved, if you know them,
-- the manual page the change will touch, and a test only beside the source: the
-  lean driver [takes back](/new-project#the-spec-block-lean-needs) what a run
-  writes in a test file,
+- the manual page the change will touch, and the
+  [tests](/new-project#the-spec-block-lean-needs) you want to see,
 - an `Out of scope` section naming the nearby files it must not touch.
 
 Name the pages even when they seem obvious: the plan fences the
@@ -642,9 +641,23 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
 - It works from the issue's [`pi-spec v1` block](/new-project#the-spec-block-lean-needs)
   alone. Its steps: ready (read the block and the repository's
   [`.pi/work.json`](/new-project#the-lean-drivers-settings) at the base), direct (one
-  developer builds it in a worktree of the run and another finishes it), publish,
-  review (a reviewer writes a check for each finding, and the checks are run), ci
-  and land.
+  developer builds it in a worktree of the run and another finishes it, the gate
+  runs, and two reviewers read the whole change), publish, review (a reviewer
+  writes a check for each finding, and the checks are run), ci and land.
+- It repairs what it can. A red gate gets one session to mend it, and so do the
+  findings of the two reviewers. Where the review proves a serious fault, or the
+  gate is still red, the run goes back to direct, publish and review, at most
+  three times. Each of these costs a session and one more run of the project's gate,
+  and behind it the change is read whole again, in up to seven sessions more, all
+  within the cycle's time limit. So with a long gate a cycle can take much longer
+  than one that finds nothing, and can end at the limit.
+- Merging by itself is off unless you switch it on. Read the list of findings in
+  each pull request before you merge, also in one that is marked ready. It can be
+  ready with a serious finding that no check proved, and with a proven one of
+  grade HIGH that the old code has too, where lean had no repair left. A proven
+  finding of grade CRITICAL, and a proven serious fault that the change itself
+  brings, hold it back. The list stands in the pull request, or in a comment on
+  it that says "None of them holds the change".
 - It ends one of three ways. Landed: lean merged the pull request (exit 0).
   Handed back: lean stopped and says why (exit 10); tehas parks the issue with
   that reason, or, for a green pull request lean calls `ready`, moves it to
@@ -846,53 +859,16 @@ The shadow that decided beside the bash report is gone with it.
 ## 4. Review and merge
 
 The pull request comes from the bot (the factory's app or bot account) against the product's default
-branch (in the example, `main`). It has passed the product's fast gate, its
-full gate, its smoke command and pi-rukas's six-pass review, but none of those
-is a human reading the diff. Nothing merges on its own.
+branch (in the example, `main`). One whose issue is in `tehas:awaiting-merge` has passed the project's
+gate, lean's review and the checks of the pull request, but none of those is a human reading the diff.
+Merging by itself is off unless you switch it on.
 
-Each finding of the six-pass review has a severity: CRITICAL, HIGH, MEDIUM or
-LOW. Which severity stops a cycle is the product's decision, not the reviewer's
-and not pi-rukas's. pi-rukas reads it from the product repository's doctrine
-(`AGENTS.md`, or `CLAUDE.md` when the product has one), at the commit the cycle
-started from, so a cycle cannot lower its own bar mid-run. Where the doctrine
-states none, pi-rukas takes its own default, which is HIGH from v0.14.50 and was
-MEDIUM up to v0.14.49. This repository's `AGENTS.md` states no bar, because rule
-7 gives that file to a person, so a cycle here blocks at HIGH: pi-rukas's
-default is what applies today. The bar the platform repository decided is
-recorded in `docs/adr/0002-review-severity-policy.md`, a record in the source
-rather than a file on a host; the ADR still names MEDIUM, the bar of the
-pi-rukas release that defaulted to it, so a person updating it to HIGH and
-adding the sentence below to `AGENTS.md` is what makes the decided bar the one a
-cycle reads. A finding at the bar or above sends the change
-back to a fix step and the review runs again, up to two rounds from pi-rukas
-v0.14.49 (three before it). Only LOW findings may be
-deferred: they are notes on the pull request and start no fix round. A CRITICAL
-finding blocks whatever the bar says.
-
-The sentence `AGENTS.md` has to carry is one pi-rukas can read: one sentence
-that names the bar with a relation, `This repository blocks at HIGH severity and
-above.` pi-rukas takes
-the severity out of the sentence the judge quotes and checks that sentence
-against the file word for word, so a paraphrase that names the severities
-without the relation is a silent no-op and the cycle takes the default again.
-While the sentence is missing a cycle's log records the verdict as `unstated`.
-
-An instance can set the bar itself with `PI_ENSEMBLE_REVIEW_THRESHOLD`, which
-wins over what the product says (see [Commands](/tools#instance-settings)).
-tehas passes that line through without checking it, and pi-rukas honours it only
-when it reads as one of the four severities: a value that is not one of them is
-ignored, not refused with 78. With neither, pi-rukas's default: MEDIUM up to
-v0.14.49, HIGH from v0.14.50. Because the default moved, the
-[`runs` table](/analytics#runs) keeps the pi-rukas version of each run,
-so runs of the two bars can be told apart.
-
-Two rounds is the most a review takes from pi-rukas v0.14.49, three before it.
-A CRITICAL finding parks the cycle. A round cap reached with only MEDIUM and
-HIGH findings left, an approving
-adversarial review, and those findings posted as a comment on the pull request,
-carries on to the gate with the findings named on the pull request instead of
-parking; a post that fails parks. A review that runs out of its time budget
-parks whatever the findings are.
+Read the list of findings before you merge. Which findings the review mends, which hold a pull request
+back and which it only lists is told under [Choosing the driver](#choosing-the-driver), in "What a lean
+run does". Only findings of grade CRITICAL and HIGH can hold one back, and only when a check proved
+them. That is fixed in pi-rukas: no sentence of `AGENTS.md` and no setting of an instance moves it
+for a cycle. What `PI_ENSEMBLE_REVIEW_THRESHOLD` still does stands in
+[Commands](/tools#instance-settings).
 
 A pull request that waits while other work merges may start to conflict with
 the branch. Where the instance turns [refreshes](#refreshes) on, the factory
@@ -1753,7 +1729,7 @@ Every planning session gives the
 planner the issue brief, `~/tehas/lib/issue-brief.md`, after the issue's
 text. It says what a plan must be, since it may become the issue's own text:
 grounded in the code first, its files by exact path, acceptance criteria that
-say what can be seen to happen and ask for a test only beside the source, what
+say what can be seen to happen or what a test shows, what
 is out of scope, decisions and not options,
 nothing under `.github/` or `.pi/`, and no inventory of the request. Its title
 starts with its classification as a conventional-commit type, `feat:`, `fix:`,
@@ -2253,7 +2229,7 @@ exits 78.
   every slot can be used while two pull requests wait. Unreviewed pull
   requests are the queue you control.
 - A self-hosted model endpoint has few real slots per model, so a cycle takes
-  a while; the six-pass review is the slowest part.
+  a while.
 
 - No new cycle while the branch is red, when the instance sets
   `TEHAS_BRANCH_CHECK`: each poll asks the adapter for that check on the head
@@ -2321,8 +2297,8 @@ cycle ends one step later:
 Reckon it before you set them. With 21600 seconds and a gate that starts 90 minutes into the cycle,
 all runs together have 119 minutes and one run of the roster has 59. A roster of 45 minutes, at the change
 and at its base, a `verify.fast` of 5 and a `verify.full` of 45 make 140, and are cut, though
-each is far below its own bound. A red gate can also bring one more round of work and the whole gate
-once more.
+each is far below its own bound. A red gate, or a fault that the review proved, can also bring up to
+three more rounds of work, each with the whole gate once more.
 
 When the roster's run was green and was the same command as `verify.full`, or ran the whole tree
 with the same runner, the gate after the build does not run `verify.full` as well.
@@ -2977,7 +2953,7 @@ api`](/api#tehas-api) names it `millwright`.
   `park_reason` and `failure_kind` 40 of `[a-z-]`, `failure_cause` 60 of the
   set of `cap`). Of a lean cycle `step` is the one before it handed the issue
   back, such as `ci`, and when its own check was red the cause is
-  `ci:full`, the one check that pi-rukas 3.0 and 3.2 name, so two stops on it have the
+  `ci:full`, the one check that pi-rukas 3.0 to 3.4 name, so two stops on it have the
   same `sig`. Two parks with the same
   `sig` stopped the same way. The free text of a park stays out of the
   marker. Only the bot's comments count: a reader ignores the line in

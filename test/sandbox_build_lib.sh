@@ -62,7 +62,7 @@ t_stub git 'if [ "$1" = -C ]; then
 fi
 [ -e "$T/fx/head" ] || exit 2
 case "$*" in
-  *--tags*) printf "%s\trefs/tags/v3.2.9\n%s\trefs/tags/v3.2.80\n" "$(printf "c%.0s" {1..40})" "$(cat "$T/fx/head")" ;;
+  *--tags*) printf "%s\trefs/tags/v3.4.9\n%s\trefs/tags/v3.4.80\n" "$(printf "c%.0s" {1..40})" "$(cat "$T/fx/head")" ;;
   *) printf "%s\trefs/heads/main\n" "$(cat "$T/fx/head")" ;;
 esac'
 t_stub docker 'case "$1" in

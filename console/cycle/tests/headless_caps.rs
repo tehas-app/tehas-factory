@@ -40,10 +40,10 @@ fn rcaps_3_0() -> String {
     read(fixture("headless-3.0.0").join("capabilities.json"))
 }
 
-/// The --capabilities answer of the v3.2.0 release (c11b434), as its
-/// bin/pi-rukas-headless prints it in a base image built from that commit.
-fn rcaps_3_2() -> String {
-    read(fixture("headless-3.2.0").join("capabilities.json"))
+/// The --capabilities answer of the v3.4.0 release, as its
+/// bin/pi-rukas-headless prints it in a container with a cycle's limits.
+fn rcaps_3_4() -> String {
+    read(fixture("headless-3.4.0").join("capabilities.json"))
 }
 
 /// `caps unsupported <flags> <names> <features>` of an answer.
@@ -122,16 +122,16 @@ fn the_runner_of_v300_takes_a_cycle_and_names_the_settings_it_dropped() {
     );
 }
 
-/// The runner of 3.2 publishes the exit codes as version 3, which adds the code
-/// of its verb merge-audit alone, and takes what a cycle gives one of 3.0.
+/// The runner of 3.4 publishes the exit codes as version 3, which adds the code
+/// of its verbs merge-check and merge-audit, and takes what a cycle gives one of 3.0.
 #[test]
-fn the_runner_of_v320_takes_a_cycle_as_the_one_of_v300_does() {
+fn the_runner_of_v340_takes_a_cycle_as_the_one_of_v300_does() {
     let given = format!(
         "{GIVEN} PI_ENSEMBLE_EXTRA_IMAGE_DIRS PI_ENSEMBLE_HANDOFF_CHANNEL PI_ENSEMBLE_HANDOFF_TIMEOUT_MS PI_ENSEMBLE_CYCLE_DEADLINE
   PI_ENSEMBLE_VERIFY_CONCURRENCY PI_ENSEMBLE_SPAWN_TIMEOUT_MS PI_ENSEMBLE_LEAN_DIRECT_LAND PI_ENSEMBLE_LEAN_MERGE"
     );
     let features = "leanHandoffHost leanDeadline";
-    let answer = rcaps_3_2();
+    let answer = rcaps_3_4();
     assert!(answer.contains("\"unchecked\": 20"), "{answer}");
     for flags in [
         "--timeout 360 --json --continue-pr",
@@ -181,23 +181,23 @@ fn settable_in_1_0() -> Vec<String> {
     all
 }
 
-/// The page of the update lists the settings that pi-rukas 1.0 took and 3.0
+/// The page of the update lists the settings that pi-rukas 1.0 took and 3.4
 /// refuses, all of them and no other.
 #[test]
-fn the_update_page_lists_every_setting_of_1_0_the_runner_of_v300_refuses() {
+fn the_update_page_lists_every_setting_of_1_0_the_runner_of_v340_refuses() {
     let page = read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../host/docs/tools-update.md"
     ));
     let (_, step) = page
-        .split_once("Take out the pi-rukas settings that 3.0 does not have")
+        .split_once("Take out the pi-rukas settings that 3.4 does not have")
         .unwrap();
     let (step, _) = step.split_once("\n\n").unwrap();
     let listed: Vec<&str> = step
         .split('`')
         .filter(|w| w.starts_with("PI_ENSEMBLE_"))
         .collect();
-    let said = unsupported(&rcaps_3_0(), "", &settable_in_1_0().join(" "), "").out;
+    let said = unsupported(&rcaps_3_4(), "", &settable_in_1_0().join(" "), "").out;
     let mut refused: Vec<&str> = said
         .lines()
         .map(|l| l.strip_prefix("the input ").unwrap())

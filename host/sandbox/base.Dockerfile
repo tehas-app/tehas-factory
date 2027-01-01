@@ -275,7 +275,7 @@ RUN cd ${PI_ENSEMBLE_DIR}/extension && bun install --frozen-lockfile && rm -rf /
 # container is given the host's, read-only.
 RUN cd ${PI_ENSEMBLE_DIR} && bash build.sh standard
 # The prompts lean starts its seats with.
-RUN for role in developer explore code-review-specialist; do \
+RUN for role in developer explore adversarial-developer code-review-specialist; do \
       test -s "${PI_ENSEMBLE_DIR}/dist/prompts/standard/$role.md" \
       || { echo "base: ${PI_ENSEMBLE_DIR}/dist/prompts/standard/$role.md is missing or empty: lean starts its $role with it, and pi-rukas's build.sh did not write it" >&2; exit 1; }; \
     done
