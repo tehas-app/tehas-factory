@@ -17,7 +17,7 @@ pub mod replies;
 pub mod words;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -618,6 +618,8 @@ pub struct World {
     /// environment whole, as the poll's mask does, puts a pair in itself.
     pub odd: RefCell<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
     held: RefCell<Vec<File>>,
+    /// The dispatcher's clock at the last run: each run is a second on.
+    clock: Cell<i64>,
 }
 
 impl World {
@@ -666,6 +668,7 @@ impl World {
             always: RefCell::new(vec![]),
             odd: RefCell::new(vec![]),
             held: RefCell::new(vec![]),
+            clock: Cell::new(0),
         };
         for name in tehas_core::testing::DENIED {
             write_exe(
@@ -1068,10 +1071,25 @@ impl World {
             // The slice check of every run waits long enough for a slow
             // machine; the bound's own laws name short waits of their own.
             .env("TEHAS_SLICE_WAIT", "120")
+            .env("TEHAS_DISPATCH_TEST_NOW", self.tick().to_string())
             .envs(self.env.borrow().iter().map(|(k, v)| (k, v)))
             .envs(self.always.borrow().iter().map(|(k, v)| (k, v)))
             .envs(self.odd.borrow().iter().map(|(k, v)| (k, v)));
         c
+    }
+
+    /// The dispatcher's time at the next run: a second after the last run's,
+    /// and never behind the host's clock. A change a test makes at this time
+    /// is newer than every run before it.
+    pub fn now(&self) -> i64 {
+        (self.clock.get() + 1).max(tehas_core::time::now())
+    }
+
+    /// Moves the dispatcher's clock to the next run's time.
+    fn tick(&self) -> i64 {
+        let at = self.now();
+        self.clock.set(at);
+        at
     }
 
     /// `tehasbot dispatch <words>`, through the console as on a host.
