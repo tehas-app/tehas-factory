@@ -1133,7 +1133,19 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         // no two files share one and the block reads back the right log.
         let key = out.join(rel(t));
         let limit = limit.of(&rel(t).to_string_lossy());
-        if let Err(msg) = pool.run(&key, &out, &limit, &["bash".as_ref(), t.as_os_str()]) {
+        // Through cached-step, which replays a pass the file had on the same
+        // inputs (src/cached_step.rs).
+        let name = rel(t).into_os_string();
+        let cmd = [
+            recorder.as_os_str(),
+            "cached-step".as_ref(),
+            "--name".as_ref(),
+            &name,
+            "--".as_ref(),
+            "bash".as_ref(),
+            t.as_os_str(),
+        ];
+        if let Err(msg) = pool.run(&key, &out, &limit, &cmd) {
             eprintln!("{msg}");
             return 2;
         }
@@ -1185,6 +1197,7 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
     }
 
     let mut cases: u128 = 0;
+    let mut kept = 0;
     let mut slow: Vec<(u128, String)> = Vec::new();
     let mut bad: Vec<Bad> = Vec::new();
     let mut bad_keys: Vec<PathBuf> = Vec::new();
@@ -1198,6 +1211,7 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         match &log {
             Ok(log) => {
                 put(log);
+                kept += usize::from(log.starts_with(b"kept: "));
                 if let Some(n) = cases_in(log) {
                     cases = cases.saturating_add(n);
                     counted = true;
@@ -1231,6 +1245,13 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         putln("test.sh: the slowest files:");
         for line in slowest(&slow, slowest_of) {
             putln(&line);
+        }
+        // Last of the kept lines, the one scripts/verify.sh puts on its own.
+        if kept > 0 {
+            putln(&format!(
+                "kept: {kept} of {} test files passed before on the same inputs",
+                tests.len()
+            ));
         }
     }
 
