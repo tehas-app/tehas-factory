@@ -438,6 +438,7 @@ fn fetch_release(tag: &str) -> Option<Vec<u8>> {
     let dir = std::env::temp_dir().join(format!("tehas-adapter-vet-fetch-{}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
     let status = std::process::Command::new("curl")
+        .arg("-q")
         .arg("-fsSL")
         .arg("--retry")
         .arg("5")

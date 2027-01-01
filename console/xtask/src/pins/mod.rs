@@ -377,6 +377,7 @@ impl World for Curl<'_> {
     fn get(&self, url: &str) -> Result<Vec<u8>, String> {
         let out = Command::new(self.curl)
             .args([
+                "-q",
                 "-fsSL",
                 "--max-time",
                 "600",

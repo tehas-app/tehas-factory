@@ -1150,6 +1150,60 @@ fn no_curl_of_a_release_reads_a_curlrc() {
     }
 }
 
+/// The places of `code` that start curl with another first argument than `-q`,
+/// each with the text that stands in its place.
+fn starts_with_a_curlrc(code: &str) -> Vec<&str> {
+    const STARTS: [&str; 4] = [
+        "::new(\"curl\")",
+        "::new(self.curl)",
+        "run_input(\"curl\", args",
+        "\"curl\".into()",
+    ];
+    let starts = STARTS
+        .iter()
+        .flat_map(|s| code.match_indices(s).map(|(at, _)| &code[at + s.len()..]));
+    let first = starts.map(|rest| rest.split('"').nth(1).unwrap_or(""));
+    first.filter(|word| *word != "-q").collect()
+}
+
+/// The Rust code that starts curl gives it `-q` first, so that nothing of the
+/// account's `~/.curlrc` changes what is asked, or where the answer goes.
+#[test]
+fn no_curl_that_a_program_starts_reads_a_curlrc() {
+    let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for (file, runs) in [
+        ("core/src/models.rs", "::new(\"curl\")"),
+        (
+            "dispatch/src/read/models.rs",
+            "[&[\"-q\".to_string()], args].concat();\n        let r = run_input(\"curl\", &own,",
+        ),
+        ("ops/src/github.rs", "::new(\"curl\")"),
+        ("ops/src/plugin/review.rs", "\"curl\".into()"),
+        ("xtask/src/adapter_fetch.rs", "::new(\"curl\")"),
+        ("xtask/src/adapter_vet.rs", "::new(\"curl\")"),
+        ("xtask/src/pins/mod.rs", "::new(self.curl)"),
+    ] {
+        let code = fs::read_to_string(console.join(file)).unwrap();
+        assert!(code.contains(runs), "{file} starts no curl as {runs:?}");
+    }
+    let mut folders = vec![console];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy();
+            if path.is_dir() && !["target", "tests"].contains(&&*name) {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") && name != "tests.rs" {
+                let code = fs::read_to_string(&path).unwrap();
+                let none: [&str; 0] = [];
+                assert_eq!(starts_with_a_curlrc(&code), none, "{}", path.display());
+            }
+        }
+    }
+    let bare = "Command::new(\"curl\")\n    .arg(\"-fsSL\")";
+    assert_eq!(starts_with_a_curlrc(bare), ["-fsSL"]);
+}
+
 /// Where a workflow lets curl take another answer than the one it asks for: a
 /// certificate that is not looked at, a proxy, or a way on to another address.
 /// A download follows one, by https alone, and is held to its sum.

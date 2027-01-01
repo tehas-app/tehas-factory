@@ -298,8 +298,8 @@ const LOCATORS: [&str; 7] = ["owner", "name", "repo", "org", "user", "account", 
 /// the instance's word and the credential ports' client, code and link,
 /// as the plugin's table of its credential routes binds each to one
 /// route. The host fills each whole, so each stands bare alone: never
-/// inside a list, never with a `?`, never as an intent field's ty, and
-/// only on a variable whose source the host fills itself.
+/// inside a list, never with a `?`, never as the ty of an intent field
+/// or of a query key, and only on a variable whose source the host fills itself.
 const CREDENTIAL_WORDS: [&str; 4] = ["word", "client", "code", "link"];
 
 /// What serde reads: private, so only [`super::read`] builds the types
@@ -763,6 +763,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         }
         if r.keys.iter().any(|(_, ty_word)| !ty(ty_word)) {
             return say("a key's ty is a word of host/docs/contract.md");
+        }
+        // A key's value comes from the plugin's request, none from the host.
+        if (r.keys.iter()).any(|(_, ty)| CREDENTIAL_WORDS.contains(&ty.as_str())) {
+            return say("a key's ty names no credential word of the host");
         }
         if r.when
             .as_ref()
@@ -1777,11 +1781,10 @@ mod tests {
             &[("q", "text(256)"), ("title", " text(10)")][..],
             &[("q", "text(256)"), ("title", "Text (10)")][..],
         ] {
-            assert_eq!(
-                rest_at("/search/issues", keys).as_deref(),
-                Some(WHY),
-                "{keys:?}"
-            );
+            for path in ["/search/issues", "/items/{owner}"] {
+                let said = rest_at(path, keys);
+                assert_eq!(said.as_deref(), Some(WHY), "{path} {keys:?}");
+            }
         }
         assert_eq!(
             rest_at(
@@ -1800,6 +1803,18 @@ mod tests {
             refused(api("adapter-routes.sample.json").to_string().as_bytes()),
             None
         );
+    }
+
+    /// The host fills its four words itself: a key's type is none of them, at any path.
+    #[test]
+    fn a_key_takes_no_credential_word() {
+        const WHY: &str = "a key's ty names no credential word of the host, as api/adapter-routes.schema.json has it";
+        for word in ["word", "client", "code", "link"] {
+            for path in ["/search/issues", "/items/{owner}"] {
+                let said = rest_at(path, &[("q", "text(256)"), ("title", word)]);
+                assert_eq!(said.as_deref(), Some(WHY), "{word} at {path}");
+            }
+        }
     }
 
     /// The path of the sample's route of kind GraphQL.

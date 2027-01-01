@@ -2539,7 +2539,9 @@ above.
   on a variable whose `source` is `instance`, `taken` or `holder`, the
   rows the credential ports answer, never on `adapter`, `argument` or
   `intent`, never inside `list()`, never with a `?` after it, and never
-  as the `ty` of an intent field. A variable's
+  as the `ty` of an intent field. From 2.5 a table with one of them as the
+  type of a query key is refused when it is read, by `tehas plugin check`
+  too. A variable's
   `source` is `instance`, `argument`, `intent`, `adapter`, `carried`,
   `taken` or `holder`: `instance`, `argument` and `intent` are filled by
   the host, `intent` being a field of the call's typed intent, `adapter`

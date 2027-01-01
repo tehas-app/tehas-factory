@@ -313,9 +313,11 @@ fn in_force(host: &ModelFile, own: &ModelFile) -> Result<(), String> {
     }
 }
 
-/// curl with these arguments and the text on its standard input.
+/// curl with these arguments and the text on its standard input, without the
+/// account's `~/.curlrc`.
 pub fn curl(args: &[String], input: &str) -> Result<String, NoAnswer> {
     let Ok(mut child) = Command::new("curl")
+        .arg("-q")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

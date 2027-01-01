@@ -35,10 +35,12 @@ impl Models {
     }
 }
 
-/// The model server, asked through curl under this program's bounds.
+/// The model server, asked through curl under this program's bounds and
+/// without the account's `~/.curlrc`.
 pub fn server() -> impl ModelServer {
     CurlModels::new(|args: &[String], input: &str, bound| {
-        let r = run_input("curl", args, Some(input), bound);
+        let own = [&["-q".to_string()], args].concat();
+        let r = run_input("curl", &own, Some(input), bound);
         models::answered(r.status, r.out, r.err)
     })
 }

@@ -209,6 +209,7 @@ fn parse_pin(text: &str) -> Result<AdapterPin, String> {
 fn download(tag: &str, asset: &str, dir: &Path) -> Result<(), (u8, String)> {
     let url = format!("https://github.com/{PLUGIN_REPO}/releases/download/{tag}/{asset}");
     let status = std::process::Command::new("curl")
+        .arg("-q")
         .arg("-fsSL")
         .arg("--retry")
         .arg("5")

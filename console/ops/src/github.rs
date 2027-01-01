@@ -211,6 +211,7 @@ fn curl_config(
     };
     let mut child = Command::new("curl")
         .args([
+            "-q",
             "-fsS",
             "--max-time",
             "30",
