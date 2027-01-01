@@ -1410,7 +1410,7 @@ fn a_build_that_ignores_its_term_is_killed_and_the_update_still_answers() {
     has(
         &h.calls("timeout"),
         &format!(
-            "-k 60 1800 {}/sandbox/build.sh --if-moved",
+            "-k 60 7200 {}/sandbox/build.sh --if-moved",
             h.home.display()
         ),
     );

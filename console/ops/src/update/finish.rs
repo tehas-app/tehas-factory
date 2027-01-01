@@ -35,8 +35,8 @@ pub(super) const INSTALL_LIMIT: u32 = 1800;
 const COMPOSE_LIMIT: u32 = 180;
 /// systemctl daemon-reload, is-active and restart.
 const SYSTEMD_LIMIT: u32 = 60;
-/// The sandbox image build.
-const BUILD_LIMIT: u32 = 1800;
+/// The sandbox image build. From nothing it took 46 minutes on a slow disk.
+const BUILD_LIMIT: u32 = 7200;
 /// tehas labels: one label made per label of this version.
 const LABELS_LIMIT: u32 = 120;
 

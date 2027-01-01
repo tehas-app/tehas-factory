@@ -877,8 +877,9 @@ it first.
 
 Every call outside the command has a limit, and hitting it fails saying how long:
 120s for the fetch, 1800s for install.sh (copies, dependency check and its one
-call to a remote), 180s for Docker, 60s for systemctl, 1800s for the sandbox
-build. An `install.sh --check` stopped at its limit has copied nothing, and the
+call to a remote), 180s for Docker, 60s for systemctl, 7200s (two hours) for the
+sandbox build. A build that is an owed follow-up and is stopped at its limit
+stays owed, and `tehas update --pending` runs it again. An `install.sh --check` stopped at its limit has copied nothing, and the
 line says so. `tehas update --check` does not run the shell tests; run
 `./install.sh --check --tests` by hand for them.
 

@@ -9,7 +9,8 @@
 - A planning session whose issue has only a word for a kind of work as its title, such as `Bug`, asks for a title that names the change, and for a new session.
 - A planning turn sets `PI_ENSEMBLE_PLAN_BASE_PROBE=0`, whatever `instance.env` says: a draft that could not read the default branch gives git's first line of error as the reason, as with pi-rukas 3.0, without the folder and the git command that 3.4 would add.
 - Before a cycle merges, pi-rukas asks for an open issue with the label `merge-paused` and does not merge while one is open, or while it cannot ask. The `gh` of a cycle answers it: `issue list` takes `--label`, which narrows the list before the limit, and a question it cannot answer ends with an error, never with an empty list.
-- The time limits stay as they were: the cycle's deadline, `TEHAS_CHILD_TIMEOUT` for each session and `verify.tierMinutes` of `.pi/work.json` for each check.
+- `tehas update` gives the build of the sandbox image two hours, before 30 minutes. This update builds the image anew on every host, and on a slow disk that can take longer than 30 minutes. A build that is stopped all the same stays owed: run `tehas update --pending`.
+- The time limits of a cycle stay as they were: the cycle's deadline, `TEHAS_CHILD_TIMEOUT` for each session and `verify.tierMinutes` of `.pi/work.json` for each check.
 
 ### Adopter action
 
