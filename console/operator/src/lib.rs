@@ -42,7 +42,7 @@
 //! The laws are in `tests/it/limits.rs`, `tests/it/fs_laws.rs`,
 //! `tests/it/log_laws.rs`, `tests/it/git_laws.rs` and `tests/it/model_laws.rs`, on
 //! WAT components, in `tests/it/vet_laws.rs`, in `tests/it/nofollow_laws.rs`
-//! and `tests/it/walk_laws.rs` for the opens that follow no link (the
+//! and `tests/walk_laws.rs` for the opens that follow no link (the
 //! fallback walk stands in a binary of its own, its switch being one of
 //! the whole process), in `tests/it/rundir_laws.rs` for the run directories
 //! the door places, and in `tests/it/service_laws.rs` and `tests/it/ask_laws.rs`

@@ -1,5 +1,6 @@
 //! The operator's tests, one program: a module per law file, so a change
-//! in a crate they read links one program instead of one per file.
+//! in a crate they read links one program instead of one per file. The walk
+//! laws stand apart, in tests/walk_laws.rs: they switch the whole process.
 
 mod clone_git;
 mod door_keeper;
@@ -31,5 +32,4 @@ mod settle_laws;
 mod supervise_laws;
 mod tool_laws;
 mod vet_laws;
-mod walk_laws;
 mod wasi_laws;
