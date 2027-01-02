@@ -93,9 +93,6 @@ toml = { version = "1.2.2", default-features = false, features = ["parse", "serd
 # (tehas-app/tehas-factory#4792), so the helper and its crate are always
 # built, never held behind a feature.
 sha2 = "0.10"
-# The headings and HTML of a plugin's skill as CommonMark reads them
-# (src/plugin/skill.rs), with no feature: only the parser.
-pulldown-cmark = { version = "0.13", default-features = false }
 # The opens of `git.status` (src/plugin/gitcall.rs): each part of a work
 # tree path opened from the one before, no symbolic link followed, and
 # the stat data of the open file, with no unsafe code. The limits of the
@@ -133,10 +130,6 @@ sigstore-crypto = { version = "=0.18.0", default-features = false, features = ["
 rustix = { version = "1", default-features = false, features = ["pipe"] }
 # The rule of a copied text, which each reader's tests hold it to.
 tehas-plugin-manifest = { path = "../plugin-manifest", features = ["testing"] }
-# A second reader of CommonMark, which the skill's tests hold the text a
-# chat gets to (src/plugin/skill.rs), with no feature. Tests only: a build
-# for shipping leaves it out.
-comrak = { version = "=0.28.0", default-features = false }
 
 # Kani proofs sit in #[cfg(kani)] modules; the Kani job of
 # the release gate (.github/workflows/release-gate.yml) runs them.

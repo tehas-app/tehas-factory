@@ -467,7 +467,7 @@ pub struct Manifest {
     /// The skill files, each a path under `skills/`; one named by its
     /// folder is here as its [`SKILL_FILE`]. A skill's about and its
     /// chats are in the file's own frontmatter (#3371), read by
-    /// tehas-core's `plugin::skill::read`.
+    /// tehas-plugin-host's `skill::read`.
     pub skills: Vec<String>,
     pub hooks: Vec<Hook>,
     pub wasm: Vec<Module>,

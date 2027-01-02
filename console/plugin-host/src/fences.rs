@@ -27,7 +27,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::plugin::{supervise, unit};
+use tehas_core::plugin::{supervise, unit};
 
 /// Where the kernel tells of its processes.
 pub const PROC: &str = "/proc";
@@ -451,8 +451,8 @@ fn reaches(process: &Path, read: &dyn Fn(&Path) -> io::Result<String>) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
-    use crate::testing::{write_exe, SYSTEMCTL_BIN};
+    use tehas_core::testdir::TestDir;
+    use tehas_core::testing::{write_exe, SYSTEMCTL_BIN};
 
     const UNIT: &str = "tehas-op-0a1b2c3d.service";
     const NAMED: &str = "echo ExecMainStatus=0; echo NoNewPrivileges=yes; echo PrivateNetwork=yes";

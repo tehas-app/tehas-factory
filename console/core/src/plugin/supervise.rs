@@ -154,7 +154,7 @@ pub fn unit_status(program: &Path, unit: &str) -> Option<Report> {
 
 /// The lines `<name>=<value>` systemd shows of `unit` for `names`, asked of
 /// the given reader under the bound. None when it fails or does not answer.
-pub(crate) fn shown(program: &Path, unit: &str, names: &[&str]) -> Option<String> {
+pub fn shown(program: &Path, unit: &str, names: &[&str]) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(["show", unit])
         .args(names.iter().flat_map(|name| ["-p", *name]));
