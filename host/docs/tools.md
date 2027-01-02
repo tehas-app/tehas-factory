@@ -388,7 +388,9 @@ all test programs in one pool, where its version is the `NEXTEST_VERSION` of
 Anywhere else `cargo test` runs them, one program after the other, and a
 `note` line says so; in CI a missing nextest is a failure. The tests that
 failed in the last run on the same build directory run first in a run that
-stops, and each nextest run names its five slowest tests. The shell tests keep
+stops, and each nextest run names every test over 30 seconds, slowest first.
+Past 20 such tests it names the 20 slowest and counts the rest in a
+`note  slow tests: N more over 30 s` line. The shell tests keep
 their scratch in memory, under `/dev/shm`, where the mount, the host and the
 container's ceiling all have 24 GiB for it (`TEHAS_VERIFY_MEMORY_GB`), and
 beside the build elsewhere. `TEHAS_VERIFY_MEMORY` names another mount, or none
