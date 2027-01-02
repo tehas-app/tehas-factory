@@ -72,16 +72,9 @@ impl Limit {
         if self.same(cycles, plan, reason) {
             return self.set.clone();
         }
-        Some(self.next_set(now))
-    }
-
-    /// The `set` of a write that must invalidate the identity read before it,
-    /// even when its cycles, plan and reason are unchanged. A drain uses this
-    /// so an old conditional `set` cannot replace its drain.
-    pub fn next_set(&self, now: i64) -> String {
         let there = self.set.as_deref().and_then(crate::time::from_iso);
         let at = there.map_or(now, |there| now.max(there.saturating_add(1)));
-        crate::time::iso(at)
+        Some(crate::time::iso(at))
     }
 
     /// The reading as one compact object, `state` first: the object

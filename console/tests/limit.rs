@@ -88,6 +88,15 @@ fn help_names_the_condition_its_status_and_release() {
 }
 
 #[test]
+fn the_contract_names_the_condition_its_status_and_release() {
+    let page = read(&root().join("host/docs/contract.md"));
+    let part = page.split("\n### tehas limit\n").nth(1).unwrap();
+    let part = part.split("\n### ").next().unwrap();
+    has(part, "\n| 3 | An `--if-set` condition did not match;");
+    has(part, "From v2.5.0, `tehas limit set --if-set TIME`");
+}
+
+#[test]
 fn no_limit_is_none_in_words_and_as_json() {
     let (w, s) = host("none");
     let r = limit(&w, &[]);
@@ -268,6 +277,7 @@ fn bad_arguments_are_64_and_write_nothing() {
         last = r.out;
     }
     has(&last, "usage: tehas limit");
+    has(&last, "[--if-set TIME|none]");
     wrote_nothing(&s);
 }
 

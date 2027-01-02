@@ -377,12 +377,13 @@ prints the same object in place of its words; `clear` takes none.
 
 From v2.5.0, `tehas limit set --if-set TIME` writes only when the limit there
 has that `set`; `--if-set none` writes only when there is no limit. A renewal
-that moves only `until` keeps its `set` and still matches. A different limit,
-a cleared limit, a limit without a readable `set`, or an unreadable one does
-not match: nothing is written, no event is raised and no poll is asked, the
-limit as it is is printed, and the command exits 3. The read, comparison and
-write share a lock with `set`, `clear` and `drain`; a lock held for more than
-10 seconds ends with 1 and changes nothing.
+that moves only `until` keeps its `set` and still matches. A drain over a drain
+keeps its `set` too, so the condition does not see that it was asked for again.
+A different limit, a cleared limit, a limit without a readable `set`, or an
+unreadable one does not match: nothing is written, no event is raised and no
+poll is asked, the limit as it is is printed, and the command exits 3. The
+read, comparison and write share a lock with `set`, `clear` and `drain`; a lock
+held for more than 10 seconds ends with 1 and changes nothing.
 
 `api/limit.schema.json` in the source says what the object holds, and
 `api/limit.sample.json`, `api/limit.expired.json`, `api/limit.empty.json` and
@@ -398,7 +399,7 @@ only `api` and `state`.
 | `plan` | `false`: no new planning session. An answer to a planning question still runs: someone is waiting on it |
 | `until` | When it expires, in the form `2026-10-17T15:00:20Z`: 20 characters, the month 01 to 12, the day 01 to 31, the hour to 23, the minute and second to 59, or 60 for the second. Left out when it lasts until cleared. An `until` of another shape makes the limit `unreadable` |
 | `reason` | Shown as the hold's reason. One line of at most 200 characters, counted as characters; control characters become spaces. Left out when empty |
-| `set` | When the limit was written, in the form of `until`. An ordinary `set` of the same limit keeps it: the same limit is the same `cycles`, `plan` and `reason`, so a `set` that only moves `until` keeps it too, and so does setting an expired limit again. A drain takes a new `set` even when its values are unchanged. Any other limit takes the time it is written at, or the second after the `set` of the limit it replaces when that is no earlier: `set` is a whole second, and two limits never share one. Left out with no limit, with an unreadable one, and for a limit tehas 1.4 or older wrote, until that limit changes. `tehas limit --json`, `tehas limit set --json` and [`tehas drain --json`](#tehas-drain) print it; the `limit` of `tehas status --json` does not. A `set` in the file that is not a time of that form, or names a day its month does not have or a second 60, makes the limit `unreadable` |
+| `set` | When the limit was written, in the form of `until`. The same limit set again keeps it: the same limit is the same `cycles`, `plan` and `reason`, so a `set` that only moves `until` keeps it too, and so does setting an expired limit again. Any other limit takes the time it is written at, or the second after the `set` of the limit it replaces when that is no earlier: `set` is a whole second, and two limits never share one. Left out with no limit, with an unreadable one, and for a limit tehas 1.4 or older wrote, until that limit changes. `tehas limit --json`, `tehas limit set --json` and [`tehas drain --json`](#tehas-drain) print it; the `limit` of `tehas status --json` does not. A `set` in the file that is not a time of that form, or names a day its month does not have or a second 60, makes the limit `unreadable` |
 
 - **An expired or unreadable limit holds every start**: no cycle, planning
   turn or answer. `tehas status` warns and says why. A file
@@ -1098,14 +1099,11 @@ tehas drain [--wait SECONDS] [--json]
 {"api": 1, "drained": false, "running": [12], "limit": {"state": "ok", "cycles": 0, "plan": false, "reason": "draining", "set": "2026-10-17T14:05:00Z"}}
 ```
 
-The same limit values as `tehas limit set --cycles 0 --plan off --reason
-draining`, a limit that does not expire. A drain takes a new `set` even over an
-already drained limit, so an older conditional `set` cannot replace it. Then
-`--wait` waits up to that many seconds for the running cycles to end. `running`
-lists the issues whose cycles still run.
-A drain that changed the limit's values, not one over an already drained
-limit, then asks for a poll as [`tehas wake`](#tehas-wake) does, so the status
-says the drain at once.
+The same as `tehas limit set --cycles 0 --plan off --reason draining`, a limit
+that does not expire, then with `--wait` waiting up to that many seconds for
+the running cycles to end. `running` lists the issues whose cycles still run.
+A drain that wrote its limit, not one over a drain, then asks for a poll as
+[`tehas wake`](#tehas-wake) does, so the status says the drain at once.
 `tehas limit clear` ends it.
 
 `api/drain.schema.json` in the source says what the object holds, and
@@ -1122,7 +1120,7 @@ running, and one cycle's still running.
 | `limit.plan` | `false`: no new planning session |
 | `limit.until` | Left out: a drain's limit lasts until `tehas limit clear` |
 | `limit.reason` | `draining` |
-| `limit.set` | When the limit was written, as [`set`](#tehas-limit) of `tehas limit --json`. A drain takes a new `set` even over an already drained limit, so an older conditional `set` cannot replace it; an unchanged drain raises no event |
+| `limit.set` | When the limit was written, as [`set`](#tehas-limit) of `tehas limit --json`. A drain over a drain keeps the first one's |
 
 Exit 0 when no cycle is running; 1 when the limit could not be written or its
 lock was held for more than 10 seconds; 3 when some still are at the end of the

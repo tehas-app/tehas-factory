@@ -63,10 +63,8 @@ The time is when the limit in force was set, the `set` of `tehas limit --json`.
 There is none for a limit that was cleared, for a file that cannot be read, and
 for one written by hand or by a tehas that kept no `set`.
 
-An ordinary `tehas limit set` of the same limit is no change, also with another
-end: a program that renews its limit every minute marks nothing. A drain takes
-a new `set` even when its values are unchanged, so an older conditional `set`
-cannot replace it. One case is marked, with no time:
+The same limit set again is no change, also with another end: a program that
+renews its limit every minute marks nothing. One case is marked, with no time:
 the health file has the limit as expired, and it is in force again. A limit that
 ran out after the file was written is not marked. Its line names the end, and
 the next poll says that it expired.

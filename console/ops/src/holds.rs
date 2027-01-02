@@ -49,9 +49,8 @@
 //! the same `cycles`, `plan` and `reason`: it keeps its `set`, also when
 //! `until` moves, and any other limit takes the moment it is written at, or
 //! the second after the `set` there when that is no earlier
-//! (`tehas_core::limit`). A drain instead takes a new `set` even when its
-//! values are unchanged, so an old conditional `set` cannot replace it. A
-//! limit is written through `limit.json.new`, mode 0600, and put in place by a rename: what is
+//! (`tehas_core::limit`). A limit is written
+//! through `limit.json.new`, mode 0600, and put in place by a rename: what is
 //! there is always a whole limit, never the half of one.
 //!
 //! The clock is the host's, or the whole number of seconds in
@@ -827,15 +826,15 @@ fn drain_report(
 const DRAIN: [&str; 6] = ["--cycles", "0", "--plan", "off", "--reason", "draining"];
 
 /// Writes the limit `tehas drain` sets and raises `factory.limit-changed`
-/// of the write that changed its values, and of it alone: draining an already
-/// drained factory takes a new `set` but raises nothing. True when it changed.
+/// of the write that changed it, and of it alone: draining a drained
+/// factory writes the same limit and raises nothing. True when it changed.
 fn drain_write(file: &Path) -> Result<bool, u8> {
     let words = DRAIN.map(String::from);
     let Ok(want) = set_args(&words) else {
         return Err(64);
     };
     let guard = limit_lock(file)?;
-    let changed = write_limit(file, &want, true)?;
+    let changed = write_limit(file, &want)?;
     let out = changed.then(|| read(file, now()));
     drop(guard);
     if let Some(out) = out {
@@ -1118,7 +1117,7 @@ fn set(file: &Path, want: &Wanted) -> u8 {
         );
         return tehas_core::exit::NO;
     }
-    let changed = match write_limit(file, want, false) {
+    let changed = match write_limit(file, want) {
         Ok(changed) => changed,
         Err(rc) => return rc,
     };
@@ -1273,9 +1272,8 @@ fn ask_a_poll(file: &Path) {
 
 /// Writes the limit. True when it wrote another limit than the one there:
 /// the same `cycles`, `plan` and `reason` is the same limit, so a renewal
-/// that only moves `until` keeps its `set` and raises no event. A drain
-/// invalidates the old `set` even when those values are unchanged.
-fn write_limit(file: &Path, want: &Wanted, invalidate: bool) -> Result<bool, u8> {
+/// that only moves `until` keeps its `set` and raises no event.
+fn write_limit(file: &Path, want: &Wanted) -> Result<bool, u8> {
     // One moment for the whole write: the `until` of a `--for` counts from
     // the `set` beside it.
     let now = now();
@@ -1295,12 +1293,7 @@ fn write_limit(file: &Path, want: &Wanted, invalidate: bool) -> Result<bool, u8>
     let held = |text: &str| Value::String(text.to_string()).to_string();
     let before = limit_file::read(file, now);
     let changed = !before.same(&cycles, plan, &reason);
-    let set = if invalidate {
-        Some(before.next_set(now))
-    } else {
-        before.set_of(&cycles, plan, &reason, now)
-    };
-    let set = match set {
+    let set = match before.set_of(&cycles, plan, &reason, now) {
         Some(set) => format!(",\"set\":{}", held(&set)),
         None => String::new(),
     };
@@ -2576,17 +2569,7 @@ mod tests {
         use std::sync::{Arc, Barrier};
         for n in 0..4 {
             let d = dir(&format!("lock-race-{n}"));
-            let file = if n % 2 == 0 {
-                held_since_set(&d, "null")
-            } else {
-                let file = written(&d);
-                fs::write(
-                    &file,
-                    format!("{{\"v\":1,\"cycles\":0,\"plan\":false,\"until\":null,\"reason\":\"draining\",\"set\":\"{SET}\"}}\n"),
-                )
-                .unwrap();
-                file
-            };
+            let file = held_since_set(&d, "null");
             let want = set_args(&args(&[
                 "--cycles", "3", "--plan", "off", "--reason", "r", "--if-set", SET,
             ]))
@@ -2613,8 +2596,33 @@ mod tests {
         }
     }
 
+    /// The limit changes while a conditional `set` waits for the lock: what it
+    /// compares is the limit that it finds under the lock.
     #[test]
-    fn an_idempotent_drain_invalidates_the_old_conditional_set() {
+    fn a_conditional_set_reads_the_limit_under_the_lock() {
+        let d = dir("lock-read");
+        let file = held_since_set(&d, "null");
+        let (mut holder, _) = limit_lock_holder(&d);
+        let want = set_args(&args(&["--cycles", "3", "--if-set", SET])).unwrap();
+        let waiting = file.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            set(&waiting, &want)
+        });
+        started_rx.recv().unwrap();
+        // Time to come as far as the lock.
+        sleep(Duration::from_millis(500));
+        let other = r#"{"v":1,"cycles":7,"plan":false,"until":null,"reason":"other","set":"2026-10-17T14:05:00Z"}"#;
+        fs::write(&file, other).unwrap();
+        drop(holder.stdin.take().unwrap());
+        holder.wait().unwrap();
+        assert_eq!(handle.join().unwrap(), tehas_core::exit::NO);
+        assert_eq!(fs::read_to_string(&file).unwrap(), other);
+    }
+
+    #[test]
+    fn a_drain_over_a_drain_keeps_its_set_and_an_old_condition_matches() {
         let d = dir("lock-drained");
         let file = written(&d);
         fs::write(
@@ -2623,10 +2631,10 @@ mod tests {
         )
         .unwrap();
         assert!(!drain_write(&file).unwrap());
-        assert_ne!(set_of(&file).as_deref(), Some(SET));
+        assert_eq!(set_of(&file).as_deref(), Some(SET));
         let want = set_args(&args(&["--cycles", "2", "--if-set", SET])).unwrap();
-        assert_eq!(set(&file, &want), tehas_core::exit::NO);
-        assert_eq!(read(&file, NOW).json_of("cycles"), Some("0"));
+        assert_eq!(set(&file, &want), 0);
+        assert_eq!(read(&file, NOW).json_of("cycles"), Some("2"));
     }
 
     /// One verb run by a child of this test binary with `TEHAS_HOME` on a
