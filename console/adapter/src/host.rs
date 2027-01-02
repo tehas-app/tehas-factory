@@ -3056,24 +3056,85 @@ fn accept_pass(e: &std::io::Error) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// How often a continuing accept failure is told again.
+const ACCEPT_REPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The line and count kept for one accept error name during a shortage.
+struct AcceptFailure {
+    last_line: Option<Instant>,
+    since_line: usize,
+}
+
 /// Accept and serve until the accept gives back an error that cannot
 /// pass. The accept and the pause after a passing error are arguments, so a
 /// law can make a listener fail once and then serve, and count the pauses
 /// without a clock; the caller ends on the returned error.
 pub fn accept_loop<T>(
+    accept: impl FnMut() -> std::io::Result<T>,
+    serve: impl FnMut(T),
+    pause: impl FnMut(),
+) -> std::io::Result<()> {
+    let mut err = std::io::stderr();
+    accept_loop_with(accept, serve, pause, Instant::now, &mut err)
+}
+
+/// The accept loop with its clock and lines supplied by the caller. A
+/// failing name is told at once, then at most once a minute; a taken
+/// connection tells how long the shortage lasted and resets every name.
+fn accept_loop_with<T>(
     mut accept: impl FnMut() -> std::io::Result<T>,
     mut serve: impl FnMut(T),
     mut pause: impl FnMut(),
+    mut now: impl FnMut() -> Instant,
+    err: &mut dyn std::io::Write,
 ) -> std::io::Result<()> {
+    let mut first_failure = None;
+    let mut failures = std::collections::HashMap::new();
     loop {
         match accept() {
-            Ok(stream) => serve(stream),
+            Ok(stream) => {
+                if let Some(first) = first_failure.take() {
+                    let elapsed = now().saturating_duration_since(first);
+                    let _ = writeln!(
+                        err,
+                        "adapter: accept: socket accepts again after {elapsed:?} since the first failure"
+                    );
+                    failures.clear();
+                }
+                serve(stream);
+            }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => {
                 let Some(name) = accept_pass(&e) else {
                     return Err(e);
                 };
-                eprintln!("adapter: accept: {name}: {e}; accepting again");
+                let at = now();
+                if first_failure.is_none() {
+                    first_failure = Some(at);
+                }
+                let failure = failures.entry(name).or_insert(AcceptFailure {
+                    last_line: None,
+                    since_line: 0,
+                });
+                match failure.last_line {
+                    None => {
+                        let _ = writeln!(err, "adapter: accept: {name}: {e}; accepting again");
+                        failure.last_line = Some(at);
+                    }
+                    Some(last) => {
+                        failure.since_line += 1;
+                        if at.saturating_duration_since(last) >= ACCEPT_REPORT_INTERVAL {
+                            let count = failure.since_line;
+                            let what = if count == 1 { "failure" } else { "failures" };
+                            let _ = writeln!(
+                                err,
+                                "adapter: accept: {name}: {e}; {count} {what} since the last line; accepting again"
+                            );
+                            failure.last_line = Some(at);
+                            failure.since_line = 0;
+                        }
+                    }
+                }
                 pause();
             }
         }
