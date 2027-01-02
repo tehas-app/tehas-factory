@@ -9,7 +9,7 @@ mod common;
 
 use common::{
     credited_mark, has, lacks, no_gh_ran, pin_ready, ready_credit, ready_mark, root, served_world,
-    World, MINIMAL, READY_PIN,
+    World, MINIMAL, READY_MARK, READY_PIN,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -832,7 +832,7 @@ fn a_dry_poll_without_starts_does_not_name_the_owed_sandbox() {
     w.home_file(&owed, "sandbox\n");
     let r = w.dispatch(&["--dry-run"]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "would take tehas:ready off #7");
+    has(&r.out, &format!("would take {READY_MARK} off #7"));
     lacks(&r.out, "owes the sandbox image");
     has(
         &r.out,
