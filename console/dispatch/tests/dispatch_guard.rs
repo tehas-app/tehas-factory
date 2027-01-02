@@ -785,6 +785,9 @@ fn a_dry_poll_names_an_owed_sandbox_instead_of_its_starts() {
     lacks(&r.out, "would run a cycle for #7");
     lacks(&r.out, "would run a cycle for #8");
     lacks(&r.out, "would put ");
+    // The plan's own line on no start: the poll says the one on the status
+    // before it decides anything.
+    has(&r.out, "would update the checkout, ");
     has(
         &r.out,
         "would run the status, which gives the shipped label to ",
@@ -811,11 +814,25 @@ fn a_dry_poll_names_an_owed_sandbox_instead_of_its_starts() {
 
 #[test]
 fn a_dry_poll_without_starts_does_not_name_the_owed_sandbox() {
-    let (w, served) = host("guard-dry-no-start");
+    // The decision has a line on an act that is no start: #7 loses a mark
+    // that nobody allowed put on it.
+    let site = site();
+    let ready = ready_mark(&site);
+    let at = tehas_core::time::now() - 60;
+    let asked = credited_mark(&site, ready.clone(), "mallory", at, READY_PIN);
+    let world = site.ticket(7, |t| {
+        t.title("Seven")
+            .text(common::WORDS)
+            .mark(ready)
+            .seeded(asked)
+    });
+    let (w, served) = served_world(&world, "guard-dry-no-start", 1);
+    pin_ready(&w);
     let owed = Home::new(&w.home).state(home::State::UpdatePending);
     w.home_file(&owed, "sandbox\n");
     let r = w.dispatch(&["--dry-run"]);
     assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "would take tehas:ready off #7");
     lacks(&r.out, "owes the sandbox image");
     has(
         &r.out,
