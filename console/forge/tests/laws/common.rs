@@ -107,6 +107,7 @@ pub fn calls() -> Vec<Call> {
     vec![
         call(Port::Blueprints, "blueprint"),
         call(Port::CodeHost, "change"),
+        call(Port::CodeHost, "diff"),
         Call {
             no: None,
             ..call(Port::BlueprintWrites, "open-blueprint")

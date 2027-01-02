@@ -197,6 +197,40 @@ fn a_component_of_3_1_0_answers_the_code_hosts_new_methods_through_the_host() {
     code_host_writes_answer(&adapter, &w, no);
 }
 
+#[test]
+fn a_diff_refusal_is_too_large_only_for_406() {
+    let w = World::same_item().change(50, "work", |c| c.title("work"));
+    w.put_file("work", "notes.txt", b"the work");
+    for (status, want) in [
+        (406, Outcome::Unread(Unread::TooLarge)),
+        (404, Outcome::NotFound),
+        (410, Outcome::NotFound),
+        (401, Outcome::SignedOut),
+        (403, Outcome::Forbidden),
+        (
+            503,
+            Outcome::Unavailable {
+                why: Passing::Server,
+                sent: Sent::Maybe,
+            },
+        ),
+        (206, Outcome::Unread(Unread::Malformed)),
+    ] {
+        let adapter = forward(
+            FakeSite::new(&w),
+            Lie::Sink(status, b"the host's refusal".to_vec()),
+        );
+        let mut reads = adapter.code_host(&full(), C).expect("the code host opens");
+        let mut sink = Vec::new();
+        assert_eq!(
+            reads.diff(ChangeNo::new(50).unwrap(), 1 << 20, &mut sink),
+            Err(want),
+            "{status}"
+        );
+        assert!(sink.is_empty(), "{status} wrote its body");
+    }
+}
+
 #[track_caller]
 fn ok(law: laws::Law) {
     if let Err(e) = law {

@@ -686,7 +686,8 @@ says so, and the status stays 0. These differ from gh too:
   `pending`, never `pass`, and one GitHub calls neutral is `pass`, not
   `skipping`.
 - `pr diff` prints nothing of a diff that did not come whole, or that is
-  larger than 64 MiB.
+  larger than 64 MiB. Where the code host gives no diff of a change for its
+  size, it ends 1 with `gh: pr diff N: unread too-large: #N is too large to show as a diff: the code host gives no diff of a change this size, or the diff is longer than 64 MiB. Read it with git (tehas-forge)` on standard error.
 - The state of a review is left out where the adapter has no word for it, as
   for a dismissed one, and so is the `headRepository` of a pull request from a
   fork. One line on standard error says so.
@@ -820,6 +821,7 @@ of the program's own face and of `gh`.
 | any | either | `no-forge silent` | nothing listens at {path} | 11 | 1 |
 | any | either | `no-forge no-right` | no right to open {path} | 11 | 1 |
 | any | either | `not-connected` | nothing was sent: {path} took no connection in time. Ask again later | 6 | 1 |
+| `code-host.diff` | either | `unread too-large` | {it} is too large to show as a diff: the code host gives no diff of a change this size, or the diff is longer than 64 MiB. Read it with git | 5 | 1 |
 | any | either | every other | {line} | 1, 4, 5, 6, 7, 9 | 1, 4 |
 
 A text is held to its size twice: when it is sent, and again as it is posted,
