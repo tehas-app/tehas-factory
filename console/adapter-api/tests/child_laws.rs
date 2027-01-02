@@ -68,6 +68,10 @@ fn repo(text: &str) -> RepoName {
     RepoName::new(text).expect("a repository name")
 }
 
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    tehas_core::read_folder::sum_of(bytes)
+}
+
 /// The stub child the law writes: the starter execs it with `--child`,
 /// its socket and its one `--for`, in the empty environment of the four
 /// names it gives. The body says what a child says, or does not.
@@ -84,6 +88,23 @@ fn stub(dir: &Path, body: &str) -> PathBuf {
     drop(file);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the stub runs");
     path
+}
+
+/// The component alone brings the optional hash dependency; the
+/// caller's half can build without it.
+#[test]
+fn only_the_component_feature_brings_the_hash_dependency() {
+    let manifest = include_str!("../Cargo.toml");
+    assert!(manifest.contains("sha2 = { version = \"0.10\", optional = true }"));
+    let features = manifest
+        .split("[features]")
+        .nth(1)
+        .and_then(|rest| rest.split("[dependencies]").next())
+        .expect("the feature list");
+    assert_eq!(features.matches("\"dep:sha2\"").count(), 1);
+    assert!(features
+        .lines()
+        .any(|line| { line.starts_with("component =") && line.contains("\"dep:sha2\"") }));
 }
 
 /// The ready line comes before any bound can run: the starter waits on
@@ -104,7 +125,15 @@ fn a_child_is_ready_before_a_bound_runs() {
     );
     let (tx, rx) = mpsc::channel();
     let started = std::time::Instant::now();
-    thread::spawn(move || tx.send(Child::start(&program, Socket::Console, &repo("a/b"), None)));
+    thread::spawn(move || {
+        tx.send(Child::start(
+            &program,
+            Socket::Console,
+            &repo("a/b"),
+            None,
+            sha256,
+        ))
+    });
     assert!(
         rx.recv_timeout(Duration::from_millis(400)).is_err(),
         "the starter waits on the ready line: the child that says nothing yet holds the caller back, so nothing of the caller can be bound yet either"
@@ -124,7 +153,7 @@ fn a_child_is_ready_before_a_bound_runs() {
 fn a_child_that_says_nothing_is_down() {
     let dir = temp();
     let program = stub(&dir, "exit 0");
-    let why = Child::start(&program, Socket::Console, &repo("a/b"), None)
+    let why = Child::start(&program, Socket::Console, &repo("a/b"), None, sha256)
         .expect_err("a silent child is down");
     assert!(why.why.contains("said"), "{why:?}");
 }
@@ -135,7 +164,7 @@ fn a_child_that_says_nothing_is_down() {
 fn a_child_that_says_another_thing_is_down() {
     let dir = temp();
     let program = stub(&dir, "echo hello there\nexit 0");
-    let why = Child::start(&program, Socket::Console, &repo("a/b"), None)
+    let why = Child::start(&program, Socket::Console, &repo("a/b"), None, sha256)
         .expect_err("a child that rambles is down");
     assert!(why.why.contains("hello"), "{why:?}");
     assert!(why.why.contains("ready"), "{why:?}");
@@ -155,8 +184,8 @@ fn dropping_the_child_removes_its_directory() {
             w = work.display()
         ),
     );
-    let child =
-        Child::start(&program, Socket::Console, &repo("a/b"), None).expect("the child said ready");
+    let child = Child::start(&program, Socket::Console, &repo("a/b"), None, sha256)
+        .expect("the child said ready");
     assert!(child.dir().exists(), "the child stands in its directory");
     drop(child);
     assert!(
@@ -173,7 +202,7 @@ fn dropping_the_child_removes_its_directory() {
 fn a_program_that_is_no_program_is_down() {
     let dir = temp();
     let program = dir.join("no-such-program");
-    let why = Child::start(&program, Socket::Console, &repo("a/b"), None)
+    let why = Child::start(&program, Socket::Console, &repo("a/b"), None, sha256)
         .expect_err("no program is down");
     assert!(why.why.contains("does not start"), "{why:?}");
 }
@@ -203,8 +232,8 @@ fn a_child_busy_for_a_moment_starts_within_the_window() {
         thread::sleep(Duration::from_millis(300));
         drop(held);
     });
-    let child =
-        Child::start(&program, Socket::Console, &repo("a/b"), None).expect("the child said ready");
+    let child = Child::start(&program, Socket::Console, &repo("a/b"), None, sha256)
+        .expect("the child said ready");
     keeper.join().expect("the writer let go");
     assert!(child.dir().exists(), "the busy child stands");
     drop(child);
@@ -223,7 +252,7 @@ fn the_child_that_rambles_is_ended_as_it_is_refused() {
             d = dir.display()
         ),
     );
-    let why = Child::start(&program, Socket::Console, &repo("a/b"), None)
+    let why = Child::start(&program, Socket::Console, &repo("a/b"), None, sha256)
         .expect_err("a child that rambles is down");
     assert!(why.why.contains("hello"), "{why:?}");
     let pid_file = dir.join("pid");
@@ -265,8 +294,8 @@ fn the_child_is_started_with_the_four_names_alone() {
     // setting: neither may reach the child.
     std::env::set_var("PROXY", "http://leak.example");
     std::env::set_var("TEHAS_ADAPTER_SOCK_DIR", "/leak");
-    let child =
-        Child::start(&program, Socket::Console, &repo("a/b"), None).expect("the child said ready");
+    let child = Child::start(&program, Socket::Console, &repo("a/b"), None, sha256)
+        .expect("the child said ready");
     std::env::remove_var("PROXY");
     std::env::remove_var("TEHAS_ADAPTER_SOCK_DIR");
     let leak = work.join("leak");
@@ -302,8 +331,8 @@ fn what_passes_into_the_child_is_the_list_alone() {
     }
     std::env::set_var("TEHAS_LIVE_CALLS", dir.join("calls.tsv"));
     std::env::set_var("TEHAS_LAW_NOT_PASSED", "1");
-    let child =
-        Child::start(&program, Socket::Console, &repo("a/b"), None).expect("the child said ready");
+    let child = Child::start(&program, Socket::Console, &repo("a/b"), None, sha256)
+        .expect("the child said ready");
     std::env::remove_var("TEHAS_LAW_NOT_PASSED");
     std::env::remove_var("TEHAS_LIVE_CALLS");
     let names = fs::read_to_string(work.join("names")).expect("the stub wrote its names");

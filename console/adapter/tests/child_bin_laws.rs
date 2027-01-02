@@ -184,8 +184,14 @@ fn staged_program() -> (PathBuf, PathBuf) {
 fn staged_child(repo: &tehas_ports::RepoName) -> (tehas_adapter_api::child::Child, PathBuf) {
     let (program, base) = staged_program();
     let socket = tehas_adapter_api::sockets::Socket::Console;
-    let child = tehas_adapter_api::child::Child::start(&program, socket, repo, None)
-        .expect("the staged child says ready");
+    let child = tehas_adapter_api::child::Child::start(
+        &program,
+        socket,
+        repo,
+        None,
+        tehas_core::read_folder::sum_of,
+    )
+    .expect("the staged child says ready");
     (child, base)
 }
 
