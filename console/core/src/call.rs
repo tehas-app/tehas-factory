@@ -709,6 +709,13 @@ pub fn run_grace_env(
     wait(&mut child, bound, grace, true)
 }
 
+/// The first look at a child that has not ended comes 1 ms on, and each
+/// look after it waits twice as long, up to 20 ms: most children a poll starts
+/// end in a few ms and are seen then, and a long one is looked at 50 times a
+/// second, as with a fixed tick of 20 ms.
+const FIRST_TICK: Duration = Duration::from_millis(1);
+const LAST_TICK: Duration = Duration::from_millis(20);
+
 /// The child's exit status, 128 and the signal for one a signal ended, as
 /// a shell gives it; None when it outlived its bound and was stopped. With
 /// `group`, the child leads a group of its own and the group is signalled.
@@ -725,10 +732,14 @@ pub fn wait(
     } else {
         child.id().to_string()
     };
+    let mut tick = FIRST_TICK;
     loop {
         match child.try_wait() {
             Ok(Some(s)) => break s.code().or_else(|| s.signal().map(|g| 128 + g)),
-            Ok(None) if began.elapsed() < bound => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if began.elapsed() < bound => {
+                std::thread::sleep(tick);
+                tick = (tick * 2).min(LAST_TICK);
+            }
             _ => {
                 // As timeout -k: TERM first, so a docker client stops its
                 // container, and KILL when it is still there after the grace.
@@ -1116,7 +1127,7 @@ mod tests {
         // call that does not answer its bound. The readers ended too, which is
         // the point: they see the end of the pipes once the group is gone, so
         // the call returns in the bound and the grace, not whenever the
-        // grandchild decides to. The margin is the 20 ms poll of `wait`.
+        // grandchild decides to. The margin is the poll of `wait`, 20 ms at most.
         assert_eq!(r.status, None);
         assert!(
             elapsed < Duration::from_secs(3),
