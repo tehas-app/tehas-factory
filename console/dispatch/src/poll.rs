@@ -1142,8 +1142,15 @@ fn body(
                 continue;
             }
             PlanStep::Would(l, a) => {
-                if d.may_say(a) {
-                    say(&d.log[l]);
+                match would_step(&d, &gate, a, sandbox_owed) {
+                    WouldStep::Say => say(&d.log[l]),
+                    WouldStep::Skip => {}
+                    WouldStep::Sandbox => {
+                        if !said_sandbox {
+                            said_sandbox = true;
+                            say(SANDBOX_OWED_LINE);
+                        }
+                    }
                 }
                 continue;
             }
@@ -1933,6 +1940,32 @@ fn demand_again(home: &Path, w: &Writer, d: &crate::Decision) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WouldStep {
+    Say,
+    Skip,
+    Sandbox,
+}
+
+fn would_step(
+    d: &crate::Decision,
+    gate: &crate::gatestep::GateStep,
+    a: usize,
+    sandbox_owed: bool,
+) -> WouldStep {
+    let start = d.would.get(a).is_some_and(Action::is_start);
+    if start && !gate.keeps(a) {
+        return WouldStep::Skip;
+    }
+    if start && sandbox_owed {
+        return WouldStep::Sandbox;
+    }
+    if !d.may_say(a) {
+        return WouldStep::Skip;
+    }
+    WouldStep::Say
+}
+
 /// The line of a poll whose starts wait for the sandbox image an update
 /// still owes.
 const SANDBOX_OWED_LINE: &str = "wait: an update still owes the sandbox image: no cycle starts until tehas update --pending has ended well";
@@ -2052,6 +2085,44 @@ fn sweep_locks(w: &mut Writer, dry: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_error_does_not_hide_an_owed_sandbox_from_a_queued_start() {
+        let start = crate::Action::Start(Box::new(crate::decide::CycleStart {
+            issue: 7,
+            by: "alice".into(),
+            how: String::new(),
+            at: String::new(),
+            given: "approved".into(),
+            remove: Vec::new(),
+            verb: String::new(),
+            log: String::new(),
+            text: false,
+            body_sha256: String::new(),
+            title_sha256: None,
+            links: Vec::new(),
+            last_edit: None,
+            extra: crate::decide::StartExtra::default(),
+        }));
+        let mut d = crate::Decision {
+            would: vec![start],
+            ..crate::Decision::default()
+        };
+        let gate = crate::gatestep::GateStep::default();
+        assert_eq!(
+            super::would_step(&d, &gate, 0, false),
+            super::WouldStep::Say
+        );
+        d.exit = 1;
+        assert_eq!(
+            super::would_step(&d, &gate, 0, false),
+            super::WouldStep::Skip
+        );
+        assert_eq!(
+            super::would_step(&d, &gate, 0, true),
+            super::WouldStep::Sandbox
+        );
+    }
+
     #[test]
     fn the_cpu_is_the_four_times_of_the_stat_in_milliseconds() {
         // A command name with a space and a parenthesis, as comm may hold.
