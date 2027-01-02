@@ -106,6 +106,31 @@ opt-level = 2
 [profile.dev.package.wasmtime-internal-cranelift]
 opt-level = 2
 
+# The rest of the wasm stack, which the adapter's laws run for each test as
+# they build and call their probe. Optimised, the laws take about a third of
+# the time. Keyed by name, they also cover xtask's older copies and
+# encoding_rs under gix. The overflow checks and the debug assertions stay.
+[profile.dev.package.wasmtime]
+opt-level = 2
+[profile.dev.package.wasmtime-environ]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-core]
+opt-level = 2
+[profile.dev.package.wasmparser]
+opt-level = 2
+[profile.dev.package.wasm-encoder]
+opt-level = 2
+[profile.dev.package.wit-parser]
+opt-level = 2
+[profile.dev.package.wit-component]
+opt-level = 2
+[profile.dev.package.wast]
+opt-level = 2
+[profile.dev.package.wat]
+opt-level = 2
+[profile.dev.package.encoding_rs]
+opt-level = 2
+
 # Some of tehas-core's tests check millions of cases on many cores. Optimised,
 # the longest takes about one minute in place of eight, and a full build a few
 # seconds more. The cases, the overflow checks and the debug assertions stay.

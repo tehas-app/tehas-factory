@@ -15,4 +15,20 @@ name = "tehas_plugin_host"
 path = "src/lib.rs"
 
 [dependencies]
+# The units and their supervisor that the fences read (src/fences.rs).
 tehas-core = { path = "../core" }
+# The keys, the names of chats and the words a refusal shows (src/skill.rs).
+tehas-plugin-manifest = { path = "../plugin-manifest" }
+# The headings and HTML of a plugin's skill as CommonMark reads them
+# (src/skill.rs), with no feature: only the parser.
+pulldown-cmark = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+# The test helpers of core: TestDir and the stand-in executables.
+tehas-core = { path = "../core", features = ["testing"] }
+# A second reader of CommonMark, which the skill's tests hold the text a
+# chat gets to (src/skill.rs), with no feature. Tests only: a build for
+# shipping leaves it out.
+comrak = { version = "=0.28.0", default-features = false }
+# The patterns the skill's tests read a line with.
+regex = "1"

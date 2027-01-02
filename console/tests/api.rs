@@ -202,8 +202,8 @@ fn json_the_version_the_release_the_repository_and_the_features() {
             format!("{gone} null")
         );
     }
-    assert_eq!(raw(".features | last", o), "read-interface");
-    assert_eq!(raw(".features | length", o), "41");
+    assert_eq!(raw(".features | last", o), "limit-if-set");
+    assert_eq!(raw(".features | length", o), "42");
     assert_eq!(raw(r#".features | index("host-bridge-tokens")"#, o), "null");
     // Every word of features is in the manual's example and has its own
     // entry, with what it is, in the manual's row of features.
@@ -371,10 +371,10 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
     );
     // The shipped words come next, in the registry's order: the three 2.1
     // ships, the word of the upstream's bot login that closed 2.1's list,
-    // 2.3's plugin-take, then lean and the read interface, which ship after them.
+    // 2.3's plugin-take, then lean, the read interface and limit-if-set.
     assert_eq!(
         raw(r#".features[-6:] | join(" ")"#, &r.out),
-        "adapter adapter-upstream adapter-upstream-login plugin-take lean read-interface"
+        "adapter-upstream adapter-upstream-login plugin-take lean read-interface limit-if-set"
     );
     assert_eq!(
         raw(r#"keys_unsorted | join(" ")"#, &r.out),
@@ -763,7 +763,7 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
         )),
         [
             ".zz: not in the schema",
-            r#".features[41]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
+            r#".features[42]: "Two words" does not match "^[a-z][a-z0-9-]*$""#,
             ".flags.lean: string, not boolean",
         ]
         .join("\n")

@@ -44,7 +44,8 @@
     "adapter-upstream-login",
     "plugin-take",
     "lean",
-    "read-interface"
+    "read-interface",
+    "limit-if-set"
   ],
   "flags": {
     "plugins": false,

@@ -162,18 +162,21 @@ fn the_plain_component_carries_no_word_of_the_adapter_the_entries_name() {
             .any(|w| w == PLAIN_NAME.as_bytes()),
         "the plain component carries its own name"
     );
-    // The refusal bites: the GitHub kind of the same generator does
-    // carry the endpoint word and the operation word it asks.
-    let op = Box::leak(foreign()[2].clone().into_boxed_str());
-    let asked = component(Kind::Graphql(op));
-    assert!(
-        carries(&asked, &foreign()[1]),
-        "the scan finds no endpoint word in the GitHub kind: it would refuse nothing"
-    );
-    assert!(
-        carries(&asked, &foreign()[2]),
-        "the scan finds no operation word in the GitHub kind: it would refuse nothing"
-    );
+    // The refusal bites: the kind supplies the words it already carries,
+    // and its operation word supplies the rest, so the scan finds every
+    // refused word in one component.
+    let carried = component(Kind::Graphql(""));
+    let op = foreign()
+        .into_iter()
+        .filter(|word| !carries(&carried, word))
+        .collect::<String>();
+    let asked = component(Kind::Graphql(Box::leak(op.into_boxed_str())));
+    for (at, word) in foreign().iter().enumerate() {
+        assert!(
+            carries(&asked, word),
+            "the scan finds no foreign word number {at} in the adapter kind: it would refuse nothing"
+        );
+    }
 }
 
 #[test]

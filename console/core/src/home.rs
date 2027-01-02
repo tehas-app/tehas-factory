@@ -93,6 +93,8 @@ pub enum State {
     LeftContainers,
     /// The limit `tehas limit` sets.
     Limit,
+    /// Held while a command reads and writes the limit.
+    LimitLock,
     /// Held while the MCP server's checkout is fetched.
     McpFetchLock,
     /// The flag `tehas pause` sets.
@@ -225,6 +227,7 @@ impl State {
             State::LedgerLock => "state/ledger.lock",
             State::LeftContainers => "state/left-containers.json",
             State::Limit => "state/limit.json",
+            State::LimitLock => "state/limit.lock",
             State::McpFetchLock => "state/mcp-fetch.lock",
             State::Pause => "state/pause.json",
             State::PauseCarried => "state/pause-carried",
@@ -662,6 +665,7 @@ mod tests {
             (State::LedgerLock, "/h/state/ledger.lock"),
             (State::LeftContainers, "/h/state/left-containers.json"),
             (State::Limit, "/h/state/limit.json"),
+            (State::LimitLock, "/h/state/limit.lock"),
             (State::McpFetchLock, "/h/state/mcp-fetch.lock"),
             (State::Pause, "/h/state/pause.json"),
             (State::PluginDay, "/h/state/plugin-day.json"),

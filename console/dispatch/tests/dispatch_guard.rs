@@ -8,8 +8,8 @@
 mod common;
 
 use common::{
-    credited_mark, has, lacks, no_gh_ran, pin_ready, ready_mark, root, served_world, World,
-    MINIMAL, READY_PIN,
+    credited_mark, has, lacks, no_gh_ran, pin_ready, ready_credit, ready_mark, root, served_world,
+    World, MINIMAL, READY_MARK, READY_PIN,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -755,6 +755,89 @@ fn an_old_record_file_stops_the_poll_and_a_dry_run_at_78_before_any_call_to_gith
             fs::remove_file(&path).unwrap();
         }
     }
+    drop(served);
+}
+
+const OWED_SANDBOX_LINE: &str = "wait: an update still owes the sandbox image: no cycle starts until tehas update --pending has ended well";
+
+#[test]
+fn a_dry_poll_names_an_owed_sandbox_instead_of_its_starts() {
+    let site = tehas_ports::fake::World::new().named("acme/widget");
+    let (ready, asked) = ready_credit(&site);
+    let ticket = |n: u64, t: tehas_ports::fake::TicketSpec| {
+        t.title(&format!("Issue {n}"))
+            .text(common::WORDS)
+            .mark(ready.clone())
+            .seeded(asked.clone())
+    };
+    let world = site.ticket(7, |t| ticket(7, t)).ticket(8, |t| ticket(8, t));
+    let (w, served) = served_world(&world, "guard-dry-sandbox", 2);
+    pin_ready(&w);
+    let owed = Home::new(&w.home).state(home::State::UpdatePending);
+    w.home_file(&owed, "sandbox\n");
+    let starts = Home::new(&w.home).state(home::State::Starts);
+    let kept = "keep these bytes\n";
+    w.home_file(&starts, kept);
+
+    let r = w.dispatch(&["--dry-run"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(r.out.matches(OWED_SANDBOX_LINE).count(), 1, "{}", r.out);
+    lacks(&r.out, "would run a cycle for #7");
+    lacks(&r.out, "would run a cycle for #8");
+    lacks(&r.out, "would put ");
+    // The plan's own line on no start: the poll says the one on the status
+    // before it decides anything.
+    has(&r.out, "would update the checkout, ");
+    has(
+        &r.out,
+        "would run the status, which gives the shipped label to ",
+    );
+    assert_eq!(fs::read(&starts).unwrap(), kept.as_bytes());
+    assert_eq!(w.started(), "");
+
+    fs::remove_file(&starts).unwrap();
+    let r = w.dispatch(&["--dry-run"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!starts.exists(), "the dry poll wrote state/starts.json");
+
+    fs::remove_file(&owed).unwrap();
+    let r = w.dispatch(&["--dry-run"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "would run a cycle for #7");
+    has(&r.out, "would run a cycle for #8");
+    lacks(&r.out, "owes the sandbox image");
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 8 ", "{}", r.out);
+    drop(served);
+}
+
+#[test]
+fn a_dry_poll_without_starts_does_not_name_the_owed_sandbox() {
+    // The decision has a line on an act that is no start: #7 loses a mark
+    // that nobody allowed put on it.
+    let site = site();
+    let ready = ready_mark(&site);
+    let at = tehas_core::time::now() - 60;
+    let asked = credited_mark(&site, ready.clone(), "mallory", at, READY_PIN);
+    let world = site.ticket(7, |t| {
+        t.title("Seven")
+            .text(common::WORDS)
+            .mark(ready)
+            .seeded(asked)
+    });
+    let (w, served) = served_world(&world, "guard-dry-no-start", 1);
+    pin_ready(&w);
+    let owed = Home::new(&w.home).state(home::State::UpdatePending);
+    w.home_file(&owed, "sandbox\n");
+    let r = w.dispatch(&["--dry-run"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, &format!("would take {READY_MARK} off #7"));
+    lacks(&r.out, "owes the sandbox image");
+    has(
+        &r.out,
+        "would run the status, which gives the shipped label to ",
+    );
     drop(served);
 }
 
