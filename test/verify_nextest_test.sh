@@ -158,16 +158,56 @@ exec 2>&3 3>&-
 for _ in $(seq 50); do [ "$(running)" = 0 ] && break; sleep 0.1; done
 t_eq "$(running)" 0
 
+# A gate whose whole group gets TERM while a test hangs. <what cat does for the log of the tests> [<name=value of its environment>...]
+hung='== cargo: so far, ended by a signal'$'\n''        SLOW [> 60.000s] crate-a tests::hung'
+ended_by_term() {
+  rm -rf "${T:?}/logs" "${T:?}/tmp" "${T:?}/cat1" "${T:?}/gap" "${T:?}/gap.hit" && mkdir -p "$T/tmp"
+  t_stub cat "case \$1 in */cargo) $1 ;; esac; exec /usr/bin/cat \"\$@\""
+  shift
+  env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" "$@" setsid bash -c "$gate" >/dev/null 2>"$T/gate.err" &
+  for _ in $(seq 600); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done
+  grep -rqs "tests::hung" "$T/tmp" || t_bad "the gate wrote no line of its tests within 60 s"
+  [ $# = 0 ] || { touch "$T/gap" && for _ in $(seq 500); do [ -e "$T/gap.hit" ] && break; sleep 0.02; done; }
+  kill -TERM -- "-$!"
+  for _ in $(seq 300); do grep -qs "tests::hung" "$T"/logs/*.log && break; sleep 0.1; done
+  wait "$!"
+  rm -f "$T/bin/cat"
+}
+
 t_case "a gate ended by TERM keeps its log, with what the tests still running wrote, though its second writing fails"
-fresh && touch "$T/on.slow" && rm -rf "$T/logs" "$T/tmp" && mkdir -p "$T/tmp"
-t_stub cat "case \$1 in */cargo) mkdir '$T/cat1' || exit 1 ;; esac; exec /usr/bin/cat \"\$@\"" # the second time as on a full disk
-env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" setsid bash -c "$gate" >/dev/null 2>"$T/gate.err" &
-for _ in $(seq 600); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done; grep -rqs "tests::hung" "$T/tmp" || t_bad "the gate wrote no line of its tests within 60 s"
-kill -TERM -- "-$!"
-for _ in $(seq 300); do grep -qs "tests::hung" "$T"/logs/*.log && break; sleep 0.1; done
-wait "$!"
-rm -f "$T/bin/cat"
-t_contains "$(cat "$T"/logs/*.log "$T/gate.err" 2>&1)" "== cargo: so far, ended by a signal"$'\n'"        SLOW [> 60.000s] crate-a tests::hung"
+fresh && touch "$T/on.slow"
+ended_by_term "mkdir '$T/cat1' || exit 1" # the second time as on a full disk
+t_contains "$(cat "$T"/logs/*.log "$T/gate.err" 2>&1)" "$hung"
+
+t_case "a second writing of the log with nothing in it takes no earlier log's place"
+fresh && touch "$T/on.slow"
+# Behind the first writing the folder of the gate's own is out of the way, as if somebody had taken it.
+ended_by_term "/usr/bin/cat \"\$1\"; mv \"\${1%/*}\" '$T/taken'; exit 0"
+t_eq "$([ -e "$T/taken" ] && echo taken)" taken
+t_contains "$(cat "$T"/logs/*.log "$T/gate.err" 2>&1)" "$hung"
+rm -rf "${T:?}/taken"
+
+t_case "a child that the signal finds before bash took the gate's traps from it cleans nothing up"
+# The time from fork to there is made long: a child of the gate's own group waits in it once $GAP is there.
+cat >"$T/gap.c" <<'EOF'
+pid_t fork(void) {
+  pid_t (*real)(void) = (pid_t (*)(void))dlsym(RTLD_NEXT, "fork");
+  const char *gap = getenv("GAP"), *hit = getenv("GAP_HIT");
+  pid_t p = real();
+  if (p == 0 && gap && hit && access(gap, F_OK) == 0 && getpgrp() == getsid(0)) {
+    struct timespec t = {0, 700000000L};
+    close(open(hit, O_CREAT | O_WRONLY, 0600));
+    while (nanosleep(&t, &t)) {}
+  }
+  return p;
+}
+EOF
+cc -D_GNU_SOURCE -include dlfcn.h -include fcntl.h -include stdlib.h -include time.h -include unistd.h -shared -fPIC -o "$T/gap.so" "$T/gap.c" -ldl || t_bad "cc made no gap.so"
+fresh && touch "$T/on.slow" "$T/on.late"
+ended_by_term ":" GAP="$T/gap" GAP_HIT="$T/gap.hit" LD_PRELOAD="$T/gap.so"
+t_eq "$([ -e "$T/gap.hit" ] && echo hit)" hit
+t_contains "$(cat "$T"/logs/*.log "$T/gate.err" 2>&1)" "$hung"
+t_eq "$(find "$T/tmp" -mindepth 1 -maxdepth 1 ! -name tehas-verify | wc -l)" 0 # the gate itself left nothing behind
 
 t_case "nextest runs the tests, with the count, the slowest, a law not run and the documentation tests"
 fresh && touch "$T/on.notrun"

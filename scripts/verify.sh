@@ -261,7 +261,8 @@ keep_log() {
   } >"$log.new" || return
   # Moved into place whole, so a reader never finds the log empty between two
   # writings. One cut short, by a full disk say, takes no earlier log's place.
-  if [ -z "$whole" ] && [ -s "$log" ]; then
+  # Nor does one with nothing in it.
+  if { [ -z "$whole" ] || [ ! -s "$log.new" ]; } && [ -s "$log" ]; then
     rm -f "$log.new"
     echo "the second writing of the log failed; the first stays: $log" >&2
     return 1
@@ -275,7 +276,11 @@ keep_log() {
   [ -n "$again" ] || [ "$failed${signalled:-}" = 0 ] || echo "log: $log"
 }
 memory='' log=''
-trap 'rm -rf "$tmp" ${memory:+"$memory"}; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
+# Only the gate itself cleans up. A signal to the whole group can find a child
+# between its fork and the moment bash takes this trap from it, and the child
+# then runs it while the gate still needs $tmp for its log. Ask with (( )):
+# in such a child bash 5.3 said yes to [ "$BASHPID" = "$$" ] too.
+trap 'if ((BASHPID == $$)); then rm -rf "$tmp" ${memory:+"$memory"}; [ "$work" = "$tmp" ] || rm -rf "$work"; fi' EXIT
 trap 'signalled=1 keep_log; end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 mode=${1:-}
 mode=${mode#--}
