@@ -49,6 +49,8 @@ pub(crate) mod send;
 pub(crate) mod signin;
 
 #[cfg(test)]
+mod dates_laws;
+#[cfg(test)]
 pub(crate) mod tests;
 
 /// The upstream every request leaves through: `direct`, or empty, or
@@ -88,6 +90,16 @@ pub(crate) const REQUEST_MAX: usize = 4 << 20;
 /// host, the port and the pinned keys, never a key or a certificate.
 #[derive(Clone)]
 pub struct Upstream(Arc<Inner>);
+
+impl Upstream {
+    /// The start line when the client certificate is outside its dates,
+    /// read by the upstream's own clock; none when it is within them.
+    pub fn dates_line(&self) -> Option<&'static str> {
+        (!self.0.in_dates()).then_some(
+            "tehas-adapter: the upstream client certificate is outside its dates; every upstream call holds",
+        )
+    }
+}
 
 struct Inner {
     /// The upstream's name, as the handshake must show it.
@@ -138,8 +150,8 @@ fn hex(bytes: &[u8]) -> String {
 /// setting is read as it is, never trimmed: a space anywhere refuses it.
 /// Otherwise the setting, its pinned keys and both credentials must read,
 /// or the host stops: each refusal names the setting or the credential,
-/// never its value. A client certificate outside its dates is told and
-/// served.
+/// never its value. A client certificate outside its dates is served; the
+/// host tells it at start.
 pub fn load(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<Upstream>, String> {
     let url = lookup(UPSTREAM).unwrap_or_default();
     let url = url.as_str();
@@ -167,12 +179,6 @@ pub fn load(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<Upstream>,
     let key = credential(&dir, KEY, KEY_MAX)?;
     let cert = credential(&dir, CERT, CERT_MAX)?;
     let up = build(host, port, pins, &cert, &key, SystemTime::now)?;
-    if !up.0.in_dates() {
-        // Told once at start, and served: each call holds with the cause.
-        eprintln!(
-            "tehas-adapter: the upstream client certificate is outside its dates; every upstream call holds"
-        );
-    }
     Ok(Some(up))
 }
 

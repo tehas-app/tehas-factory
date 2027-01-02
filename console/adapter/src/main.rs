@@ -100,12 +100,15 @@ fn serve() -> ! {
             exit(78);
         }
     };
+    if let Some(line) = cfg.upstream.as_ref().and_then(|up| up.dates_line()) {
+        eprintln!("{line}");
+    }
     // The site serves no named host yet: the adapter's site and its hosts
     // are to come with each call once the selector brings them, and until
     // then a remote crosses to no host at all. The upstream is the
     // config's, read at start: a setting or a credential of it that does
     // not read stopped the host above with 78, and a client certificate
-    // outside its dates was told there and is served, each call held.
+    // outside its dates is told here and is served, each call held.
     // The release's own words ride the open: the pin, the default
     // entries, and the plugin name the one adapter entry at the pin's
     // commit gives. Where they or the files beside the component are not
