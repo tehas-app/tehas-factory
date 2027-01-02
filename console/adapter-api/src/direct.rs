@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use tehas_ports as p;
 
 use crate::names::{self, Resolve, Resolved};
+use crate::serve::NAME_ADDRESSES;
 use crate::site::Lender;
+use crate::words::unservable;
 
 /// The most time one call spends asking the resolver, whatever the
 /// call's deadline leaves: the whole question waits no longer.
@@ -93,7 +95,9 @@ impl Lender for Direct {
 }
 
 impl Direct {
-    /// The addresses of `hosts`, in their order, those with none left out.
+    /// The addresses of `hosts`, in their order, canonical and without
+    /// those no upstream answers at, at most the host's cap of one name.
+    /// A name with no address left is left out.
     fn ask(&self, hosts: Vec<&String>, within: Option<Duration>) -> Resolved {
         let left = within.unwrap_or(RESOLVE_MAX).min(RESOLVE_MAX);
         if left.is_zero() || hosts.is_empty() {
@@ -126,8 +130,15 @@ impl Direct {
         }
         got.sort_by_key(|(at, _)| *at);
         got.into_iter()
-            .filter(|(_, addrs)| !addrs.is_empty())
-            .map(|(at, addrs)| (hosts[at].clone(), addrs))
+            .filter_map(|(at, addrs)| {
+                let addrs = addrs
+                    .into_iter()
+                    .map(|a| a.to_canonical())
+                    .filter(|a| !unservable(*a))
+                    .take(NAME_ADDRESSES)
+                    .collect::<Vec<_>>();
+                (!addrs.is_empty()).then(|| (hosts[at].clone(), addrs))
+            })
             .collect()
     }
 }
@@ -291,5 +302,98 @@ mod tests {
         );
         let none = direct(Vec::new(), None);
         assert!(none.resolved(None).is_empty(), "no hosts, no names");
+    }
+
+    /// The direct lender hands on only addresses the host can dial, in
+    /// the resolver's order, and cuts each name at the host's own cap.
+    /// An unusable answer takes no place in that cap, and a name with no
+    /// usable answer is left out beside a name with no answer at all.
+    #[test]
+    fn the_direct_lender_filters_and_caps_each_names_addresses() {
+        let at = |text: &str| text.parse::<IpAddr>().expect("an address");
+        let many = std::iter::once(at("0.0.0.0"))
+            .chain((1..=17).map(|n| at(&format!("192.0.2.{n}"))))
+            .collect::<Vec<_>>();
+        let resolve: Resolve = Arc::new(move |name| match name {
+            "blocked.example" => vec![
+                at("0.0.0.0"),
+                at("::"),
+                at("224.0.0.1"),
+                at("255.255.255.255"),
+            ],
+            "many.example" => many.clone(),
+            "empty.example" => vec![at("0.0.0.0"), at("ff02::1")],
+            "good.example" => vec![at("::ffff:192.0.2.34"), at("2001:db8::1")],
+            _ => Vec::new(),
+        });
+        let lender = over(
+            [
+                "blocked.example",
+                "many.example",
+                "empty.example",
+                "good.example",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+            None,
+            resolve,
+        );
+        let expected = vec![
+            (
+                "many.example".to_string(),
+                (1..=16).map(|n| at(&format!("192.0.2.{n}"))).collect(),
+            ),
+            (
+                "good.example".to_string(),
+                vec![at("192.0.2.34"), at("2001:db8::1")],
+            ),
+        ];
+        let resolved = lender.resolved(Some(Duration::from_secs(2)));
+        assert_eq!(resolved, expected);
+        assert_eq!(
+            lender.missing(&Vec::new(), Some(Duration::from_secs(2))),
+            expected,
+            "missing uses the same filtering and cap"
+        );
+    }
+
+    /// A bad answer beside a good name does not refuse the whole call:
+    /// the served host still opens a handle and answers its read. The
+    /// same holds where the bad name has seventeen usable addresses.
+    #[test]
+    fn a_served_host_answers_beside_an_unusable_direct_answer() {
+        use crate::serve::Served;
+        use crate::site::AdapterSite;
+        use crate::sockets::Socket;
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::Site as _;
+
+        let at = |text: &str| text.parse::<IpAddr>().expect("an address");
+        for bad in ["unspecified", "many"] {
+            let world = World::same_item();
+            let site = Arc::new(FakeSite::new(&world));
+            let served = Served::temp(site.clone() as Arc<dyn p::Site>).expect("the host is up");
+            let resolve: Resolve = Arc::new(move |name| match name {
+                "bad.example" if bad == "unspecified" => vec![at("0.0.0.0")],
+                "bad.example" => (1..=17).map(|n| at(&format!("192.0.2.{n}"))).collect(),
+                "good.example" => vec![at("192.0.2.7")],
+                _ => Vec::new(),
+            });
+            let lender = over(
+                vec!["bad.example".to_string(), "good.example".to_string()],
+                Some(Arc::new(Lending)),
+                resolve,
+            );
+            let caller =
+                AdapterSite::connect_lending(served.env().1, Socket::Console, Ok(None), lender)
+                    .expect("the site connects");
+            let mut handle = caller
+                .identity(
+                    &p::Actor::Ours(p::Scope::Read),
+                    p::Caller::new("test.direct"),
+                )
+                .expect("the host opens the handle");
+            assert!(handle.me().is_ok(), "the call is answered for {bad}");
+        }
     }
 }
