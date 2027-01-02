@@ -3434,7 +3434,10 @@ Three things run there:
   on the first, which has the memory for it, and all others on the second.
   On the first the four largest start at once in a run of their own, and the
   rest run beside them. Each job reads how much memory is free, chooses by it
-  how many proofs it checks at once, and says the number. At the end
+  how many proofs it checks at once, and says the number. Each proof has a limit
+  too, 90 minutes in the run of the largest, 30 in one with another heavy proof
+  and 10 in any else: one that does not end is red by its name, and the others
+  of its run go on. At the end
   each job reads what its runs wrote: every proof of its share ran, once, and
   was successful.
   Each job starts only when Kani lists every proof that the sources name, and

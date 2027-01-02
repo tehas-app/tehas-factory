@@ -547,7 +547,8 @@ fn kani_shard(args: &[String]) -> ExitCode {
                 jobs.join(" and ")
             );
             for run in plan {
-                tehas_core::outln!("{} {}", run.jobs, run.names.join(" "));
+                let (jobs, minutes) = (run.jobs, run.minutes());
+                tehas_core::outln!("{jobs} {minutes} {}", run.names.join(" "));
             }
             ExitCode::SUCCESS
         }
