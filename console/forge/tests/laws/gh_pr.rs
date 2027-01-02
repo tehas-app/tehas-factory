@@ -203,6 +203,39 @@ fn a_diff_that_was_cut_prints_nothing() {
 }
 
 #[test]
+fn a_diff_too_large_is_told_in_both_forms_and_after_a_part() {
+    let large = Outcome::Unread(Unread::TooLarge);
+    let ends = [
+        bad(large.clone()),
+        wire::reply(&Reply::Outcome(large, None)),
+    ];
+    for end in ends {
+        for prefix in [Vec::new(), part(b"+a\n")] {
+            let (status, out, err) = diffed([prefix, end.clone()].concat());
+            assert_eq!((status, out), (1, Vec::new()));
+            assert_eq!(
+                err,
+                "gh: pr diff 7: unread too-large: #7 is too large to show as a diff: the code host gives no diff of a change this size, or the diff is longer than 64 MiB. Read it with git (tehas-forge)\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_diff_malformed_keeps_its_own_line() {
+    let malformed = Outcome::Unread(Unread::Malformed);
+    for end in [
+        bad(malformed.clone()),
+        wire::reply(&Reply::Outcome(malformed, None)),
+    ] {
+        let (status, out, err) = diffed(end);
+        assert_eq!((status, out), (1, Vec::new()));
+        assert!(err.contains("unread malformed"), "{err}");
+        assert!(!err.contains("too large to show as a diff"), "{err}");
+    }
+}
+
+#[test]
 fn a_diff_that_could_steer_a_terminal_is_refused_as_gh_does() {
     for text in [&b"+\x1b[2J\n"[..], b"+\xc2\x9b2J\n", b"\xc2\x80"] {
         let (status, out, err) = diffed([part(text), good(())].concat());

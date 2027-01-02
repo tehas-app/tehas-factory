@@ -630,12 +630,13 @@ fn a_code_host_sinks_answer_is_read_by_the_host() {
     for lie in [
         Lie::Sink(200, vec![7; 64]),
         Lie::Sink(404, b"no file".to_vec()),
+        Lie::Sink(406, b"too large".to_vec()),
         Lie::Sink(206, b"part".to_vec()),
         Lie::SinkError(tehas_adapter_api::bindings::tehas::adapter::http::Error::TooLarge),
     ] {
         let want: Did = match &lie {
             Lie::Sink(404, _) => Err(Outcome::NotFound),
-            Lie::Sink(206, _) => Err(Outcome::Unread(Unread::Malformed)),
+            Lie::Sink(406, _) | Lie::Sink(206, _) => Err(Outcome::Unread(Unread::Malformed)),
             _ => Err(Outcome::Unread(Unread::TooLarge)),
         };
         let (_a, mut h) = reads(&w, &full(), lie);

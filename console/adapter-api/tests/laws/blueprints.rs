@@ -519,6 +519,7 @@ fn a_sinks_answer_is_read_by_the_host() {
             },
         ),
         (302, Outcome::Unread(Unread::Malformed)),
+        (406, Outcome::Unread(Unread::Malformed)),
     ] {
         let (answer, into) = fetch(Lie::Sink(status, b"no file".to_vec()), 1 << 20);
         assert_eq!(answer, Err(want), "{status}");

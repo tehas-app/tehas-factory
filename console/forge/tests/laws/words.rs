@@ -66,6 +66,28 @@ fn a_bare_conflict_never_says_what_changed() {
 }
 
 #[test]
+fn a_diff_too_large_has_its_own_words_in_both_forms() {
+    let diff = call(Port::CodeHost, "diff");
+    for form in [Form::Frame, Form::Typed] {
+        assert_eq!(
+            words(
+                &diff,
+                &end(Outcome::Unread(Unread::TooLarge), form),
+            ),
+            "#7 is too large to show as a diff: the code host gives no diff of a change this size, or the diff is longer than 64 MiB. Read it with git"
+        );
+    }
+    let list = call(Port::CodeHost, "changes");
+    let too_large = end(Outcome::Unread(Unread::TooLarge), Form::Typed);
+    assert_eq!(
+        words(&list, &too_large),
+        "an item is too large to read whole"
+    );
+    let malformed = end(Outcome::Unread(Unread::Malformed), Form::Typed);
+    assert!(!words(&diff, &malformed).contains("too large to show as a diff"));
+}
+
+#[test]
 fn a_bare_spent_names_the_time_and_no_pool() {
     let spent = Outcome::Spent {
         pool: Pool::Search,

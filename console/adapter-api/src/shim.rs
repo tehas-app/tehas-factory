@@ -359,13 +359,16 @@ fn matched<K: Clone + PartialEq, W, R>(
         .collect()
 }
 
+const DIFF_METHOD: &str = "code-host.diff";
+
 /// What a sink's answer of `status` is where it brings no file: any
 /// status but 200, the other 2xx among them (a 204 has no file, a 206
 /// only part of one). The adapter maps a status itself everywhere else;
 /// a sink's answer reaches the host alone, so the host reads it, in the
-/// ports' words.
-fn refused_status(status: u16) -> Outcome {
+/// ports' words. A 406 is too large only for the diff request.
+fn refused_status(status: u16, method: &str) -> Outcome {
     match status {
+        406 if method == DIFF_METHOD => Outcome::Unread(Unread::TooLarge),
         401 => Outcome::SignedOut,
         403 => Outcome::Forbidden,
         404 | 410 => Outcome::NotFound,
@@ -1465,7 +1468,7 @@ fn en_remote() -> Entry {
 
 fn en_diff(no: ChangeNo, limit: u64) -> Entry {
     Entry::of(
-        "code-host.diff",
+        DIFF_METHOD,
         vec![("no", as_number(no.get())), ("limit", as_number(limit))],
     )
 }
@@ -3124,7 +3127,7 @@ impl<T: Http + Sinks + Given + Send + 'static> Handle<T> {
         }
         let answer = answer.map_err(sink_error)?;
         if answer.status != 200 {
-            return Err(refused_status(answer.status));
+            return Err(refused_status(answer.status, entry.method));
         }
         Ok(())
     }

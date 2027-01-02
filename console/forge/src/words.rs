@@ -74,6 +74,7 @@ const EDIT_COMMENT: On = On::Methods(Port::BlueprintWrites, &["edit", "comment"]
 const EDIT: On = On::Methods(Port::BlueprintWrites, &["edit"]);
 const MERGE: On = On::Methods(Port::CodeHostWrites, &["merge-as"]);
 const OPEN: On = On::Methods(Port::BlueprintWrites, &["open-blueprint"]);
+const DIFF: On = On::Methods(Port::CodeHost, &["diff"]);
 
 const fn row(
     on: On,
@@ -360,6 +361,12 @@ pub const ROWS: &[Row] = &[
         None,
         &["not-connected"],
         "nothing was sent: {path} took no connection in time. Ask again later",
+    ),
+    row(
+        DIFF,
+        None,
+        &["unread too-large"],
+        "{it} is too large to show as a diff: the code host gives no diff of a change this size, or the diff is longer than 64 MiB. Read it with git",
     ),
     row(On::Any, None, &[], "{line}"),
 ];
