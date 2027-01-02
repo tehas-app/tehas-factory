@@ -396,8 +396,8 @@ impl Writer {
             self.raise_one(p, log);
         }
         let host = self.host.name.clone();
-        let when = crate::decide::iso(tehas_core::time::now() as u64).replacen('T', " ", 1)[..16]
-            .to_string();
+        let when =
+            crate::decide::iso(crate::clock::now() as u64).replacen('T', " ", 1)[..16].to_string();
         let path = input.to_string_lossy().into_owned();
         let mut args: Vec<String>;
         if first {

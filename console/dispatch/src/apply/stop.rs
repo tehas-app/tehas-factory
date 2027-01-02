@@ -79,7 +79,7 @@ impl Writer {
         let now = a
             .get("now")
             .and_then(Value::as_u64)
-            .unwrap_or_else(|| tehas_core::time::now() as u64);
+            .unwrap_or_else(|| crate::clock::now() as u64);
         match quiet_due(times, asked, now) {
             Due::Wait => return Then::Go,
             Due::Stop => log.push(format!("WARN: {why}: stopping {unit}")),
@@ -278,7 +278,7 @@ impl Writer {
             }
         };
         let ages = Ages::read(&self.home);
-        let old = |path: &Path, at| ages.is_old(path, at, days, tehas_core::time::now());
+        let old = |path: &Path, at| ages.is_old(path, at, days, crate::clock::now());
         let mut all: Vec<(PathBuf, Option<Ground>)> = Vec::new();
         if self.folders(n).is_some() {
             let (aside, starting) = (folders.aside(), folders.starting());

@@ -176,7 +176,7 @@ fn ran(w: &World) -> Vec<u64> {
 }
 
 /// Polls until `done`, and what the last one said. The place of an ask goes by
-/// the second of the poll.
+/// the second of the poll, and each poll is a second on.
 fn polls_until(w: &World, done: impl Fn(&World) -> bool) -> String {
     let mut out = String::new();
     for _ in 0..25 {
@@ -184,7 +184,6 @@ fn polls_until(w: &World, done: impl Fn(&World) -> bool) -> String {
         if done(w) {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1100));
     }
     out
 }

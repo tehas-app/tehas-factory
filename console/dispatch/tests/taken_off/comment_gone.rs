@@ -42,11 +42,10 @@ fn told(world: &Fake) -> usize {
     said.iter().filter(|s| s.contains(WANTS)).count()
 }
 
-/// `who` puts `act` on issue 7 or takes it off, now.
-fn turned(world: &Fake, act: Act, pin: &str, who: &str, on: bool) {
+/// `who` puts `act` on issue 7 or takes it off, at `at`.
+fn turned(world: &Fake, at: i64, act: Act, pin: &str, who: &str, on: bool) {
     let mark = Mark::Act(act);
-    let now = tehas_core::time::now();
-    let mut e = credited_mark(world, mark.clone(), who, now, pin);
+    let mut e = credited_mark(world, mark.clone(), who, at, pin);
     e.event_id = Some(tehas_ports::EventId::new(format!(
         "E-{pin}-{on}-{}",
         said_of(world, 7).len() * 1000 + world.clock().now().secs() as usize
@@ -61,9 +60,11 @@ fn turned(world: &Fake, act: Act, pin: &str, who: &str, on: bool) {
 }
 
 /// What strangers do before the poll `n`: a comment, a copy of alice's
-/// line, another text and title, and the labels that ask for a start.
-fn disturbs(world: &Fake, n: usize) {
+/// line, another text and title, and the labels that ask for a start. A
+/// label goes on or off at the time of that poll, after every poll before.
+fn disturbs(w: &World, world: &Fake, n: usize) {
     let carol = |id| author(world, "carol", id);
+    let at = w.now();
     match n % 6 {
         0 => says(world, ("carol", Id::Recorded), 1, "Any news?"),
         1 => {
@@ -77,10 +78,10 @@ fn disturbs(world: &Fake, n: usize) {
             edited(world, carol(Id::Recorded), 1, &text);
         }
         3 => renamed(world, carol(Id::Recorded), 1),
-        4 => turned(world, Act::Approve, READY_PIN, "carol", true),
+        4 => turned(world, at, Act::Approve, READY_PIN, "carol", true),
         _ => {
-            turned(world, Act::Approve, READY_PIN, "carol", false);
-            turned(world, Act::Approve, READY_PIN, MILL, true);
+            turned(world, at, Act::Approve, READY_PIN, "carol", false);
+            turned(world, at, Act::Approve, READY_PIN, MILL, true);
         }
     }
 }
@@ -93,7 +94,7 @@ fn told_once(case: &str, w: &World, world: &Fake, say: &str, before: usize) {
     let mut out = String::new();
     for n in 0..14 {
         if n > 0 {
-            disturbs(world, n);
+            disturbs(w, world, n);
         }
         out += &w.poll().out;
         assert_eq!(w.started(), "", "{case} {n}: {out}");
@@ -108,10 +109,11 @@ fn told_once(case: &str, w: &World, world: &Fake, say: &str, before: usize) {
     has(notice, &format!("applies `{READY}`"));
 }
 
-/// Alice's own label starts issue 7 as it starts any other.
+/// Alice's own label starts issue 7 as it starts any other. She puts it on at
+/// the time of the next poll, after what every poll before it took off.
 #[track_caller]
 fn starts_by_label(case: &str, w: &World, world: &Fake) {
-    turned(world, Act::Approve, READY_PIN, "alice", true);
+    turned(world, w.now(), Act::Approve, READY_PIN, "alice", true);
     let out = w.poll().out;
     assert_eq!(w.started(), "7 ", "{case}: {out}");
 }
@@ -268,7 +270,8 @@ fn a_label_put_on_while_the_poll_runs_does_not_come_off_with_the_old_one() {
         let mut site = Faulty::new(FakeSite::new(&world));
         if let Some(at) = at {
             site = site.when(marks, at, |w| {
-                turned(w, Act::Approve, READY_PIN, "alice", true)
+                let now = tehas_core::time::now();
+                turned(w, now, Act::Approve, READY_PIN, "alice", true)
             });
         }
         let site = Arc::new(site);

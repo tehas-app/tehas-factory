@@ -794,7 +794,7 @@ impl Writer {
             }
         }
         let host = self.host.name.clone();
-        let when = iso(tehas_core::time::now() as u64).replacen('T', " ", 1);
+        let when = iso(crate::clock::now() as u64).replacen('T', " ", 1);
         let when = &when[..16];
         let how = text(a, "how");
         // The host's approval is no GitHub account's, and an `@` before its
@@ -1036,7 +1036,7 @@ impl Writer {
                 .pointer("/refresh_of/branch")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            retry = json!({"context": [{"source": "refresh", "by": "tehas", "at": iso(tehas_core::time::now() as u64),
+            retry = json!({"context": [{"source": "refresh", "by": "tehas", "at": iso(crate::clock::now() as u64),
                 "text": format!("This pull request conflicts with `{b}`. Merge `{b}` into its branch, resolve the conflicts so the change still does what the issue asks, run the gate in `.pi/verify-cmd`, and push to the same branch. Do no other work.")}]});
         }
         if retry
@@ -1071,7 +1071,7 @@ impl Writer {
                 }
             )));
         }
-        let at = label_at.unwrap_or_else(tehas_core::time::now);
+        let at = label_at.unwrap_or_else(crate::clock::now);
         let Some(file) = self.input_file(&Value::Object(input).to_string()) else {
             return Err(none());
         };
@@ -1565,7 +1565,7 @@ impl Writer {
         let Some(h) = self.ports.as_mut() else {
             return false;
         };
-        let since = tehas_ports::At::new(tehas_core::time::now() - 60);
+        let since = tehas_ports::At::new(crate::clock::now() - 60);
         let bound = tehas_ports::Bound::new(100).expect("100 is a bound");
         settle::read(write, h, since, bound) == Some(Found::Landed)
     }

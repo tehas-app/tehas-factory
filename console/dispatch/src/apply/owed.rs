@@ -196,7 +196,7 @@ impl Writer {
         log: &mut Vec<String>,
     ) -> Option<bool> {
         // Before the read: what lands while it runs may be missing in it.
-        let began = tehas_core::time::now();
+        let began = crate::clock::now();
         // Written while the clock was ahead: its call may run as long from now.
         let most = began + rules::CALL_WHOLE;
         notes[i].ended = notes[i].ended.min(most);
@@ -256,7 +256,7 @@ impl Writer {
     ) -> Option<bool> {
         let was = notes[i].clone();
         notes[i].known = None;
-        notes[i].ended = rules::ended_of(tehas_core::time::now(), None);
+        notes[i].ended = rules::ended_of(crate::clock::now(), None);
         if !self.owed_kept(n, was.attempt, notes, log) {
             return None;
         }
@@ -285,7 +285,7 @@ impl Writer {
             Wrote::Unknown(why, row) => {
                 match row {
                     Some(_) => {
-                        notes[i].ended = rules::ended_of(tehas_core::time::now(), None);
+                        notes[i].ended = rules::ended_of(crate::clock::now(), None);
                         notes[i].tried_since = None;
                         log.extend(Self::unknown(n, "note of the cycle", &why));
                     }
@@ -319,7 +319,7 @@ impl Writer {
 
     /// Whether the day of a note that cannot go on is over, said either way.
     fn tried_out(&self, n: u64, owed: &mut Owed, why: &str, log: &mut Vec<String>) -> bool {
-        let now = tehas_core::time::now();
+        let now = crate::clock::now();
         let since = *owed.tried_since.get_or_insert(now);
         let out = now - since >= TRIED;
         log.push(match out {
@@ -459,7 +459,7 @@ impl Writer {
             started,
             note: note.clone(),
             since,
-            ended: rules::ended_of(tehas_core::time::now(), None),
+            ended: rules::ended_of(crate::clock::now(), None),
             offers: Some(offers.to_string()),
             known: None,
             tried_since: None,

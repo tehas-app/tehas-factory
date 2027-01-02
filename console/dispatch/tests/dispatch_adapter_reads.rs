@@ -161,6 +161,9 @@ fn status_says_since_when_no_poll_has_read_the_queue() {
         assert_eq!(r.rc, 1, "{}", r.out);
         has(&r.out, "close the ones that are done with");
     }
+    // The polls stamped their failed calls by the tests' clock, which leads
+    // the host's; status counts none from its future.
+    w.host_caught_up();
     let said = factory();
     has(&said, "factory   warn: no poll has read the queue since ");
     has(&said, "The reason is in logs/dispatch.log. Failed calls of the adapter in the last 10 min: 3, the last: the adapter's answer could not be read.");
