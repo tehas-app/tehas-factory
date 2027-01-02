@@ -2558,7 +2558,8 @@ mod tests {
         let want = set_args(&args(&["--cycles", "5"])).unwrap();
         let began = Instant::now();
         assert_eq!(set(&file, &want), 1);
-        assert!(began.elapsed() >= LIMIT_LOCK_WAIT);
+        // The number itself, for the manual promises it.
+        assert!(began.elapsed() >= Duration::from_secs(10));
         assert_eq!(fs::read(&file).unwrap(), before);
         drop(holder.stdin.take().unwrap());
         holder.wait().unwrap();
