@@ -2321,7 +2321,12 @@ impl AcceptedRecord {
     fn from_json(text: &str) -> Result<AcceptedRecord, String> {
         serde_json::from_str::<RecordWire>(text)
             .map(RecordWire::into_record)
-            .map_err(|e| format!("the record is corrupt: {e}"))
+            .map_err(|e| {
+                format!(
+                    "the record is corrupt: {}",
+                    super::shown(&e.to_string(), false)
+                )
+            })
     }
 }
 
@@ -3873,5 +3878,7 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
 
 #[cfg(test)]
 mod host_laws;
+#[cfg(test)]
+mod record_laws;
 #[cfg(test)]
 mod tests;
