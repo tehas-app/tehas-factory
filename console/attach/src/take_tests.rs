@@ -255,6 +255,44 @@ fn a_checker_out_of_its_time_is_told_from_one_that_does_not_start() {
     }
 }
 
+#[test]
+fn children_hold_the_time_of_their_sniff() {
+    let d = TestDir::new("attach-children");
+    let program = d.join("attach");
+    tehas_core::testing::write_exe(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    let file = d.join("file");
+    fs::write(&file, PNG).unwrap();
+    let mut children = Children::new(program.to_str().unwrap());
+    assert_eq!(
+        children.wait,
+        std::time::Duration::from_secs(60),
+        "the default is the one bound of a planning session"
+    );
+    children.wait = std::time::Duration::from_secs(1);
+    let failure = children.sniff(file.to_str().unwrap()).unwrap_err();
+    assert_eq!(failure.word, "timeout");
+
+    let answer = json!({
+        "api": 1,
+        "verb": "sniff",
+        "ok": true,
+        "bytes": 7,
+        "sha256": "a".repeat(64),
+        "image": "png"
+    })
+    .to_string();
+    tehas_core::testing::write_exe(
+        &program,
+        format!("#!/bin/sh\nsleep 2\nprintf '%s\\n' '{answer}'\n"),
+    )
+    .unwrap();
+    children.wait = std::time::Duration::from_secs(5);
+    assert!(
+        children.sniff(file.to_str().unwrap()).is_ok(),
+        "a longer wait of the Children holds is used"
+    );
+}
+
 /// The child that reads a fetched file is given PATH and nothing else of
 /// this process.
 #[test]
@@ -269,6 +307,27 @@ fn the_child_that_reads_a_file_holds_no_environment_of_ours() {
     assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
     let got = run_attach_for_test(program.to_str().unwrap(), LONG);
     assert!(got.is_ok(), "{:?}", got.err());
+}
+
+#[test]
+fn a_child_answer_needs_ok_and_the_asked_verb() {
+    let d = TestDir::new("attach-answer");
+    let program = d.join("attach");
+    for answer in [
+        json!({"api": 1, "verb": "sniff", "ok": false}).to_string(),
+        json!({"api": 1, "verb": "sniff"}).to_string(),
+        json!({"api": 1, "verb": "other", "ok": true}).to_string(),
+    ] {
+        tehas_core::testing::write_exe(&program, format!("#!/bin/sh\nprintf '%s\\n' '{answer}'\n"))
+            .unwrap();
+        let failure = run_attach_for_test(program.to_str().unwrap(), LONG).unwrap_err();
+        assert_eq!(failure.word, "");
+        assert!(
+            failure.why.starts_with("attach: sniff exited 0: "),
+            "{}",
+            failure.why
+        );
+    }
 }
 
 /// The line the program answers is read for the fields of its verb, as the
@@ -1036,6 +1095,56 @@ fn a_reply_adds_to_the_session_and_a_failure_leaves_it_as_it_was() {
         answer(&run, &net, NOT_LISTED),
         Err("the session's images could not be read".to_string())
     );
+}
+
+#[test]
+fn a_non_image_pasted_file_leaves_no_part_in_an_issue_folder() {
+    let (_scratch, base) = scratch();
+    let dir = format!("{base}/images");
+    let image = file(1, "a.png");
+    let pasted = "https://github.com/user-attachments/assets/1";
+    let mut net = Fake::default();
+    net.bytes.insert(image.clone(), PNG.to_vec());
+    net.bytes
+        .insert(pasted.to_string(), b"not an image".to_vec());
+    let data =
+        json!({"author_association": "OWNER", "body": format!("{image} {pasted}")}).to_string();
+    issue(&run_of(&dir, &data, ""), &net).unwrap();
+    assert_eq!(listing(&dir), ["image-1.png", "manifest.json"]);
+    let m: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+    assert_eq!(m["images"].as_array().unwrap().len(), 1);
+    assert_eq!(m["leftOut"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_non_image_pasted_file_leaves_no_part_in_a_session_folder() {
+    let (_scratch, base) = scratch();
+    let dir = format!("{base}/images");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(format!("{dir}/image-1.png"), PNG).unwrap();
+    let old = file(1, "old.png");
+    let manifest = json!({"images": [{"file": "image-1.png", "link": old, "bytes": PNG.len(), "source": "body"}],
+        "files": [], "leftOut": [], "issue": 7, "approval": null, "leftOutMore": 0}).to_string();
+    fs::write(format!("{dir}/manifest.json"), manifest).unwrap();
+    let pasted = "https://github.com/user-attachments/assets/1";
+    let text = format!("{base}/reply");
+    fs::write(&text, pasted).unwrap();
+    let run = AnswerRun {
+        dir: &dir,
+        text: &text,
+        id: "42",
+        wants: IMAGES,
+    };
+    let mut net = Fake::default();
+    net.bytes
+        .insert(pasted.to_string(), b"not an image".to_vec());
+    answer(&run, &net, NOT_LISTED).unwrap();
+    assert_eq!(listing(&dir), ["image-1.png", "manifest.json"]);
+    let m: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+    assert_eq!(m["images"].as_array().unwrap().len(), 1);
+    assert_eq!(m["leftOut"].as_array().unwrap().len(), 1);
 }
 
 /// A session's manifest that lists text files and the entries of an archive
