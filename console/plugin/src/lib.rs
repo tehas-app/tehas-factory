@@ -75,7 +75,9 @@ fn read_head(
             buf.truncate(end);
             return Ok((buf, body));
         }
-        if buf.len() > max {
+        // Up to three bytes can be the start of the blank line. Wait for
+        // the rest before deciding that the head is too long.
+        if buf.len() > max.saturating_add(3) {
             return Err(431);
         }
         match read_by(stream, deadline, &mut chunk) {
@@ -111,7 +113,61 @@ fn send(stream: &mut impl Conn, mut bytes: &[u8], deadline: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::os::unix::net::UnixStream;
+
+    struct Pieces {
+        pieces: VecDeque<Vec<u8>>,
+        reads: usize,
+    }
+
+    impl Pieces {
+        fn new(pieces: Vec<Vec<u8>>) -> Self {
+            Self {
+                pieces: pieces.into(),
+                reads: 0,
+            }
+        }
+    }
+
+    impl Read for Pieces {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            let Some(piece) = self.pieces.pop_front() else {
+                return Ok(0);
+            };
+            assert!(piece.len() <= buf.len());
+            buf[..piece.len()].copy_from_slice(&piece);
+            Ok(piece.len())
+        }
+    }
+
+    impl Write for Pieces {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Conn for Pieces {
+        fn read_limit(&self, _d: Duration) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn write_limit(&self, _d: Duration) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn split_head(len: usize, split: usize) -> Pieces {
+        let mut raw = vec![b'a'; len];
+        raw.extend_from_slice(b"\r\n\r\nbody");
+        let split = len + split;
+        Pieces::new(vec![raw[..split].to_vec(), raw[split..].to_vec()])
+    }
 
     fn head_of(len: usize) -> Result<(Vec<u8>, Vec<u8>), u16> {
         let (mut a, mut b) = UnixStream::pair().unwrap();
@@ -126,5 +182,53 @@ mod tests {
         let (head, body) = head_of(64).unwrap();
         assert_eq!((head.len(), body.as_slice()), (64, &b"body"[..]));
         assert_eq!(head_of(65), Err(431));
+    }
+
+    #[test]
+    fn a_head_with_a_split_blank_line_is_read_with_its_body() {
+        for len in 62..=64 {
+            for split in 1..=3 {
+                let mut stream = split_head(len, split);
+                let (head, body) =
+                    read_head(&mut stream, Instant::now() + Duration::from_secs(5), 64).unwrap();
+                assert_eq!(head, vec![b'a'; len]);
+                assert_eq!(body.as_slice(), b"body");
+                assert_eq!(stream.reads, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn a_head_one_byte_past_the_limit_is_431_for_every_split() {
+        for split in 0..=4 {
+            let mut stream = split_head(65, split);
+            assert_eq!(
+                read_head(&mut stream, Instant::now() + Duration::from_secs(5), 64,),
+                Err(431)
+            );
+        }
+    }
+
+    #[test]
+    fn four_bytes_past_the_limit_without_a_blank_line_need_no_more_read() {
+        let mut stream = Pieces::new(vec![vec![b'a'; 68], b"more".to_vec()]);
+        assert_eq!(
+            read_head(&mut stream, Instant::now() + Duration::from_secs(5), 64,),
+            Err(431)
+        );
+        assert_eq!(stream.reads, 1);
+        assert_eq!(stream.pieces.len(), 1);
+    }
+
+    #[test]
+    fn one_to_three_bytes_past_the_limit_without_a_blank_line_wait() {
+        for len in 65..=67 {
+            let mut stream = Pieces::new(vec![vec![b'a'; len]]);
+            assert_eq!(
+                read_head(&mut stream, Instant::now() + Duration::from_secs(5), 64,),
+                Err(408)
+            );
+            assert_eq!(stream.reads, 2);
+        }
     }
 }
