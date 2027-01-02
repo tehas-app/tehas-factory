@@ -67,9 +67,10 @@ t_env
 # The two halves of the classifier: cargo's words for a missing crate send the
 # retry, and words that merely quote --offline do not. A build script that
 # echoes its own command line, including cargo's nested miss wording, is the
-# second kind. The same applies when another error has a Caused by block.
+# second kind. The same applies when another error has a Caused by block, also
+# behind a download that failed.
 t_case "words that only quote --offline or sit under another error are not cache misses"
-for mode in noise other_miss; do
+for mode in noise other_miss later_miss; do
   t_checkout
   t_env CARGO_OFFLINE=$mode
   t_run "$part/install.sh"
