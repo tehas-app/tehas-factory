@@ -9,7 +9,7 @@ description: "An outside cap, a drain, the records of what ended, and stopping a
 
 ```
 tehas limit [--json]
-tehas limit set --cycles N [--plan on|off] [--for SECONDS | --until TIME] [--reason TEXT] [--json]
+tehas limit set --cycles N [--plan on|off] [--for SECONDS | --until TIME] [--reason TEXT] [--if-set TIME|none] [--json]
 tehas limit clear
 ```
 
@@ -31,8 +31,14 @@ off, so `tehas status` shows the factory without it at once. See
 argument that reaches it, the write and the words of the answer are the
 console's (`~/tehas/libexec/console flags limit`); the command checks the shape
 of its arguments, loads the settings, and stops with 78 without an instance or
-1 when the file could not be written. Exit 0; 64 on a bad
-argument, which writes nothing; 78 without an instance.
+1 when the file could not be written. From v2.5.0, `--if-set TIME` writes only
+when the limit there has that `set`; `--if-set none` writes only when there is
+no limit. A mismatch prints the limit as it is and exits 3 without writing,
+raising an event or asking for a poll. The read, comparison and write share a
+lock with `set`, `clear` and `drain`; a lock held for more than 10 seconds ends
+with 1 and changes nothing. Exit 0; 1 when the file could not be written or its
+lock was held for more than 10 seconds; 3 when an `--if-set` condition did not
+match; 64 on a bad argument, which writes nothing; 78 without an instance.
 
 `tehas status` prints the limit that was in force when the health file was last
 written. Each poll writes that file after it has decided, and so does the end of

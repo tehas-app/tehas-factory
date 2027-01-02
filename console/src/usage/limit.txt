@@ -12,7 +12,7 @@ factory stays paused under any limit.
 
 Usage:
   tehas limit [--json]          show the limit, or "none"
-  tehas limit set --cycles N [--plan on|off] [--for SECONDS | --until TIME] [--reason TEXT] [--json]
+  tehas limit set --cycles N [--plan on|off] [--for SECONDS | --until TIME] [--reason TEXT] [--if-set TIME|none] [--json]
   tehas limit clear
 
   --cycles N     the most cycles running at once, 0 to 9999. Room for a new
@@ -23,6 +23,10 @@ Usage:
                  planning question still runs [on]
   --for SECONDS  expire that long from now
   --until TIME   expire then, as 2026-10-17T14:05:00Z
+  --if-set TIME  write only when the limit there has this `set`; `none`
+                 writes only when there is no limit. A different limit,
+                 or one without a readable `set`, is left unchanged and
+                 exits 3. Available from v2.5.0
   --reason TEXT  shown as the hold's reason: one line of at most 200
                  characters, control characters become spaces. It is shown
                  on pages that may be public
@@ -46,6 +50,8 @@ The settings are loaded here, and the arguments of set, the
 reading, the writing and the printing are the console's (console/ops/src/holds.rs).
 
 Exit: 0 shown, set or cleared; 1 the limit file could not be written or
-removed, which leaves the limit as it was; 64 a bad argument, which writes
+removed, or its lock was held for more than 10 seconds, which leaves the
+limit as it was; 3 the `--if-set` condition did not match, with the limit
+as it is printed and no event or poll asked; 64 a bad argument, which writes
 nothing; 78 the instance settings are missing or malformed, which writes
 nothing.
