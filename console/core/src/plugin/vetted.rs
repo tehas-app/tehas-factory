@@ -90,6 +90,7 @@
 
 use crate::time;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 pub use tehas_plugin_manifest::held;
 pub(crate) use tehas_plugin_manifest::shapes::{
@@ -2533,6 +2534,12 @@ pub struct RepositoryAnswer {
 /// of its objects, at any depth, where serde_json keeps the last.
 struct UniqueKeys;
 
+/// The id's original JSON token, without rendering its number again.
+#[derive(Deserialize)]
+struct RawRepositoryAnswer {
+    id: Box<RawValue>,
+}
+
 impl<'de> Deserialize<'de> for UniqueKeys {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<UniqueKeys, D::Error> {
         d.deserialize_any(UniqueKeys)
@@ -2622,15 +2629,24 @@ impl RepositoryAnswer {
         let Some(id) = fields.get("id") else {
             return Err("the code host's answer has no id".to_string());
         };
+        let raw: RawRepositoryAnswer = serde_json::from_str(answer)
+            .map_err(|e| format!("the code host's answer does not parse: {e}"))?;
+        // A Value renders an out-of-range number as a float. Keep the token
+        // the code host sent for the refusal instead.
+        let shown = if id.is_number() {
+            raw.id.get().to_string()
+        } else {
+            id.to_string()
+        };
         let Some(number) = id.as_u64() else {
             return Err(format!(
-                "the code host's answer's id is no numeric repository id: {id}"
+                "the code host's answer's id is no numeric repository id: {shown}"
             ));
         };
         let id = number.to_string();
         if !is_numeric_repository_id(&id) {
             return Err(format!(
-                "the code host's answer's id is no numeric repository id: {id}"
+                "the code host's answer's id is no numeric repository id: {shown}"
             ));
         }
         let Some(full_name) = fields.get("full_name") else {
@@ -2668,11 +2684,14 @@ impl RepositoryAnswer {
 }
 
 /// The numeric repository id, as `api/plugins-signers` and
-/// `api/plugins-blessed` name a repository: 1 to 20 ASCII digits with no
-/// leading zero, the id the code host answers for the repository and the
-/// signing certificate carries.
+/// `api/plugins-blessed` name a repository: a positive unsigned 64-bit
+/// decimal, 1 to 20 ASCII digits with no leading zero, the id the code host
+/// answers for the repository and the signing certificate carries.
 fn is_numeric_repository_id(s: &str) -> bool {
-    (1..=20).contains(&s.len()) && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit())
+    (1..=20).contains(&s.len())
+        && !s.starts_with('0')
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<u64>().is_ok()
 }
 
 /// The most bytes of industry's vouched set answer read.
@@ -3873,5 +3892,7 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
 
 #[cfg(test)]
 mod host_laws;
+#[cfg(test)]
+mod repository_id_laws;
 #[cfg(test)]
 mod tests;
