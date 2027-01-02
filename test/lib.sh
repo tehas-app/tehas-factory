@@ -18,7 +18,7 @@
 #                                    package it was asked for (-p), under its
 #                                    target's directory when given --target;
 #                                    CARGO_OFFLINE is what a build that asked
-#                                    for --offline answers: miss, noise or fail
+#                                    for --offline answers: miss, fetch_miss, download_miss, get_miss, other_miss, later_miss, noise or fail
 #   t_console_source DIR [TREE]      copy the source of the console, analytics,
 #                                    the MCP server, the store and the
 #                                    attachment checker into a scratch
@@ -402,7 +402,7 @@ t_stub_analytics() {
 # files, and NO_CONSOLE is a build that succeeds and leaves nothing. A build
 # that asks for --offline is a build from the cache alone: CARGO_OFFLINE names
 # what such a build answers, in cargo's own words, and the build without it is
-# The answer is one of miss, fetch_miss, noise or fail, and no other word is
+# The answer is one of miss, fetch_miss, download_miss, get_miss, other_miss, later_miss, noise or fail, and no other word is
 # accepted: an unknown one stops the stub at once rather than answering as a
 # cache miss. The knobs compose, so CARGO_RC, CARGO_FAIL and NO_CONSOLE still
 # answer the build that goes online.
@@ -439,12 +439,13 @@ if [ -n "$offline" ] && [ -n "${CARGO_OFFLINE:-}" ]; then
   # open with error: is no miss. The words install.sh matches for a miss are
   # these, named once there in cargo_miss_words and copied here.
   case $CARGO_OFFLINE in
-    miss) echo "error: no matching package named \"$pkg\" found" >&2
-      echo "note: offline mode (via --offline) can sometimes cause surprising resolution failures" >&2 ;;
+    miss|fail) echo "error: no matching package named \"$pkg\" found" >&2; [ "$CARGO_OFFLINE" = fail ] || echo "note: offline mode (via --offline) can sometimes cause surprising resolution failures" >&2 ;;
     fetch_miss) echo "error: failed to get \"$pkg\": attempting to make an HTTP request, but --offline was specified" >&2 ;;
-    noise) echo "error: failed to run custom build command for $pkg" >&2
-      echo "  process did not exit successfully: build-script-build --offline" >&2 ;;
-    fail) echo "error: no matching package named \"$pkg\" found" >&2 ;;
+    download_miss) printf "error: failed to download \`$pkg v1.9.5\`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n" >&2 ;;
+    get_miss) printf "error: failed to get \`$pkg\`\n\nCaused by:\n  first cause\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n" >&2 ;;
+    other_miss) printf "error: could not compile \`$pkg\`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n\nerror: failed to download\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n" >&2 ;;
+    later_miss) printf "error: failed to download \`$pkg v1.9.5\`\n\nCaused by:\n  first cause\n\nerror: could not compile \`$pkg\`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n" >&2 ;;
+    noise) printf "error: failed to run custom build command for $pkg\nCaused by:\n  process did not exit successfully: build-script-build --offline\n  error: failed to download \`$pkg v1.9.5\`\n  Caused by:\n    attempting to make an HTTP request, but --offline was specified\n" >&2 ;;
     *)
       echo "test stub: unknown CARGO_OFFLINE=$CARGO_OFFLINE" >&2
       exit 99

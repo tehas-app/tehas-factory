@@ -8,6 +8,13 @@
 # shellcheck source=test/install_lib.sh
 . "$(dirname "$0")/install_lib.sh" || exit 1
 
+t_checkout() {
+  fresh
+  instance
+  checkout
+  rm -f "$T/calls/cargo"
+}
+
 t_case "a host without musl's C compiler is told to install musl-tools before the MCP server's build"
 fresh
 instance
@@ -22,10 +29,7 @@ t_env
 # A crate that is not in cargo's cache: the offline build says so in cargo's own
 # words, the retry without --offline builds, and the program is installed.
 t_case "a build whose crate is missing from the cache is retried online once, and installs"
-fresh
-instance
-checkout
-rm -f "$T/calls/cargo"
+t_checkout
 t_env CARGO_OFFLINE=miss
 # The note the retry prints goes to stdout while the host is still uninstalled,
 # so this case pins the line itself. A full run prints its follow-ups as
@@ -47,10 +51,7 @@ t_env
 # The retry is reported from both attempts: the offline miss is not lost behind
 # the online failure that followed it, and the note says the second build ran.
 t_case "a cache miss that the fetch does not fix is reported from both attempts and installs nothing"
-fresh
-instance
-checkout
-rm -f "$T/calls/cargo"
+t_checkout
 t_env CARGO_OFFLINE=fail
 t_run "$part/install.sh"
 t_eq "$t_rc" 1
@@ -65,20 +66,21 @@ t_env
 
 # The two halves of the classifier: cargo's words for a missing crate send the
 # retry, and words that merely quote --offline do not. A build script that
-# echoes its own command line is the second kind.
-t_case "words that only quote --offline are not a cache miss, so the build is not retried"
-fresh
-instance
-checkout
-rm -f "$T/calls/cargo"
-t_env CARGO_OFFLINE=noise
-t_run "$part/install.sh"
-t_eq "$t_rc" 1
-t_eq "$(t_calls cargo | wc -l)" 1
-t_contains "$(t_calls cargo)" "--offline"
-t_lacks "$t_out" "building it again with the network"
-t_eq "$(host_files | wc -l)" 0
-t_env
+# echoes its own command line, including cargo's nested miss wording, is the
+# second kind. The same applies when another error has a Caused by block, also
+# behind a download that failed.
+t_case "words that only quote --offline or sit under another error are not cache misses"
+for mode in noise other_miss later_miss; do
+  t_checkout
+  t_env CARGO_OFFLINE=$mode
+  t_run "$part/install.sh"
+  t_eq "$t_rc" 1
+  t_eq "$(t_calls cargo | wc -l)" 1
+  t_contains "$(t_calls cargo)" "--offline"
+  t_lacks "$t_out" "building it again with the network"
+  t_eq "$(host_files | wc -l)" 0
+  t_env
+done
 
 # The other half of the rule: only a cache miss retries. The one package whose
 # build fails fails for a reason the cache has nothing to do with, so that one
@@ -99,31 +101,28 @@ t_eq "$(host_files | wc -l)" 0
 t_env
 
 # The other wording for a missing crate, the one a locked build prints when the
-# fetch itself is refused, sends the retry too. Deleting either of the words
-# install.sh matches would leave one of these two cases red.
-t_case "cargo's other words for a crate it could not fetch are a cache miss too"
-fresh
-instance
-checkout
-rm -f "$T/calls/cargo"
-t_env CARGO_OFFLINE=fetch_miss
-t_run "$part/install.sh"
-t_eq "$t_rc" 0
-t_eq "$(t_calls cargo | wc -l)" 18
-t_contains "$(t_calls cargo)" "--offline"
-t_contains "$t_out" "cargo's cache has no crate for"
-t_eq "$(cat "$th/libexec/analytics")" "an analytics built from source"
-t_env
+# fetch itself is refused, sends the retry too. Cargo 1.100 puts the offline
+# words under Caused by, in either spelling and in a later cause block.
+t_case "cargo's cache misses are retried online"
+for mode in fetch_miss download_miss get_miss; do
+  t_checkout
+  t_env CARGO_OFFLINE=$mode
+  t_run "$part/install.sh"
+  t_eq "$t_rc" 0
+  t_eq "$(t_calls cargo | wc -l)" 18
+  t_contains "$(t_calls cargo | head -n 1)" "--offline"
+  t_lacks "$(t_calls cargo | tail -n 1)" "--offline"
+  t_contains "$t_out" "cargo's cache has no crate for"
+  t_eq "$(cat "$th/libexec/analytics")" "an analytics built from source"
+  t_env
+done
 
 # The retry can be cut off where the offline attempt was not: the miss is
 # answered in cargo's own words, and the fetch that follows never ends. The
 # message names the attempt that was cut off, which is the one without
 # --offline, and reports both attempts.
 t_case "the online retry that outlives the timeout is cut off and named as cut off"
-fresh
-instance
-checkout
-rm -f "$T/calls/cargo"
+t_checkout
 t_stub cargo 'offline=""
 for a in "$@"; do [ "$a" != --offline ] || offline=1; done
 if [ -n "$offline" ]; then
