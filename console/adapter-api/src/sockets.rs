@@ -829,6 +829,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
 
     /// The kept places are the dispatcher's, the console's and the MCP
     /// server's alone, one each; every socket shares the rest.
@@ -971,6 +972,24 @@ mod tests {
         dir
     }
 
+    /// A child can inherit a listener until its exec. Ask again while that
+    /// copied listener keeps the path alive, but do not hide other errors.
+    fn bind_again(dir: &Path, timeout: Duration) -> io::Result<Listeners> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match bind(dir) {
+                Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(why);
+                    }
+                    std::thread::sleep((deadline - now).min(Duration::from_millis(20)));
+                }
+                result => return result,
+            }
+        }
+    }
+
     #[test]
     fn the_servers_folder_holds_its_one_socket_alone() {
         let dir = sockets("one", true);
@@ -1046,7 +1065,7 @@ mod tests {
             .ino();
         let first = bind(&dir).expect("the host binds");
         drop(first);
-        let again = bind(&dir).expect("the start again binds");
+        let again = bind_again(&dir, Duration::from_secs(10)).expect("the start again binds");
         assert_eq!(again.socket(NAMES.len()), Socket::Mcp);
         assert_eq!(
             std::fs::symlink_metadata(&folder)
@@ -1078,6 +1097,81 @@ mod tests {
         assert_eq!(why.kind(), io::ErrorKind::AlreadyExists);
         drop(bound);
         std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn the_bind_again_waits_for_a_copied_listener_to_be_dropped() {
+        let dir = sockets("retry-copy", true);
+        let run = dir.parent().unwrap();
+        let first = bind(&dir).expect("the host binds");
+        let copy = first
+            .listener(0)
+            .try_clone()
+            .expect("the listener is copied");
+        drop(first);
+        let alone = bind(&dir);
+        assert_eq!(
+            alone
+                .err()
+                .expect("the copied listener is still live")
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(copy);
+        });
+        let again = bind_again(&dir, Duration::from_secs(10)).expect("the copied listener lets go");
+        holder.join().expect("the copy is dropped");
+        assert_eq!(again.socket(0), Socket::Dispatch);
+        drop(again);
+        std::fs::remove_dir_all(run).ok();
+    }
+
+    #[test]
+    fn the_bind_again_returns_already_exists_when_its_time_is_over() {
+        let dir = sockets("retry-timeout", false);
+        let run = dir.parent().unwrap();
+        let first = bind(&dir).expect("the host binds");
+        let copy = first
+            .listener(0)
+            .try_clone()
+            .expect("the listener is copied");
+        drop(first);
+        let wait = Duration::from_millis(80);
+        let started = Instant::now();
+        let why = match bind_again(&dir, wait) {
+            Err(why) => why,
+            Ok(_) => panic!("the copied listener still holds the socket"),
+        };
+        assert_eq!(why.kind(), io::ErrorKind::AlreadyExists);
+        assert!(
+            started.elapsed() >= wait,
+            "the helper returned before its time was over"
+        );
+        drop(copy);
+        std::fs::remove_dir_all(run).ok();
+    }
+
+    #[test]
+    fn the_bind_again_returns_other_errors_at_the_first_ask() {
+        let dir = sockets("retry-denied", true);
+        let run = dir.parent().unwrap();
+        let folder = run.join(MCP_DIR);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o770))
+            .expect("the folder is written by its group");
+        let wait = Duration::from_secs(2);
+        let started = Instant::now();
+        let why = match bind_again(&dir, wait) {
+            Err(why) => why,
+            Ok(_) => panic!("a written folder is refused"),
+        };
+        assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
+        assert!(
+            started.elapsed() < wait,
+            "another error waited for the retry time"
+        );
+        std::fs::remove_dir_all(run).ok();
     }
 
     /// Whether the kernel lets `uid` holding `gids` connect to a socket
