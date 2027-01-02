@@ -190,21 +190,7 @@ t_contains "$(cat "$T"/logs/*.log "$T/gate.err" 2>&1)" "$hung"
 rm -rf "${T:?}/taken"
 
 t_case "a child that the signal finds before bash took the gate's traps from it cleans nothing up"
-# The time from fork to there is made long: a child of the gate's own group waits in it once $GAP is there.
-cat >"$T/gap.c" <<'EOF'
-pid_t fork(void) {
-  pid_t (*real)(void) = (pid_t (*)(void))dlsym(RTLD_NEXT, "fork");
-  const char *gap = getenv("GAP"), *hit = getenv("GAP_HIT");
-  pid_t p = real();
-  if (p == 0 && gap && hit && access(gap, F_OK) == 0 && getpgrp() == getsid(0)) {
-    struct timespec t = {0, 700000000L};
-    close(open(hit, O_CREAT | O_WRONLY, 0600));
-    while (nanosleep(&t, &t)) {}
-  }
-  return p;
-}
-EOF
-cc -D_GNU_SOURCE -include dlfcn.h -include fcntl.h -include stdlib.h -include time.h -include unistd.h -shared -fPIC -o "$T/gap.so" "$T/gap.c" -ldl || t_bad "cc made no gap.so"
+cc -shared -fPIC -o "$T/gap.so" "$T_ROOT/test/gap.c" -ldl || t_bad "cc made no gap.so"
 fresh && touch "$T/on.slow" "$T/on.late"
 ended_by_term ":" GAP="$T/gap" GAP_HIT="$T/gap.hit" LD_PRELOAD="$T/gap.so"
 t_eq "$([ -e "$T/gap.hit" ] && echo hit)" hit
