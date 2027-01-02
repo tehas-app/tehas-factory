@@ -65,7 +65,8 @@ t_env
 
 # The two halves of the classifier: cargo's words for a missing crate send the
 # retry, and words that merely quote --offline do not. A build script that
-# echoes its own command line is the second kind.
+# echoes its own command line, including cargo's nested miss wording, is the
+# second kind.
 t_case "words that only quote --offline are not a cache miss, so the build is not retried"
 fresh
 instance
@@ -76,6 +77,19 @@ t_run "$part/install.sh"
 t_eq "$t_rc" 1
 t_eq "$(t_calls cargo | wc -l)" 1
 t_contains "$(t_calls cargo)" "--offline"
+t_lacks "$t_out" "building it again with the network"
+t_eq "$(host_files | wc -l)" 0
+t_env
+
+t_case "network words under another error are not a cache miss"
+fresh
+instance
+checkout
+rm -f "$T/calls/cargo"
+t_env CARGO_OFFLINE=other_miss
+t_run "$part/install.sh"
+t_eq "$t_rc" 1
+t_eq "$(t_calls cargo | wc -l)" 1
 t_lacks "$t_out" "building it again with the network"
 t_eq "$(host_files | wc -l)" 0
 t_env
@@ -114,6 +128,25 @@ t_contains "$(t_calls cargo)" "--offline"
 t_contains "$t_out" "cargo's cache has no crate for"
 t_eq "$(cat "$th/libexec/analytics")" "an analytics built from source"
 t_env
+
+# Cargo 1.100 puts the offline words under Caused by. Both spellings retry,
+# including a later cause block; the older same-line wording is pinned above.
+t_case "cargo's caused-by cache misses are retried online"
+for mode in download_miss get_miss; do
+  fresh
+  instance
+  checkout
+  rm -f "$T/calls/cargo"
+  t_env CARGO_OFFLINE=$mode
+  t_run "$part/install.sh"
+  t_eq "$t_rc" 0
+  t_eq "$(t_calls cargo | wc -l)" 18
+  t_contains "$(t_calls cargo | head -n 1)" "--offline"
+  t_lacks "$(t_calls cargo | tail -n 1)" "--offline"
+  t_contains "$t_out" "cargo's cache has no crate for"
+  t_eq "$(cat "$th/libexec/analytics")" "an analytics built from source"
+  t_env
+done
 
 # The retry can be cut off where the offline attempt was not: the miss is
 # answered in cargo's own words, and the fetch that follows never ends. The
