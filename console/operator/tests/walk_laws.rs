@@ -152,6 +152,43 @@ fn a_bind_mount_behind_a_written_middle_part_is_refused_by_the_write_too() {
     );
 }
 
+/// A mount that stands elsewhere in the run's directories is not on the
+/// way of the write: the path reads as it did, so the answer is not
+/// that the file is missing. The count of the set cannot enter the
+/// mount and fails closed, which is a fault of the host's side. Making
+/// the mount without privilege is what the host may refuse: when it
+/// does, the law says so.
+#[test]
+fn a_write_beside_a_bind_mount_says_that_the_count_failed() {
+    let world = World::new();
+    let from = world.keep.path().join("beside");
+    fs::create_dir_all(&from).expect("the other side");
+    let at = world.out().join("a/m");
+    fs::create_dir_all(&at).expect("the mount point");
+    if let Err(e) = rustix::mount::mount_bind(from.as_os_str(), at.as_os_str()) {
+        eprintln!("skipped: the host refused an unprivileged mount ({e})");
+        return;
+    }
+    let plain = world
+        .files()
+        .write(&ask("/out/a/b/new.txt"), b"probe".to_vec());
+    let forced = walk_on(|| {
+        let mut files = world.files();
+        files.write(&ask("/out/a/b/new.txt"), b"probe".to_vec())
+    });
+    let _ = rustix::mount::unmount(at.as_os_str(), rustix::mount::UnmountFlags::DETACH);
+    for (mode, answer) in [("openat2", plain), ("the walk", forced)] {
+        assert!(
+            matches!(&answer, Err(Error::Unavailable(why)) if why.contains("could not count")),
+            "a write beside a mount answered otherwise under {mode}: {answer:?}"
+        );
+    }
+    assert!(
+        !world.out().join("a/b/new.txt").exists(),
+        "a refused write left its file"
+    );
+}
+
 /// A bind mounted entry answers a stat as it answers a read: by
 /// refusal, in both modes. The open of the handle is what judges; the
 /// name is not looked up again to answer what stands across a mount

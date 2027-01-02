@@ -987,8 +987,10 @@ impl Fs for Files {
             }
             // What this write would add to the entry count: the
             // directories it must make, plus a file that is not there
-            // yet. A link or a mount on the way is met by the write
-            // itself and answers as it does today. A root not on the
+            // yet. A link on the way is met by the write itself and
+            // answers as it does today. A mount on the way answers here
+            // as a read of the path does: the count below cannot enter
+            // it and would say that the host failed. A root not on the
             // disk yet, or one the walk cannot read here, is judged
             // nothing: the write itself opens or makes it and answers
             // as it does today, and a new root holds no tree.
@@ -998,7 +1000,10 @@ impl Fs for Files {
                 if let Some((last, parents)) = parts.split_last() {
                     match missing_below(&root, parents, last) {
                         Ok(missing) => adds = missing.unwrap_or(0),
-                        Err(rustix::io::Errno::LOOP) | Err(rustix::io::Errno::XDEV) => {}
+                        Err(rustix::io::Errno::LOOP) => {}
+                        Err(rustix::io::Errno::XDEV) => {
+                            return Err(missing(format!("no file {path}")))
+                        }
                         Err(e) => return Err(unavailable(path)(e.into())),
                     }
                     if let Ok(Some(stat)) = look(&root, &parts) {
