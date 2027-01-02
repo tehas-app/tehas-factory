@@ -64,5 +64,7 @@ pub fn built(package: &str, once: &Once) -> PathBuf {
 /// nothing beside it says from which sources it is.
 fn older_by(program: &Path, test: &Path) -> Option<Duration> {
     let built = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    built(test)?.duration_since(built(program)?).ok()
+    let by = built(test)?.duration_since(built(program)?).ok()?;
+    // One run writes the two some seconds apart.
+    (by >= Duration::from_secs(60)).then_some(by)
 }
