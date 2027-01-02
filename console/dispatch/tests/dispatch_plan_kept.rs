@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::Home;
-use tehas_dispatch::text::plan_sum_of;
+use tehas_dispatch::text::{has_spec, plan_sum_of};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{Act, At, CloseReason, Mark, State, Write};
 
@@ -503,7 +503,7 @@ fn a_kept_plan_that_was_masked_already_is_written() {
 }
 
 /// A secret of two lines, known to the dispatcher by its value alone.
-const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+const TWO_LINES: &str = "first-half-4q17\nsecond-half-9z26";
 
 /// The plans that hold `secret`, whole and with the cut inside it, over an
 /// issue with a block and over one with none.
@@ -551,7 +551,7 @@ fn a_kept_plan_with_a_secret_of_two_lines_is_written_once() {
                 h.holds_the_plan(&case, &log);
             }
             assert!(!log.contains("was not checked before its write"), "{log}");
-            for piece in ["first-h", "4417", "second-h", "9026"] {
+            for piece in ["first-h", "4q17", "second-h", "9z26"] {
                 assert!(!h.wrote()[0].1.contains(piece), "{piece}: {}", case.name);
                 assert!(!log.contains(piece), "{piece}: {log}");
             }
@@ -766,4 +766,28 @@ fn a_space_at_the_end_of_the_title_keeps_no_plan_off_its_issue() {
         let log = h.poll();
         h.holds_the_plan(&case, &log);
     }
+}
+
+/// The answer "Update this issue" writes the `pi-spec` block of the draft onto
+/// an issue that has none, which a lean start asks of it. The poll says so and
+/// approves nothing: a person's `tehas:ready` starts the work.
+#[test]
+fn update_this_issue_gives_an_issue_the_block_a_lean_start_needs() {
+    let text = format!("{BLOCK}\n\n{PLAN}");
+    let case = Case {
+        name: "block of the draft",
+        road: Road::Tick,
+        title: TITLE,
+        was: "Make it fast.".into(),
+        spec: text.clone(),
+        then: text,
+    };
+    assert!(!has_spec(&case.was));
+    let h = Host::new(&case, Fault::Unreachable);
+    let _served = re_serve(&h.w, &h.site);
+    let log = h.poll();
+    h.holds_the_plan(&case, &log);
+    assert!(has_spec(&h.wrote()[0].1), "{log}");
+    assert!(!h.approved(), "{log}");
+    assert_eq!(h.w.started(), "", "{log}");
 }

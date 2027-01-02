@@ -33,7 +33,7 @@
 //! #4110.
 
 use crate::args::{Arg, Args, Shape};
-use crate::tools::{bad, ToolError};
+use crate::error::{self, Fault, ReadError, SourceFile};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -109,16 +109,19 @@ fn head_hash(bytes: &[u8]) -> String {
     hash(mask(&String::from_utf8_lossy(bytes)).as_bytes())
 }
 
-fn parse_cursor(s: &str) -> Result<[Pos; 2], ToolError> {
-    let refuse = || bad("after is a cursor from an earlier answer's next");
+fn bad_cursor() -> ReadError {
+    error::value("after", "is a cursor from an earlier answer's next")
+}
+
+fn parse_cursor(s: &str) -> Result<[Pos; 2], ReadError> {
     if s.len() > CURSOR_MAX || !CURSOR.is_match(s) {
-        return Err(refuse());
+        return Err(bad_cursor());
     }
     let parts: Vec<&str> = s.split('.').skip(1).collect();
-    let pos = |i: usize| -> Result<Pos, ToolError> {
+    let pos = |i: usize| -> Result<Pos, ReadError> {
         let p = Pos {
-            ino: parts[i * 4].parse().map_err(|_| refuse())?,
-            off: parts[i * 4 + 1].parse().map_err(|_| refuse())?,
+            ino: parts[i * 4].parse().map_err(|_| bad_cursor())?,
+            off: parts[i * 4 + 1].parse().map_err(|_| bad_cursor())?,
             skip: parts[i * 4 + 2] == "1",
             head: parts[i * 4 + 3].to_string(),
         };
@@ -148,35 +151,32 @@ struct Opened {
     len: u64,
 }
 
-fn file_error(name: &str, why: &str) -> ToolError {
-    ToolError::File {
-        file: name.into(),
-        why: why.into(),
-    }
+fn unread(name: &str, fault: Fault) -> ReadError {
+    SourceFile::Log(name.into()).bad(fault)
 }
 
 /// A plain file of the logs directory, never one through a link. None when it
 /// is not there.
-fn open_plain(dir: &Path, name: &str) -> Result<Option<Opened>, ToolError> {
+fn open_plain(dir: &Path, name: &str) -> Result<Option<Opened>, ReadError> {
     let path = dir.join(name);
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(file_error(name, "could not be read")),
+        Err(_) => return Err(unread(name, Fault::Unreadable)),
     };
     if !meta.file_type().is_file() {
-        return Err(file_error(name, "is not a plain file"));
+        return Err(unread(name, Fault::NotPlain));
     }
     let file = match File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(file_error(name, "could not be read")),
+        Err(_) => return Err(unread(name, Fault::Unreadable)),
     };
     let opened = file
         .metadata()
-        .map_err(|_| file_error(name, "could not be read"))?;
+        .map_err(|_| unread(name, Fault::Unreadable))?;
     if opened.dev() != meta.dev() || opened.ino() != meta.ino() || !opened.is_file() {
-        return Err(file_error(name, "is not a plain file"));
+        return Err(unread(name, Fault::Replaced));
     }
     Ok(Some(Opened {
         file,
@@ -187,17 +187,17 @@ fn open_plain(dir: &Path, name: &str) -> Result<Option<Opened>, ToolError> {
 }
 
 impl Opened {
-    fn read(&self, at: u64, n: u64) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, at: u64, n: u64) -> Result<Vec<u8>, ReadError> {
         let mut buf = vec![0; n as usize];
         self.file
             .read_exact_at(&mut buf, at)
-            .map_err(|_| file_error(&self.name, "could not be read"))?;
+            .map_err(|e| unread(&self.name, Fault::reading(e)))?;
         Ok(buf)
     }
 
     /// A skip hashes no bytes short of the full head, so a forged one cannot
     /// test a guess of the bytes before it one at a time.
-    fn pos(&self, off: u64, skip: bool) -> Result<Pos, ToolError> {
+    fn pos(&self, off: u64, skip: bool) -> Result<Pos, ReadError> {
         let upto = if skip && off < HEAD { 0 } else { off };
         Ok(Pos {
             ino: self.ino,
@@ -209,7 +209,7 @@ impl Opened {
 
     /// Whether this is the file the cursor read to `pos.off`, and the offset
     /// a line's start unless it skips to one.
-    fn holds(&self, pos: &Pos) -> Result<bool, ToolError> {
+    fn holds(&self, pos: &Pos) -> Result<bool, ReadError> {
         if self.len < pos.off {
             return Ok(false);
         }
@@ -283,7 +283,7 @@ fn log_text(s: &str) -> &str {
 }
 
 impl Stream {
-    fn new(log: &'static str, segs: Vec<Seg>, gap: bool) -> Result<Stream, ToolError> {
+    fn new(log: &'static str, segs: Vec<Seg>, gap: bool) -> Result<Stream, ReadError> {
         let start = match segs.first() {
             Some(s) => s.file.pos(s.from, s.skip)?,
             None => Pos::none(),
@@ -302,7 +302,7 @@ impl Stream {
     /// Reads the segments in order, at most `READ_MAX` bytes in all, and
     /// keeps at most `keep` lines: the first, or in the tail of a log the
     /// last. A segment that starts inside a line reads on from the next.
-    fn read(&mut self, tail: bool, keep: usize) -> Result<(), ToolError> {
+    fn read(&mut self, tail: bool, keep: usize) -> Result<(), ReadError> {
         let mut budget = READ_MAX;
         let mut key = String::new();
         let mut skip = false;
@@ -444,7 +444,7 @@ impl Stream {
     }
 
     /// Where the next call reads on after the first `k` lines.
-    fn after(&self, k: usize) -> Result<Pos, ToolError> {
+    fn after(&self, k: usize) -> Result<Pos, ReadError> {
         if k == 0 && !self.lines.is_empty() || self.segs.is_empty() {
             return Ok(self.start.clone());
         }
@@ -465,7 +465,7 @@ fn follow(
     name: &str,
     pos: &Pos,
     keep: usize,
-) -> Result<Stream, ToolError> {
+) -> Result<Stream, ReadError> {
     let cur = open_plain(dir, name)?;
     let old = open_plain(dir, &format!("{name}{ROTATED}"))?;
     let mut segs = Vec::new();
@@ -513,7 +513,7 @@ fn follow(
 
 /// The stream of a log's last `READ_MAX` bytes, the end of its rotated copy
 /// first when the log is shorter.
-fn tail(dir: &Path, log: &'static str, name: &str, keep: usize) -> Result<Stream, ToolError> {
+fn tail(dir: &Path, log: &'static str, name: &str, keep: usize) -> Result<Stream, ReadError> {
     let cur = open_plain(dir, name)?;
     let short = READ_MAX - cur.as_ref().map_or(0, |c| c.len.min(READ_MAX));
     let mut segs = Vec::new();
@@ -624,26 +624,24 @@ pub struct EventsArgs {
 }
 
 impl EventsArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         if args.shape() == Shape::Other {
-            return Err(bad("the arguments are an object"));
+            return Err(error::not_object(error::AN_OBJECT));
         }
         if let Some(k) = args.keys().find(|k| *k != "after" && *k != "limit") {
-            return Err(bad(&format!(
-                "{k} is not an argument: factory_events takes after and limit"
-            )));
+            return Err(error::unknown(k, ": factory_events takes after and limit"));
         }
         let limit = match args.get("limit") {
             Arg::Absent => DEFAULT_EVENTS,
             v => v
                 .whole()
                 .filter(|n| (1..=EVENTS_MAX).contains(n))
-                .ok_or_else(|| bad(&format!("limit is from 1 to {EVENTS_MAX}")))?,
+                .ok_or_else(|| error::range("limit", EVENTS_MAX))?,
         } as usize;
         let after = match args.get("after") {
             Arg::Absent => None,
             Arg::Text(s) => Some(parse_cursor(s)?),
-            _ => return Err(bad("after is a cursor from an earlier answer's next")),
+            _ => return Err(bad_cursor()),
         };
         Ok(EventsArgs { limit, after })
     }
@@ -671,7 +669,7 @@ impl From<EventsAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<EventsAnswer, ToolError> {
+pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<EventsAnswer, ReadError> {
     let (limit, after) = (asked.limit, &asked.after);
 
     let mut streams = Vec::new();
@@ -869,7 +867,6 @@ mod tests {
             d("skip #316: its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off"),
             "skip"
         );
-        assert_eq!(d("ignore #508: tehas:blocked was taken off"), "skip");
         assert_eq!(
             d("drop the refresh of #947: pull request #950 moved"),
             "drop"

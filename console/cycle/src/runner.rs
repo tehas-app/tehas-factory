@@ -153,100 +153,15 @@ pub const MOST: usize = 200;
 /// analytics gets is made here, before any other filter or cut. The factory's
 /// own words come out as they are.
 pub fn word(s: &str, keep: fn(char) -> bool, most: usize) -> String {
-    agreed(s, keep, most, &|s, most| {
-        mask::word(s, keep, most).unwrap_or_default()
-    })
+    mask::whole_word(s, keep, most)
 }
 
 /// A text of the runner's as one line, for a reader that filters it to the
 /// characters of `keep`: at most `most` of these.
 pub fn line(s: &str, keep: fn(char) -> bool, most: usize) -> String {
-    agreed(s, keep, most, &|s, most| {
-        first(&mask::one_line(s, most), keep, most).to_string()
+    mask::agreed(s, keep, most, &|s, most| {
+        mask::first(&mask::one_line(s, most), keep, most).to_string()
     })
-}
-
-/// The start of `s` with at most `most` characters of `keep`.
-fn first(s: &str, keep: fn(char) -> bool, most: usize) -> &str {
-    let mut kept = s.char_indices().filter(|(_, c)| keep(*c));
-    kept.nth(most).map_or(s, |(at, _)| &s[..at])
-}
-
-/// What the later readers of a word keep of it, each a set of its own: a cap's,
-/// without `/`; a step's, without `:` too; and a kind's.
-const LATER: [fn(char) -> bool; 3] = [
-    |c| c != '/',
-    |c| c != '/' && c != ':',
-    |c| c.is_ascii_lowercase() || c == '-',
-];
-
-/// What `made` gives of the text, when each reading of it agrees, and else
-/// [`mask::WITHHELD`]. A reading is the characters of `keep`, its lines joined
-/// without the blanks at their ends, or with one between them. It agrees when
-/// the mask leaves it as it is, or leaves what `made` does but for the blanks.
-/// A word, whose `keep` has no blank, is given whole or not at all, and is read
-/// as each of [`LATER`] too. A text longer than `most` shows nothing that stood
-/// behind its first `most` characters of `keep`.
-pub(crate) fn agreed(
-    s: &str,
-    keep: fn(char) -> bool,
-    most: usize,
-    made: &dyn Fn(&str, usize) -> String,
-) -> String {
-    let word = !keep(' ');
-    let filtered = s.chars().all(keep);
-    let head = first(s, keep, most);
-    let long = head.len() < s.len();
-    let made_of = |s: &str| match made(s, most) {
-        whole if long && !word => in_both(whole, &made(head, most)),
-        whole => whole,
-    };
-    if filtered && !word {
-        return made_of(s);
-    }
-    // More than is read for `most` characters, so what stands at their end is
-    // read whole. The cut comes last.
-    let read = most.saturating_mul(16).max(4096).saturating_add(1 << 16);
-    let text = &s[..s.floor_char_boundary(read)];
-    let kept = |s: &str| -> String { s.chars().filter(|c| keep(*c)).collect() };
-    let left = |s: &str| kept(s).replace(' ', "");
-    let shown = left(&made(text, usize::MAX));
-    let mut agreed = !word || shown == left(text);
-    if !filtered {
-        let lines: Vec<String> = text.split('\n').map(|l| kept(l).trim().into()).collect();
-        for reading in [lines.concat(), lines.join(" ")] {
-            let masked = left(&mask::one_line(&reading, usize::MAX));
-            agreed &= masked == left(&reading) || (!word && masked == shown);
-        }
-    }
-    let clean = |s: &str| mask::one_line(s, usize::MAX) == s;
-    // A word of the factory's own that is also a value is not clean, and stays.
-    if word && agreed && clean(&kept(text)) {
-        agreed = LATER.iter().all(|later| {
-            let reading: String = kept(text).chars().filter(|c| later(*c)).collect();
-            clean(&reading)
-        });
-    }
-    if agreed {
-        made_of(s)
-    } else {
-        mask::WITHHELD.to_string()
-    }
-}
-
-/// The start that `whole` and `head` have in common, and the stars that `whole`
-/// has there.
-fn in_both(whole: String, head: &str) -> String {
-    let same = |((_, a), b): &((usize, char), char)| a == b;
-    let common = whole.char_indices().zip(head.chars()).take_while(same);
-    let mut end = common.last().map_or(0, |((at, c), _)| at + c.len_utf8());
-    if whole[end..].starts_with("***") {
-        end += 3;
-    }
-    if end == 0 || whole == mask::WITHHELD {
-        return mask::WITHHELD.to_string();
-    }
-    whole[..end].to_string()
 }
 
 /// The most characters of the handoff that a comment gets.
@@ -274,7 +189,7 @@ pub fn cut_reason(s: &str) -> String {
 /// The reason of a run's end as its summary keeps it: one masked line, cut as
 /// [`cut_reason`] cuts it.
 pub fn reason(why: &str) -> String {
-    if first(why, in_reason, REASON_MOST).len() == why.len() {
+    if mask::first(why, in_reason, REASON_MOST).len() == why.len() {
         return line(why, in_reason, 2 * REASON_MOST);
     }
     let said = line(why, in_reason, REASON_MOST - REASON_CUT.len());
@@ -320,8 +235,8 @@ fn in_plain(c: char) -> bool {
     c.is_ascii_alphanumeric() || "_.:/-".contains(c)
 }
 
-/// What names a branch, a pull request or a build: read by its own shape by
-/// whoever uses it, so it is filtered only.
+/// What names a branch or a pull request: read by its own shape by whoever uses
+/// it, so it is filtered only.
 fn plain(v: &Loose<String>) -> String {
     kept(v.str(), in_plain)
 }
@@ -426,10 +341,11 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         Node::Object(u) => u.clone(),
         Node::Other => return None,
     };
-    let last_step = match e.steps.items().iter().rfind(|s| !s.hides()) {
-        Some(Node::Object(s)) => said(&s.step),
-        _ => String::new(),
-    };
+    let steps = e.steps.items().iter().filter(|s| !s.hides());
+    let steps: Vec<String> = steps
+        .map(|s| s.object().map(|s| said(&s.step)).unwrap_or_default())
+        .collect();
+    let last_step = tehas_core::outcome::stopped_at(&steps).to_string();
     let handoff = e.handoff.object().cloned().unwrap_or_default();
     Some(Outcome {
         status: said(&e.status),
@@ -437,9 +353,10 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         failed_step: said(&e.failed_step),
         last_step,
         park_reason: said(&e.park_reason),
-        handoff_body: mask::text(handoff.body.str(), BODY_MOST),
-        handoff_channel: plain(&handoff.channel),
-        pr_state: plain(&e.pr_state),
+        // The report takes a command out of it, which can go over several lines.
+        handoff_body: mask::text_whole(handoff.body.str(), BODY_MOST, &|b| b.contains("--restart")),
+        handoff_channel: said(&handoff.channel),
+        pr_state: said(&e.pr_state),
         branch: plain(&e.branch),
         pr_url: plain(&e.pr_url),
         resumable: e.resumable.get() == Some(&true),
@@ -451,25 +368,12 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
             turns: n(usage.turns.get()),
             dispatches: n(usage.dispatches.get()),
         },
-        build_commit: plain(&o.build_commit),
-        build_version: plain(&o.build_version),
+        build_commit: said(&o.build_commit),
+        build_version: said(&o.build_version),
     })
 }
 
-/// The one grammar for a branch pi-rukas makes for an issue: feature/issue-<n>
-/// with an optional slug of up to 80 characters.
-pub fn branch_of(issue: u64, b: &str) -> bool {
-    let rest = match b.strip_prefix(&format!("feature/issue-{issue}")) {
-        Some(r) => r,
-        None => return false,
-    };
-    rest.is_empty()
-        || rest.strip_prefix('-').is_some_and(|s| {
-            (1..=80).contains(&s.len())
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })
-}
+pub use tehas_forge_supervise::rules::branch_of;
 
 /// The most of a run log tehas reads. Of a longer one it reads its end, which
 /// is where the step a runner died in and the branch of its last push are.
@@ -987,6 +891,18 @@ mod tests {
         let o = outcome(r, 7).unwrap();
         assert_eq!(o.status, "handoff");
         assert_eq!(o.last_step, "bx");
+        for (steps, last) in [
+            (
+                r#"{"step":"ready"},{"step":"ci"},{"step":"handback"}"#,
+                "ci",
+            ),
+            (r#"{"step":"handback"},{"step":"review"}"#, "review"),
+            (r#"{"step":"handback"}"#, "handback"),
+            (r#"{"step":""},{"step":"handback"}"#, "handback"),
+        ] {
+            let r = r.replace(r#"{"step":"a"},{"step":"b x"}"#, steps);
+            assert_eq!(outcome(&r, 7).unwrap().last_step, last, "{steps}");
+        }
         assert_eq!(o.usage.input, Number::from(3));
         assert_eq!(o.usage.output, Number::from(0));
         assert_eq!(o.build_commit, "abc");

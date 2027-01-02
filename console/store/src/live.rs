@@ -8,12 +8,13 @@
 //! does not serve) and renamed into place; a failed write or rename fails the
 //! call (B1). It writes, in this order:
 //!
-//!   dispatch.json      the file given with --dispatch, as given
+//!   dispatch.json      the file given with --dispatch, without the home
+//!                      of the account (tehas_core::served), as each of these
 //!   cycles/<n>.json    each running cycle and the last that finished,
 //!                      pretty-printed as tehas work's jq -n wrote it
 //!   endings.json       the ten last ends, oldest first, one line
 //!   running.json       {"cycles": [...], "last": ...}, one line
-//!   health.json        the file given with --health, as given; health.down
+//!   health.json        the file given with --health; health.down
 //!                      is made before a "fail" report is renamed into place
 //!                      (and taken back if that rename fails and this call
 //!                      made it), and removed after any other is
@@ -25,9 +26,10 @@
 //!
 //! The plain dashboard, tehasbot health, tehas dev and the MCP server read
 //! these views. publish renders the cycle views from the
-//! heartbeats and from the ends cycle-end records. A running cycle not heard
-//! from for two minutes whose issue lock (state/cycles/<issue>.lock) is free
-//! is shown as lost.
+//! heartbeats and from the ends cycle-end records. A cycle is shown from the
+//! moment it is on record: until its first heartbeat its step is `starting` and
+//! it has no `updatedAt`. A running cycle not heard from for two minutes whose
+//! issue lock (state/cycles/<issue>.lock) is free is shown as lost.
 
 use crate::lock;
 use crate::verbs::{self, j, line, list, obj, refuse, Args, Fail, Kind, Q};
@@ -40,6 +42,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::served::Folders;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Call {
@@ -77,6 +80,10 @@ const MOST: i64 = 1000;
 fn count(s: &str) -> Option<i64> {
     verbs::number(s).filter(|n| (1..=MOST).contains(n))
 }
+
+/// The field of a view that says when the cycle was last heard from, or when it
+/// ended. This name is tehas's own, though GitHub has one like it.
+pub(crate) const UPDATED_AT: &str = "updatedAt";
 
 /// A running heartbeat older than this, whose lock is free, is a lost cycle.
 pub const LOST_AFTER: i64 = 120;
@@ -238,7 +245,10 @@ struct View {
     step: String,
     text: String,
     started_at: i64,
+    /// When it was last heard from; its start while it was not.
     updated_at: i64,
+    /// Whether a heartbeat of this attempt is there.
+    is_heard: bool,
     at: StepAt,
     /// The start's attempt, how and account, `None` for a cycle run by hand:
     /// what `tehas status` prints as the cycle's id, `how` and `by`.
@@ -257,11 +267,15 @@ impl View {
             ("step", j(self.step.as_str())),
             ("statusText", j(self.text.as_str())),
             ("startedAt", j(self.started_at)),
-            ("updatedAt", j(self.updated_at)),
+        ];
+        if self.is_heard || !self.running {
+            pairs.push((UPDATED_AT, j(self.updated_at)));
+        }
+        pairs.extend([
             ("console", j(format!("console-{}.txt", self.issue))),
             ("attempt", j(self.attempt)),
             ("how", j(self.how.as_str())),
-        ];
+        ]);
         if let Some(by) = &self.by {
             pairs.push(("by", j(by.as_str())));
         }
@@ -305,7 +319,7 @@ impl Ending {
             ("status", j(self.status.as_str())),
             ("step", j(self.step.as_deref())),
             ("startedAt", j(self.started_at)),
-            ("updatedAt", j(self.ended_at)),
+            (UPDATED_AT, j(self.ended_at)),
         ])
     }
 }
@@ -329,24 +343,32 @@ struct Read {
 fn read(home: &Path, c: &Connection, now: i64) -> Result<Read, Fail> {
     let mut q = c
         .prepare(
-            "SELECT h.issue, h.running, h.status, h.step, h.text, c.started_at, h.at,
-               h.step_number, h.step_total, h.round, h.round_limit, h.step_since,
-               c.attempt, c.how, c.started_by
-             FROM heartbeats h JOIN cycles c ON c.issue = h.issue
-             WHERE h.at = (SELECT max(at) FROM heartbeats WHERE issue = h.issue)
-               AND h.at >= c.started_at",
+            "SELECT c.issue, coalesce(h.running, 1), h.status, h.step, h.text, c.started_at,
+               coalesce(h.at, c.started_at), h.step_number, h.step_total, h.round,
+               h.round_limit, h.step_since, c.attempt, c.how, c.started_by, h.at IS NOT NULL
+             FROM cycles c LEFT JOIN heartbeats h ON h.issue = c.issue AND h.at >= c.started_at
+               AND h.at = (SELECT max(at) FROM heartbeats WHERE issue = c.issue)
+             WHERE h.at IS NOT NULL OR c.ended_at IS NULL",
         )
         .q()?;
     let rows: Vec<View> = q
         .query_map([], |r| {
+            let is_heard: bool = r.get(15)?;
+            // What a cycle's first heartbeat says before its driver names a step.
+            let first = |word: &str| if is_heard { "" } else { word }.to_string();
             Ok(View {
                 issue: r.get(0)?,
                 running: r.get(1)?,
-                status: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                step: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                status: r
+                    .get::<_, Option<String>>(2)?
+                    .unwrap_or_else(|| first("running")),
+                step: r
+                    .get::<_, Option<String>>(3)?
+                    .unwrap_or_else(|| first("starting")),
                 text: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
                 started_at: r.get(5)?,
                 updated_at: r.get(6)?,
+                is_heard,
                 at: StepAt {
                     number: r.get(7)?,
                     total: r.get(8)?,
@@ -453,6 +475,9 @@ fn put(dir: &Path, name: &str, bytes: &[u8], n: &mut u32) -> Result<(), Fail> {
         let e = std::io::Error::new(ErrorKind::StorageFull, "no space left on device");
         return Err(write_failed(name, e));
     }
+    // Anyone is served these files.
+    let folders = Folders::of_this_run(dir.parent().unwrap_or(dir));
+    let text = folders.hidden(&String::from_utf8_lossy(bytes));
     let to = dir.join(name);
     let parent = to.parent().unwrap_or(dir);
     *n += 1;
@@ -464,7 +489,7 @@ fn put(dir: &Path, name: &str, bytes: &[u8], n: &mut u32) -> Result<(), Fail> {
             .mode(0o644)
             .open(&tmp)?;
         f.set_permissions(fs::Permissions::from_mode(0o644))?;
-        f.write_all(bytes)?;
+        f.write_all(text.as_bytes())?;
         drop(f);
         fs::rename(&tmp, &to)
     })();

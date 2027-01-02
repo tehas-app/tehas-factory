@@ -835,7 +835,7 @@ fn a_session_ends_on_the_labels_of_an_issue_past_the_history_read() {
             ));
             off.at = Some(tehas_ports::At::new(now - 60));
             t.title("Seven")
-                .text("Words.")
+                .text(common::WORDS)
                 .events(past, tehas_ports::At::new(now - 100_000))
                 .seeded(off)
         });
@@ -844,7 +844,6 @@ fn a_session_ends_on_the_labels_of_an_issue_past_the_history_read() {
     let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "the board could not read #7 whole");
     has(
         &r.out,
         "the history of marks of #7 is past what the read holds, so its planning session ends on its labels",
@@ -871,7 +870,10 @@ fn a13_when_the_open_sessions_cannot_be_read_again_after_a_planning_write_no_iss
     // question mark; #7 waits ready behind it.
     let world = site
         .ticket(7, |t| {
-            t.title("Seven").text("Words.").mark(ready).seeded(asked)
+            t.title("Seven")
+                .text(common::WORDS)
+                .mark(ready)
+                .seeded(asked)
         })
         .ticket(9, |t| {
             let mut off = tehas_ports::TicketEvent::new(tehas_ports::Happened::Unmarked(

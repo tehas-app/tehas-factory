@@ -5,33 +5,39 @@
 //! there as in a full clone. pi-rukas reads exit 1 of `--is-ancestor` as a
 //! definite no, and on a shallow tree git says 1 for a commit beyond the cut.
 
+use crate::git_call;
 use crate::settings::rules;
 use std::env;
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub const SETTING: &str = "TEHAS_CLONE_DEPTH";
 
-/// The bound of one fetch into a tree, in seconds: the clone's own.
-pub const FETCH_WAIT: &str = "300";
+/// The bound of one fetch into a tree: the clone's own.
+pub const FETCH_WAIT: Duration = Duration::from_secs(300);
 
-/// The bound of one read of the product checkout, in seconds.
-const READ_WAIT: &str = "60";
+/// The bound of one read of the product checkout.
+const READ_WAIT: Duration = Duration::from_secs(60);
 
 /// The depth the load left. Err is the line for standard error, which names
 /// the setting: an unset or malformed value never falls back to full history.
 pub fn from_env() -> Result<u32, String> {
     let dir = env::var("TEHAS_INSTANCE_DIR").unwrap_or_default();
-    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    let file = crate::settings::instance_file(&dir);
     let Ok(value) = env::var(SETTING) else {
         return Err(format!("tehas: {SETTING} is not set (see {file})"));
     };
-    parse(&value).map_err(|why| format!("tehas: {SETTING} is not valid: {why} (see {file})"))
+    parse(&value).map_err(|why| {
+        format!(
+            "tehas: {} (see {file})",
+            crate::settings::invalid(SETTING, &why)
+        )
+    })
 }
 
 /// A value of the setting as the load's rule reads it.
 pub fn parse(value: &str) -> Result<u32, String> {
     rules::check(SETTING, value)?;
-    value.parse().map_err(|_| format!("{value} is no number"))
+    value.parse().map_err(|_| "expected a number".to_string())
 }
 
 /// The words of `git fetch` that cut history at `depth` commits: none for 0.
@@ -55,18 +61,10 @@ pub fn fetch_tip(src: &str, branch: &str) -> bool {
     .is_some()
 }
 
-/// What one git call in `dir` printed, under `timeout`, when it succeeded.
-fn said(wait: &str, dir: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .args(["-k", "10", wait, "git", "-C", dir])
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// What one git call in `dir` printed, when it succeeded in its time.
+fn said(wait: Duration, dir: &str, args: &[&str]) -> Option<String> {
+    let ran = git_call::run(dir.as_ref(), args, wait);
+    ran.ok().then(|| ran.out.trim().to_string())
 }
 
 fn ancestor(dir: &str, base: &str, tip: &str) -> bool {
@@ -132,6 +130,18 @@ mod tests {
     use crate::testdir::TestDir;
     use std::path::Path;
 
+    /// A fetch or a read does not wait for what git left running.
+    #[test]
+    fn a_call_of_git_ends_though_its_helper_lives_on() {
+        let d = TestDir::new("depth-helper");
+        let dir = d.path().to_str().unwrap();
+        let words = ["-c", "alias.leave=!sleep 20 & echo said", "leave"];
+        let began = std::time::Instant::now();
+        let ran = said(Duration::from_secs(1), dir, &words);
+        assert_eq!(ran.as_deref(), Some("said"));
+        assert!(began.elapsed() < Duration::from_secs(9));
+    }
+
     #[test]
     fn a_depth_is_the_rule_s_whole_number_and_0_is_full_history() {
         assert_eq!(parse("0"), Ok(0));
@@ -144,7 +154,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = crate::testing::git()
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -206,12 +216,100 @@ mod tests {
     }
 
     fn ancestor_rc(tree: &str, a: &str, b: &str) -> Option<i32> {
-        Command::new("git")
+        crate::testing::git()
             .args(["-C", tree, "merge-base", "--is-ancestor", a, b])
             .stderr(std::process::Stdio::null())
             .status()
             .unwrap()
             .code()
+    }
+
+    /// What a container is given of the address of the checkout. Every value is made up.
+    #[test]
+    fn a_tree_has_no_login_of_the_checkouts_address() {
+        let dir = TestDir::new("depth-login");
+        product(&dir, 1, 1, 0);
+        for (of_checkout, of_tree) in [
+            (
+                "https://bot:made9up@h.example/acme/widget.git",
+                "https://h.example/acme/widget.git",
+            ),
+            (
+                "https://made9up@h.example/acme/widget",
+                "https://h.example/acme/widget",
+            ),
+            (
+                "https://bot:ma/de@9up@h.example:8443/acme/widget",
+                "https://h.example:8443/acme/widget",
+            ),
+            (
+                "HTTP://bot:made9up@h.example/acme/widget",
+                "HTTP://h.example/acme/widget",
+            ),
+            (
+                "ssh://git:made9up@h.example/acme/widget",
+                "ssh://git@h.example/acme/widget",
+            ),
+            (
+                "ssh://git@h.example/acme/widget",
+                "ssh://git@h.example/acme/widget",
+            ),
+            (
+                "http::https://made9up@h.example/acme/widget",
+                "http::https://h.example/acme/widget",
+            ),
+            (
+                "https:///bot:made9up@h.example/acme/widget",
+                "https:///h.example/acme/widget",
+            ),
+            (
+                "git@h.example:acme/widget.git",
+                "git@h.example:acme/widget.git",
+            ),
+            (
+                "https://h.example/acme/widget.git",
+                "https://h.example/acme/widget.git",
+            ),
+            (
+                "https://h.example:8443/acme/wid@get",
+                "https://h.example:8443/acme/wid@get",
+            ),
+            (
+                "https://made9up@h.example/acme/wid@get",
+                "https://h.example/acme/wid@get",
+            ),
+            (
+                "https://made9up@[::1]:8443/acme/wid@get",
+                "https://[::1]:8443/acme/wid@get",
+            ),
+        ] {
+            git(
+                &dir.join("src"),
+                &["remote", "set-url", "origin", of_checkout],
+            );
+            let _ = std::fs::remove_dir_all(dir.join("tree"));
+            let tree = tree_of(&dir, 1);
+            let mut folders = vec![Path::new(&tree).join(".git")];
+            let mut read = 0;
+            while let Some(folder) = folders.pop() {
+                for entry in std::fs::read_dir(folder).unwrap() {
+                    let at = entry.unwrap().path();
+                    if at.is_dir() {
+                        folders.push(at);
+                        continue;
+                    }
+                    let held = std::fs::read(&at).unwrap();
+                    let shown = held.windows(3).any(|bytes| bytes == b"9up");
+                    assert!(!shown, "{of_checkout}: {}", at.display());
+                    read += 1;
+                }
+            }
+            assert!(read > 5, "{read} files were read");
+            assert_eq!(
+                git(Path::new(&tree), &["remote", "get-url", "origin"]),
+                of_tree
+            );
+        }
     }
 
     #[test]
@@ -349,5 +447,28 @@ mod tests {
         // The tip of main does not reach the pull request's head.
         let why = reach(&src, &tree, &["refs/remotes/origin/main"], &head, 3).unwrap_err();
         assert!(why.contains("does not reach"), "{why}");
+    }
+
+    #[test]
+    fn a_fetch_of_the_tip_starts_no_program_of_the_checkout() {
+        let d = crate::testdir::TestDir::new("depth-programs");
+        product(d.path(), 1, 1, 1);
+        let (src, marker) = (d.join("src"), d.join("ran"));
+        let tip = commits(&d.join("up"), 1, "later");
+        std::fs::write(src.join("a"), "a\n").unwrap();
+        git(&src, &["add", "a"]);
+        crate::testing::names_programs(&src, &marker).unwrap();
+        git(&src, &["fetch", "-q", "origin", "feature"]);
+        assert!(marker.exists(), "the fixture's programs do not run");
+        std::fs::remove_file(&marker).unwrap();
+        assert!(fetch_tip(&src.display().to_string(), "main"));
+        assert!(!marker.exists(), "a program of the checkout ran");
+        assert_eq!(git_plain(&src, "refs/remotes/origin/main"), tip);
+    }
+
+    /// The commit a name stands at, read from the file of the ref.
+    fn git_plain(dir: &Path, name: &str) -> String {
+        let text = std::fs::read_to_string(dir.join(".git").join(name)).unwrap();
+        text.trim().to_string()
     }
 }

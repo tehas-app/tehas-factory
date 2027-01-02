@@ -2,6 +2,7 @@
 //! TERM when the cycle has ended.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -162,6 +163,128 @@ impl Drop for Stopped {
     }
 }
 
+/// The harm: a console that anyone is served has the name of the account, in a path
+/// that a tool printed; or it has a secret, for the path was changed before the mask
+/// looked.
+#[test]
+fn no_entry_names_the_home_and_a_secret_in_a_path_stays_hidden() {
+    let dir = scratch("home");
+    let home = dir.join("home/bo-tester");
+    let (live, runs) = (home.join("tehas/live"), dir.join("runs"));
+    let today = runs.join(day("today"));
+    fs::create_dir_all(&live).unwrap();
+    fs::create_dir_all(&today).unwrap();
+    let (progress, out) = (dir.join("work-7.ndjson"), live.join("console-7.txt"));
+    let at = home.display().to_string();
+    let (word, path) = ("Vq7wRt2LmZ9k", format!("{at}/keys/Hn4sPd8XcB3j"));
+    let shaped: String = (at.chars())
+        .map(|c| match c {
+            c if c.is_ascii_digit() => '0',
+            c if c.is_ascii_alphabetic() => 'x',
+            c => c,
+        })
+        .collect();
+    let log = |text: &str| {
+        let line = serde_json::json!({"v": 1, "kind": "log", "message": text});
+        format!("{line}\n")
+    };
+    let late = format!("{at}/keys/Qy8sVb3KdT6m");
+    // The cut falls inside the name of the account.
+    let long = format!("{}{at}/x", "y ".repeat((1200 - at.len()) / 2 + 2));
+    // And before that name, as in a home such as `/srv/<account>/home`: what is left of the
+    // home is no name that is known, so the home goes before the cut.
+    let front = dir.display().to_string();
+    let early = format!("{}{at}/x", "y ".repeat((1200 - front.len() - 2) / 2));
+    fs::write(
+        &progress,
+        [
+            log(&format!("in {at}/tehas/work/widget/src/lib.rs:3")),
+            log(&format!("{at}/{word}/a {word} {path}")),
+            log(&format!("late {at}/keys/Zt6nLp3QwV8y")),
+            log(&long),
+            log(&early),
+            // A program that escapes the slashes of its JSON.
+            log(&format!("{}\\/escaped", at.replace('/', "\\/"))),
+            log(&format!("too {}", late.replace('/', "\\/"))),
+            // A tool that wraps its lines with a return.
+            log(&format!("{}/wrapped", at.replace("tester", "tes\rter"))),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let result = serde_json::json!({"type": "message", "message": {
+        "role": "toolResult", "content": [{"type": "text", "text": format!("{at}\n{at}/b")}]}});
+    fs::write(today.join("aa-bb-coder.json"), format!("{result}\n")).unwrap();
+    let mut console = Stopped(
+        Command::new(CONSOLE)
+            .arg("--progress")
+            .arg(&progress)
+            .arg("--runs")
+            .arg(&runs)
+            .arg("--out")
+            .arg(&out)
+            .args(["--since", "0"])
+            .env("HOME", &home)
+            .env("A_SECRET", word)
+            .env("B_SECRET", &path)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for(&out, 12);
+    let killed = Command::new("kill")
+        .args(["-TERM", &console.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    assert!(console.0.wait().unwrap().success());
+    let text = fs::read_to_string(&out).unwrap();
+    let named = &at[..at.len() - "tester".len()];
+    for shown in [named, &front] {
+        assert!(
+            !text.contains(shown),
+            "{shown} of the home is shown: {text}"
+        );
+    }
+    for hidden in [word, "Hn4sPd8XcB3j"] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+    let factory = format!("in {shaped}/xxxxx/work/widget/src/lib.rs:3");
+    for shown in [
+        factory,
+        format!("{shaped}/***/a ***"),
+        format!("{shaped}/b"),
+        format!("{shaped}/wrapped"),
+        format!("{}\\/escaped", shaped.replace('/', "\\/")),
+    ] {
+        assert!(text.contains(&shown), "{shown}: {text}");
+    }
+    // A secret that was set after the cycle began: the verb that reads the file knows
+    // it, and the program that wrote the file did not.
+    let read = Command::new(CONSOLE)
+        .arg("front")
+        .arg(dir.join("libexec"))
+        .args(["1000", "/bin/bash", "tehas", "console", "7"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home)
+        .env("TEHAS_HOME", home.join("tehas"))
+        .env("LATE_SECRET", format!("{at}/keys/Zt6nLp3QwV8y"))
+        // It begins inside the home, and is written as the program wrote it.
+        .env(
+            "TOO_SECRET",
+            late[dir.display().to_string().len() + 1..].replace('/', "\\/"),
+        )
+        .output()
+        .unwrap();
+    let answer = String::from_utf8_lossy(&read.stdout);
+    assert!(answer.contains("late ***\n"), "{answer}");
+    for hidden in ["Zt6nLp3QwV8y", "Qy8sVb3KdT6m"] {
+        assert!(!answer.contains(hidden), "{answer}");
+    }
+    assert!(text.contains("Qy8sVb3KdT6m"), "{text}");
+}
+
 #[test]
 fn more_transcripts_than_the_process_may_open_are_all_shown() {
     let dir = scratch("many");
@@ -264,6 +387,60 @@ fn a_removed_console_file_is_made_again() {
     );
 }
 
+/// A cycle that is killed leaves two programs that hold its lock: the client of
+/// its container, which keeps the issue's place for as long as the container
+/// works, and this one, which ends. The cycle is a shell here, and so is the client.
+#[test]
+fn the_console_of_a_killed_cycle_ends_and_the_client_keeps_the_lock() {
+    let dir = scratch("killed-cycle");
+    let lock = dir.join("5.lock");
+    let ended = dir.join("container-ended");
+    let script = r#"exec 9>>"$1"; flock 9
+"$2" --progress "$3/p" --runs "$3/r" --out "$3/out" --since 1 --parent $$ & echo $!
+bash -c 'while [ ! -e "$0" ]; do sleep 0.05; done' "$4" & echo $!
+wait"#;
+    let mut cycle = Command::new("bash")
+        .args(["-c", script, "cycle"])
+        .args([&lock, &PathBuf::from(CONSOLE), &dir.to_path_buf(), &ended])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(cycle.stdout.take().unwrap()).lines();
+    let mut pid = || said.next().unwrap().unwrap().parse::<u32>().unwrap();
+    let (console, client) = (pid(), pid());
+    wait_for(&dir.join("out"), 1);
+    // The lock is with whoever has its file open, as the cycle handed it down.
+    let holds = |pid: u32| {
+        let files = fs::read_dir(format!("/proc/{pid}/fd"));
+        let mut files = files.into_iter().flatten().flatten();
+        files.any(|f| fs::read_link(f.path()).is_ok_and(|to| to == lock))
+    };
+    assert!(holds(console) && holds(client));
+    // It goes on for as long as its cycle does.
+    sleep(Duration::from_secs(1));
+    assert!(holds(console));
+
+    cycle.kill().unwrap();
+    cycle.wait().unwrap();
+    let within = |done: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !done() && began.elapsed() < Duration::from_secs(20) {
+            sleep(Duration::from_millis(50));
+        }
+        done()
+    };
+    let console_gone = within(&|| !holds(console));
+    let client_holds = holds(client);
+    fs::write(&ended, "").unwrap();
+    let free = within(&|| tehas_core::lock::probe(&lock) == tehas_core::lock::Probe::Free);
+    if !console_gone {
+        let _ = Command::new("kill").arg(console.to_string()).status();
+    }
+    assert!(console_gone, "the console holds the lock on");
+    assert!(client_holds, "the client let go before its container ended");
+    assert!(free, "the lock is held when both are gone");
+}
+
 #[test]
 fn a_missing_argument_is_a_usage_error() {
     let run = |args: &[&str]| Command::new(CONSOLE).args(args).output().unwrap();
@@ -291,6 +468,25 @@ fn a_missing_argument_is_a_usage_error() {
             "c",
         ]);
         assert_eq!(bad.status.code(), Some(2), "{since}");
+    }
+    let all = [
+        "--since",
+        "1",
+        "--progress",
+        "a",
+        "--runs",
+        "b",
+        "--out",
+        "c",
+    ];
+    for (parent, says) in [
+        (&["--parent", "init"][..], "--parent is not a process: init"),
+        (&["--parent"], "--parent is required"),
+    ] {
+        let bad = run(&[&all, parent].concat());
+        assert_eq!(bad.status.code(), Some(2), "{parent:?}");
+        let said = String::from_utf8_lossy(&bad.stderr).into_owned();
+        assert_eq!(said, format!("console: {says}\n"));
     }
 }
 
@@ -383,15 +579,16 @@ fn the_mask_alone_is_standard_input_to_standard_output() {
     );
 }
 
-// The mask alone holds a piece of its input at a time, however long the
-// input is: the most it takes is read from the kernel while the console
-// waits for the end of what it was given, all of it read but the last piece.
+// The mask alone holds a piece of its input at a time, however long the input is: the second
+// 32 MiB take no more than the first. What it holds itself is asked of the kernel behind each
+// MiB, the pages that stand in no file: those of the program's own file come and go with the
+// host, and are the larger part of all that it has in memory.
 #[test]
 fn the_mask_alone_holds_a_bounded_memory_however_long_its_input() {
     use std::io::{BufRead, BufReader, Write};
     let token = format!("ghp_{}", "A1b2".repeat(9));
     let lines = format!("12:00:00 agent the cycle reads a file\npush with {token} failed\n");
-    let times = (32 << 20) / lines.len();
+    let (half, a_mib) = (32, (1 << 20) / lines.len());
     let mut console = Command::new(CONSOLE)
         .arg("--mask")
         .stdin(Stdio::piped())
@@ -413,19 +610,32 @@ fn the_mask_alone_holds_a_bounded_memory_however_long_its_input() {
         }
         (n, other)
     });
-    for _ in 0..times {
-        input.write_all(lines.as_bytes()).unwrap();
-    }
-    let status = fs::read_to_string(format!("/proc/{}/status", console.id())).unwrap();
-    let most: u64 = status
-        .lines()
-        .find_map(|line| line.strip_prefix("VmHWM:"))
-        .and_then(|kb| kb.trim().trim_end_matches(" kB").trim().parse().ok())
-        .unwrap();
+    let maps = format!("/proc/{}/smaps_rollup", console.id());
+    let held = || -> u64 {
+        let maps = fs::read_to_string(&maps).unwrap();
+        let own = maps
+            .lines()
+            .find_map(|line| line.strip_prefix("Anonymous:"));
+        let kb = own.and_then(|own| own.trim().strip_suffix(" kB"));
+        kb.and_then(|kb| kb.trim().parse().ok()).unwrap()
+    };
+    let mut most_of_half = || {
+        let behind_each = (0..half).map(|_| {
+            for _ in 0..a_mib {
+                input.write_all(lines.as_bytes()).unwrap();
+            }
+            held()
+        });
+        behind_each.max().unwrap()
+    };
+    let (first, second) = (most_of_half(), most_of_half());
     drop(input);
     assert_eq!(console.wait().unwrap().code(), Some(0));
-    assert_eq!(reader.join().unwrap(), (2 * times, 0));
-    assert!(most < 36 << 10, "the mask took {most} kB for 32 MiB");
+    assert_eq!(reader.join().unwrap(), (2 * 2 * half * a_mib, 0));
+    // One huge page more is the kernel's own choice.
+    let said = format!("the mask held {first} kB in the first 32 MiB, {second} kB in the second");
+    assert!(first > 0 && first < 16 << 10, "{said}");
+    assert!(second <= first + (2 << 10), "{said}");
 }
 
 // tehas-cycle work is tested with a stub for the console, and the console with
@@ -434,7 +644,14 @@ fn the_mask_alone_holds_a_bounded_memory_however_long_its_input() {
 fn work_calls_the_console_by_the_arguments_it_takes() {
     let watch =
         fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/cycle/src/watch.rs")).unwrap();
-    for flag in ["--progress", "--runs", "--out", "--since", "--now"] {
+    for flag in [
+        "--progress",
+        "--runs",
+        "--out",
+        "--since",
+        "--now",
+        "--parent",
+    ] {
         let call = format!("\"{flag}\".into()");
         assert!(watch.contains(&call), "the watch does not hold: {call}");
     }
@@ -537,16 +754,6 @@ fn sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-// The file without its `#[cfg(test)] mod`.
-fn without_tests(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let cut = lines
-        .windows(2)
-        .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].starts_with("mod "))
-        .unwrap_or(lines.len());
-    lines[..cut].join("\n")
-}
-
 #[test]
 fn every_host_command_uses_token_env() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -575,7 +782,7 @@ fn every_host_command_uses_token_env() {
         if owns(&rel) {
             continue;
         }
-        let text = without_tests(&fs::read_to_string(&path).unwrap());
+        let text = tehas_core::testing::product_code(&fs::read_to_string(&path).unwrap());
         for needle in ["TEHAS_ADAPTER_APP_ID", "\"api\", \"user\"", "api user"] {
             if text.contains(needle) {
                 found.push(format!("{rel} names {needle}"));
@@ -586,4 +793,83 @@ fn every_host_command_uses_token_env() {
         found.is_empty(),
         "the app is github.rs's alone, and no one asks gh who the token is: {found:#?}"
     );
+}
+
+/// To the very end, by the real programs: a secret that stands with escapes in what the
+/// driver, an agent and a tool said is in no byte of the console file, and in none that
+/// `tehas console` shows of it, also where the verb is not given the secret. What stands on
+/// the other lines is there.
+#[test]
+fn a_secret_written_with_escapes_reaches_no_end_of_the_console() {
+    let dir = scratch("escaped");
+    let home = dir.join("tehas");
+    let (progress, runs) = (dir.join("work-7.jsonl"), dir.join("runs"));
+    let layout = tehas_core::home::Home::new(&home);
+    let out = layout.live_console(7);
+    fs::create_dir_all(layout.live_dir()).unwrap();
+    let today = runs.join(day("today"));
+    fs::create_dir_all(&today).unwrap();
+    let secret = "madeUp\"it\"/4417\u{e9}9026";
+    // As a program writes it in a JSON text of its own, and that one in another.
+    let once = r"madeUp\u0022it\u0022\/4417\u00e99026".to_string();
+    let twice = once.replace('\\', r"\\");
+    let json = |text: &str| serde_json::to_string(text).unwrap();
+    let texts = [&once, &twice].map(|text| format!("before it\nlogin {text} refused\nbehind it"));
+    let mut lines = String::new();
+    for (n, text) in texts.iter().enumerate() {
+        let text = json(text);
+        lines += &format!("{{\"v\":1,\"kind\":\"log\",\"key\":\"k{n}\",\"message\":{text}}}\n");
+    }
+    fs::write(&progress, lines).unwrap();
+    let message = |role: &str, text: &str| {
+        let text = json(text);
+        format!("{{\"type\":\"message\",\"message\":{{\"role\":\"{role}\",\"content\":[{{\"type\":\"text\",\"text\":{text}}}]}}}}\n")
+    };
+    let said_by = |role: &str| texts.iter().map(|t| message(role, t)).collect::<String>();
+    let talk = said_by("assistant") + &said_by("toolResult");
+    fs::write(today.join("aa-bb-coder.json"), talk).unwrap();
+    let mut console = Stopped(
+        Command::new(CONSOLE)
+            .args(["--progress", progress.to_str().unwrap()])
+            .args(["--runs", runs.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap(), "--since", "0"])
+            .env("MADEUP_SECRET", secret)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    // The first line, and three for each of the six texts.
+    wait_for(&out, 1 + 3 * 6);
+    let pid = console.0.id().to_string();
+    let killed = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+    assert!(killed.success() && console.0.wait().unwrap().success());
+    let verb = |given: bool| {
+        let mut verb = Command::new(CONSOLE);
+        verb.arg("front").arg(dir.join("libexec"));
+        verb.args(["1000", "/bin/bash", "tehas", "console", "7"]);
+        verb.env_clear().env("PATH", "/usr/bin:/bin");
+        verb.env("TEHAS_HOME", &home);
+        if given {
+            verb.env("MADEUP_SECRET", secret);
+        }
+        let shown = verb.output().unwrap();
+        assert!(shown.status.success(), "{shown:?}");
+        String::from_utf8(shown.stdout).unwrap()
+    };
+    let file = fs::read_to_string(&out).unwrap();
+    for (end, text) in [
+        ("the file", file),
+        ("given", verb(true)),
+        ("not given", verb(false)),
+    ] {
+        for piece in ["madeUp", "it\\", "4417", "9026", "00e9"] {
+            assert!(
+                !text.contains(piece),
+                "a secret is shown in {end}: {piece}\n{text}"
+            );
+        }
+        for (words, many) in [("before it", 6), ("behind it", 6)] {
+            assert_eq!(text.matches(words).count(), many, "{end}\n{text}");
+        }
+    }
 }

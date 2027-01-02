@@ -350,7 +350,7 @@ fn a_host_without_tehas_repo_holds_the_adapter_with_its_reason() {
         (None, "the route table is refused: TEHAS_REPO is not set"),
         (
             Some("widgets"),
-            "the route table is refused: TEHAS_REPO widgets is not owner/name",
+            "the route table is refused: TEHAS_REPO is not owner/name",
         ),
     ] {
         let rt = open(repo);

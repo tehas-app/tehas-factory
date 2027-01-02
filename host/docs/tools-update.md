@@ -35,7 +35,10 @@ An industry passes on the questions of the factory release it was made with,
 and of every release before that. It refuses one it does not know, so a factory
 that is newer than its industry can read no issue.
 
-- To move forward, update the industry first, then the factories behind it.
+- To move forward, update the industry first, then the factories behind it. An
+  industry of 2.4 or later takes a factory to a later patch of its own minor
+  without a patch of its own, unless one of three things holds
+  ([Withdrawing a plugin version](/tools-releases#withdrawing-a-plugin-version)).
 - To go back, take the factories back first, then the industry.
 
 `tehas update` holds to the first of these. With the new version on the host
@@ -82,7 +85,10 @@ nothing is installed: `tehas update` and `tehas update --check` exit 78 and
 the host stays as it was, drained if it was drained. Edit the lines, then run
 the update again. From a release, `--check` reads the release's own console;
 from the checkout, `--check` reads the console an earlier build left, so a
-real run, which builds first, is what names the rows there.
+real run, which builds first, is what names the rows there. In a checkout moved to
+2.4 while the console is still one of 2.3, `install.sh --check` ends with 1 and
+`no package tehas-read in the workspace`, and lists no differences: that console does
+not know a package with two programs. A real run of `install.sh` is not affected.
 
 The installed version loads the settings too, before it takes the lock. When
 that load stops on such a row, it also lists every one of them, the rows of
@@ -99,10 +105,81 @@ nothing reads it: take it out. The update stops and removes
 `tehas-review.timer` and `tehas-review.service` where an earlier release left
 them.
 
-The host panel left core in 2.0 and returns as a plugin; `tehas top` stays.
-A line of `TEHAS_TOP` still loads, with one warning, and nothing reads it:
-take it out. The update stops and removes `tehas-top.service` and the last
+The host panel left core in 2.0, and core makes no host feed. A line of
+`TEHAS_TOP` still loads, with one warning, and nothing reads it: take it out. The
+update stops and removes `tehas-top.service` and the last
 `~/tehas/live/top.json` where an earlier release left them.
+
+### Before updating to 2.4: classic goes
+
+2.4 takes the classic driver away. Every start runs lean, on every host, and
+no setting, label or flag brings classic back. Up to 2.3 a host ran classic,
+so do this on the old version, before `tehas update`:
+
+1. **Take the driver lines out of `instance.env`.** A leftover
+   `TEHAS_LEAN=off` or `TEHAS_DRIVER=classic` stops every command of 2.4 with
+   78. The update checks the instance before it switches anything, so it stops
+   there too and the host stays on the version it runs. Take the lines out and
+   do not change them: 2.3 stops every command with 78 on `TEHAS_LEAN=on` and
+   on `TEHAS_DRIVER=lean`.
+2. **Give each issue you want worked on its spec block.** Lean plans from a
+   `pi-spec v1` block in the issue's text and starts nothing without one; the
+   issue then says what is missing. `/plan` of pi-rukas writes the block, and
+   so does a plan written over the issue. [The spec block lean
+   needs](/new-project#the-spec-block-lean-needs) says what to ask for. [Choosing the
+   driver](/operating#choosing-the-driver) says what it looks like.
+3. **Look at the approvals that stand.** An approval given on the old version
+   names no driver. When something goes on from it after the update, a retry
+   somebody answers, the retry after a provider outage or a refresh of its pull
+   request, it runs lean and needs the block as a new start does. Where you add
+   the block to an issue that is approved already, its text has changed: an
+   account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` again.
+4. **Take the label `tehas:classic` off.** An issue that carries it starts
+   nothing on 2.4, and the issue says so, until an account named in
+   `TEHAS_ALLOWED_LABELERS` takes the label off.
+5. **Take out the pi-rukas settings that 3.4 does not have.** The sandbox
+   image moves to pi-rukas 3.4, and a cycle whose `instance.env` sets one of
+   these, whatever its value, is refused with 78 and parked with the setting
+   named. The update does not look for them:
+   `PI_ENSEMBLE_CLAIM_STALE_MS`,
+   `PI_ENSEMBLE_CROSS_GROUP_CONFLICTS`,
+   `PI_ENSEMBLE_DECISION_BUDGET_SCOPE_FENCE`,
+   `PI_ENSEMBLE_DECISION_MODE_SCOPE_FENCE`,
+   `PI_ENSEMBLE_DECISION_TIMEOUT_MS_SCOPE_FENCE`,
+   `PI_ENSEMBLE_LEAN_DETECT_VERIFY`,
+   `PI_ENSEMBLE_LEAN_DIRECT_COMPLETE_FIX`,
+   `PI_ENSEMBLE_LEAN_DIRECT_LENGTH_REBUY`,
+   `PI_ENSEMBLE_LEAN_DIRECT_PROOF_FIX`,
+   `PI_ENSEMBLE_QUEUE_DEFER_CAP_MS`,
+   `PI_ENSEMBLE_QUEUE_HALT_ON_FAILURE`,
+   `PI_ENSEMBLE_QUEUE_ORDERING`,
+   `PI_ENSEMBLE_REVIEW_CAP_MS`,
+   `PI_ENSEMBLE_SKIP_RATCHET` and
+   `PI_ENSEMBLE_VERIFY_COMMAND_CRITERIA`.
+   A repository that has no `.pi/work.json` needs one with `verify.test`: see
+   [the lean driver's settings](/new-project#the-lean-drivers-settings).
+
+Take a `PI_RUKAS_FOLLOW` that names a `release` out of `instance.env` as well.
+The update to 2.4 is run by the version installed, and 2.3 refuses every line
+from `release:1.1` on, while 2.4 refuses every line before `release:2.2`. A
+`commit:` or a `branch:` may stay when it is v2.2.0 or later. After the update
+`release:2.2`, `release:2` or `release:3` may go in again; without a line the
+host follows the pin of the release.
+
+**The first poll after the update writes, also on a factory that is paused or drained.**
+It takes the state labels off issues that are closed, old ones too, as [each poll
+does](/operating#pause-and-resume).
+
+**The way back to 2.3.** The server of the read interface goes off first: see
+[going back from 2.4 to a 2.3](/operating#backups-and-restore). `tehas update --to` the 2.3 release you came from
+goes back, and the host runs classic again. Take the lean lines out of
+`instance.env` first: on 2.3 a leftover `TEHAS_LEAN=on` or `TEHAS_DRIVER=lean`
+stops every command with 78, because lean was still being built there. Take
+`tehas:lean` off the issues that carry it. Take `tehas:refine` off too, before
+the units start: 2.3 opens a planning session for it, and there it holds no
+start, so take `tehas:ready` or `tehas:blocked` off as well where you want no
+cycle. An approval given on 2.4 names lean, which 2.3 does not start: apply
+`tehas:ready` to such an issue again after you are back.
 
 ### Before updating to 2.0: check the settings
 
@@ -276,21 +353,23 @@ that would be undone. Then it runs `install.sh --check` of the version
 installed. It downloads nothing, changes nothing, and exits 3 when there is a
 version to move to.
 
+A host that moves from 2.3 or older to 2.4 changes its driver: see [Before
+updating to 2.4](#before-updating-to-24-classic-goes) first.
+
 `tehas update` and `tehas update --to vX.Y.Z` then:
 
 1. refuse an instance that follows a pi-rukas line its own `instance.env`
-   sets when that line's newest release is older than the pi-rukas the
-   target's sandbox image runs. From 2.1 the image runs the classic driver as
-   the verb `work-classic`, which pi-rukas has from v0.17.0 (the pi-rukas row
-   of the [update contract](/contract)): such a line gives the host the
-   target's programs with no image that can run them, and every issue started
-   is parked. The refusal names the line to set, `release:0.17`, or you can
-   drop the line and follow the pin the target ships with. From 2.2 a bare
-   `release`, `release:1` and a line from 1.1 on are refused as well, since the
-   image of such a target is not built on them; the line to set is `release:1.0`.
-   It stops with 78 with nothing fetched and nothing switched. `release:0`,
-   `release:1.0`, `branch:` and `commit:` stand: whether their pi-rukas runs is
-   what the sandbox build asks the base image itself;
+   sets when the target's sandbox image does not run on that line: such a line
+   gives the host the target's programs with no image that can run them, and
+   every issue started is parked. From 2.4 the image runs the lean driver, so
+   the line is `release:3`, `release:2` or one of their minors from 2.2 on; an older line, a
+   later one and a bare `release` are refused (the pi-rukas row of the
+   [update contract](/contract)). 2.1 to 2.3 take a line from 0.17 up to 1.0,
+   and 2.2 and 2.3 refuse a later one, also on the way back. The refusal names
+   the line to set, or you can drop the line and follow the pin the target
+   ships with. From 2.3 to 2.4 no line passes both versions: drop it.
+   It stops with 78 with nothing fetched and nothing switched.
+   `branch:` and `commit:` name no line, so step 5 judges them;
 2. download `tehas-factory-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
    `.minisig`, unless that version is still on the host. For a version before
    v2.2.0-alpha.8 the file is `tehas-<version>-linux-<arch>.tar.gz`, the older
@@ -307,7 +386,7 @@ version to move to.
    trusted comment has to name this version and this file, whole: a file that
    the release key signed under another name or for another version is refused.
    A download that fails one of these checks is not unpacked. With
-   no `minisign` on the host it stops (`sudo apt-get install minisign`);
+   no `minisign` on the host it stops (`sudo apt-get update && sudo apt-get install minisign`);
 4. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
    anything but files and directories under the one folder of its name,
    `tehas-factory-<version>/` or `tehas-<version>/`;
@@ -322,7 +401,18 @@ version to move to.
    update with 1, nothing switched. From 2.1 the check also refuses the
    pi-rukas line of step 1, so the first update from 2.0, which the 2.0
    console runs with no step 1 of its own, still stops here with the line to
-   set and nothing switched. A `TEHAS_` key in `instance.env` that the
+   set and nothing switched. From 2.4 it also reads the version of the
+   pi-rukas that a `commit:` or a `branch:` in `instance.env` names, in the
+   host's clone of pi-rukas, and fetches the commit there when the clone lacks
+   it. One older than v2.2.0, or one whose version cannot be read, stops the
+   update with 78 before anything is switched and before an image is built,
+   and the running factory goes on as it was. The message names the setting,
+   v2.2.0 as the oldest that works, and what to write: `release:2.2`, a commit
+   or a branch of v2.2.0 or later, or no line at all, which follows the pin of
+   the release. On an update from 2.3, `release:2.2` is refused in step 1: write
+   a commit or a branch, or no line. When the version cannot be read, the
+   message says why: a version with a suffix, such as 2.3.0-rc.1, is named, and where GitHub gave
+   no answer it says to try again. A `TEHAS_` key in `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
 7. ask that version's own `libexec/store` whether it reads this host's store,
@@ -454,7 +544,6 @@ under the login as the settings write it, in place of every other case.
 
 For a comment on an issue this goes for its last editor too: one that a listed
 account wrote and another account edited is not the listed account's word. An
-approval comment that anybody edited, its writer too, approves nothing. An
 edited comment whose editor GitHub does not name is nobody's word: it answers
 and starts nothing, a hold in it holds, and the writer says it again in a new
 comment. A retry leaves such a comment out too, on the issue and in a pull
@@ -480,22 +569,14 @@ an account with that login and another id, by one that came without an id, or
 by a listed person with no id on record holds the issue: it starts nothing
 until the login counts or a person applies the label again. Where tehas took
 the label off meanwhile, as from a part of an approved epic, only the label
-applied again starts it. An approval comment and `tehas start` hold only for
-the title and text they were given on, whoever changes them. Every edit since
+applied again starts it. A `tehas start` holds only for the title and text it
+was given on, whoever changes them. Every edit since
 the approval is read, not only the last, and in a part of an approved epic its
 author as well. A `tehas:blocked` label and an open pull request still hold
 their issue whatever the id. `tehas update` records the id of everybody the
 settings name, or stops before it installs anything, so after it nobody listed
 is without one. A login you add to `TEHAS_ALLOWED_LABELERS` later has none
 until the next `tehas update`.
-
-An [approval comment](/operating#approving-with-a-comment) of a listed login
-that does not count gets a reply: tehas could not tell that the account is the
-one on its list. The reply does not say why, and the issue gets one such
-reply, also when more such comments follow. The log says why at each poll that
-weighs the comment, which a paused or drained factory does not, and
-`tehas status` says it while the issue has its label: once tehas took
-`tehas:ready` off, only the log has it. The table below says what to do.
 
 A reply, a park's choice, a `tehas:blocked` comment, a finish's reason or a
 comment for a retry that does not count, and a change that holds the issue,
@@ -524,11 +605,7 @@ when an answer seems to be ignored:
 
 In each case [`tehas answer`](/api#tehas-answer) on the host answers a waiting
 question at once. The next poll reads the comments again, so a reply that
-counts after the update needs no second one. An approval comment that counts
-then needs none either: with `tehas:ready` on, the next poll with room starts
-the issue on it. If tehas took the label off, put it on again. Write a new
-comment only where the old one was edited, the title or the text has changed
-since, or somebody other than tehas took the label off.
+counts after the update needs no second one.
 
 A bot listed in `TEHAS_ALLOWED_LABELERS` no longer counts in 2.0: only the
 millwright (the factory's own app, or the app `TEHAS_MILLWRIGHT_APP` names) is
@@ -800,8 +877,9 @@ it first.
 
 Every call outside the command has a limit, and hitting it fails saying how long:
 120s for the fetch, 1800s for install.sh (copies, dependency check and its one
-call to a remote), 180s for Docker, 60s for systemctl, 1800s for the sandbox
-build. An `install.sh --check` stopped at its limit has copied nothing, and the
+call to a remote), 180s for Docker, 60s for systemctl, 7200s (two hours) for the
+sandbox build. A build that is an owed follow-up and is stopped at its limit
+stays owed, and `tehas update --pending` runs it again. An `install.sh --check` stopped at its limit has copied nothing, and the
 line says so. `tehas update --check` does not run the shell tests; run
 `./install.sh --check --tests` by hand for them.
 
@@ -846,7 +924,7 @@ the shape it wants; the line is said, not counted, and changes no exit status.
 | 0    | Updated, or already up to date                                                 |
 | 1    | Another update is running, the checkout has local changes, is not on a branch, is not on the default branch of origin or does not know it, cannot fast-forward, has no commit yet, a step failed or ran out of its limit, `install.sh` ran out of its limit or gave no answer, a follow-up install.sh asked for is one this command does not know, systemd did not reload the unit files, a container or unit gave no answer, the record of steps owed exists but cannot be read, or cannot be removed once its last step ran, a status of `install.sh` this command does not know (named in the message), or `--check` found something to update (a checkout behind, files that differ, steps left over from an earlier run) or something an update does not fix (the host's tools, the slice, a host's `/usr/local/bin/tehas` that is not the checkout's, a `TEHAS_HOME` that is not provably tehas's, the tests) |
 | 64   | More than one argument, or an argument this command does not know              |
-| 69   | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next update reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `--pending` stops with it too until the carry has had its one |
+| 69   | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag, its marker or the record `state/approval-comments` ([a comment approves no start](/operating#a-comment-approves-no-start)) could not be written, or the load of the settings that this record is made from failed (nothing was installed, no unit was started or restarted, and the next update reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `--pending` stops with it too until the carry has had its one |
 | 75   | `--pending`, behind an adapter upstream, when the ids of the accounts are still owed and no adapter host answered to mint a token through the upstream: nothing was recorded and no follow-up ran; run it again once the adapter host answers |
 | 78   | The instance settings are missing or malformed, a login cannot be resolved or its id changed, the adapter host refused the mint through the upstream (`--pending` too, when it records owed ids), git's identity of the bot could not be written or is half set, or there is no platform checkout |
 
@@ -928,7 +1006,10 @@ it from the product checkout (`TEHAS_WORK_REPO`) to its `origin`, to the branch
 the sandbox's own push check names. The token reaches git through its
 environment, never a command line. It prints `Cycle token:  OK (<login> can push
 to origin)`. A refused push, or no token, prints `Cycle token:  CANNOT PUSH`,
-the app's login, git's last lines and what the app needs, and the run exits 1.
+the app's login, the faults of a fixed list that git named, such as `returned
+error: 403`, or `its own words are not shown`, and what the app needs, and the run
+exits 1. A push that ended while another program still held its answer prints
+`Cycle token:  NOT PROVEN` with that reason, and the run exits 1 too.
 On a [read-only](/operating#read-only) instance the token is made and not
 pushed with, since it may not push: `Cycle token:  OK (read-only: <login> may
 not push, so no push was asked)`.
@@ -976,7 +1057,7 @@ production host.
    mkdir -p ~/.config/environment.d
    echo 'TEHAS_TEST_FEATURES=work-orders' > ~/.config/environment.d/tehas-lab.conf
    systemctl --user daemon-reload
-   systemctl --user restart tehas-mcp.service   # the long-running units that are active
+   systemctl --user try-restart tehas-mcp.service tehas-read.service   # the long-running units that are active
    ```
 
    Names are separated by spaces. A word that is no building feature is

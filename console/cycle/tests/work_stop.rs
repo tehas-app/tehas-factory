@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 use tehas_core::home::{Home, State};
 use tehas_core::testing::DOCKER_BIN;
-use work::{has, lacks, World, GONE, HOLD, PUSH_SAYS};
+use work::{has, lacks, World, GONE, HOLD, PUSH_TOLD};
 
 /// A world for a stopped cycle: the laws whose start says something to the
 /// issue stand it on the site, which takes their notes.
@@ -338,7 +338,10 @@ fn a_term_inside_a_gate_leaves_the_signal_and_the_step_closes_the_gate_in_the_st
 
 /// A TERM sent by the container to tehas work as soon as it starts.
 fn term_at_start(name: &str) -> (World, work::Run) {
-    let w = world(name);
+    term_at_start_in(world(name))
+}
+
+fn term_at_start_in(w: World) -> (World, work::Run) {
     w.fresh();
     w.container(&format!(
         r#""$nap" 60 >/dev/null 2>&1 & echo $! >"$T/sleeper.pid"; kill -TERM $PPID; {GONE}"#
@@ -358,9 +361,15 @@ fn a_term_as_soon_as_the_container_starts_is_caught_interrupted_and_the_containe
 
 #[test]
 fn a_container_left_under_the_issues_name_is_removed_before_the_cycles_starts() {
-    let (w, _) = term_at_start("stop-rm-first");
+    let w = world("stop-rm-first");
+    fs::write(w.path("containers"), "tehas-work-7\ntehas-work-71\n").unwrap();
+    let (w, _) = term_at_start_in(w);
+    assert_eq!(
+        fs::read_to_string(w.path("containers")).unwrap(),
+        "tehas-work-71\n"
+    );
     let rm = docker_at(&w, |l| l == "rm -f tehas-work-7");
-    let run = docker_at(&w, |l| l.contains("pi-rukas-headless work-classic "));
+    let run = docker_at(&w, |l| l.contains("pi-rukas-headless work-lean "));
     assert!(
         matches!((rm, run), (Some(a), Some(b)) if a < b),
         "{}",
@@ -582,7 +591,7 @@ fn a_push_check_the_sandbox_refused_records_the_fault_and_ends_the_start_as_push
     let parts: Vec<&str> = parts.lines().collect();
     assert_eq!(parts.first(), Some(&"true"));
     assert_eq!(parts.get(1), Some(&w.cycle_account().as_str()));
-    assert_eq!(parts.get(2), Some(&PUSH_SAYS));
+    assert_eq!(parts.get(2), Some(&PUSH_TOLD));
     let v: Value = serde_json::from_str(&file(&Home::new(&w.home).state(State::PushFault)))
         .expect("the fault file");
     let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
@@ -590,6 +599,21 @@ fn a_push_check_the_sandbox_refused_records_the_fault_and_ends_the_start_as_push
     assert_eq!(keys, ["at", "line", "login"]);
     // The report tells the issue and sets its labels: tehas work writes nothing.
     assert!(w.writes().is_empty(), "{:?}", w.writes());
+}
+
+/// The check was refused, and nobody can read what it wrote: the host is not booked as one
+/// that cannot push.
+#[test]
+fn a_push_log_that_cannot_be_read_records_no_fault() {
+    let w = refused("stop-push-log-shut", 0, "", "1");
+    w.touch("push-log-shut");
+    w.issue_is("Body.", "", "");
+    w.writes_to_site();
+    let r = w.work7();
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "could not be read");
+    assert!(w.cycle_args().is_empty());
+    assert!(!Home::new(&w.home).state(State::PushFault).exists());
 }
 
 #[test]
@@ -604,7 +628,7 @@ fn a_push_fault_is_recorded_even_when_the_store_will_not_take_the_end_of_the_sta
     w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
-    assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_SAYS));
+    assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_TOLD));
     has(&r.out, "the push fault of #7 is not on its record");
     assert!(w.writes().is_empty(), "{:?}", w.writes());
 }
@@ -614,7 +638,7 @@ fn a_push_check_that_passes_after_a_refused_one_takes_the_fault_off_the_host() {
     let w = refused("stop-push-fault-passes", 0, "", "1");
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
-    assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_SAYS));
+    assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_TOLD));
     // The next start of the same attempt, with the refusal taken away.
     w.env_unset("PUSH_RC");
     let a = w.attempt(7).to_string();
@@ -675,11 +699,12 @@ fn a_stop_during_the_workspace_step_ends_it_after_the_command_it_is_in() {
 }
 
 #[test]
-fn a_stop_during_the_record_step_ends_it_after_the_command_it_is_in() {
+fn a_stop_while_a_left_container_is_ended_ends_the_start_after_that_command() {
     let w = world("stop-in-record");
     w.fresh();
     w.under_cycle();
     w.touch("rm-slow");
+    fs::write(w.path("containers"), "tehas-work-7\n").unwrap();
     stop_in_prepare(&w);
     w.rm("rm-slow");
     lacks(&w.calls(DOCKER_BIN), "image inspect");

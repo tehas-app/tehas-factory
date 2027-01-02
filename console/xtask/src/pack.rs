@@ -46,6 +46,7 @@ fn fail<T>(code: u8, msg: impl Into<String>) -> Result<T, Fail> {
 pub const PROGRAMS: &[(&str, &str)] = &[
     ("--analytics", "analytics"),
     ("--mcp", "tehas-mcp"),
+    ("--read", "tehas-read"),
     ("--store", "store"),
     ("--attach", "attach"),
     ("--dispatch", "tehas-dispatch"),
@@ -232,6 +233,30 @@ const TOOLS_VIPUNE: &str = "tools/vipune";
 const TOOLS_OO: &str = "tools/oo";
 /// Where the kit goes beside its component; build.sh hands it to the image build.
 const ADAPTER_KIT: &str = "adapter/kit";
+
+/// What the pack lays into the package beside the entries of the list, each
+/// by its path below the top folder.
+#[cfg(test)]
+pub fn laid_in() -> Vec<String> {
+    use tehas_core::features::{ADAPTER_COMPONENT, ADAPTER_OPERATIONS, ADAPTER_ROUTES};
+    let programs = PROGRAMS.iter().map(|(_, to)| *to);
+    let others = [
+        "console",
+        ADAPTER_COMPONENT,
+        ADAPTER_ROUTES,
+        ADAPTER_OPERATIONS,
+        ADAPTER_KIT,
+        FRONT,
+        ENGINE,
+        ENGINE_WIT,
+        TOOLS_VIPUNE,
+        TOOLS_OO,
+    ];
+    let below = programs.chain(others).map(|to| format!("libexec/{to}"));
+    below
+        .chain(["VERSION", "COMMIT"].map(String::from))
+        .collect()
+}
 
 /// The most bytes a kit member's path may take below the top folder: the room
 /// the 100 byte name field of a tar header leaves for the kit's own path

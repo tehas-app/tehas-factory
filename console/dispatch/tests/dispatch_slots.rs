@@ -31,7 +31,7 @@ fn ready_ticket(
     t: tehas_ports::fake::TicketSpec,
 ) -> tehas_ports::fake::TicketSpec {
     t.title(&format!("Issue {n}"))
-        .text("Words.")
+        .text(common::WORDS)
         .mark(ready.clone())
         .seeded(asked.clone())
 }

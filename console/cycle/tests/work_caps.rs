@@ -11,7 +11,7 @@ use std::process::Command;
 use tehas_core::home::Home;
 use tehas_core::testing::DOCKER_BIN;
 use work::{
-    body_sha256, commit, count_of, epoch, git_out, git_rc, has, lacks, root, security_doc_rows,
+    body_sha256, commit, count_of, epoch, git_out, has, lacks, root, security_doc_rows,
     security_line, security_of, unknown_options, Run, World, RUNNER, SECURITY_OPTS, WANT,
 };
 
@@ -27,6 +27,14 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
 
 fn before_retry(w: &World) -> PathBuf {
     with_suffix(&w.ws, ".before-retry")
+}
+
+/// The clones of starts that are there.
+fn starting(w: &World) -> Vec<PathBuf> {
+    let base = w.ws.display().to_string();
+    let base = base.strip_suffix("-7").unwrap();
+    let folders = tehas_core::issue_folders::Folders::of(base, "", 7);
+    folders.starting().unwrap()
 }
 
 fn there(p: &Path) -> bool {
@@ -193,7 +201,7 @@ fn a_product_with_no_gate_and_no_stack_the_runner_can_guess_parks_the_cycle_78_n
         "acme/widget has no .pi/verify-cmd and no package.json or Cargo.toml",
     );
     assert_eq!(docker_runs(&w), 0);
-    assert_eq!(git_rc(&w.ws, &["rev-parse", "--verify", "origin/main"]), 0);
+    assert!(!w.ws.exists() && starting(&w).is_empty());
 }
 
 #[test]
@@ -212,7 +220,7 @@ fn a_park_leaves_the_workspace_it_made_and_what_the_last_cycle_left_and_says_so(
         fs::read_to_string(br.join("left-over.txt")).unwrap(),
         "unrecoverable\n"
     );
-    has(&r.out, "holds what the last cycle left");
+    assert!(starting(&w).is_empty());
     assert_eq!(docker_runs(&w), 0);
 }
 
@@ -510,9 +518,9 @@ fn other_contract(name: &str, change: impl FnOnce(&mut Value)) {
 }
 
 #[test]
-fn an_image_of_other_contract_versions_stops_the_cycle_contracts_exitcodes_version_2() {
+fn an_image_of_other_contract_versions_stops_the_cycle_contracts_exitcodes_version_1() {
     other_contract("contract-exit", |v| {
-        v["contracts"]["exitCodes"]["version"] = json!(2)
+        v["contracts"]["exitCodes"]["version"] = json!(1)
     });
 }
 
@@ -535,19 +543,6 @@ fn an_image_of_other_contract_versions_stops_the_cycle_del_contracts() {
     other_contract("contract-none", |v| {
         v.as_object_mut().unwrap().remove("contracts");
     });
-}
-
-#[test]
-fn a_flag_the_runner_does_not_take_stops_the_cycle_and_only_when_it_is_passed() {
-    let w = world("flag");
-    caps_fresh(&w);
-    w.caps_edit(|v| v["verbs"]["work-classic"]["flags"] = json!(["--json", "--timeout"]));
-    let r = w.work(&["7", "--restart"]);
-    caps_refused(&w, &r);
-    has(&r.out, "the flag --restart");
-    caps_fresh(&w);
-    let r = w.work7();
-    assert_eq!(r.rc, 2, "{}", r.out);
 }
 
 // --- Refreshes ----------------------------------------------------------------
@@ -633,7 +628,7 @@ fn a_refresh_passes_continue_pr_when_the_image_takes_it_with_the_same_mounts_and
     assert_eq!(
         from_image(&w),
         format!(
-            "{} {RUNNER} work-classic 7 --timeout 360 --json --continue-pr ",
+            "{} {RUNNER} work-lean 7 --timeout 360 --json --continue-pr ",
             w.image
         )
     );
@@ -654,10 +649,69 @@ fn a_start_of_any_other_how_never_passes_continue_pr_also_when_the_image_takes_i
         lacks(&r.out, "a run by hand");
         assert_eq!(
             from_image(&w),
-            format!("{} {RUNNER} work-classic 7 --timeout 360 --json ", w.image),
+            format!(
+                "{} {RUNNER} work-lean 7 --timeout 360 --json --base main ",
+                w.image
+            ),
             "{how}"
         );
     }
+}
+
+/// The product gets a branch `release` beside its default one.
+fn release(w: &World) {
+    git_out(&w.upstream, &["branch", "release"]);
+    w.fetched();
+}
+
+/// The driver opens its pull request into the default branch the code host names
+/// unless it is told another, and the host's own word of it can be older. So it
+/// is told the branch the cycle starts from, whichever way that is known.
+#[test]
+fn a_start_tells_the_driver_the_branch_it_starts_from() {
+    for (set, moved, base) in [
+        (Some("release"), false, "release"),
+        (Some("main"), false, "main"),
+        (None, false, "main"),
+        // The default moved on the code host after the installation.
+        (None, true, "main"),
+        (Some("main"), true, "main"),
+    ] {
+        let w = world(&format!("base-{}-{moved}", set.unwrap_or("none")));
+        caps_fresh(&w);
+        release(&w);
+        if moved {
+            git_out(&w.upstream, &["checkout", "-q", "release"]);
+        }
+        if let Some(set) = set {
+            w.land_on(set);
+        }
+        let r = w.work7();
+        assert_eq!(r.rc, 2, "{set:?}: {}", r.out);
+        assert_eq!(
+            from_image(&w),
+            format!(
+                "{} {RUNNER} work-lean 7 --timeout 360 --json --base {base} ",
+                w.image
+            ),
+            "{set:?} {moved}"
+        );
+    }
+}
+
+/// An image whose driver takes no `--base` could open the pull request into
+/// another branch: the start is refused.
+#[test]
+fn an_image_that_takes_no_base_starts_nothing() {
+    let w = world("base-lacking");
+    caps_fresh(&w);
+    w.caps_edit(|v| {
+        let lean = &mut v["verbs"]["work-lean"]["flags"];
+        lean.as_array_mut().unwrap().retain(|f| f != "--base");
+    });
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "the flag --base");
 }
 
 /// A branch of a pull request that writes `file`, and main moved on with
@@ -695,12 +749,8 @@ fn a_refresh_that_conflicts_in_one_file_starts_no_container_on_an_image_that_can
         w.refresh_conflict(),
         r#"{"branch":"main","more":0,"paths":["conflict.txt"],"pr":50}"#
     );
-    // The workspace is left as it was made: main's tip, no merge in it.
-    assert_eq!(git_out(&w.ws, &["status", "--porcelain"]), "");
-    assert_eq!(
-        fs::read_to_string(w.ws.join("conflict.txt")).unwrap(),
-        "main moved on\n"
-    );
+    // The clone of a start that ends before its container goes with it.
+    assert!(!w.ws.exists() && starting(&w).is_empty());
 }
 
 #[test]
@@ -718,6 +768,28 @@ fn the_same_refresh_runs_on_an_image_that_verifies_a_continued_pull_requests_mer
 }
 
 #[test]
+fn a_refresh_takes_no_leave_to_merge_from_the_pull_requests_own_branch() {
+    let w = world("refresh-merge");
+    caps_fresh(&w);
+    // The factory allows it, so the file alone decides.
+    w.minimal(&["TEHAS_CYCLE_MERGE=on"]);
+    w.caps_continue();
+    let u = &w.upstream;
+    git_out(u, &["checkout", "-q", "-b", "feature/grant"]);
+    let grant = r#"{"version": 1, "autoMerge": true}"#;
+    w.commit_upstream("the pull request", Some((".pi/work.json", grant)));
+    let head = git_out(u, &["rev-parse", "HEAD"]);
+    has(&git_out(u, &["show", "HEAD:.pi/work.json"]), "true");
+    git_out(u, &["checkout", "-q", "main"]);
+    w.fetched();
+    w.refresh_start(&head);
+    let r = w.work7();
+    assert_eq!(r.rc, 2, "{}", r.out);
+    has(&w.cycle_args().join(" "), "--continue-pr");
+    assert_eq!(env_lines(&w, MERGE), [NO_MERGE]);
+}
+
+#[test]
 fn a_refresh_that_merges_cleanly_runs_as_before() {
     let w = world("refresh-clean");
     caps_fresh(&w);
@@ -731,13 +803,12 @@ fn a_refresh_that_merges_cleanly_runs_as_before() {
 }
 
 #[test]
-fn a_lean_refresh_is_78_before_anything_moves_though_the_image_takes_continue_pr_for_work_classic()
+fn a_lean_refresh_is_78_before_anything_moves_though_the_table_lists_continue_pr_for_the_old_verb()
 {
     let w = world("lean-refresh");
     caps_fresh(&w);
-    w.caps_continue();
     w.caps_edit(|v| {
-        v["version"] = json!("0.16.0");
+        v["version"] = json!("2.2.0");
         v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
         let f = v["features"].as_object_mut().unwrap();
         f.insert("workLeanResultSchema".into(), json!(5));
@@ -782,28 +853,36 @@ fn a_lean_refresh_is_78_before_anything_moves_though_the_image_takes_continue_pr
 // --- Features and what the cycle is given -------------------------------------
 
 #[test]
-fn an_image_without_the_host_handoff_channel_stops_the_cycle_and_one_without_a_restart_that_clears_the_label_stops_a_restart(
-) {
+fn an_image_without_the_host_handoff_channel_stops_the_cycle() {
     let w = world("features");
     caps_fresh(&w);
-    w.caps_edit(|v| v["features"]["handoffChannel"] = json!(false));
+    w.caps_edit(|v| v["features"]["leanHandoffHost"] = json!(false));
     let r = w.work7();
     caps_refused(&w, &r);
-    has(&r.out, "the feature handoffChannel");
+    has(&r.out, "the feature leanHandoffHost");
     w.caps_good();
-    caps_fresh(&w);
-    w.caps_edit(|v| {
-        v["features"]
-            .as_object_mut()
-            .unwrap()
-            .remove("restartClearsAttention");
-    });
-    let r = w.work(&["7", "--restart"]);
-    caps_refused(&w, &r);
-    has(&r.out, "the feature restartClearsAttention");
     caps_fresh(&w);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
+}
+
+/// pi-rukas ends a run after 6 hours by itself, without the run's own result. So
+/// the deadline lies before that, also where the limit is allowed to be longer.
+#[test]
+fn a_limit_over_the_runners_six_hours_moves_the_deadline_no_further_and_is_said() {
+    let said =
+        "but pi-rukas ends a run after 6 hours by itself: the cycle's deadline counts from 21600s";
+    for (limit, told) in [("21600", false), ("21601", true), ("25200", true)] {
+        let w = world(&format!("limit-{limit}"));
+        w.minimal(&[&format!("TEHAS_WORK_TIMEOUT={limit}")]);
+        caps_fresh(&w);
+        let before = now();
+        let r = w.work7();
+        assert_eq!(r.rc, 2, "{}", r.out);
+        deadline_in(&w, before, 21600 - 480);
+        let line = format!("tehas work: TEHAS_WORK_TIMEOUT is {limit}s, {said}");
+        assert_eq!(r.out.contains(&line), told, "{limit}: {}", r.out);
+    }
 }
 
 /// The deadline given is `seconds` after `before`, within a minute.
@@ -830,6 +909,8 @@ fn the_handoff_channel_and_allowance_the_deadline_and_the_gate_runs_at_once_are_
         "PI_ENSEMBLE_VERIFY_CONCURRENCY=9",
         "PI_ENSEMBLE_CYCLE_DEADLINE=1",
         "PI_ENSEMBLE_HANDOFF_TIMEOUT_MS=5000",
+        "PI_ENSEMBLE_LEAN_DIRECT_LAND=0",
+        "PI_ENSEMBLE_LEAN_MERGE=allowed",
     ]);
     let before = now();
     w.work7();
@@ -848,9 +929,60 @@ fn the_handoff_channel_and_allowance_the_deadline_and_the_gate_runs_at_once_are_
         env_lines(&w, "PI_ENSEMBLE_VERIFY_CONCURRENCY"),
         ["PI_ENSEMBLE_VERIFY_CONCURRENCY=1"]
     );
+    // Without it lean leaves every pull request a draft.
+    assert_eq!(
+        env_lines(&w, "PI_ENSEMBLE_LEAN_DIRECT_LAND"),
+        ["PI_ENSEMBLE_LEAN_DIRECT_LAND=1"]
+    );
+    assert_eq!(env_lines(&w, MERGE), [NO_MERGE]);
     assert_eq!(env_lines(&w, "PI_ENSEMBLE_CYCLE_DEADLINE").len(), 1);
     // Six hours less the handoff allowance.
     deadline_in(&w, before, 21120);
+}
+
+const MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE";
+const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
+
+/// Without a word from tehas, lean asks a model whether AGENTS.md lets it
+/// merge. Only `true` in the product's commit and the instance's setting
+/// together let the cycle merge, and then only through the host: here no
+/// forge.sock stands, so lean is told to leave the merge all the same, and the
+/// start says why. `work_forge.rs` has the cycle whose socket stands.
+#[test]
+fn only_the_products_commit_and_the_setting_together_let_lean_merge() {
+    let w = world("merge");
+    caps_fresh(&w);
+    let prose = "Agents may squash-merge a pull request to main once CI is green.";
+    fs::write(w.upstream.join("AGENTS.md"), prose).unwrap();
+    git_out(&w.upstream, &["add", "-f", "--", "AGENTS.md"]);
+    for (settings, asks) in [
+        (r#"{"version": 1}"#, false),
+        (r#"{"version": 1, "autoMerge": false}"#, false),
+        (r#"{"version": 1, "autoMerge": "true"}"#, false),
+        (r#"{"version": 1, "autoMerge": true"#, false),
+        (r#"{"version": 1, "autoMerge": true}"#, true),
+    ] {
+        product_commit(&w, ".pi/work.json", &[settings]);
+        fs::write(w.upstream.join("Cargo.toml"), "[workspace]\n").unwrap();
+        git_out(&w.upstream, &["add", "-f", "--", "Cargo.toml", "AGENTS.md"]);
+        commit(&w.upstream, "gate", None);
+        checkout_at_main(&w);
+        for (setting, on) in [
+            ("", false),
+            ("TEHAS_CYCLE_MERGE=off", false),
+            ("TEHAS_CYCLE_MERGE=on", true),
+        ] {
+            w.minimal(&["PI_ENSEMBLE_LEAN_MERGE=allowed", setting]);
+            // Each start writes its words into a file of its own.
+            clear_calls_dir(&w);
+            let r = w.work7();
+            assert_eq!(env_lines(&w, MERGE), [NO_MERGE], "{setting} {settings}");
+            let says = r
+                .out
+                .contains("this cycle merges nothing, as its gh is not tehas-forge");
+            assert_eq!(says, on && asks, "{setting} {settings}: {}", r.out);
+        }
+    }
 }
 
 #[test]
@@ -876,7 +1008,7 @@ fn no_deadline_feature(v: &mut Value) {
     v["features"]
         .as_object_mut()
         .unwrap()
-        .remove("cycleDeadline");
+        .remove("leanDeadline");
 }
 
 #[test]
@@ -903,7 +1035,7 @@ fn a_time_limit_with_no_room_for_a_deadline_gives_none_says_so_and_does_not_need
     w.minimal(&["PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9"]);
     let r = w.work7();
     caps_refused(&w, &r);
-    has(&r.out, "the feature cycleDeadline");
+    has(&r.out, "the feature leanDeadline");
 }
 
 #[test]
@@ -913,7 +1045,7 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "PI_ENSEMBLE_COMMENT_RETENTION=0",
-        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@0.12.80",
+        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@2.2.0",
     ]);
     let r = w.work7();
     caps_refused(&w, &r);
@@ -921,13 +1053,16 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
         &r.out,
         "TEHAS_RUKAS_WORKAROUNDS names a workaround this image no longer needs",
     );
-    has(&r.out, "PI_ENSEMBLE_COMMENT_RETENTION works around a pi-rukas defect fixed in 0.12.80, and the image's pi-rukas is 0.12.80");
+    has(
+        &r.out,
+        "PI_ENSEMBLE_COMMENT_RETENTION works around a pi-rukas defect fixed in 2.2.0, and the image's pi-rukas is 2.2.0",
+    );
     has(&r.out, "Remove the setting and its entry from");
     caps_fresh(&w);
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "PI_ENSEMBLE_COMMENT_RETENTION=0",
-        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@0.12.81",
+        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@2.2.1",
     ]);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
@@ -936,7 +1071,13 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     w.caps_edit(|v| v["version"] = json!("main"));
     let r = w.work7();
     caps_refused(&w, &r);
-    has(&r.out, "the image's pi-rukas version could not be read");
+    // The one driver has a floor: with a version that cannot be read it is
+    // not known to be there, and that stops the start before the workarounds
+    // of the answer are read.
+    has(
+        &r.out,
+        "a pi-rukas version that cannot be read, not known to be 2.2.0 or later",
+    );
 }
 
 #[test]
@@ -968,6 +1109,18 @@ fn an_image_that_gives_no_answer_or_not_json_stops_the_cycle() {
 }
 
 #[test]
+fn an_answer_that_another_program_still_holds_past_the_wait_stops_the_cycle() {
+    let w = world("held-answer");
+    caps_fresh(&w);
+    w.env("TEHAS_CAPS_WAIT", "2");
+    w.fs("caps-held", "");
+    let r = w.work7();
+    caps_refused(&w, &r);
+    has(&r.out, "gave no --capabilities answer (exit 124)");
+    assert_eq!(refused(&w), "caps-unreadable 124");
+}
+
+#[test]
 fn names_in_the_answer_are_not_run_as_patterns_beyond_their_own_characters() {
     let w = world("patterns");
     caps_fresh(&w);
@@ -995,7 +1148,7 @@ fn the_push_checks_container_gets_the_workspace_the_same_variables_and_the_secur
         unknown_options(
             &pa,
             &w.image,
-            "--user -e -w -v --entrypoint --cap-drop --cap-add --security-opt --tmpfs",
+            "--user -e -w -v --name --entrypoint --cap-drop --cap-add --security-opt --tmpfs",
             "--rm"
         ),
         Vec::<String>::new()
@@ -1006,8 +1159,9 @@ fn the_push_checks_container_gets_the_workspace_the_same_variables_and_the_secur
     assert_eq!(count_of(&pa, "--tmpfs"), 1);
     // The workspace, and the cycle's credential folder read-only beside it:
     // the check's git signs from the two files there, as a cycle's does.
+    assert!(security_of(&pa, "--name")[0].starts_with("tehas-prepare-7-"));
     assert_eq!(
-        security_of(&pa, "-v"),
+        w.of_the_clone(security_of(&pa, "-v")),
         [
             format!("{}:{}", w.ws.display(), w.inside.display()),
             format!(
@@ -1041,9 +1195,15 @@ fn the_cycles_log_names_the_provider_retry_its_pi_runs_with() {
 }
 
 #[test]
-fn the_products_own_pi_settings_json_is_merged_over_the_hosts_as_pi_merges_them() {
+fn the_products_own_pi_settings_json_counts_only_where_the_host_trusts_every_project() {
     let w = world("retry-merge");
     let prod = w.path("prod");
+    let host = fs::read_to_string(w.path("home/.pi/agent/settings.json")).unwrap();
+    let trust = |word: &str| {
+        let mut settings: serde_json::Value = serde_json::from_str(&host).unwrap();
+        settings["defaultProjectTrust"] = word.into();
+        w.fs("home/.pi/agent/settings.json", settings.to_string());
+    };
     w.fs(
         "prod/.pi/settings.json",
         "{\"retry\":{\"provider\":{\"maxRetries\":2}},\"httpIdleTimeoutMs\":120000}\n",
@@ -1053,12 +1213,22 @@ fn the_products_own_pi_settings_json_is_merged_over_the_hosts_as_pi_merges_them(
         env!("CARGO_BIN_EXE_tehas-cycle"),
         prod.display()
     );
+    // Pi reads no file of a project that nobody has trusted, whatever it holds.
+    let own = "provider retry: timeoutMs=600000 maxRetries=8 maxRetryDelayMs=60000 httpIdleTimeoutMs=unset agentMaxRetries=10 agentBaseDelayMs=5000 agentMaxDelayMs=120000";
+    assert_eq!(w.sh(&retry).out, own);
+    for word in ["ask", "never"] {
+        trust(word);
+        assert_eq!(w.sh(&retry).out, own, "{word}");
+    }
+    trust("always");
     let r = w.sh(&retry);
     assert_eq!(r.out, "provider retry: timeoutMs=600000 maxRetries=2 maxRetryDelayMs=60000 httpIdleTimeoutMs=120000 agentMaxRetries=10 agentBaseDelayMs=5000 agentMaxDelayMs=120000");
     w.fs("prod/.pi/settings.json", "{\"retry\":\n");
     let r = w.sh(&retry);
     has(&r.out, "provider retry: unknown");
-    has(&r.out, "is not JSON");
+    has(&r.out, "prod/.pi/settings.json is not JSON");
+    trust("ask");
+    assert_eq!(w.sh(&retry).out, own);
     w.rm("home/.pi/agent/settings.json");
     let r = w.sh(&retry);
     assert_eq!(
@@ -1302,26 +1472,9 @@ fn host_aliases_become_add_host_entries() {
 
 // --- The product's install ----------------------------------------------------
 
-/// A lockfile on top of the product, gate and all.
-fn lockfile(w: &World) {
-    fs::create_dir_all(w.upstream.join("extension")).unwrap();
-    fs::write(w.upstream.join("extension/bun.lock"), "{}\n").unwrap();
-    git_out(&w.upstream, &["add", "-f", "--", "extension/bun.lock"]);
-    commit(&w.upstream, "lock", None);
-    git_out(
-        &w.checkout,
-        &[
-            "fetch",
-            "-q",
-            &up(w),
-            "+refs/heads/main:refs/remotes/origin/main",
-        ],
-    );
-}
-
 fn locked(name: &str) -> World {
     let w = world(name);
-    lockfile(&w);
+    w.lockfile();
     caps_fresh(&w);
     w
 }
@@ -1364,7 +1517,7 @@ fn a_product_with_a_lockfile_is_installed_in_its_workspace_in_the_sandbox_before
     assert_eq!(security_line(&ia), format!("{SECURITY_OPTS} "));
     assert_eq!(ia[1], "--pull=never");
     assert_eq!(
-        security_of(&ia, "-v"),
+        w.of_the_clone(security_of(&ia, "-v")),
         [format!("{}:{}", w.ws.display(), w.inside.display())]
     );
     assert_eq!(
@@ -1397,6 +1550,84 @@ fn an_install_that_fails_starts_no_cycle_78_with_what_it_said() {
     assert!(w.cycle_args().is_empty());
     // The park reads why from the note: the run log is on the host only.
     assert_eq!(refused(&w), "install-failed 1");
+}
+
+/// What the product's install or git prints can hold a secret, and both logs of a start
+/// stand on the host for days: the last lines are masked in the one, and the other is read
+/// by the factory's account alone, as the first is.
+#[test]
+fn what_failed_before_a_cycle_is_said_masked_in_logs_that_no_other_account_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let secrets = [["ghp", "_kV7qm2Zr9tLw4xB8nC3dF6gH1jK5pQ0sT7uY"].concat()];
+    let secrets = [&secrets[0], "up2pass9word", "hunter3hunter"];
+    let says = format!(
+        "one {}\ntwo https://made:{}@registry.example/x\n_authToken={}\nplain",
+        secrets[0], secrets[1], secrets[2]
+    );
+    for (name, rc, text, lines) in [
+        ("said-install", "INSTALL_RC", "INSTALL_SAYS", 4),
+        ("said-push", "PUSH_RC", "PUSH_SAYS", 3),
+    ] {
+        let w = locked(name);
+        w.issue_is("Words.", "", "");
+        w.writes_to_site();
+        fs::create_dir_all(Home::new(&w.home).cycles_dir()).unwrap();
+        let sum = body_sha256("Words.");
+        let at = epoch("2026-10-01T00:00:00Z");
+        w.approve(7, "alice", "approved", at, &["--body-sha", &sum]);
+        w.env(rc, "1");
+        w.env(text, &says);
+        // As an earlier release left it.
+        let run = w.home.join("logs/dispatch-work-7.log");
+        fs::create_dir_all(w.home.join("logs")).unwrap();
+        fs::write(&run, "an earlier run\n").unwrap();
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o644)).unwrap();
+        let r = w.cycle7();
+        let said = fs::read_to_string(&run).unwrap();
+        has(&said, "an earlier run\n");
+        let told = said.lines().rev().take_while(|l| l.starts_with("    "));
+        assert_eq!(told.count(), lines, "{said}{}", r.out);
+        has(&said, "    plain");
+        for secret in secrets {
+            lacks(&said, secret);
+            has(&preflight_logs(&w), secret);
+        }
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&run), 0o600);
+        let logs = fs::read_dir(w.home.join("logs")).unwrap().flatten();
+        let logs: Vec<PathBuf> = logs.map(|e| e.path()).collect();
+        let of = |p: &&PathBuf| p.to_string_lossy().ends_with(".preflight");
+        let preflight = logs.iter().find(of).expect("a preflight log");
+        assert_eq!(mode(preflight), 0o600);
+    }
+}
+
+/// The mask knows a key block by its first line, which stands before the last lines: so the
+/// whole text goes through it before they are taken.
+#[test]
+fn a_key_that_begins_before_the_last_lines_has_no_line_among_them() {
+    let body: Vec<String> = (0..8).map(|n| format!("madeUp{n}key{n}line")).collect();
+    let says = format!("no\n-----BEGIN PRIVATE KEY-----\n{}", body.join("\n"));
+    for (name, rc, text, failed) in [
+        (
+            "key-install",
+            "INSTALL_RC",
+            "INSTALL_SAYS",
+            "install failed",
+        ),
+        ("key-push", "PUSH_RC", "PUSH_SAYS", "cannot push"),
+    ] {
+        let w = locked(name);
+        w.issue_is("Words.", "", "");
+        w.env(rc, "1");
+        w.env(text, &says);
+        let r = w.work7();
+        has(&r.out, failed);
+        has(&preflight_logs(&w), &body[7]);
+        for line in &body {
+            lacks(&r.out, line);
+        }
+    }
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::time::Duration;
 use tehas_core::call;
 use tehas_core::driver::Driver;
 use tehas_core::home::Home;
+use tehas_core::issue_folders::Folders;
 use tehas_core::verb::Verb;
 
 use crate::facts::{answer, Facts, File, RunLog};
@@ -261,7 +262,7 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Facts
         hostname,
         workspaces_marked: parent.join(".tehas-workspaces").is_file(),
         workdir_dir: is_dir(&workdir),
-        before_retry_dir: is_dir(&format!("{workdir}.before-retry")),
+        aside: aside(&workdir, s.issue),
         rc: s.rc,
         signalled: s.signalled,
         started: s.started,
@@ -288,6 +289,13 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Facts
         work_state,
         workdir,
     }
+}
+
+/// The trees beside `workdir` that starts of the issue set aside.
+fn aside(workdir: &str, issue: u64) -> Vec<String> {
+    let base = workdir.strip_suffix(&format!("-{issue}")).unwrap_or("");
+    let all = Folders::of(base, "", issue).aside().unwrap_or_default();
+    all.iter().map(|a| a.path.display().to_string()).collect()
 }
 
 /// The cycle's workspace, $TEHAS_WORK_DIR-<issue>.
@@ -342,15 +350,11 @@ pub(crate) const BUILT_WORST: Duration = Duration::from_secs(BUILT_WAIT[0] + BUI
 
 /// When the image `id` was built, as docker prints .Created, or nothing.
 fn built(id: &str) -> String {
-    let [wait, kill] = BUILT_WAIT.map(|s| s.to_string());
-    let out = Command::new("timeout")
-        .args(["-k", &kill, &wait, "docker", "image", "inspect", "--format"])
-        .args(["{{.Created}}", id])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => crate::facts::line(&String::from_utf8_lossy(&o.stdout)),
-        _ => String::new(),
-    }
+    let [wait, kill] = BUILT_WAIT.map(Duration::from_secs);
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format", "{{.Created}}", id]);
+    let said = call::read_grace(cmd, wait, kill).answer();
+    said.map_or(String::new(), |said| crate::facts::line(&said))
 }
 
 /// The newest logs/work-<issue>-*.jsonl by its name, a regular file and no
@@ -556,7 +560,7 @@ mod tests {
             f.driver_default,
             tehas_core::driver::Driver::default_of("lean")
         );
-        assert!(f.workdir_dir && !f.before_retry_dir && !f.workspaces_marked);
+        assert!(f.workdir_dir && f.aside.is_empty() && !f.workspaces_marked);
         assert_eq!(
             f.file("result.json"),
             &File::Text("{\"schemaVersion\":5}\n".into())

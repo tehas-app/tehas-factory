@@ -652,7 +652,7 @@ fn no_failed_tehas_unit_is_no_warning() {
     assert_eq!(hc(&w, ".checks.units"), "[]");
     has(
         &w.calls(SYSTEMCTL_BIN),
-        "--user --failed --plain --no-legend tehas-*",
+        "--user list-units --failed --plain --no-legend tehas-*",
     );
 }
 
@@ -680,7 +680,7 @@ fn systemd_not_answering_the_failed_units_is_no_check_and_no_warning() {
     assert_eq!(hr(&w, ".status"), "pass");
     has(
         &w.calls(SYSTEMCTL_BIN),
-        "--user --failed --plain --no-legend tehas-*",
+        "--user list-units --failed --plain --no-legend tehas-*",
     );
 }
 
@@ -2056,7 +2056,9 @@ fn an_abort_a_merge_overtook_ten_seconds_later_passes_and_checks_failed_still_na
     let w = World::new("overtaken");
     let _st = w.serve_keeping_gh(open_site());
     w.status();
+    let from = now();
     ended(&w, 12, "aborted", 900, 20);
+    let to = now();
     w.health();
     assert_eq!(hr(&w, ".status"), "fail");
     ended(&w, 13, "merged", 800, 10);
@@ -2067,13 +2069,10 @@ fn an_abort_a_merge_overtook_ten_seconds_later_passes_and_checks_failed_still_na
         hc(&w, "[.checks.failed[] | [.issue, .status, .step]]"),
         r#"[[12,"aborted","develop"]]"#
     );
-    assert_eq!(
-        hr(
-            &w,
-            ".checks.failed[0].time | fromdateiso8601 | (now - .) < 60"
-        ),
-        "true"
-    );
+    // The time of its end, and not of its start.
+    let time = hr(&w, ".checks.failed[0].time | fromdateiso8601");
+    let time: i64 = time.parse().unwrap();
+    assert!((from - 20..=to - 20).contains(&time), "{from} {time} {to}");
 }
 
 #[test]

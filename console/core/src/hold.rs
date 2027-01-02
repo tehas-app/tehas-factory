@@ -47,8 +47,8 @@ pub const KEY_SLICE_CONTAINERS: &str = "sliceContainers";
 /// memory over TEHAS_SLICE_CONTAINERS in whole MiB; left out when the slice
 /// could not be used.
 pub const KEY_CEILING_BYTES: &str = "ceilingBytes";
-/// `endpoint`: which model endpoint the subagent provider is on. The mesh
-/// read (`tehas-mesh-feed`) asks only that endpoint for the factory's draw.
+/// `endpoint`: which model endpoint the subagent provider is on, `main` or
+/// `backup`, never an address.
 pub const KEY_ENDPOINT: &str = "endpoint";
 /// `time`: the poll's own stamp, added when the file is written.
 pub const KEY_TIME: &str = "time";
@@ -355,9 +355,9 @@ mod tests {
     #[test]
     fn the_words_the_readers_name_are_there() {
         // `resources` is the word the status page reads to tell a hold of the
-        // models from any other; `endpoint` is the key the mesh read asks
-        // about. Both are named by a reader outside the dispatcher, so a
-        // rename that dropped either would be a silent break.
+        // models from any other; `endpoint` is a key of live/dispatch.json,
+        // which is public. A reader outside the dispatcher may name either,
+        // so a rename that dropped one would be a silent break.
         assert_eq!(Why::parse("resources"), Some(Why::Resources));
         assert_eq!(Why::Resources.as_str(), "resources");
         assert_eq!(KEY_ENDPOINT, "endpoint");

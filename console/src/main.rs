@@ -23,6 +23,12 @@
 //! watch loop of tehas work reads them instead of starting processes over the
 //! log every tick, see src/now.rs.
 //!
+//!   console --progress <ndjson> ... --parent <pid>
+//!
+//! With --parent it ends too when the process of that number is no longer the one
+//! that started it. It holds the lock of the cycle, as every program that a cycle
+//! starts does, so one that went on after a cycle was killed would hold the issue.
+//!
 //!   console --mask [--private <name>]...
 //!
 //! The mask alone: standard input to standard output, for tehas-cycle work's own
@@ -50,11 +56,6 @@
 //! What a planning turn says and does on the host, see src/plan.rs; `tehas
 //! plan` itself runs through `console run`.
 //!
-//!   console top reading|snapshot|frame ...
-//!
-//! The snapshot behind tehas top, its host section and the frame drawn from
-//! it, see src/top.rs, src/snapshot.rs and src/frame.rs.
-//!
 //!   console health run <home> [--budget <spec>] | report ...
 //!
 //! The health file tehasbot health writes, see ops/src/health.rs.
@@ -71,7 +72,7 @@
 //!
 //! What tehasbot clean removes, see ops/src/clean.rs.
 //!
-//!   console rukas target <follow> <repo> | image <repo> <commit> | fetch <clone> <commit>
+//!   console rukas target <follow> <repo> | image <repo> <commit> | fetch <clone> <commit> | reason
 //!
 //! Which pi-rukas commit a host follows, the image upstream publishes for it,
 //! and that commit fetched into the host's clone, for the sandbox build,
@@ -143,7 +144,7 @@
 //! The product against the contract, and the files it is missing proposed in a
 //! pull request, see src/product.rs.
 //!
-//!   console tehas status|disk|state|limit|pause|analytics|top|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp|version ...
+//!   console tehas status|disk|state|limit|pause|analytics|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp|version ...
 //!   console tehasbot health|status|mcp
 //!   console usage <command>
 //!
@@ -168,8 +169,8 @@
 //! output cannot be written, 2 usage.
 
 use tehas_ops::{
-    account, clean, disk, edge, freeze, github, health, holds, host_message, ids, mcp, rukas,
-    sandbox, settings, setup, shipped, slice, stop, store, tidy, update,
+    account, clean, disk, edge, freeze, github, health, holds, host_message, ids, mcp, read_cert,
+    rukas, sandbox, settings, setup, shipped, slice, stop, store, tidy, update,
 };
 mod answer;
 mod api;
@@ -181,11 +182,11 @@ mod dev;
 mod epics;
 mod export;
 mod forge;
-mod frame;
 mod front;
 mod history;
 mod label;
 mod labels;
+mod links;
 mod login_token;
 mod notice;
 mod now;
@@ -209,7 +210,6 @@ mod state;
 mod status;
 mod tail;
 mod tickets;
-mod top;
 mod version;
 mod wake;
 
@@ -218,6 +218,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -238,6 +239,8 @@ struct Args {
     since: SystemTime,
     // The file of the step and the notice, when one was asked for.
     now: Option<String>,
+    // The process it ends with, when one was named.
+    parent: Option<u32>,
 }
 
 // Takes every `--private <name>` out of the arguments.
@@ -272,7 +275,16 @@ fn args(given: &[String]) -> Result<Args, String> {
         .ok_or(format!(
             "console: --since is not a time in seconds: {since}"
         ))?;
+    let parent = match given.iter().any(|a| a == "--parent") {
+        false => None,
+        true => {
+            let pid = value("parent")?;
+            let read = pid.parse().ok();
+            Some(read.ok_or(format!("console: --parent is not a process: {pid}"))?)
+        }
+    };
     Ok(Args {
+        parent,
         progress: value("progress")?,
         runs: value("runs")?,
         out: value("out")?,
@@ -348,6 +360,7 @@ fn reopened(out: File, path: &str, keys: &mut mask::KeyState) -> io::Result<File
 }
 
 fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
+    render::written_to(Path::new(&args.out));
     let mut out = open_out(&args.out)?;
     // One key state for the file: a key printed over several entries is
     // masked in each.
@@ -730,6 +743,20 @@ mod wiring {
             self.site(refused)?
                 .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
+                .map_err(|_| refused.to_string())
+        }
+
+        /// What makes the links on the run's one site: the code host's read
+        /// handle, as the MCP server has it, so both give one link.
+        pub(crate) fn cites(
+            &self,
+            caller: &'static str,
+        ) -> Result<Box<dyn tehas_ports::Cites + '_>, String> {
+            use tehas_ports::{Actor, Caller, Scope};
+            let refused = "no site serves the code host port";
+            self.site(refused)?
+                .code_host(&Actor::Ours(Scope::Read), Caller::new(caller))
+                .map(|h| h as Box<dyn tehas_ports::Cites>)
                 .map_err(|_| refused.to_string())
         }
 
@@ -1936,7 +1963,6 @@ fn main() -> ExitCode {
             Some("plan") => return ExitCode::from(plan::main(&given[1..])),
             Some("tehas") => return ExitCode::from(commands::tehas(&given[1..])),
             Some("tehasbot") => return ExitCode::from(commands::tehasbot(&given[1..])),
-            Some("top") => return ExitCode::from(top::main(&given[1..])),
             Some("update") => {
                 return ExitCode::from(update::main(
                     &given[1..],
@@ -1983,6 +2009,9 @@ fn main() -> ExitCode {
             complain(&format!("console: cannot listen for signal {signal}: {e}"));
             return ExitCode::FAILURE;
         }
+    }
+    if let Some(parent) = args.parent {
+        tehas_cycle::renew::stop_when_orphaned(parent, Arc::clone(&stop));
     }
     match run(&args, &stop) {
         Ok(()) => ExitCode::SUCCESS,

@@ -39,11 +39,12 @@ fn a_reason_reads_as_one_line() {
     std::env::set_var("HOME", "/nonexistent");
     std::env::set_var("MADEUP_TOKEN", "OTHERTOKENYJ5528Q3");
     // The second road gives the first line alone, the first road all of them.
+    // The second leaves a control character out, and the mask reads it so.
     for (raw, want, first) in [
         (
             "push OTHERTOKENY\u{7}J5528Q3 by the site",
             "withheld",
-            "withheld",
+            "push  by the site",
         ),
         (
             "push OTHERTOKENY\nJ5528Q3 by the site",

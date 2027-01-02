@@ -40,7 +40,7 @@ pub struct Case {
 pub fn base() -> Site {
     tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Count")
-            .text("Words.")
+            .text(crate::common::WORDS)
             .seeded(approved_event())
             .seeded(taken_event())
             .marked(Mark::State(State::AwaitingMerge), "alice")
@@ -287,7 +287,7 @@ pub fn add_ready(world: Site, nums: &[u64]) -> Site {
     for n in nums {
         world = world.ticket(*n, |t| {
             t.title(&format!("Issue {n}"))
-                .text("Words.")
+                .text(crate::common::WORDS)
                 .mark(ready.clone())
                 .seeded(asked.clone())
         });

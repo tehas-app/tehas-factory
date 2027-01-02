@@ -27,21 +27,28 @@ use serde_json::Value;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tehas_core::file::{write_below, Temp};
+use tehas_core::file::{read_regular, write_below, Temp};
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
+use tehas_core::sandbox::{
+    asks_for_merges, cycles_read_the_product_settings, CYCLE_MERGE, WORK_FILE,
+};
 use tehas_core::settings::load::Vars;
-use tehas_core::{exit, sandbox, slice, time};
+use tehas_core::{call, exit, sandbox, slice, time};
 use tehas_ops::setup::{the_factory_git, FactoryGit};
 
 const HEAD: &str = "tehas/init-product";
 const COMMIT: &str = "The tehas contract files";
 const SETUP: &str = ".pi/worktree-setup";
+const SMOKE: &str = ".pi/smoke-cmd";
+/// More than the longest name a gate leaves.
+const GATE_NAME_MAX: u64 = 32;
 
 const AGENTS: &str = "# AGENTS.md
 
@@ -113,9 +120,7 @@ fn host_vars() -> Vars {
 }
 
 fn git(dir: &str) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(dir);
-    command
+    git_call::git(At::Checkout(dir.as_ref()))
 }
 
 // What a command printed, without its last newlines, when it worked.
@@ -218,6 +223,10 @@ impl Run {
     fn pass(&self, name: &str, words: &str) {
         say(&format!("ok    {name:<8} {words}"));
     }
+    /// What a person has to look at: no check, so nothing of it is written.
+    fn remark(&self, name: &str, words: &str) {
+        say(&format!("note  {name:<8} {words}"));
+    }
     fn fail(&mut self, name: &str, words: String) {
         say(&format!("FAIL  {name:<8} {words}"));
         self.failures.push(words);
@@ -228,30 +237,41 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
     let home = setting("TEHAS_HOME")?;
     let name = setting("TEHAS_REPO")?;
     let repo = setting("TEHAS_WORK_REPO")?;
-    let models_file = format!("{}/models.json", setting("TEHAS_INSTANCE_DIR")?);
+    let instance = setting("TEHAS_INSTANCE_DIR")?;
+    let models_file = format!("{instance}/models.json");
     let bound = if sandbox { verify_bound()? } else { 0 };
 
     let mut run = Run::default();
-    let head = "refs/remotes/origin/HEAD";
+    let branch = tehas_core::settings::branch().ok();
+    let head = format!(
+        "refs/remotes/origin/{}",
+        branch.as_deref().unwrap_or("HEAD")
+    );
+    let head = head.as_str();
     let mut known = false;
     if !Path::new(&repo).join(".git").is_dir() {
-        run.fail("origin", format!("no product checkout at {repo}"));
+        let at = tehas_core::settings::folder("TEHAS_WORK_REPO", &repo);
+        run.fail("origin", format!("no product checkout at {at}"));
     } else {
         let url = read(git(&repo).args(["config", "--get", "remote.origin.url"]));
         match origin_mismatch(&repo, &name, url.as_deref().unwrap_or("")) {
             None => run.pass("origin", &format!("{repo} is a clone of {name}")),
             Some(words) => run.fail("origin", words),
         }
-        known = quiet(git(&repo).args(["symbolic-ref", "-q", head]));
-        if known {
-            let short = read(git(&repo).args(["symbolic-ref", "-q", "--short", head]));
-            let short = short.unwrap_or_default();
-            run.pass("default", &format!("origin/HEAD is {short}"));
-        } else {
-            run.fail(
+        // The commit's own tree, which has no path.
+        known = branch.is_some() && in_commit(&repo, head, "");
+        match branch.as_deref() {
+            Some(name) if known => {
+                run.pass("default", &format!("cycles start from origin/{name}"));
+            }
+            Some(name) => run.fail(
+                "default",
+                format!("no origin/{name} in {repo}, where cycles start: fetch it there, or correct TEHAS_BRANCH"),
+            ),
+            None => run.fail(
                 "default",
                 format!("origin/HEAD is not set: run git -C {repo} remote set-head origin --auto"),
-            );
+            ),
         }
     }
 
@@ -274,11 +294,31 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
         } else {
             run.pass("gate", &format!(".pi/verify-cmd: {quick}"));
         }
+        let work = in_commit(&repo, head, WORK_FILE).then(|| {
+            read(git(&repo).args(["show", &format!("{head}:{WORK_FILE}")])).unwrap_or_default()
+        });
+        let lean = work.as_deref().map_or(Ok(Vec::new()), lean_checks);
+        match &lean {
+            Ok(checks) => {
+                for check in checks {
+                    let words = format!("{WORK_FILE} {}: {}", check.name, check.shown());
+                    run.pass("gate", &words);
+                }
+            }
+            Err(words) => run.fail("gate", format!("{WORK_FILE}{words}")),
+        }
         let settings = read(git(&repo).args(["show", &format!("{head}:.pi/settings.json")]));
         let models = fs::read_to_string(&models_file).ok();
-        match model_check(settings.as_deref(), models.as_deref(), &models_file) {
+        match model_check(
+            settings.as_deref(),
+            models.as_deref(),
+            &models_said(&instance),
+        ) {
             Ok(words) => run.pass("model", &words),
-            Err(words) => run.fail("model", words),
+            Err(words) if cycles_read_the_product_settings(&sandbox::host_settings()) => {
+                run.fail("model", words);
+            }
+            Err(words) => run.remark("model", &format!("{words}. No cycle reads that file, so none is held up: it counts for tehas dev, in a project that a person has trusted")),
         }
         let install = install::steps(&repo, head);
         match &install {
@@ -295,11 +335,21 @@ fn checks(sandbox: bool) -> Result<u8, u8> {
                 }
             }
         }
-        if sandbox {
-            let full = command_of(".pi/verify-cmd-full");
+        let on = std::env::var(CYCLE_MERGE).is_ok_and(|value| value == "1");
+        if on && work.as_deref().is_some_and(asks_for_merges) {
+            let branch = branch.as_deref().unwrap_or_default();
+            run.remark("merge", &format!("a cycle may merge into {branch}: {CYCLE_MERGE} is on and {WORK_FILE} asks for it. Not checked: whether {branch} requires status checks, and tehas looks at none before a merge. The tehas manual has two commands that show them, `/new-project#before-a-cycle-may-merge` on the factory's docs server"));
+        }
+        // A file lean refuses stops every cycle: no other command stands in for it.
+        if let (true, Ok(mut checks)) = (sandbox, lean) {
+            if checks.is_empty() {
+                let full = command_of(".pi/verify-cmd-full");
+                let command = if full.is_empty() { quick } else { full };
+                checks.push(Check { name: "", command });
+            }
             let gates = Gates {
-                gate: if full.is_empty() { quick } else { full },
-                smoke: command_of(".pi/smoke-cmd"),
+                checks,
+                smoke: command_of(SMOKE),
                 install: install.unwrap_or_default(),
                 setup: in_commit(&repo, head, ".pi/worktree-setup"),
             };
@@ -319,6 +369,12 @@ fn in_commit(repo: &str, head: &str, path: &str) -> bool {
     quiet(git(repo).args(["cat-file", "-e", &format!("{head}:{path}")]))
 }
 
+// The instance's models.json as a line names it: by the setting where that is no path.
+fn models_said(instance: &str) -> String {
+    let folder = tehas_core::settings::folder("TEHAS_INSTANCE_DIR", instance);
+    format!("{folder}/models.json")
+}
+
 // What is wrong with the checkout's origin, the words of tehas_checkout.
 fn origin_mismatch(dir: &str, repo: &str, url: &str) -> Option<String> {
     let url = url.strip_suffix('/').unwrap_or(url);
@@ -327,7 +383,13 @@ fn origin_mismatch(dir: &str, repo: &str, url: &str) -> Option<String> {
         return None;
     }
     let found = if url.is_empty() { "nothing" } else { url };
-    Some(format!("{dir} is a checkout of {found}, not of {repo}"))
+    let found = tehas_core::text::address(found);
+    let wanted = if tehas_core::settings::rules::is_repo(repo) {
+        repo
+    } else {
+        "the repository of TEHAS_REPO"
+    };
+    Some(format!("{dir} is a checkout of {found}, not of {wanted}"))
 }
 
 fn is_space(c: char) -> bool {
@@ -409,8 +471,60 @@ fn model_check(
     }
 }
 
+/// The commands of that file a cycle runs, in the order it runs them.
+const LEAN_CHECKS: [&str; 2] = ["verify.fast", "verify.full"];
+
+/// One command of the gates.
+struct Check {
+    /// Its name in `WORK_FILE`, or nothing for a command of a file of its own.
+    name: &'static str,
+    command: String,
+}
+
+impl Check {
+    fn shown(&self) -> String {
+        shown(&self.command)
+    }
+}
+
+/// A command as it is shown: on one line, and with no character that moves the
+/// cursor of a terminal.
+fn shown(command: &str) -> String {
+    let plain = command.replace(|c: char| c.is_control(), " ");
+    plain.trim().to_string()
+}
+
+/// The checks `text`, a `.pi/work.json`, names; none when it names none. Err:
+/// what is wrong with the file, to follow its name. Lean holds the file to more
+/// than this, and stops a cycle at its start on a file with another version.
+fn lean_checks(text: &str) -> Result<Vec<Check>, String> {
+    let file: Value = serde_json::from_str(text).map_err(|_| " is not valid JSON".to_string())?;
+    let file = file.as_object().ok_or(" is not a JSON object")?;
+    if file.get("version").and_then(Value::as_f64) != Some(1.0) {
+        return Err(": version is not 1, and lean refuses the file".to_string());
+    }
+    let Some(verify) = file.get("verify") else {
+        return Ok(Vec::new());
+    };
+    let verify = verify.as_object().ok_or(": verify is not an object")?;
+    let mut checks = Vec::new();
+    for name in LEAN_CHECKS {
+        let key = name.trim_start_matches("verify.");
+        match verify.get(key) {
+            None => {}
+            Some(Value::String(command)) if command.trim().is_empty() => {}
+            Some(Value::String(command)) => checks.push(Check {
+                name,
+                command: command.clone(),
+            }),
+            Some(_) => return Err(format!(": {name} is not a text")),
+        }
+    }
+    Ok(checks)
+}
+
 struct Gates {
-    gate: String,
+    checks: Vec<Check>,
     smoke: String,
     install: Vec<Step>,
     setup: bool,
@@ -424,7 +538,8 @@ fn verify_bound() -> Result<u64, u8> {
         Ok(n) if n > 0 => Ok(n),
         _ => {
             complain(&format!(
-                "tehas: TEHAS_VERIFY_TIMEOUT is not a whole number of seconds: {text}"
+                "tehas: {} is not a whole number of seconds",
+                tehas_core::settings::named("TEHAS_VERIFY_TIMEOUT", &text)
             ));
             Err(78)
         }
@@ -502,19 +617,49 @@ fn container(
 // them.
 // <dir> holds the clone and the worktree of it the gates run in, as a cycle has
 // them.
+// them. The commands of WORK_FILE leave their name in <dir>/gate as they start,
+// so a failure can say which it was.
 fn gates_run(dir: &str, image: &str, user: &str, limits: &[String], gates: &Gates) -> Vec<String> {
     let mut script = String::new();
     if gates.setup {
         script.push_str("sh .pi/worktree-setup && ");
     }
-    script.push_str("sh -c \"$1\"");
+    let told = gates.checks.iter().any(|check| !check.name.is_empty());
+    let note = |name: &str| match told {
+        true => format!("printf %s {name} >../gate && "),
+        false => String::new(),
+    };
+    let steps = gates.checks.iter().zip(1..);
+    let mut steps: Vec<String> = steps
+        .map(|(check, n)| format!("{}sh -c \"${n}\"", note(check.name)))
+        .collect();
     if !gates.smoke.is_empty() {
-        script.push_str(" && sh -c \"$2\"");
+        let n = gates.checks.len() + 1;
+        steps.push(format!("{}sh -c \"${n}\"", note(SMOKE)));
     }
+    script.push_str(&steps.join(" && "));
     let name = container_name(dir, "gates");
     let mut argv = container(dir, &format!("{dir}/tree"), image, user, &name, limits);
-    argv.extend(["-c", &script, "gates", &gates.gate, &gates.smoke].map(String::from));
+    argv.extend(["-c", &script, "gates"].map(String::from));
+    argv.extend(gates.checks.iter().map(|check| check.command.clone()));
+    argv.push(gates.smoke.clone());
     argv
+}
+
+// The command that ran last in the gates' container, by the name it left in
+// <dir>/gate: the words for it, and the command. Nothing where it left none, or
+// where the product's own command put something else there. The folder is the
+// product's while its commands run, so what is there is read as a stranger's: a
+// few bytes of a plain file, through no link and with no wait at a pipe.
+fn last_gate(dir: &str, gates: &Gates) -> Option<(String, String)> {
+    let (left, _) = read_regular(&Path::new(dir).join("gate"), GATE_NAME_MAX).ok()?;
+    let left = String::from_utf8(left).ok()?;
+    if left == SMOKE && !gates.smoke.is_empty() {
+        return Some((SMOKE.to_string(), shown(&gates.smoke)));
+    }
+    let named = |check: &&Check| !check.name.is_empty() && check.name == left;
+    let check = gates.checks.iter().find(named)?;
+    Some((format!("{} of {WORK_FILE}", check.name), check.shown()))
 }
 
 // The container of the product's install, at the root of the clone.
@@ -534,7 +679,7 @@ fn install_run(
 fn table() -> String {
     let image = "PI_ENSEMBLE_IMAGE";
     let gates = Gates {
-        gate: String::new(),
+        checks: Vec::new(),
         smoke: String::new(),
         install: Vec::new(),
         setup: false,
@@ -562,30 +707,20 @@ fn installed(
     steps: &[Step],
 ) -> Result<(), Vec<String>> {
     let wait = install::WAIT.to_string();
-    let child = Command::new("timeout")
-        .args(["-k", "10", &wait, "docker"])
+    let mut run = Command::new("timeout");
+    run.args(["-k", "10", &wait, "docker"])
         .args(install_run(dir, image, user, limits, steps))
         .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else {
+        .stdout(Stdio::inherit());
+    let mut lacking = Vec::new();
+    let Ok(rc) = call::errors_until_its_end(&mut run, |line| {
+        eprintln!("{line}");
+        lacking.extend(install::missing(line));
+    }) else {
         return Err(vec![
             "docker could not be started for the install".to_string()
         ]);
     };
-    let mut lacking = Vec::new();
-    if let Some(err) = child.stderr.take() {
-        for line in io::BufReader::new(err).split(b'\n').map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&line);
-            eprintln!("{line}");
-            lacking.extend(install::missing(&line));
-        }
-    }
-    let Ok(status) = child.wait() else {
-        return Err(vec!["the install could not be waited for".to_string()]);
-    };
-    let rc = status.code().unwrap_or(127);
     if rc == 0 {
         return Ok(());
     }
@@ -619,7 +754,7 @@ fn in_sandbox(
         complain(&line);
         78u8
     })?;
-    if gates.gate.is_empty() {
+    if gates.checks.iter().all(|check| check.command.is_empty()) {
         run.fail("sandbox", "no gate to run in the sandbox".to_string());
         return Ok(None);
     }
@@ -632,13 +767,14 @@ fn in_sandbox(
         return Err(1);
     }
     let dir = Scratch::new(home, name, "check-product").ok_or(1u8)?;
-    let branch =
-        read(git(repo).args(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]))
-            .unwrap_or_default();
-    let branch = branch.strip_prefix("origin/").unwrap_or(&branch);
-    // A cycle's gate runs on its work branch, ahead of the default branch. An
-    // empty commit puts the clone there too, so a gate that diffs against
-    // origin/main compares a proper ancestor and finds no change.
+    let branch = tehas_core::settings::branch().map_err(|line| {
+        complain(&line);
+        78u8
+    })?;
+    let branch = branch.as_str();
+    // A cycle's gate runs on its work branch, ahead of the branch it started
+    // from. An empty commit puts the clone there too, so a gate that diffs
+    // against that branch compares a proper ancestor and finds no change.
     let path = format!("{}/clone", dir.0);
     let path = path.as_str();
     let worktree = format!("{}/tree", dir.0);
@@ -681,10 +817,19 @@ fn in_sandbox(
     let gated = gates_in(&argv, &container_name(&dir.0, "gates"), bound);
     match gated {
         Gated::Passed => run.pass("sandbox", &format!("the gates passed in {image}")),
-        Gated::Failed => run.fail("sandbox", format!("the gates failed in {image}")),
+        Gated::Failed => run.fail(
+            "sandbox",
+            match last_gate(&dir.0, &gates) {
+                Some((name, command)) => format!("{name} failed in {image}: {command}"),
+                None => format!("the gates failed in {image}"),
+            },
+        ),
         Gated::Outlived => run.fail(
             "sandbox",
-            format!("the gates did not end within {bound}s (TEHAS_VERIFY_TIMEOUT) in {image}"),
+            match last_gate(&dir.0, &gates) {
+                Some((name, command)) => format!("{name} did not end within {bound}s (TEHAS_VERIFY_TIMEOUT, for all the gates together; a cycle gives each command 30 minutes or verify.tierMinutes) in {image}: {command}"),
+                None => format!("the gates did not end within {bound}s (TEHAS_VERIFY_TIMEOUT) in {image}"),
+            },
         ),
     }
     Ok(Some(gated == Gated::Passed))
@@ -1353,6 +1498,15 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_of_the_instance_that_is_no_path_is_not_said() {
+        assert_eq!(models_said("/i"), "/i/models.json");
+        assert_eq!(
+            models_said("hunter2hunter"),
+            "TEHAS_INSTANCE_DIR/models.json"
+        );
+    }
+
+    #[test]
     fn the_origin_compare_is_tehas_checkout() {
         for url in [
             "https://github.com/acme/widget",
@@ -1369,6 +1523,10 @@ mod tests {
             "/r is a checkout of https://x/acme/other, not of acme/widget"
         );
         assert_eq!(said(""), "/r is a checkout of nothing, not of acme/widget");
+        assert_eq!(
+            origin_mismatch("/r", "hunter2hunter", "").unwrap(),
+            "/r is a checkout of nothing, not of the repository of TEHAS_REPO"
+        );
         assert_eq!(
             said("https://x/notacme/widget2"),
             "/r is a checkout of https://x/notacme/widget2, not of acme/widget"
@@ -1445,7 +1603,10 @@ mod tests {
     #[test]
     fn the_container_is_given_what_it_was_given_in_order() {
         let gates = Gates {
-            gate: "g".to_string(),
+            checks: vec![Check {
+                name: "",
+                command: "g".to_string(),
+            }],
             smoke: String::new(),
             install: Vec::new(),
             setup: true,
@@ -1489,7 +1650,10 @@ mod tests {
         };
         let limits = slice::limits(&host, &load).unwrap();
         let gates = Gates {
-            gate: "g".to_string(),
+            checks: vec![Check {
+                name: "",
+                command: "g".to_string(),
+            }],
             smoke: String::new(),
             install: Vec::new(),
             setup: false,

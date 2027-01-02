@@ -41,7 +41,7 @@ use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_core::approval::used_mark_of;
-use tehas_core::text::{has_marker, masked, posted};
+use tehas_core::text::{has_marker, is_refused_unseen, masked, posted};
 use tehas_ports as p;
 use tehas_ports::{
     AccountKind, Blueprint, BlueprintHit, BlueprintNo, CommentId, Depth, Got, MarkerEdit,
@@ -125,6 +125,60 @@ pub enum Why {
     Held,
     /// The arguments do not read as the method's.
     Unread,
+    /// A merge the instance's setting does not allow.
+    MergeSetting,
+    /// A merge the repository's file does not ask for.
+    MergeFile,
+    /// A merge neither of the two lets through.
+    MergeBoth,
+    /// A merge into another branch than the one it is allowed for.
+    MergeBase,
+    /// A merge of a pull request that is not known as the cycle's own.
+    MergeOwn,
+}
+
+/// The one grammar for a branch pi-rukas makes for an issue: feature/issue-<n>
+/// with an optional slug of up to 80 characters.
+pub fn branch_of(issue: u64, b: &str) -> bool {
+    let rest = match b.strip_prefix(&format!("feature/issue-{issue}")) {
+        Some(r) => r,
+        None => return false,
+    };
+    rest.is_empty()
+        || rest.strip_prefix('-').is_some_and(|s| {
+            (1..=80).contains(&s.len())
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+}
+
+/// The head branches a cycle of `issue` may merge: lean's one name and the
+/// older ones of [`branch_of`], never a name the run reports.
+pub fn branch_of_cycle(issue: u64, b: &str) -> bool {
+    b == format!("lean/issue-{issue}") || branch_of(issue, b)
+}
+
+/// Whether a cycle may merge: settled once, on the host, before its container
+/// runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Merging {
+    /// Its own pull requests, into this branch alone.
+    Into(p::Branch),
+    /// None, and which of the two places said no.
+    No(Why),
+}
+
+impl Merging {
+    /// The instance's setting and the repository's file, both needed, for a
+    /// merge into `base`, the branch the cycle starts from.
+    pub fn of(setting: bool, file: bool, base: p::Branch) -> Merging {
+        match (setting, file) {
+            (true, true) => Merging::Into(base),
+            (false, true) => Merging::No(Why::MergeSetting),
+            (true, false) => Merging::No(Why::MergeFile),
+            (false, false) => Merging::No(Why::MergeBoth),
+        }
+    }
 }
 
 impl Why {
@@ -134,7 +188,14 @@ impl Why {
             Why::Marker | Why::UsedMark | Why::NoText | Why::Unread => {
                 Outcome::Refused(Refusal::Invalid)
             }
-            Why::Spent | Why::CommentScope | Why::EditScope => Outcome::Forbidden,
+            Why::Spent
+            | Why::CommentScope
+            | Why::EditScope
+            | Why::MergeSetting
+            | Why::MergeFile
+            | Why::MergeBoth
+            | Why::MergeBase
+            | Why::MergeOwn => Outcome::Forbidden,
             Why::ReadOnly => Outcome::Refused(Refusal::ReadOnly),
             Why::Late => Outcome::Unavailable {
                 why: p::Passing::Timeout,
@@ -151,15 +212,26 @@ impl Why {
             Why::Spent => Some(Cause::Spent),
             Why::CommentScope => Some(Cause::CommentScope),
             Why::EditScope => Some(Cause::EditScope),
+            Why::MergeSetting => Some(Cause::MergeSetting),
+            Why::MergeFile => Some(Cause::MergeFile),
+            Why::MergeBoth => Some(Cause::MergeBoth),
+            Why::MergeBase => Some(Cause::MergeBase),
+            Why::MergeOwn => Some(Cause::MergeOwn),
             _ => None,
         }
     }
 }
 
 /// The checks of a blueprint's posted texts: no marker, then no used
-/// approval mark. Only the factory posts a used mark: one from a cycle,
-/// posted as the bot, would spend a person's approval.
-fn checked(texts: &[Option<&str>]) -> Result<(), Why> {
+/// approval mark. A release before 2.4 posts a used mark: until 3.0 one from a
+/// cycle, posted as the bot, would spend a person's approval there.
+fn checked(given: &[Option<&str>], texts: &[Option<&str>]) -> Result<(), Why> {
+    let unseen = |(given, text): (&Option<&str>, &Option<&str>)| {
+        (given.zip(*text)).is_some_and(|(given, text)| is_refused_unseen(given, text))
+    };
+    if given.iter().zip(texts).any(unseen) {
+        return Err(Why::Marker);
+    }
     let texts = || texts.iter().flatten();
     if texts().any(|t| has_marker(t)) {
         return Err(Why::Marker);
@@ -172,15 +244,17 @@ fn checked(texts: &[Option<&str>]) -> Result<(), Why> {
 
 /// An open, planned.
 pub fn plan_open(title: &str, body: &str) -> Result<Write, Why> {
+    let given = [Some(title), Some(body)];
     let (title, body) = (posted(title), posted(body));
-    checked(&[Some(&title), Some(&body)])?;
+    checked(&given, &[Some(&title), Some(&body)])?;
     Ok(Write::Open { title, body })
 }
 
 /// An edit, planned: a title, a body, or both.
 pub fn plan_edit(no: BlueprintNo, title: Option<&str>, body: Option<&str>) -> Result<Write, Why> {
+    let given = [title, body];
     let (title, body) = (title.map(posted), body.map(posted));
-    checked(&[title.as_deref(), body.as_deref()])?;
+    checked(&given, &[title.as_deref(), body.as_deref()])?;
     if title.is_none() && body.is_none() {
         return Err(Why::NoText);
     }
@@ -189,8 +263,9 @@ pub fn plan_edit(no: BlueprintNo, title: Option<&str>, body: Option<&str>) -> Re
 
 /// A comment, planned.
 pub fn plan_comment(no: BlueprintNo, body: &str) -> Result<Write, Why> {
+    let given = [Some(body)];
     let body = posted(body);
-    checked(&[Some(&body)])?;
+    checked(&given, &[Some(&body)])?;
     Ok(Write::Comment { no, body })
 }
 
@@ -411,6 +486,9 @@ pub struct State {
     pub own: u64,
     /// The issues it created.
     pub created: HashSet<u64>,
+    /// The pull requests that are its own: those it opened through forge.sock,
+    /// in this attempt or an earlier one, and the one it continues.
+    pub changes: HashSet<u64>,
     /// The writes made so far.
     pub run: usize,
     /// The opens whose end is not known, by their posted title.
@@ -468,16 +546,54 @@ impl State {
 pub struct Rules {
     state: Mutex<State>,
     read_only: bool,
+    merging: Merging,
 }
 
 impl Rules {
-    /// The rules of the cycle of issue `own`. `read_only` is the run's own
-    /// answer, taken once where the supervisor stands up.
+    /// The rules of the cycle of issue `own`, which may merge nothing
+    /// ([`Rules::merging`]). `read_only` is the run's own answer, taken once
+    /// where the supervisor stands up.
     pub fn new(own: u64, read_only: bool) -> Rules {
         Rules {
             state: Mutex::new(State::new(own)),
             read_only,
+            merging: Merging::No(Why::MergeBoth),
         }
+    }
+
+    /// The same rules with what the cycle may merge, `own` the pull requests
+    /// the host knows as its own at the start.
+    pub fn merging(self, merging: Merging, own: impl IntoIterator<Item = u64>) -> Rules {
+        let mut state = self.state;
+        if let Ok(state) = state.get_mut() {
+            state.changes.extend(own);
+        }
+        Rules {
+            state,
+            merging,
+            ..self
+        }
+    }
+
+    /// Whether the cycle may ask the merge `args` of [`crate::lend::MERGE`]:
+    /// whether it may merge at all, then the base it names, then whose the
+    /// pull request is.
+    pub fn may_merge(&self, state: &State, args: &Item) -> Result<(), Why> {
+        let into = match &self.merging {
+            Merging::Into(base) => base,
+            Merging::No(why) => return Err(*why),
+        };
+        let write = crate::merges::write_of(args);
+        let Some(p::Write::MergeAs { no, base, .. }) = write else {
+            return Err(Why::Unread);
+        };
+        if base != *into {
+            return Err(Why::MergeBase);
+        }
+        if !state.changes.contains(&no.get()) {
+            return Err(Why::MergeOwn);
+        }
+        Ok(())
     }
 
     pub fn read_only(&self) -> bool {

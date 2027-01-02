@@ -838,7 +838,7 @@
    "case": "a cycle a provider outage parked starts again once, without a tick, and the issue is told",
    "world": "parked",
    "body": {
-    "7": "Words."
+    "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "park_q": [
     " ",
@@ -886,7 +886,8 @@
       "given": "outage-retry",
       "how": "start of the cycle a provider outage parked",
       "remove": [
-       "tehas:question"
+       "tehas:question",
+       "needs-human-attention"
       ]
      }
     ],
@@ -896,7 +897,7 @@
     "7": {
      "by": "alice",
      "at": "2026-01-01T01:00:00Z",
-     "body": "Words."
+     "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
     }
    }
   },

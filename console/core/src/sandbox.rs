@@ -16,12 +16,14 @@
 //!
 //! Every list here is docker options, one word each.
 
+use crate::git_call::{self, At};
 use crate::home::{Home, TokenDir};
 use crate::models::{self, ModelFile};
 use crate::slice::{self, Load, Probe, Usable};
 use std::env;
 use std::fs;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// Where a container has its own copy of the code index. A path inside the
 /// container, not a setting. The host directory behind it belongs to one
@@ -40,7 +42,7 @@ pub const HELPER_KEY: &str = "credential.https://github.com.helper";
 
 // A cycle's own: `tehas work` gives these itself, or not at all, whatever the
 // instance says. An instance's image directory would name a path no one mounted.
-const CYCLE_LEAVES_OUT: [&str; 7] = [
+const CYCLE_LEAVES_OUT: [&str; 9] = [
     "PI_ENSEMBLE_EXTRA_IMAGE_DIRS",
     "PI_ENSEMBLE_HANDOFF_CHANNEL",
     "PI_ENSEMBLE_HANDOFF_TIMEOUT_MS",
@@ -48,11 +50,113 @@ const CYCLE_LEAVES_OUT: [&str; 7] = [
     "PI_ENSEMBLE_CYCLE_BUDGET_MS",
     "PI_ENSEMBLE_VERIFY_CONCURRENCY",
     "PI_ENSEMBLE_SPAWN_TIMEOUT_MS",
+    "PI_ENSEMBLE_LEAN_DIRECT_LAND",
+    "PI_ENSEMBLE_LEAN_MERGE",
 ];
+
+/// Lean may not merge. Every cycle starts with it, and only the instance's
+/// `TEHAS_CYCLE_MERGE` with the repository's `"autoMerge": true` takes it away:
+/// without it lean goes on to ask a model
+/// whether the prose of AGENTS.md or CLAUDE.md gives leave to merge.
+pub const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
+
+/// The instance's setting that lets its cycles merge.
+pub const CYCLE_MERGE: &str = "TEHAS_CYCLE_MERGE";
+
+/// The product's file that asks for it. Lean, the driver of every cycle, has its
+/// checks from it too.
+pub const WORK_FILE: &str = ".pi/work.json";
+
+/// Whether the text of [`WORK_FILE`] asks that lean may merge: `"autoMerge":
+/// true`. An empty text, no key and a text that does not read are all a no.
+pub fn asks_for_merges(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|v| v["autoMerge"] == serde_json::Value::Bool(true))
+}
 
 /// The runner by its path in the image: the link to it on PATH does not find
 /// its own source (pi-rukas v0.12.80).
 pub const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
+
+/// The docker client, by the name every host has it under.
+pub const DOCKER: &str = "docker";
+
+/// The name of the container of the cycle of `issue`.
+pub fn cycle_container(issue: u64) -> String {
+    format!("tehas-work-{issue}")
+}
+
+/// The words that ask docker for the name of each container it has.
+pub const LIST: [&str; 4] = ["ps", "-a", "--format", "{{.Names}}"];
+
+/// How long docker may take to say which containers it has.
+const LISTED: Duration = Duration::from_secs(10);
+
+/// The names of the containers that docker has, at work or not. None where it does
+/// not answer, which is not "none": a container may be at work in a workspace, so
+/// a workspace goes only where docker says that its containers are gone.
+pub fn containers(docker: &str) -> Option<Vec<String>> {
+    containers_within(docker, LISTED, crate::call::GRACE)
+}
+
+/// [`containers`] for a caller with less time: `bound` for the answer, and `grace`
+/// for a docker that has to be ended.
+pub fn containers_within(docker: &str, bound: Duration, grace: Duration) -> Option<Vec<String>> {
+    let said = asked(docker, &LIST.map(String::from), bound, grace);
+    (said.ok() && !said.unread).then(|| said.out.lines().map(String::from).collect())
+}
+
+/// Docker asked for a container, or told to end one. No such client is given the host's
+/// token.
+pub(crate) fn asked(
+    docker: &str,
+    words: &[String],
+    bound: Duration,
+    grace: Duration,
+) -> crate::call::Ran {
+    let mut cmd = Command::new(docker);
+    cmd.args(words).env_remove("GH_TOKEN");
+    crate::call::read_grace(cmd, bound, grace)
+}
+
+/// The name of the container of a planning turn of `issue`.
+pub fn turn_container(issue: u64) -> String {
+    format!("tehas-plan-{issue}")
+}
+
+/// The name of a container that works in the clone of a start of `issue`: the push check
+/// and the install of the start that is the process `pid`.
+pub fn helper_container(issue: u64, pid: u32) -> String {
+    format!("tehas-prepare-{issue}-{pid}")
+}
+
+/// Whether `name` is a container of `issue`: of a cycle or a finish, each of which has
+/// the workspace, or a helper of a start, which has its clone and its scratch. The whole
+/// name counts: tehas-work-5 is not tehas-work-51.
+pub fn is_container_of(name: &str, issue: u64) -> bool {
+    let numbered = |of: &str| {
+        let run = name
+            .strip_prefix(of)
+            .and_then(|n| n.strip_prefix(&format!("{issue}-")));
+        run.is_some_and(|run| run.parse::<u32>().is_ok())
+    };
+    name == cycle_container(issue) || numbered("tehas-finish-") || numbered("tehas-prepare-")
+}
+
+/// The containers of `issue` that docker has, None as [`containers`] says it.
+pub fn containers_of(docker: &str, issue: u64) -> Option<Vec<String>> {
+    of(issue, containers(docker))
+}
+
+/// The most that a list of the containers takes at the end of a cycle that was stopped,
+/// which has seconds: `bound` and `grace`.
+pub const LISTED_AT_A_STOP: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(1)];
+
+fn of(issue: u64, all: Option<Vec<String>>) -> Option<Vec<String>> {
+    let mut all = all?;
+    all.retain(|name| is_container_of(name, issue));
+    Some(all)
+}
 
 /// The pull policy of every container of the sandbox image, right after `run`.
 /// The image is built on the host, and its name is a Docker Hub name: an image
@@ -261,21 +365,13 @@ pub const PUSH_FAULT: &str = crate::home::State::PushFault.relative();
 /// in: one probe at a time, and a killed one leaves nothing without a name.
 pub const PUSH_PROBE: &str = "tehas-push-probe";
 
-/// A line of git's with the host's secrets replaced. The mask is a feature of
-/// `tehas_core`: a build without it masks nothing.
-#[cfg(feature = "mask")]
+/// A line of git's with the host's secrets replaced.
 pub fn mask_line(line: &str) -> String {
     crate::mask::mask(line)
 }
 
-/// The line as it stands where the build holds no mask.
-#[cfg(not(feature = "mask"))]
-pub fn mask_line(line: &str) -> String {
-    line.to_string()
-}
-
 /// The record of a push fault: when it was found, the bot whose token was
-/// tried, and git's line, masked.
+/// tried, and why ([`push_refused`]).
 pub fn push_fault_record(line: &str, at: i64, login: &str) -> String {
     serde_json::json!({
         "at": crate::time::iso(at),
@@ -309,8 +405,8 @@ pub fn write_push_fault(home: &std::path::Path, line: &str, at: i64, login: &str
 
 /// What asking the sandbox whether it can push came to.
 ///
-/// `ok` is the answer: the check ran and the push was accepted. `line` is git's
-/// own first word of why it was not, masked, empty when the check passed. `ran`
+/// `ok` is the answer: the check ran and the push was accepted. `line` is why it was not,
+/// in our own words ([`push_refused`]), empty when the check passed. `ran`
 /// says whether the sandbox was asked at all: a host that could not write the
 /// log, could not start `timeout`, or could not start the container it was
 /// given learned nothing of the sandbox, and Part 1's rule says a check that
@@ -333,31 +429,57 @@ const NOT_EXECUTABLE: i32 = 127;
 /// Whether the first words of a probe's log, or its exit code, are the host's
 /// own rather than git's. `docker run` ends 125 when it could not start the
 /// container, `timeout` 126 or 127 when it could not run the client. A missing
-/// client, image or daemon is no push that git refused. A cycle's own check
-/// and the poll's probe both follow it.
+/// client, image or daemon is no push that git refused. A client that does not reach
+/// its daemon ends 1, as a program in the container may, and says one of [`NO_DAEMON`].
+/// A cycle's own check and the poll's probe both follow it.
 pub fn host_words(line: &str, rc: i32) -> bool {
     matches!(rc, 125 | 126 | NOT_EXECUTABLE)
         || line.starts_with("timeout:")
         || line.starts_with("docker:")
         || line.starts_with("Unable to find image")
         || line.contains("Cannot connect to the Docker daemon")
+        || NO_DAEMON.iter().any(|said| line.starts_with(said))
 }
 
-/// The first line of a probe's log: git's own words of why a push is refused,
-/// masked. An empty log says nothing.
-fn probe_line(text: &[u8]) -> String {
-    String::from_utf8_lossy(text)
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .map(mask_line)
-        .unwrap_or_default()
+/// How docker's client of release 29 begins its line where the daemon's socket is not
+/// there, and where this account may not open it. For a socket that nobody serves it still
+/// says "Cannot connect to the Docker daemon".
+const NO_DAEMON: [&str; 2] = [
+    "failed to connect to the docker API at ",
+    "permission denied while trying to connect to the docker API at ",
+];
+
+fn first_line(text: &str) -> &str {
+    let mut lines = text.lines();
+    lines.find(|l| !l.trim().is_empty()).unwrap_or_default()
+}
+
+/// The first line of what a call said, where it is the host's own ([`host_words`]) and not
+/// git's: it decides as it came, and is given from the text that was masked whole.
+pub fn host_refused(text: &[u8], rc: i32) -> Option<String> {
+    let text = String::from_utf8_lossy(text);
+    host_words(first_line(&text), rc).then(|| first_line(&crate::text::masked(&text)).to_string())
+}
+
+/// Why a push check that ran was refused, by the log it left: `state/push-fault.json` has
+/// it, and the health page shows it to everybody who reaches the page. git spoke there,
+/// signed in and over the network, and can be stopped in the middle of a word, so nothing
+/// of its text is given: our own words alone ([`crate::broken_off`]).
+pub fn push_refused(text: &[u8], rc: i32, bound: std::time::Duration) -> String {
+    if matches!(rc, 124 | 137) {
+        format!("the push check did not end within {}s", bound.as_secs())
+    } else if text.trim_ascii().is_empty() {
+        format!("the push check ended with exit {rc} and said nothing")
+    } else {
+        crate::broken_off::told(text)
+    }
 }
 
 /// Ask the sandbox whether it can push, outside a cycle: `words` is the whole
 /// command, [`push_check`]'s on a host, and the bound `timeout -k` gives the
 /// cycle's own check. The docker client carries no GH_TOKEN: the check signs
 /// from the two files of [`ADAPTER_DIR`], not from a variable. What it prints
-/// goes to `log` and only its first line is kept.
+/// goes to `log`, and [`push_refused`] says what is kept of it.
 pub fn probe_push(
     words: &[String],
     bound: std::time::Duration,
@@ -407,8 +529,7 @@ pub fn probe_push(
         };
     }
     let text = std::fs::read(log).unwrap_or_default();
-    let mut line = probe_line(&text);
-    if host_words(&line, rc) {
+    if let Some(line) = host_refused(&text, rc) {
         // The host could not ask: the words are `timeout`'s or docker's, not
         // git's, and Part 1's rule leaves a check that never ran without a
         // fault. The caller re-owes the probe instead of holding for another
@@ -419,19 +540,10 @@ pub fn probe_push(
             line,
         };
     }
-    if line.is_empty() {
-        // A check that wrote nothing still refused the push: without a line of
-        // its own it would read as no check having run and clear the hold.
-        line = if rc == 124 || rc == 137 {
-            format!("the push check did not end within {}s", bound.as_secs())
-        } else {
-            format!("the sandbox could not be asked whether it can push (exit {rc})")
-        };
-    }
     ProbeOutcome {
         ran: true,
         ok: false,
-        line,
+        line: push_refused(&text, rc, bound),
     }
 }
 
@@ -645,13 +757,18 @@ pub fn ensemble(kind: Kind) -> Vec<String> {
 /// tehasbot cycle posts the one comment and labels the issue. `verify` is how
 /// many gate runs it makes at once, `child_seconds` one child's bound and
 /// `deadline` the time after which no step starts, in milliseconds since the
-/// epoch, when there is room for one.
+/// epoch, when there is room for one. Without the direct landing lean leaves
+/// every pull request a draft; with it a certified one is ready. [`NO_MERGE`]
+/// stays until the workspace is there to read the repository's `autoMerge` from,
+/// and after it where the instance does not allow a merge.
 pub fn cycle_variables(verify: &str, child_seconds: u64, deadline: Option<i64>) -> Vec<String> {
     let mut vars = vec![
         "PI_ENSEMBLE_HANDOFF_CHANNEL=host".to_string(),
         format!("PI_ENSEMBLE_HANDOFF_TIMEOUT_MS={}", HANDOFF_SECONDS * 1000),
         format!("PI_ENSEMBLE_VERIFY_CONCURRENCY={verify}"),
         format!("PI_ENSEMBLE_SPAWN_TIMEOUT_MS={}", child_seconds * 1000),
+        "PI_ENSEMBLE_LEAN_DIRECT_LAND=1".to_string(),
+        NO_MERGE.to_string(),
     ];
     vars.extend(deadline.map(|d| format!("PI_ENSEMBLE_CYCLE_DEADLINE={d}")));
     pair("-e", vars)
@@ -674,9 +791,7 @@ pub fn push_check(
     at: &CheckMounts,
     image: &str,
 ) -> Vec<String> {
-    let mut w = words(&["docker", "run", NEVER_PULL, "--rm"]);
-    w.extend_from_slice(security);
-    w.extend(words(&["--user", user, "-e", "HOME=/home/vscode"]));
+    let mut w = short_run(security, user);
     w.extend_from_slice(env);
     w.extend_from_slice(network);
     w.extend(words(&[
@@ -720,13 +835,52 @@ pub fn install_run(
     image: &str,
     script: &str,
 ) -> Vec<String> {
-    let mut w = words(&["docker", "run", NEVER_PULL, "--rm"]);
-    w.extend_from_slice(held);
-    w.extend(words(&["--user", user, "-e", "HOME=/home/vscode"]));
+    let mut w = short_run(held, user);
     w.extend_from_slice(network);
     w.extend(words(&["-w", tree, "-v", &format!("{host}:{tree}")]));
     w.extend(words(&["--entrypoint", "bash", image]));
     w.extend(words(&["-c", script]));
+    w
+}
+
+/// The memory of the container in which a finish has a kept workspace read, in MiB.
+pub const READER_MIB: u64 = 1024;
+
+/// The container in which a finish has a kept workspace read.
+pub struct SendRun<'a> {
+    /// Its name, by which it is ended ([`crate::finish_folder::container`]).
+    pub name: &'a str,
+    pub user: &'a str,
+    /// The workspace's place on the host, and in the container.
+    pub workspace: &'a str,
+    pub image: &'a str,
+    /// How many seconds it has.
+    pub seconds: u64,
+}
+
+/// The container that sends a finish the commits of a kept workspace: `git` is
+/// the words of git's sending side, which talks on its standard input and
+/// output. A cycle wrote that workspace, so the container has it alone, to read
+/// and at its own path, with no network, no capability and nothing to write to.
+/// The whole workspace is mounted and not its `.git`, since docker follows a
+/// link in the source of a mount. No log is kept: the output is a pack. It ends by
+/// itself when its time is over, also when nobody is left who would end it. git
+/// says its words there in the language that a finish reads.
+pub fn send_run(c: &SendRun, git: &[&str]) -> Vec<String> {
+    let mut held = words(&["-i", "--name", c.name, "--network", "none", "--read-only"]);
+    held.extend(words(&["--cap-drop", "ALL"]));
+    held.extend(words(&["--security-opt", "no-new-privileges:true"]));
+    held.extend(words(&["--pids-limit", "64", "--memory"]));
+    // The same again, for docker else gives as much swap on top.
+    let most = format!("{READER_MIB}m");
+    held.extend([most.clone(), "--memory-swap".to_string(), most]);
+    held.extend(words(&["--log-driver", "none"]));
+    let mut w = short_run(&held, c.user);
+    w.extend(words(&["-e", "GIT_NO_LAZY_FETCH=1", "-e", "LC_ALL=C"]));
+    w.extend(words(&["-v", &format!("{0}:{0}:ro", c.workspace)]));
+    w.extend(words(&["--entrypoint", "timeout", c.image, "-k", "10"]));
+    w.extend(words(&[&c.seconds.to_string(), "git"]));
+    w.extend(words(git));
     w
 }
 
@@ -744,7 +898,7 @@ pub struct CycleRun<'a> {
     pub env: &'a [String],
     pub hosts: &'a [String],
     pub image: &'a str,
-    /// The runner's verb: `work-classic`, or `work-lean` for driver lean.
+    /// The runner's verb: `work-lean`, the verb of the one driver.
     pub verb: &'a str,
     pub issue: u64,
     pub flags: &'a [String],
@@ -776,6 +930,101 @@ pub fn cycle_run(c: &CycleRun) -> Vec<String> {
     w
 }
 
+/// What the one run of the coding agent that resolves a conflict is started
+/// from.
+pub struct ResolveRun<'a> {
+    pub name: &'a str,
+    pub cid_file: &'a str,
+    pub limits: &'a [String],
+    pub security: &'a [String],
+    pub user: &'a str,
+    pub network: &'a [String],
+    /// The path of the merge in the container, and the directory it is.
+    pub tree: &'a str,
+    pub host: &'a str,
+    /// The files that conflict, the only ones the run can write.
+    pub files: &'a [String],
+    /// The run's own models.json and settings.json, written anew
+    /// ([`crate::models::plain`]), never the host's.
+    pub models: &'a str,
+    pub settings: &'a str,
+    pub image: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub brief: &'a str,
+}
+
+/// The proxy variables docker's client can bring into a container, each in
+/// lower case too.
+const PROXIES: [&str; 5] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "FTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+];
+
+/// The container that resolves a conflict. It is given the text of a merge and
+/// no git, no token and no shell. Not the model's key either: the agent's read
+/// tool is Pi's own process, so it reads every variable and every file Pi does.
+/// The text of a merge can ask it to write what it read into a file: the tree is mounted read only and each
+/// file that conflicts is mounted over it, so the kernel refuses a write to any
+/// other, whatever the agent was told by the text it read. Project files that
+/// would instruct the agent are left unread: one side of them is the request's.
+pub fn resolve_run(c: &ResolveRun) -> Vec<String> {
+    let pi = "/home/vscode/.pi/agent";
+    let mut w = words(&[
+        "docker", "run", NEVER_PULL, "--rm", "--init", "--name", c.name,
+    ]);
+    w.extend(words(&["--cidfile", c.cid_file]));
+    w.extend_from_slice(c.limits);
+    w.extend_from_slice(c.security);
+    w.extend(words(&["--user", c.user, "-e", "HOME=/home/vscode"]));
+    // Docker's client gives every container the proxies of its own settings,
+    // an account in their addresses too, but for a name that is given here.
+    // The network's own come after these and stand.
+    let empty = PROXIES
+        .iter()
+        .flat_map(|n| [n.to_string(), n.to_lowercase()]);
+    w.extend(pair("-e", empty.map(|n| format!("{n}=")).collect()));
+    w.extend_from_slice(c.network);
+    let bind = |file: &str, only: &str| {
+        let (src, dst) = (format!("{}{file}", c.host), format!("{}{file}", c.tree));
+        format!("type=bind,src={src},dst={dst}{only}")
+    };
+    let mut mounts = vec![bind("", ",readonly")];
+    mounts.extend(c.files.iter().map(|f| bind(&format!("/{f}"), "")));
+    w.extend(words(&["-w", c.tree]));
+    w.extend(pair("--mount", mounts));
+    w.extend(pair(
+        "-v",
+        vec![
+            format!("{}:{pi}/models.json:ro", c.models),
+            format!("{}:{pi}/settings.json:ro", c.settings),
+        ],
+    ));
+    w.extend(words(&["--entrypoint", "pi", c.image]));
+    w.extend(words(&[
+        "--print",
+        "--no-session",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-approve",
+        "--offline",
+        "--tools",
+        "read,edit,grep,find,ls",
+    ]));
+    if !c.provider.is_empty() {
+        w.extend(words(&["--provider", c.provider]));
+    }
+    w.extend(words(&["--model", c.model, "--", c.brief]));
+    w
+}
+
 /// The check of what an image supports.
 pub fn capabilities(image: &str) -> Vec<String> {
     words(&[
@@ -790,11 +1039,12 @@ pub fn capabilities(image: &str) -> Vec<String> {
     ])
 }
 
-/// The words that ask an image whether it carries the program at `path`:
-/// `test -x` there, no mounts and no variables, one file answering for
-/// itself.
+/// The words that ask an image whether it carries the program at `path`: no mounts and
+/// no variables, one file answering for itself. Its no is the status 3, which docker never
+/// gives: 1 is also how docker ends when it does not reach its daemon, and what it says
+/// then changes with its release.
 fn program_present(image: &str, path: &str) -> Vec<String> {
-    asks_image(image, "test", ["-x", path])
+    asks_image(image, "sh", ["-c", &format!("[ -x {path} ] || exit 3")])
 }
 
 /// The words that run `program` alone in the image, with no mount and no
@@ -819,8 +1069,7 @@ fn asks_image(image: &str, program: &str, args: [&str; 2]) -> Vec<String> {
 /// `could not read Username`, a start takes that for a refused push and
 /// writes `state/push-fault.json`, which then holds every start until a push
 /// probe passes (tehas-app/tehas-factory#5087). Ok is the image's own
-/// answer, the word of `test -x`: true when the file stands, false when
-/// it does not. Err is the host failing to ask at all, its own words and
+/// answer: true when the file stands, false when it does not. Err is the host failing to ask at all, its own words and
 /// not the image's absence: every start that cannot reach its docker has
 /// that question to answer elsewhere, and none of them stops a cycle for
 /// a daemon it cannot reach here.
@@ -865,7 +1114,7 @@ pub fn image_gh(image: &str) -> Result<ImageGh, String> {
 fn image_holds(image: &str, path: &str, what: &str) -> Result<bool, String> {
     match image_asked(program_present(image, path), what)? {
         0 => Ok(true),
-        1 => Ok(false),
+        3 => Ok(false),
         rc => Err(oddly(what, rc)),
     }
 }
@@ -876,22 +1125,36 @@ fn oddly(what: &str, rc: i32) -> String {
 
 /// The status of a question an image answers for itself, `words` whole.
 fn image_asked(words: Vec<String>, what: &str) -> Result<i32, String> {
-    let mut cmd = Command::new("timeout");
-    cmd.arg("-k");
-    cmd.arg("10");
-    cmd.arg("30");
-    for w in words {
-        cmd.arg(w);
-    }
-    cmd.stdin(Stdio::null());
+    let bound = std::time::Duration::from_secs(30);
+    image_asked_within(words, what, bound, crate::call::GRACE)
+}
+
+fn image_asked_within(
+    words: Vec<String>,
+    what: &str,
+    bound: std::time::Duration,
+    grace: std::time::Duration,
+) -> Result<i32, String> {
+    let (program, args) = words.split_first().ok_or("no question was made")?;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
     // The ask runs no git and signs nothing: the docker client of the
     // question carries no GH_TOKEN of the host's own environment
     // (tehas-app/tehas-factory#5087).
     cmd.env_remove("GH_TOKEN");
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    let rc = out.status.code().unwrap_or(NOT_EXECUTABLE);
-    let line = probe_line(&out.stderr);
-    if host_words(&line, rc) {
+    let began = std::time::Instant::now();
+    let ran = crate::call::read_grace(cmd, bound, grace);
+    if ran.not_started() {
+        return Err(ran.err);
+    }
+    // 137 is one that had to be ended by force, but before its time another ended it.
+    let forced = ran.status == Some(137) && began.elapsed() >= bound;
+    let Some(rc) = ran.status.filter(|_| !forced) else {
+        return Err(format!(
+            "the image did not answer the question of its {what} in time"
+        ));
+    };
+    if let Some(line) = host_refused(ran.err.as_bytes(), rc) {
         return Err(if line.is_empty() {
             format!("the image could not be asked about its {what} (exit {rc})")
         } else {
@@ -927,6 +1190,15 @@ pub fn caps_wait() -> Result<u64, &'static str> {
     } else {
         Err(CAPS_WAIT_SHAPE)
     }
+}
+
+/// The start of a container that does one thing and is gone: what holds it, and
+/// the user it runs as.
+fn short_run(held: &[String], user: &str) -> Vec<String> {
+    let mut w = words(&[DOCKER, "run", NEVER_PULL, "--rm"]);
+    w.extend_from_slice(held);
+    w.extend(words(&["--user", user, "-e", "HOME=/home/vscode"]));
+    w
 }
 
 fn words(list: &[&str]) -> Vec<String> {
@@ -1013,27 +1285,47 @@ fn first_json_of(text: &[u8]) -> Option<serde_json::Value> {
 }
 
 /// The provider and agent retry and timeout a container's Pi runs with, as one
-/// line for the cycle's log: the host's settings.json that a container is
-/// mounted under the product's own .pi/settings.json in <host>, merged the way
-/// Pi merges them. A value neither sets is Pi's default.
+/// line for the cycle's log: those of the host's settings.json, which a
+/// container is given. Pi takes the product's own .pi/settings.json in <host>
+/// only of a project that is trusted, and a cycle has nobody to ask: so it counts
+/// here, merged the way Pi merges it, only where the host's file says that every
+/// project is trusted. A value that is not set is Pi's default.
 pub fn retry_line(host: &str) -> String {
     let global = format!("{}/settings.json", agent_dir());
     if !std::path::Path::new(&global).is_file() {
         return format!("provider retry: unknown, {global} is missing");
     }
-    let (project, text) = match project_settings(host) {
-        Ok(Some(text)) => (format!("{host}/.pi/settings.json"), text),
-        Ok(None) => ("/dev/null".to_string(), Vec::new()),
+    let not_json = |file: &str| format!("provider retry: unknown, {file} is not JSON");
+    let Some(g) = first_json(&global).filter(|g| g.is_object()) else {
+        return not_json(&global);
+    };
+    if g[TRUST.0] != TRUST.1 {
+        return retry_fields(&g).unwrap_or_else(|| not_json(&global));
+    }
+    let project = format!("{host}/.pi/settings.json");
+    let text = match project_settings(host) {
+        Ok(text) => text.unwrap_or_default(),
         Err(why) => return format!("provider retry: unknown, {why}"),
     };
-    let not_json = || format!("provider retry: unknown, {global} or {project} is not JSON");
-    let (Some(g), Some(p)) = (first_json(&global), first_json_of(&text)) else {
-        return not_json();
+    let Some(p) = first_json_of(&text).filter(|p| p.is_object()) else {
+        return not_json(&project);
     };
-    if !g.is_object() || !p.is_object() {
-        return not_json();
-    }
-    retry_fields(&merged(g, p)).unwrap_or_else(not_json)
+    retry_fields(&merged(g, p)).unwrap_or_else(|| not_json(&format!("{global} or {project}")))
+}
+
+/// The setting of Pi, and its value, that takes every project as trusted. Else Pi
+/// asks a person, and leaves a product's own .pi/settings.json alone in a cycle.
+const TRUST: (&str, &str) = ("defaultProjectTrust", "always");
+
+/// Whether Pi reads a product's own .pi/settings.json in a cycle, by the
+/// settings of Pi in `file`. A file that does not read trusts nothing.
+pub fn cycles_read_the_product_settings(file: &std::path::Path) -> bool {
+    first_json(&file.to_string_lossy()).is_some_and(|settings| settings[TRUST.0] == TRUST.1)
+}
+
+/// The settings of Pi on this host, which every container is given.
+pub fn host_settings() -> std::path::PathBuf {
+    format!("{}/settings.json", agent_dir()).into()
 }
 
 /// The line of retry_line from the merged settings; None when a key on a
@@ -1236,9 +1528,7 @@ fn ran(cmd: &mut Command) -> bool {
 }
 
 fn git(dir: &str) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir);
-    cmd
+    git_call::git(At::Checkout(dir.as_ref()))
 }
 
 // What one git call printed, when it succeeded.
@@ -1251,13 +1541,62 @@ fn git_says(dir: &str, args: &[&str]) -> Option<String> {
     })
 }
 
+/// The address of a git remote without the secret that can stand in it. Whatever the scheme,
+/// one that nobody thought of too, all that stands before the host goes. Two are told apart:
+/// ssh, where the account stays and the password goes, and `file`, which has no host.
+///
+/// A scheme is what git reads as one, letters, digits and `+`, `-`, `.`, behind the names of
+/// helpers, as in `http::https://`; else `://` stands in a path. git passes over a slash more
+/// behind it. The login ends at the last `@` before the path, for a path can hold an `@` too.
+/// Where no host stands before the path a password with a slash may have been cut there, and
+/// all up to the last `@` is the login.
+fn without_login(url: &str) -> String {
+    let in_scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+    let is_address = |before: &str| before.split("::").all(|word| word.chars().all(in_scheme));
+    let Some((before, rest)) = url.split_once("://").filter(|(b, _)| is_address(b)) else {
+        return url.to_string();
+    };
+    let scheme = before.rsplit("::").next().unwrap_or_default();
+    let is_one_of = |names: &[&str]| names.iter().any(|name| scheme.eq_ignore_ascii_case(name));
+    if is_one_of(&["file"]) {
+        return url.to_string();
+    }
+    let (slashes, rest) = rest.split_at(rest.len() - rest.trim_start_matches('/').len());
+    let before_path = rest.find('/').unwrap_or(rest.len());
+    let from = rest[..before_path].rfind('@').map_or(0, |at| at + 1);
+    let host = &rest[from..before_path];
+    let port = host.split_once(':').map(|(_, port)| port);
+    let is_host =
+        host.starts_with('[') || port.is_none_or(|port| port.bytes().all(|c| c.is_ascii_digit()));
+    let at = if is_host {
+        from.checked_sub(1)
+    } else {
+        rest.rfind('@')
+    };
+    let Some(at) = at else {
+        return url.to_string();
+    };
+    let (login, host) = (&rest[..at], &rest[at + 1..]);
+    let account = match is_one_of(&["ssh", "git+ssh", "ssh+git"]) {
+        // The colon can be written as an escape.
+        true => login.split(':').next().and_then(|a| a.split("%3A").next()),
+        false => None,
+    };
+    let account = account.and_then(|a| a.split("%3a").next());
+    match account.filter(|account| !account.is_empty()) {
+        Some(account) => format!("{before}://{slashes}{account}@{host}"),
+        None => format!("{before}://{slashes}{host}"),
+    }
+}
+
 /// Make <tree>: a clone at the tip the product checkout <src> last fetched for
-/// <branch>, with the product's address as origin. Nothing is fetched from the
-/// network. It holds that branch alone and `depth` commits of its history, all
-/// of it for 0 (crate::depth). The host runs git in <tree> here and in
-/// crate::depth::reach only, before a container is given it: once a container
-/// has written a tree, anything in it, hooks and git configuration included,
-/// may be an agent's. The caller decides whether <tree> may be made.
+/// <branch>, with the product's address as origin, without a login that stands in it, for
+/// a container reads the tree. Nothing is fetched from the network. It holds that branch
+/// alone and `depth` commits of its history, all of it for 0 (crate::depth). A start runs
+/// git in <tree> before a container is given it and not after: once a container has written
+/// a tree, anything in it, hooks and git configuration included, may be an agent's. A finish
+/// has its commits read in a container ([`send_run`]), and compares its files from a
+/// repository of its own. The caller decides whether <tree> may be made.
 pub fn clone(src: &str, tree: &str, branch: &str, depth: u32) -> bool {
     let tip = format!("refs/remotes/origin/{branch}");
     let verify = format!("{tip}^{{commit}}");
@@ -1268,21 +1607,23 @@ pub fn clone(src: &str, tree: &str, branch: &str, depth: u32) -> bool {
     let Some(url) = git_says(src, &["config", "--get", "remote.origin.url"]) else {
         return false;
     };
+    let url = without_login(&url);
     let one = format!("+{tip}:{tip}");
     let upstream = format!("--set-upstream-to=origin/{branch}");
-    ran(Command::new("git").args(["init", "-q", "-b", branch, tree]))
+    let timed = |git: &str| {
+        let mut cmd = Command::new("timeout");
+        cmd.args([
+            "-k",
+            "10",
+            &crate::depth::FETCH_WAIT.as_secs().to_string(),
+            git,
+        ]);
+        cmd
+    };
+    ran(git_call::git(At::New).args(["init", "-q", "-b", branch, tree]))
         && ran(git(tree).args(["remote", "add", "origin", &url]))
-        && ran(Command::new("timeout")
-            .args([
-                "-k",
-                "10",
-                crate::depth::FETCH_WAIT,
-                "git",
-                "-C",
-                tree,
-                "fetch",
-            ])
-            .args(["-q", "--no-tags"])
+        && ran(git_call::by(timed, At::Checkout(tree.as_ref()))
+            .args(["fetch", "-q", "--no-tags"])
             .args(crate::depth::words(depth))
             .args([src, &one]))
         && ran(git(tree).args(["symbolic-ref", "refs/remotes/origin/HEAD", &tip]))
@@ -1376,7 +1717,7 @@ pub fn hosts(aliases: &str) -> Result<Vec<String>, String> {
 /// proxy is not up: the container is not started on an open network instead.
 pub fn network(aliases: &str) -> Result<Vec<String>, String> {
     let mut w =
-        hosts(aliases).map_err(|why| format!("PI_ENSEMBLE_HOST_ALIASES is not valid: {why}"))?;
+        hosts(aliases).map_err(|why| crate::settings::invalid("PI_ENSEMBLE_HOST_ALIASES", &why))?;
     if crate::egress::on() {
         crate::egress::ensure(aliases)?;
         w.extend(crate::egress::options());
@@ -1546,9 +1887,179 @@ fn taken(slice: Usable, load: &Load, who: &str, what: &str) -> Result<Taken, Str
 mod tests {
     use super::*;
 
+    /// However an address is written, and whatever its scheme, one that there is not too: the
+    /// name of a helper before it, slashes more, a port, an `@` in the path. What comes out has
+    /// no secret, and the host and the path as they were. One without a login stays.
+    #[test]
+    fn no_form_of_an_address_keeps_its_secret() {
+        let places = [
+            "h.example/acme/widget.git",
+            "h.example:8443/acme/wid@get",
+            "[::1]:8443/acme/widget",
+            "h.example",
+        ];
+        let logins = [
+            "bot:made9up",
+            "made9up",
+            "made9up:",
+            ":made9up",
+            "bot%3Amade9up",
+            "bot:x@made9up",
+            "bot:ma/made9up",
+            "bot:made9up?",
+            "bot:made9up#",
+            "\\bot:made9up",
+        ];
+        let web = ["http", "https", "HTTP", "ftp", "ftps", "GIT", "x-made.up+1"];
+        let ssh = ["ssh", "git+ssh", "ssh+git"];
+        let mut asked = 0;
+        for before in ["", "http::", "HTTP::", "ftp::", "http::http::"] {
+            for scheme in web.iter().chain(&ssh) {
+                let is_ssh = ssh.contains(scheme);
+                for slashes in ["//", "///", "////"] {
+                    for place in places {
+                        let start = format!("{before}{scheme}:{slashes}");
+                        let bare = format!("{start}{place}");
+                        assert_eq!(without_login(&bare), bare);
+                        for login in logins {
+                            // Before the host of ssh, or before the colon, stands an account.
+                            if is_ssh && ["made9up", "made9up:"].contains(&login) {
+                                continue;
+                            }
+                            let given = format!("{start}{login}@{place}");
+                            let left = without_login(&given);
+                            assert!(!left.contains("9up"), "{given}: {left}");
+                            asked += 1;
+                            // Behind a password with a slash nobody can tell a path from a host.
+                            if !is_ssh && !(login.contains('/') && place.contains('@')) {
+                                assert_eq!(left, bare, "{given}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(asked, 5 * 3 * 4 * (7 * 10 + 3 * 8));
+    }
+
+    /// ssh keeps its account in each of its spellings, and what is a path stays one.
+    #[test]
+    fn an_account_of_ssh_and_a_path_stay() {
+        for scheme in ["ssh", "git+ssh", "ssh+git", "ssh::ssh"] {
+            for slashes in ["//", "///"] {
+                let kept = format!("{scheme}:{slashes}bot@h.example:22/a@b");
+                for login in ["bot", "bot:made9up", "bot%3Amade9up", "bot%3amade9up"] {
+                    let given = format!("{scheme}:{slashes}{login}@h.example:22/a@b");
+                    assert_eq!(without_login(&given), kept, "{given}");
+                }
+            }
+        }
+        for path in [
+            "git@h.example:a/b",
+            "git@h.example:m/https://x@y/a",
+            "h.example:https://x@y/a",
+            "/srv/git/a@b",
+            "/srv/http://a@b/w",
+            "../http://a@b/w",
+            "file:///a@b/w",
+        ] {
+            assert_eq!(without_login(path), path);
+        }
+    }
+
+    /// No answer is None, and is never read as "none".
+    #[test]
+    fn a_docker_that_does_not_answer_is_told_from_one_with_no_container() {
+        let dir = crate::testdir::TestDir::new("sandbox-containers");
+        let docker = dir.join("stand-in");
+        let at = docker.display().to_string();
+        let names = |all: &[&str]| Some(all.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(containers(&at), None);
+        for (says, of_seven) in [
+            ("exit 1", None),
+            ("echo tehas-work-7; exit 1", None),
+            ("exec sleep 60", None),
+            ("exit 0", names(&[])),
+            (
+                "printf '%s\\n' tehas-work-71 xtehas-work-7 tehas-finish-71-7 tehas-finish-7-x tehas-dev-7",
+                names(&[]),
+            ),
+            (
+                "printf '%s\\n' tehas-work-7 tehas-finish-7-41 other",
+                names(&["tehas-work-7", "tehas-finish-7-41"]),
+            ),
+        ] {
+            crate::testing::write_exe(&docker, format!("#!/bin/sh\n{says}\n")).unwrap();
+            assert_eq!(containers_of(&at, 7), of_seven, "{says}");
+        }
+    }
+
+    #[test]
+    fn the_run_that_resolves_a_conflict_writes_its_files_alone() {
+        let one = |w: &str| vec![w.to_string()];
+        let run = resolve_run(&ResolveRun {
+            name: "tehas-work-7",
+            cid_file: "/c/7.cid",
+            limits: &one("--memory=1g"),
+            security: &one("--cap-drop=ALL"),
+            user: "1:1",
+            network: &one("--network=n"),
+            tree: "/w",
+            host: "/h",
+            files: &one("src/a b.rs"),
+            models: "/s/models.json",
+            settings: "/a/settings.json",
+            image: "img",
+            provider: "p",
+            model: "m",
+            brief: "--do it",
+        });
+        assert_eq!(run[0], crate::testing::DOCKER_BIN);
+        assert_eq!(
+            run[1..].join(" "),
+            "run --pull=never --rm --init --name tehas-work-7 --cidfile /c/7.cid \
+             --memory=1g --cap-drop=ALL --user 1:1 -e HOME=/home/vscode \
+             -e HTTP_PROXY= -e http_proxy= -e HTTPS_PROXY= -e https_proxy= \
+             -e FTP_PROXY= -e ftp_proxy= -e ALL_PROXY= -e all_proxy= \
+             -e NO_PROXY= -e no_proxy= --network=n -w /w \
+             --mount type=bind,src=/h,dst=/w,readonly \
+             --mount type=bind,src=/h/src/a b.rs,dst=/w/src/a b.rs \
+             -v /s/models.json:/home/vscode/.pi/agent/models.json:ro \
+             -v /a/settings.json:/home/vscode/.pi/agent/settings.json:ro \
+             --entrypoint pi img --print --no-session --no-extensions --no-mcp \
+             --no-skills --no-prompt-templates --no-themes --no-context-files \
+             --no-approve --offline --tools read,edit,grep,find,ls \
+             --provider p --model m -- --do it"
+        );
+    }
+
+    /// git asks a code host with a token and can be stopped in the middle of it, where the
+    /// mask does not know it: the health page shows the line to everybody.
+    #[test]
+    fn a_refused_push_is_told_in_our_own_words_alone() {
+        let bound = std::time::Duration::from_secs(9);
+        let told = |text: &str, rc| push_refused(text.as_bytes(), rc, bound);
+        for cut in [
+            "fatal: unable to access 'https://made0up3cut",
+            "fatal: unable to access 'https://made0up2token@h/': Could not resolve host: h\n",
+            "\nfatal: sent hunter2hunter\nmore\n",
+        ] {
+            for rc in [1, 128, 143] {
+                let line = told(cut, rc);
+                assert!(crate::broken_off::is_ours(&line), "{rc}: {line}");
+            }
+            let late = "the push check did not end within 9s";
+            assert_eq!([told(cut, 124), told(cut, 137)], [late, late]);
+        }
+        let mute = "the push check ended with exit 128 and said nothing";
+        assert_eq!(told(" \n\n", 128), mute);
+        // The host's own line decides as it came.
+        assert_eq!(host_refused(b"fatal: docker: no\n", 1), None);
+        assert_eq!(host_refused(b"", 125), Some(String::new()));
+    }
+
     /// The fault's record: the time as the ISO of the second given, the login as
     /// given, and git's line with the host's secrets replaced.
-    #[cfg(feature = "mask")]
     #[test]
     fn the_push_fault_record_names_its_time_its_login_and_a_masked_line() {
         let doc = push_fault_record(
@@ -1568,6 +2079,25 @@ mod tests {
         );
     }
 
+    /// The first program of a container does not heed a TERM that it does not
+    /// handle, so a silent image is ended by force: that is no answer of its own.
+    #[test]
+    fn a_silent_image_is_told_as_out_of_time_and_not_by_a_status() {
+        let ms = std::time::Duration::from_millis;
+        let asked = |script: &str, bound| {
+            let words = ["bash", "-c", script].map(String::from).to_vec();
+            image_asked_within(words, "gh command", bound, ms(300))
+        };
+        let late = "the image did not answer the question of its gh command in time";
+        for silent in ["trap '' TERM; while :; do sleep 0.1; done", "exec sleep 30"] {
+            assert_eq!(asked(silent, ms(500)), Err(late.to_string()), "{silent}");
+        }
+        // One that another ended before its time is no silent one.
+        let long = std::time::Duration::from_secs(60);
+        assert_ne!(asked("kill -KILL $$", long), Err(late.to_string()));
+        assert_eq!(asked("exit 1", long), Ok(1));
+    }
+
     /// The law of the image that lacks the file: the image answers for
     /// itself, a start of every kind asks before it begins, and a host
     /// that cannot ask the image has that question nowhere: the words of
@@ -1580,7 +2110,7 @@ mod tests {
         let fake = d.join("docker");
         crate::testing::write_exe(
             &fake,
-            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
+            "#!/bin/sh\ncase \"$*\" in\n *\"[ -x /usr/local/bin/tehas-git-credential ]\"*)\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 3 ;;\n     new-words) echo 'docker says it in other words' >&2; exit 1 ;;\n     mute) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     gone) printf '%s\\n' 'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory' >&2; exit 1 ;;\n     shut) printf '%s\\n' 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
         )
         .unwrap();
         let old = std::env::var_os("PATH");
@@ -1600,7 +2130,7 @@ mod tests {
                 "the image {answer} answers for itself"
             );
         }
-        for answer in ["daemon", "odd"] {
+        for answer in ["daemon", "gone", "shut", "new-words", "mute", "odd"] {
             std::env::set_var("TEHAS_FAKE_IMAGE", answer);
             assert!(
                 image_holds_helper("tehas/sandbox:t1").is_err(),
@@ -1652,10 +2182,7 @@ mod tests {
             &log,
         );
         assert!(r.ran && !r.ok, "{:?}", r);
-        assert_eq!(
-            r.line,
-            "remote: Permission to acme/widget denied to tehas-bot"
-        );
+        assert_eq!(r.line, "denied to (rest hidden)");
         write_push_fault(home, &r.line, 1, "tehas-bot");
         let v: serde_json::Value =
             serde_json::from_slice(&fs::read(home.join(PUSH_FAULT)).unwrap()).unwrap();
@@ -1701,6 +2228,14 @@ mod tests {
             (
                 "no-daemon",
                 "#!/bin/sh\nprintf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2\nexit 1\n",
+            ),
+            (
+                "no-socket",
+                "#!/bin/sh\nprintf '%s\\n' 'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running' >&2\nexit 1\n",
+            ),
+            (
+                "not-permitted",
+                "#!/bin/sh\nprintf '%s\\n' 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock' >&2\nexit 1\n",
             ),
             (
                 "no-client",
@@ -1823,17 +2358,17 @@ mod tests {
         .unwrap();
         let count = container.count();
         let git = |args: &[&str]| {
-            let mut c = Command::new("git");
+            let mut c = crate::testing::git();
             c.args(["-C", t]).args(args);
             c.env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap_or_default());
-            c.env("HOME", d.join("home"))
+            c.envs([crate::testing::NO_SYSTEM])
+                .env("HOME", d.join("home"))
                 .env("GIT_TERMINAL_PROMPT", "0");
             // The receiving side of a local push is not given the keys, and
             // writes its reflog with this mail address instead of asking the
             // machine's resolver for the host's own name.
             c.env("EMAIL", crate::testing::EMAIL);
-            c.env("GIT_CONFIG_NOSYSTEM", "1");
             c.env("GIT_CONFIG_COUNT", count.to_string());
             for (i, (k, v)) in own.iter().enumerate() {
                 c.env(format!("GIT_CONFIG_KEY_{i}"), k.as_str())
@@ -2275,6 +2810,65 @@ mod tests {
             w[w.len() - 6..],
             words("git img push --dry-run origin HEAD:refs/heads/tehas-preflight")[..]
         );
+    }
+
+    /// Every word of the container that reads a kept workspace, in its order.
+    /// A word more or less is a change of what an untrusted folder is read in.
+    #[test]
+    fn the_reader_of_a_kept_workspace_is_given_that_folder_to_read_and_nothing_else() {
+        let run = SendRun {
+            name: "tehas-finish-7-41",
+            user: "1000:1001",
+            workspace: "/h/work/a b-7",
+            image: "img",
+            seconds: 60,
+        };
+        let got = send_run(&run, &["-c", "a.b=*", "upload-pack"]);
+        let want = [
+            crate::testing::DOCKER_BIN,
+            "run",
+            "--pull=never",
+            "--rm",
+            "-i",
+            "--name",
+            "tehas-finish-7-41",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges:true",
+            "--pids-limit",
+            "64",
+            "--memory",
+            "1024m",
+            "--memory-swap",
+            "1024m",
+            "--log-driver",
+            "none",
+            "--user",
+            "1000:1001",
+            "-e",
+            "HOME=/home/vscode",
+            "-e",
+            "GIT_NO_LAZY_FETCH=1",
+            "-e",
+            "LC_ALL=C",
+            "-v",
+            "/h/work/a b-7:/h/work/a b-7:ro",
+            "--entrypoint",
+            "timeout",
+            "img",
+            "-k",
+            "10",
+            "60",
+            crate::testing::GIT_BIN,
+            "-c",
+            "a.b=*",
+            "upload-pack",
+        ];
+        assert_eq!(got, want);
     }
 
     const PATHS: Paths = Paths {

@@ -3,89 +3,106 @@
 //! tehas_core::sandbox's. Each verb prints its words NUL separated, so a
 //! command reads them with `mapfile -d ''`.
 //!
-//! `smoke-run` is the build's: one offline work-classic turn started inside an image
-//! that would take the uid tag, and the decision on what that turn printed.
+//! `smoke-run` is the build's: one offline work-lean turn started inside an
+//! image that would take the uid tag, and the decision on what that turn
+//! printed.
 
 use crate::loose::Node;
 use crate::runner;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::process::{Command, Stdio};
+use tehas_core::call;
 use tehas_core::driver::Driver;
 use tehas_core::sandbox;
 use tehas_core::slice::{self, Host, Load};
 
-/// What the output of a sandbox smoke run says of the image. `Started` is the
+/// What the output of a sandbox smoke run says of the image. `Answered` is the
 /// one answer that lets the uid tag move; the others refuse it, and are told
 /// apart only for the line the build says.
 #[derive(Debug, PartialEq)]
 enum Smoke {
-    /// A stable `step-started` line: the runner reached its first step.
-    Started,
+    /// A result document of the schema tehas reads, other than a crash: the
+    /// lean turn reached its own end with an answer.
+    Answered,
     /// A result document whose `error.code` is `crash`: the runner died and
     /// said so.
     Crashed,
-    /// Neither. Of an output with no `step-started` line the build cannot tell
+    /// Neither. Of an output with no result document the build cannot tell
     /// a runner that printed nothing from one that died without a document.
     Silent,
-    /// The runner started, but vipune wrote to stderr on one CPU of a cpuset.
+    /// The turn answered, but vipune wrote to stderr on one CPU of a cpuset.
     Noisy,
+    /// Docker made the container and did not start it, twice: nothing is known of the image.
+    Unstarted,
 }
 
 impl Smoke {
     fn word(&self) -> &'static str {
         match self {
-            Smoke::Started => "started",
+            Smoke::Answered => "answered",
             Smoke::Crashed => "crashed",
             Smoke::Silent => "silent",
             Smoke::Noisy => "noisy",
+            Smoke::Unstarted => "docker did not start its container",
         }
     }
 }
 
-fn crash_document(v: &runner::RunResult) -> bool {
-    v.schema_version.get().and_then(serde_json::Number::as_u64) == Some(runner::RESULT_SCHEMA)
-        && v.error.object().map(|e| e.code.str()) == Some("crash")
+/// One document read from the output, judged. Only a document of the schema
+/// tehas reads says anything: one that names its `error.code` `crash` is a
+/// runner that died and said so, and any other is the turn reaching its own
+/// end with an answer. A code that cannot be read names no crash.
+fn verdict_of(v: &runner::RunResult) -> Smoke {
+    if !v.schema_5() {
+        return Smoke::Silent;
+    }
+    if v.error.object().map(|e| e.code.str()) == Some("crash") {
+        Smoke::Crashed
+    } else {
+        Smoke::Answered
+    }
 }
 
-/// What the whole output of one offline `work-classic` turn in an image says of it.
+/// What the whole output of one offline `work-lean` turn in an image says of it.
 ///
-/// A `step-started` line counts wherever it stands, read as a cycle's log
-/// reader reads it (`runner::stable`): bare, as pi-rukas 0.16 writes it, or
-/// inside a `log` line, as 1.0 does. A line of other text is a warning a tool
-/// wrote to the same descriptor. A crash is read only from a document that is
-/// the whole output, one line or printed indented, so a crash document after
-/// `docker: command not found` answers nothing.
+/// The turn reached its own end when it printed its result document. The NDJSON
+/// of a lean turn runs ahead of the document, so a line that is one counts
+/// wherever it stands, as a cycle's log reader reads its stream; a line of
+/// other text is a warning a tool wrote to the same descriptor. A document
+/// printed indented as the whole output is read as one document too. Of an
+/// output whose documents are only events the build can tell nothing.
 fn smoke_verdict(text: &str) -> Smoke {
-    let started = runner::stable(text).any(|v| v.is("step-started") && !v.event.hides());
-    if started {
-        return Smoke::Started;
-    }
     let head = text.trim_start();
     let mut de = serde_json::Deserializer::from_str(head).into_iter::<Node<runner::RunResult>>();
-    match de.next() {
-        Some(Ok(Node::Object(v)))
-            if head[de.byte_offset()..].trim().is_empty() && crash_document(&v) =>
-        {
-            Smoke::Crashed
+    if let Some(Ok(Node::Object(v))) = de.next() {
+        if head[de.byte_offset()..].trim().is_empty() {
+            return verdict_of(&v);
         }
-        _ => Smoke::Silent,
     }
+    for line in text.lines() {
+        if let Ok(Node::Object(v)) = serde_json::from_str::<Node<runner::RunResult>>(line) {
+            let found = verdict_of(&v);
+            if found != Smoke::Silent {
+                return found;
+            }
+        }
+    }
+    Smoke::Silent
 }
 
 /// The words of the one offline turn the build runs inside a new image before
 /// the uid tag moves onto it. The container has no network and small bounds of
 /// its own, since it runs outside tehas.slice. The turn makes a commit in
-/// `/tmp`, asks the runner for issue 1 with its NDJSON (stderr) and its result
-/// (stdout) on one stream, and `sed` ends the stream at the first `step-started`
-/// line, bare or with its quotes escaped inside a `log` line, so the turn stops
-/// there rather than reach a step that needs a model.
-fn smoke_run(image: &str) -> Vec<String> {
+/// `/tmp` and asks the lean runner for issue 1 with its NDJSON (stderr) and its
+/// result (stdout) on one stream. A lean turn ends by itself, so nothing cuts
+/// the stream short: `timeout` bounds the turn, and the verdict reads the whole
+/// of what it printed.
+fn smoke_run(image: &str, name: &str) -> Vec<String> {
     let turn = format!(
         "cd /tmp && git init -q r && cd r \
  && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m x \
- && timeout 20 /opt/pi-rukas/bin/pi-rukas-headless {} 1 --json 2>&1 \
- | sed -e '/\"kind\":\"step-started\"/q' -e '/\\\\\"kind\\\\\":\\\\\"step-started/q'",
-        Driver::Classic.verb()
+ && timeout 20 /opt/pi-rukas/bin/pi-rukas-headless {} 1 --json 2>&1",
+        Driver::Lean.verb()
     );
     [
         "run",
@@ -94,6 +111,8 @@ fn smoke_run(image: &str) -> Vec<String> {
         "--init",
         "--network",
         "none",
+        "--name",
+        name,
         "--memory",
         "2g",
         "--pids-limit",
@@ -116,7 +135,7 @@ fn smoke_run(image: &str) -> Vec<String> {
 /// the pin. The thread count the image sets stops it, so the run sets none
 /// of its own. Their stdout goes nowhere, so the whole output of a good
 /// image is the `quiet` line.
-fn vipune_run(image: &str, uid: &str, cpu: u32) -> Vec<String> {
+fn vipune_run(image: &str, uid: &str, cpu: u32, name: &str) -> Vec<String> {
     let turn = "db=$(mktemp -d) && export HF_HUB_OFFLINE=1 \
  && vipune add 'the sandbox smoke run' --json --db-path \"$db/smoke.db\" >/dev/null \
  && vipune search 'sandbox smoke run' --json --limit 1 --db-path \"$db/smoke.db\" >/dev/null \
@@ -129,6 +148,8 @@ fn vipune_run(image: &str, uid: &str, cpu: u32) -> Vec<String> {
         "--init",
         "--network",
         "none",
+        "--name",
+        name,
         "--memory",
         "2g",
         "--pids-limit",
@@ -199,62 +220,104 @@ fn shared_cpu(ours: &[u32], docker: &[u32]) -> Option<u32> {
 }
 
 /// What a command printed on both streams, as `2>&1` puts them on one pipe,
-/// at most `runner::LOG_TAIL` bytes of it. The read end closes there, so a
-/// command that goes on printing ends on its next write.
+/// at most `runner::LOG_TAIL` bytes of it, until it has ended.
 fn merged_head(cmd: &mut Command) -> io::Result<Vec<u8>> {
-    let (reader, writer) = io::pipe()?;
-    cmd.stdin(Stdio::null())
-        .stdout(writer.try_clone()?)
-        .stderr(writer);
-    let child = cmd.spawn();
-    // The command holds the writers; the read ends only once they are closed.
-    cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = child?;
-    let mut bytes = vec![];
-    let read = reader.take(runner::LOG_TAIL).read_to_end(&mut bytes);
-    let _ = child.wait();
-    read.map(|_| bytes)
+    let most = usize::try_from(runner::LOG_TAIL).unwrap_or(usize::MAX);
+    call::both_until_its_end(cmd.stdin(Stdio::null()), most).map(|(_, said, _)| said)
+}
+
+/// What docker printed of `words`, which it has 40 s for.
+fn docker(words: &[String]) -> io::Result<Vec<u8>> {
+    let mut cmd = Command::new("timeout");
+    cmd.args(["-k", "5", "40", "docker"]).args(words);
+    merged_head(&mut cmd)
+}
+
+/// What the run `words` printed, in a container of the name it is given, which has `what` in
+/// it: docker may still be at the end of the run before. None: docker made the container and
+/// did not start it, as on a disk that stands still, twice. Docker is asked only where the
+/// output is not `good`, and only such a run is made again: one that started is judged by
+/// what it printed. What was not started is taken away, or it could still start.
+fn ran(
+    docker: impl Fn(&[String]) -> io::Result<Vec<u8>>,
+    what: &str,
+    words: impl Fn(&str) -> Vec<String>,
+    good: impl Fn(&[u8]) -> bool,
+) -> io::Result<Option<Vec<u8>>> {
+    for time in 1..=2 {
+        let name = format!("tehas-smoke-{}-{what}-{time}", std::process::id());
+        let said = docker(&words(&name))?;
+        if good(&said) {
+            return Ok(Some(said));
+        }
+        // The list alone answers while a start hangs: an inspect waits for the start.
+        let only = format!("name=^{name}$");
+        let state = ["ps", "--all", "--filter", &only, "--format", "{{.State}}"];
+        if docker(&state.map(String::from))?.trim_ascii() != b"created" {
+            return Ok(Some(said));
+        }
+        eprintln!("tehas-cycle: docker made the container {name} and did not start it");
+        let gone = docker(&["rm", "--force", &name].map(String::from));
+        if !gone.is_ok_and(|said| said.trim_ascii() == name.as_bytes()) {
+            eprintln!("tehas-cycle: nor did it remove {name}; if it stays, remove it by that name");
+        }
+    }
+    Ok(None)
 }
 
 /// The `tehas-cycle sandbox smoke-run <image> <uid>` verb: the turn of
 /// `smoke_run` in <image>, bounded at 40 s, and the verdict on what it printed;
-/// then, on a started run, the vipune check of `vipune_run` as <uid>, bounded
-/// the same, which must print `quiet` alone. Prints `started`, `crashed`,
-/// `silent` or `noisy` and ends 0 only for `started`. Docker's own status is
-/// not read: the output decides. It reads no settings.
+/// then, on an answered run, the vipune check of `vipune_run` as <uid>, bounded
+/// the same, which must print `quiet` alone. Each is made once more where docker did not
+/// start its container ([`ran`]). Prints the word of a [`Smoke`] and ends 0 only for
+/// `answered`. Docker's own status is not read: the output decides. It reads no settings.
 fn smoke_run_verb(image: &str, uid: &str) -> i32 {
     if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) {
         eprintln!("tehas-cycle: sandbox smoke-run takes a numeric uid, not {uid:?}");
         return 64;
     }
-    let bounded = |words: Vec<String>| {
-        let mut cmd = Command::new("timeout");
-        cmd.args(["-k", "5", "40", "docker"]).args(words);
-        merged_head(&mut cmd)
+    let Some(verdict) = smoked(docker, image, uid) else {
+        return 1;
     };
-    let bytes = match bounded(smoke_run(image)) {
-        Ok(bytes) => bytes,
+    tehas_core::outln!("{}", verdict.word());
+    i32::from(verdict != Smoke::Answered)
+}
+
+/// What the two runs that `docker` makes say of `image`. None, and said: one could not be
+/// asked for.
+fn smoked(
+    docker: impl Fn(&[String]) -> io::Result<Vec<u8>> + Copy,
+    image: &str,
+    uid: &str,
+) -> Option<Smoke> {
+    let judged = |said: &[u8]| smoke_verdict(&String::from_utf8_lossy(said));
+    let answered = |said: &[u8]| judged(said) == Smoke::Answered;
+    let mut verdict = match ran(docker, "turn", |name| smoke_run(image, name), answered) {
+        Ok(said) => said.map_or(Smoke::Unstarted, |said| judged(&said)),
         Err(e) => {
             eprintln!("tehas-cycle: the smoke run of {image} could not be started: {e}");
-            return 1;
+            return None;
         }
     };
-    let mut verdict = smoke_verdict(&String::from_utf8_lossy(&bytes));
-    if verdict == Smoke::Started {
+    if verdict == Smoke::Answered {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let Some(cpu) = highest_cpu(&status) else {
             eprintln!("tehas-cycle: no CPU this process may run on is named in /proc/self/status");
-            return 1;
+            return None;
         };
-        let vipune = |cpu: u32| match bounded(vipune_run(image, uid, cpu)) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(e) => format!("{e}\n"),
+        let quiet = |said: &[u8]| vipune_quiet(&String::from_utf8_lossy(said));
+        let vipune = |cpu: u32| {
+            let words = |name: &str| vipune_run(image, uid, cpu, name);
+            match ran(docker, &format!("vipune-{cpu}"), words, quiet) {
+                Ok(said) => said.map(|said| String::from_utf8_lossy(&said).into_owned()),
+                Err(e) => Some(format!("{e}\n")),
+            }
         };
         let mut cpu = cpu;
         let mut out = vipune(cpu);
         // dockerd may refuse a CPU the build runs on: its list is from its
         // start. Any one CPU shows a lost thread count, so try one it takes.
-        if let Some(docker) = docker_cpus(&out) {
+        if let Some(docker) = out.as_deref().and_then(docker_cpus) {
             let ours = allowed_cpus(&status).unwrap_or_default();
             match shared_cpu(&ours, &docker) {
                 Some(other) => {
@@ -267,14 +330,17 @@ fn smoke_run_verb(image: &str, uid: &str) -> i32 {
                 ),
             }
         }
-        if !vipune_quiet(&out) {
-            eprintln!("tehas-cycle: vipune in {image} on CPU {cpu} of a cpuset printed:");
-            eprint!("{out}");
-            verdict = Smoke::Noisy;
+        match out {
+            None => verdict = Smoke::Unstarted,
+            Some(out) if !vipune_quiet(&out) => {
+                eprintln!("tehas-cycle: vipune in {image} on CPU {cpu} of a cpuset printed:");
+                eprint!("{out}");
+                verdict = Smoke::Noisy;
+            }
+            Some(_) => {}
         }
     }
-    tehas_core::outln!("{}", verdict.word());
-    i32::from(verdict != Smoke::Started)
+    Some(verdict)
 }
 
 fn print(words: &[String]) -> i32 {
@@ -345,7 +411,7 @@ pub fn table() -> String {
             env: &none,
             hosts: &none,
             image,
-            verb: Driver::Classic.verb(),
+            verb: Driver::Lean.verb(),
             issue: 1,
             flags: &none,
         }),
@@ -388,64 +454,55 @@ mod tests {
 
     const CUT_1_0: &str = include_str!("../../../test/fixtures/smoke-started-1.0.txt");
     const STREAM_1_0: &str = include_str!("../../../test/fixtures/run-1.0-stream.txt");
-
-    fn started(step: &str) -> String {
-        format!("{{\"v\":1,\"kind\":\"step-started\",\"event\":{{\"step\":\"{step}\"}}}}\n")
-    }
+    const LEAN_ANSWER: &str = include_str!("../../../test/fixtures/smoke-lean.json");
 
     fn crash() -> String {
         "{\"schemaVersion\":5,\"issues\":[],\"error\":{\"code\":\"crash\",\"message\":\"the runner process exited 0 without a result\"}}\n".to_string()
     }
 
-    #[test]
-    fn a_step_started_line_is_a_started_run() {
-        assert_eq!(smoke_verdict(&started("explore")), Smoke::Started);
-        // A line of the runner's own text between two documents says nothing
-        // about either, so the line below it counts.
-        assert_eq!(
-            smoke_verdict(&format!(
-                "not json\n{}\n{}",
-                "y".repeat(40),
-                started("develop")
-            )),
-            Smoke::Started
-        );
-        // Whatever came before it, and whatever the line names.
-        assert_eq!(
-            smoke_verdict(&format!("{}{}", crash(), started("x"))),
-            Smoke::Started
-        );
-        assert_eq!(
-            smoke_verdict("{\"v\":1,\"kind\":\"step-started\",\"event\":null}\n"),
-            Smoke::Started
-        );
+    fn event(step: &str) -> String {
+        format!("{{\"v\":1,\"kind\":\"dispatch-started\",\"event\":{{\"step\":\"{step}\"}}}}")
     }
 
     #[test]
-    fn a_line_the_runner_marks_unstable_starts_nothing() {
-        for marked in [
-            "{\"v\":1,\"kind\":\"step-started\",\"unstable\":true,\"event\":{\"step\":\"x\"}}",
-            "{\"v\":1,\"kind\":\"step-started\",\"unstable\":\"true\",\"event\":{\"step\":\"x\"}}",
-            "{\"kind\":\"step-started\",\"event\":{\"step\":\"x\"}}",
-            "{\"v\":2,\"kind\":\"step-started\",\"event\":{\"step\":\"x\"}}",
-            "{\"v\":1,\"kind\":\"step-started\",\"event\":7}",
-            "{\"v\":1,\"kind\":\"step-started\",\"event\":\"x\"}",
-            "{\"v\":1,\"kind\":\"step-started\",\"event\":[]}",
-            "{\"v\":1,\"kind\":\"log\",\"message\":\"step-started\"}",
-        ] {
-            assert_eq!(
-                smoke_verdict(&format!("{marked}\n")),
-                Smoke::Silent,
-                "{marked}"
-            );
-        }
-        // A mark of false or null leaves the line stable.
-        for ok in [
-            "{\"v\":1,\"kind\":\"step-started\",\"unstable\":false,\"event\":{\"step\":\"x\"}}",
-            "{\"v\":1,\"kind\":\"step-started\",\"unstable\":null,\"event\":{\"step\":\"x\"}}",
-        ] {
-            assert_eq!(smoke_verdict(&format!("{ok}\n")), Smoke::Started, "{ok}");
-        }
+    fn a_result_document_is_an_answered_run() {
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"issues\":[]}\n"),
+            Smoke::Answered
+        );
+        // The whole output of the one offline lean turn: its events, then its
+        // result. A lean turn needs no step-started line to answer.
+        assert_eq!(smoke_verdict(LEAN_ANSWER), Smoke::Answered);
+        // A line of other text is a warning a tool wrote to the same
+        // descriptor, and the document among and below the lines counts.
+        assert_eq!(
+            smoke_verdict(&format!(
+                "not json\n{}\n{}\n{}",
+                "y".repeat(40),
+                event("build"),
+                "{\"schemaVersion\":5,\"issues\":[{\"issue\":1,\"status\":\"handoff\"}]}"
+            )),
+            Smoke::Answered
+        );
+        // Any ending of the schema read is the turn's own end: the smoke run
+        // asks that the runner reaches an end and answers, not which end.
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"error\":{\"code\":\"refused\"}}\n"),
+            Smoke::Answered
+        );
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"error\":{}}\n"),
+            Smoke::Answered
+        );
+        // An error of no shape this reads names no crash.
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"error\":\"crash\"}\n"),
+            Smoke::Answered
+        );
+        assert_eq!(
+            smoke_verdict("{\"schemaVersion\":5,\"error\":{\"code\":7}}\n"),
+            Smoke::Answered
+        );
     }
 
     #[test]
@@ -453,28 +510,29 @@ mod tests {
         assert_eq!(smoke_verdict(&crash()), Smoke::Crashed);
         // The one result document of a turn that died, and the same document
         // printed indented: both are the shape of a runner that died and said
-        // so, and in both the document is the first thing the output said.
+        // so.
         assert_eq!(smoke_verdict(crash().trim_end()), Smoke::Crashed);
         assert_eq!(
             smoke_verdict("{\n  \"schemaVersion\": 5,\n  \"error\": { \"code\": \"crash\" }\n}\n"),
             Smoke::Crashed
         );
+        // The same document among the events of the turn: the runner died and
+        // said so wherever the document stands.
+        assert_eq!(
+            smoke_verdict(&format!("{}\n{}", event("build"), crash().trim_end())),
+            Smoke::Crashed
+        );
     }
 
     #[test]
-    fn no_other_document_is_a_crash() {
+    fn a_document_of_another_schema_answers_nothing() {
         for other in [
-            // Another code, or no code at all.
-            "{\"schemaVersion\":5,\"error\":{\"code\":\"timeout\"}}",
-            "{\"schemaVersion\":5,\"error\":{}}",
-            // An error of the wrong type stops this reader too.
-            "{\"schemaVersion\":5,\"error\":\"crash\"}",
-            "{\"schemaVersion\":5,\"error\":7}",
-            // Not the schema tehas reads.
+            // Not the schema tehas reads, so the crash in it is not read either.
             "{\"schemaVersion\":3,\"error\":{\"code\":\"crash\"}}",
             "{\"error\":{\"code\":\"crash\"}}",
-            // A number, not a string.
-            "{\"schemaVersion\":5,\"error\":{\"code\":7}}",
+            // A number of another shape is no schema either.
+            "{\"schemaVersion\":\"5\",\"error\":{\"code\":\"crash\"}}",
+            "{\"schemaVersion\":5.5,\"issues\":[]}",
         ] {
             assert_eq!(
                 smoke_verdict(&format!("{other}\n")),
@@ -489,25 +547,29 @@ mod tests {
         for nothing in ["", "\n", "   \n\n", "docker: command not found\n"] {
             assert_eq!(smoke_verdict(nothing), Smoke::Silent, "{nothing:?}");
         }
-        // Text before the first document means the document is part of what
-        // something else printed, and is read as no document.
+        // Events alone say nothing: the stream of a turn that died before its
+        // document, and the classic streams, which name steps and answer none.
+        for events in [
+            &format!("{}\n", event("build")),
+            CUT_1_0,
+            STREAM_1_0,
+            include_str!("../../../test/fixtures/smoke-started.json"),
+        ] {
+            assert_eq!(smoke_verdict(events), Smoke::Silent);
+        }
+        // A line that is no JSON, where a result document would have counted.
         assert_eq!(
-            smoke_verdict(&format!("bash: line 1: jq: not found\n{}", crash())),
-            Smoke::Silent
-        );
-        // A line that is no JSON, where a started line would have counted.
-        assert_eq!(
-            smoke_verdict("{\"v\":1,\"kind\":\"step-started\",\"event\":{\"step\":\"x\"}\n"),
+            smoke_verdict("{\"schemaVersion\":5,\"issues\":[]\n"),
             Smoke::Silent
         );
     }
 
     #[test]
     fn the_run_is_one_offline_work_turn_with_its_own_bound() {
-        let words = smoke_run("tehas/pi-rukas:260101-0000");
+        let words = smoke_run("tehas/pi-rukas:260101-0000", "n");
         let held: Vec<&str> = words.iter().map(String::as_str).collect();
         assert_eq!(
-            held[..13],
+            held[..15],
             [
                 "run",
                 "--pull=never",
@@ -515,6 +577,8 @@ mod tests {
                 "--init",
                 "--network",
                 "none",
+                "--name",
+                "n",
                 "--memory",
                 "2g",
                 "--pids-limit",
@@ -524,23 +588,21 @@ mod tests {
                 "tehas/pi-rukas:260101-0000",
             ]
         );
-        assert_eq!(held[13], "-c");
-        assert_eq!(held.len(), 15);
-        let turn = held[14];
+        assert_eq!(held[15], "-c");
+        assert_eq!(held.len(), 17);
+        let turn = held[16];
         assert!(turn.contains("git init"), "{turn}");
         assert!(turn.contains("--allow-empty"), "{turn}");
         assert!(
-            turn.contains(
-                "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-classic 1 --json 2>&1 | sed "
-            ),
+            turn.contains("timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-lean 1 --json 2>&1"),
             "{turn}"
         );
-        assert!(
-            turn.ends_with(
-                r#"| sed -e '/"kind":"step-started"/q' -e '/\\"kind\\":\\"step-started/q'"#
-            ),
-            "{turn}"
-        );
+        // The lean turn ends by itself: nothing cuts its stream short, and no
+        // line of the classic ask is in the turn.
+        assert!(!turn.contains("sed"), "{turn}");
+        assert!(!turn.contains("step-started"), "{turn}");
+        assert!(!turn.contains("work-classic"), "{turn}");
+        assert!(!turn.contains("--restart"), "{turn}");
         for secret in ["--model", "api_key", "token", "http"] {
             assert!(
                 !turn.contains(secret),
@@ -549,12 +611,102 @@ mod tests {
         }
     }
 
+    /// A docker that made `slow` containers and did not start them, says `out` of the others
+    /// and `state` of a container it is asked for: what [`ran`] gives, and what it asked.
+    fn asked(slow: usize, out: &str, state: &str) -> (Option<String>, Vec<String>) {
+        let asked = std::cell::RefCell::new(Vec::<String>::new());
+        let docker = |words: &[String]| {
+            let mut asked = asked.borrow_mut();
+            asked.push(words.join(" "));
+            let runs = asked.iter().filter(|w| w.starts_with("run ")).count();
+            let said = match (&*words[0], runs <= slow) {
+                ("run", true) => "",
+                ("run", false) => out,
+                ("ps", true) => "created\n",
+                ("ps", false) => state,
+                _ => "",
+            };
+            Ok(said.as_bytes().to_vec())
+        };
+        let words = |name: &str| ["run", name].map(String::from).to_vec();
+        let got = ran(docker, "x", words, |said| said == b"good").unwrap();
+        let got = got.map(|said| String::from_utf8(said).unwrap());
+        (got, asked.into_inner())
+    }
+
+    #[test]
+    fn a_run_that_docker_did_not_start_is_made_once_more_and_no_other_is() {
+        let name = |time: u8| format!("tehas-smoke-{}-x-{time}", std::process::id());
+        let run = |time| format!("run {}", name(time));
+        let ask = |time| {
+            let name = name(time);
+            format!("ps --all --filter name=^{name}$ --format {{{{.State}}}}")
+        };
+        let gone = |time| format!("rm --force {}", name(time));
+        let (first, second) = (1, 2);
+        assert_eq!(
+            asked(0, "good", ""),
+            (Some("good".into()), vec![run(first)])
+        );
+        // It started: running still, or ended and taken away by docker.
+        for state in ["running\n", "exited\n", ""] {
+            let once = vec![run(first), ask(first)];
+            assert_eq!(
+                asked(0, "bad", state),
+                (Some("bad".into()), once),
+                "{state}"
+            );
+        }
+        let again = vec![run(first), ask(first), gone(first), run(second)];
+        assert_eq!(asked(1, "good", ""), (Some("good".into()), again.clone()));
+        let judged = [again.clone(), vec![ask(second)]].concat();
+        assert_eq!(asked(1, "bad", "exited\n"), (Some("bad".into()), judged));
+        let twice = [again, vec![ask(second), gone(second)]].concat();
+        assert_eq!(asked(2, "good", ""), (None, twice));
+    }
+
+    /// What is said of a good image where docker does not start the first `turns` of its
+    /// turns and the first `checks` of its vipune checks, and how often it was asked for each.
+    #[test]
+    fn a_good_image_is_not_blamed_for_a_container_that_never_started() {
+        let of = |turns: usize, checks: usize| {
+            let asked = std::cell::RefCell::new([0, 0]);
+            let slow = std::cell::Cell::new(false);
+            let docker = |words: &[String]| {
+                let check = words.iter().any(|w| w == "--cpuset-cpus");
+                let said = match &*words[0] {
+                    "run" => {
+                        let mut asked = asked.borrow_mut();
+                        asked[usize::from(check)] += 1;
+                        slow.set(asked[usize::from(check)] <= [turns, checks][usize::from(check)]);
+                        match (slow.get(), check) {
+                            (true, _) => "",
+                            (false, true) => "quiet\n",
+                            (false, false) => LEAN_ANSWER,
+                        }
+                    }
+                    "ps" if slow.get() => "created\n",
+                    _ => "",
+                };
+                Ok(said.as_bytes().to_vec())
+            };
+            let verdict = smoked(docker, "tehas/x:1", "1000").unwrap();
+            (verdict.word(), asked.into_inner())
+        };
+        let never = "docker did not start its container";
+        assert_eq!(of(0, 0), ("answered", [1, 1]));
+        assert_eq!(of(1, 0), ("answered", [2, 1]));
+        assert_eq!(of(0, 1), ("answered", [1, 2]));
+        assert_eq!(of(2, 0), (never, [2, 0]));
+        assert_eq!(of(0, 2), (never, [1, 2]));
+    }
+
     #[test]
     fn the_vipune_run_is_on_one_cpu_as_the_cycle_user_and_offline() {
-        let words = vipune_run("tehas/pi-rukas:260101-0000", "1000", 7);
+        let words = vipune_run("tehas/pi-rukas:260101-0000", "1000", 7, "n");
         let held: Vec<&str> = words.iter().map(String::as_str).collect();
         assert_eq!(
-            held[..20],
+            held[..22],
             [
                 "run",
                 "--pull=never",
@@ -562,6 +714,8 @@ mod tests {
                 "--init",
                 "--network",
                 "none",
+                "--name",
+                "n",
                 "--memory",
                 "2g",
                 "--pids-limit",
@@ -578,8 +732,8 @@ mod tests {
                 "-c",
             ]
         );
-        assert_eq!(held.len(), 21);
-        let turn = held[20];
+        assert_eq!(held.len(), 23);
+        let turn = held[22];
         assert!(turn.contains("vipune add "), "{turn}");
         assert!(turn.contains("vipune search "), "{turn}");
         assert_eq!(
@@ -680,47 +834,30 @@ mod tests {
     }
 
     #[test]
+    fn a_smoke_run_does_not_wait_for_what_docker_left_running() {
+        let began = std::time::Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 60 & echo said"]);
+        assert_eq!(merged_head(&mut cmd).unwrap(), b"said\n");
+        assert!(began.elapsed() < std::time::Duration::from_secs(40));
+    }
+
+    #[test]
     fn a_command_that_cannot_start_is_an_error() {
         let mut cmd = Command::new("/nonexistent/tehas-no-such-program");
         assert!(merged_head(&mut cmd).is_err());
     }
 
     #[test]
-    fn the_shared_fixture_is_a_started_run() {
-        let fixture = include_str!("../../../test/fixtures/smoke-started.json");
-        assert_eq!(smoke_verdict(fixture), Smoke::Started);
-    }
-
-    #[test]
-    fn a_1_0_runner_that_wraps_its_events_in_log_lines_is_a_started_run() {
-        assert_eq!(smoke_verdict(CUT_1_0), Smoke::Started);
-        assert_eq!(smoke_verdict(STREAM_1_0), Smoke::Started);
-    }
-
-    #[test]
-    fn the_turns_sed_stops_after_the_first_step_started_in_either_form() {
-        let words = smoke_run("img");
-        let sed = words[14].rsplit("| ").next().unwrap();
-        let old = include_str!("../../../test/fixtures/smoke-started.json");
-        for head in [CUT_1_0, old] {
-            let input = format!("warning\n{STREAM_1_0}{old}");
-            let input = input.replacen(CUT_1_0, head, 1);
-            let mut cmd = Command::new("bash");
-            cmd.args(["-c", sed])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped());
-            let mut child = cmd.spawn().unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(input.as_bytes())
-                .unwrap();
-            let out = child.wait_with_output().unwrap();
-            assert_eq!(
-                String::from_utf8_lossy(&out.stdout),
-                format!("warning\n{head}")
-            );
-        }
+    fn the_answer_fixture_is_a_lean_turn_that_reached_its_own_end() {
+        // The document stands last: the events run ahead of it, as the stream
+        // of a lean turn runs ahead of the result the runner prints on stdout.
+        assert!(LEAN_ANSWER
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .contains("\"schemaVersion\":5"));
+        assert_eq!(smoke_verdict(LEAN_ANSWER), Smoke::Answered);
     }
 }

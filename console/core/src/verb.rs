@@ -205,11 +205,8 @@ pub enum Verb {
     /// `approval-consumed`: how far a start used up each issue's
     /// applications.
     ApprovalConsumed,
-    /// `approval-used`: the comment ids of the approval comments that
-    /// started something, and each issue's newest start. A used comment
-    /// approves nothing again, even after a copy of the store is put back,
-    /// and a start spends every comment written before it.
-    ApprovalUsed,
+    /// `cycles-started`: the issues that had a start.
+    CyclesStarted,
     /// `records --issue`: the plugin records of an issue.
     Records {
         issue: u64,
@@ -248,11 +245,8 @@ pub enum Verb {
         plugin: String,
         no_calls: bool,
     },
-    /// `park-show` with no issue: the parks owed a start (`--automatic`)
-    /// or a refine (`--refine`).
-    ParksOwed {
-        refine: bool,
-    },
+    /// `park-show --automatic`: the parks owed a start.
+    ParksOwed,
     /// `question-known <n> --id <id>`: whether the comment's question the
     /// poll reads is the one on record.
     QuestionKnown {
@@ -336,9 +330,7 @@ pub enum Verb {
     PlanBegin {
         issue: u64,
         by: String,
-        label: String,
         brief_file: String,
-        auto: bool,
         /// The label event the session was opened on, None where none is
         /// known.
         event_id: Option<String>,
@@ -408,13 +400,8 @@ pub enum Verb {
         comment_id: Option<String>,
         refresh_pr: Option<String>,
         refresh_head: Option<String>,
-        /// The label event and the label's id a label start rests on. For a
-        /// comment start they hold the comment's id and the label's id.
+        /// The label event and the label's id a label start rests on.
         event: Option<(String, String)>,
-        /// The word the row's proof is written as: `event`, `host` or
-        /// `comment`. The claim gives it from this poll's credits; left out,
-        /// the store derives it from the how and the event pair.
-        proof: Option<&'static str>,
         /// The newest time of a granting label's event the start used up.
         consumed_through: Option<String>,
         /// `body_sha` sums the text as the site holds it.
@@ -471,6 +458,7 @@ impl Verb {
             Verb::CycleImage { .. } => "cycle-image",
             Verb::CycleHeartbeat { .. } => "cycle-heartbeat",
             Verb::CycleShow { .. } | Verb::CyclesRunning => "cycle-show",
+            Verb::CyclesStarted => "cycles-started",
             Verb::LocksHeld => "locks-held",
             Verb::ParkShow { .. } => "park-show",
             Verb::ParkRetry { .. } => "park-retry",
@@ -486,7 +474,6 @@ impl Verb {
             Verb::SettingsView { .. } => "settings-view",
             Verb::ApprovalHosts => "approval-hosts",
             Verb::ApprovalConsumed => "approval-consumed",
-            Verb::ApprovalUsed => "approval-used",
             Verb::Records { .. } => "records",
             Verb::PlanShow(_) => "plan-show",
             Verb::HistoryShow { .. } => "history-show",
@@ -499,7 +486,7 @@ impl Verb {
             Verb::PluginRunBegin { .. } => "plugin-run-begin",
             Verb::PluginRunEnd { .. } => "plugin-run-end",
             Verb::PluginRuns { .. } => "plugin-runs",
-            Verb::ParksOwed { .. } => "park-show",
+            Verb::ParksOwed => "park-show",
             Verb::QuestionKnown { .. } => "question-known",
             Verb::QuestionReasked { .. } => "question-asked",
             Verb::QuestionAnswered { .. } => "question-answered",
@@ -546,7 +533,7 @@ impl Verb {
             | Verb::LocksHeld
             | Verb::ApprovalHosts
             | Verb::ApprovalConsumed
-            | Verb::ApprovalUsed
+            | Verb::CyclesStarted
             | Verb::OrderShow
             | Verb::OrderClear => {}
             Verb::Copy { to } => a.flag("--to", to),
@@ -811,9 +798,7 @@ impl Verb {
                 a.flag("--plugin", plugin);
                 a.switch("--no-calls", *no_calls);
             }
-            Verb::ParksOwed { refine } => {
-                a.switch(if *refine { "--refine" } else { "--automatic" }, true)
-            }
+            Verb::ParksOwed => a.switch("--automatic", true),
             Verb::QuestionKnown { issue, id } => {
                 a.issue(*issue);
                 a.flag("--id", id);
@@ -890,17 +875,14 @@ impl Verb {
             Verb::PlanBegin {
                 issue,
                 by,
-                label,
                 brief_file,
-                auto,
                 event_id,
                 epic,
             } => {
                 a.issue(*issue);
                 a.flag("--by", by);
-                a.flag("--label", label);
+                a.flag("--label", "tehas:plan");
                 a.flag("--brief-file", brief_file);
-                a.switch("--auto", *auto);
                 a.maybe("--event-id", event_id.as_ref());
                 a.maybe("--epic", epic.as_ref());
             }
@@ -975,7 +957,6 @@ impl Verb {
                 refresh_pr,
                 refresh_head,
                 event,
-                proof,
                 consumed_through,
                 raw_form,
                 rests_issue_at,
@@ -994,9 +975,6 @@ impl Verb {
                 if let Some((e, l)) = event {
                     a.flag("--event-id", e);
                     a.flag("--label-id", l);
-                }
-                if let Some(p) = proof {
-                    a.flag("--proof", p);
                 }
                 a.maybe("--consumed-through", consumed_through.as_ref());
                 a.form(*raw_form);
@@ -1213,10 +1191,7 @@ mod tests {
             Verb::PlanEndPosted { issue: 7 }.args(),
             ["plan-end", "7", "--posted"]
         );
-        assert_eq!(
-            Verb::ParksOwed { refine: true }.args(),
-            ["park-show", "--refine"]
-        );
+        assert_eq!(Verb::ParksOwed.args(), ["park-show", "--automatic"]);
         assert_eq!(
             Verb::HistoryCycles {
                 issue: None,

@@ -30,7 +30,8 @@ ask the code host another way. Some calls are no questions of a port and still g
 the code host themselves: the token of the adapter's app and the lookups of its installation where
 no upstream is named, git's fetch and push, the download of a release by the
 installer, and the plugin's `gh` in a container, with the container's own token:
-a session's, a cycle's `gh pr ready`, and everything a cycle or a planning turn
+a session's, a cycle's `gh pr ready` and its two reads of what a branch requires,
+and everything a cycle or a planning turn
 asks with it where the start did not give it
 [tehas-forge](/tools-adapter#tehas-forge). What each question rides on is in
 [Outside the port today](#outside-the-port-today).
@@ -128,8 +129,8 @@ start anything. The caller compares the account with `TEHAS_ALLOWED_LABELERS`.
 These terms must name the account behind the change:
 
 - `applied_by` and `approval`: the account that applied the label. The
-  account of an application is what lets `tehas:ready`, `tehas:blocked`,
-  `tehas:plan` and `tehas:refine` start work.
+  account of an application is what lets `tehas:ready`, `tehas:blocked`
+  and `tehas:plan` start work.
 - `label_state`: the account of the newest event, so a caller can tell a
   removal by a person from one by the bot.
 - `label_events`: the account of every event, for rules such as the pause.

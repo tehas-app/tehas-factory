@@ -53,21 +53,23 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 /// <crate>:<crate of a program whose crate metadata does not name>. The tests
 /// of the first run the program of the second, found beside the test binary. No
 /// manifest says so, so metadata cannot: a change to the program needs those
 /// tests, and those tests need the program built by the same cargo command, or
 /// they run a stale one. A crate already named as a dependency of the other is
-/// left out. test/select_test.sh holds this list to the crates that look beside
-/// their own executable for a program.
+/// left out. test/select_test.sh holds the first of each pair to the crates
+/// that look beside their own executable, and this module's tests hold each
+/// pair that the sources name to this list or to metadata.
 pub const RUNS: &[(&str, &str)] = &[
     ("console", "store"),
+    ("console", "tehas-plugin-gate"),
     ("tehas-cycle", "store"),
     ("tehas-cycle", "console"),
     ("tehas-dispatch", "store"),
     ("tehas-dispatch", "console"),
+    ("tehas-dispatch", "tehas-cycle"),
 ];
 
 /// The crate of the settings every shell test loads, through the console
@@ -87,65 +89,6 @@ pub const BINS: &[(&str, &str)] = &[
     ("T_CONSOLE_BIN", "console"),
     ("T_XTASK_BIN", "xtask"),
 ];
-
-/// `cargo metadata` of the tree's workspace. --no-deps needs neither the lock
-/// nor the registry, and lists dependencies of every kind.
-pub fn cargo_metadata(root: &Path) -> Option<String> {
-    let out = Command::new("cargo")
-        .args([
-            "metadata",
-            "--offline",
-            "--no-deps",
-            "--format-version",
-            "1",
-        ])
-        .args(["--manifest-path", "console/Cargo.toml"])
-        .current_dir(root)
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8(out.stdout).ok()
-}
-
-/// Whether every crate of the lock is in cargo's registry, fetching what is
-/// not there: a cycle's container starts with an empty one, and lean's builds
-/// are offline. Asks no network when nothing is missing.
-pub fn fetched(root: &Path) -> bool {
-    Command::new("cargo")
-        .args(["fetch", "--quiet", "--locked", "--target", "host-tuple"])
-        .args(["--manifest-path", "console/Cargo.toml"])
-        .current_dir(root)
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-/// Each test target of the workspace, from `cargo_metadata`'s output: its
-/// package, its name and its file relative to the checkout.
-pub fn test_targets(json: &str) -> Option<Vec<(String, String, String)>> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let root = v.get("workspace_root")?.as_str()?;
-    let mut out = Vec::new();
-    for pkg in v.get("packages")?.as_array()? {
-        let package = pkg.get("name")?.as_str()?;
-        for t in pkg.get("targets")?.as_array()? {
-            if !t.get("kind")?.as_array()?.iter().any(|k| k == "test") {
-                continue;
-            }
-            let src = t.get("src_path")?.as_str()?;
-            let rel = src.strip_prefix(root)?.trim_start_matches('/');
-            out.push((
-                package.to_string(),
-                t.get("name")?.as_str()?.to_string(),
-                format!("console/{rel}"),
-            ));
-        }
-    }
-    out.sort_by(|a, b| a.2.cmp(&b.2));
-    Some(out)
-}
 
 /// The workspace as metadata gives it: the crate of each directory, and the
 /// crates that depend on each crate.
@@ -554,10 +497,12 @@ pub fn select(
     if cargo {
         lines.push("cargo".to_string());
     } else if !wanted.is_empty() {
-        for (user, program) in RUNS {
-            if wanted.contains(*user) {
-                wanted.insert(program.to_string());
-            }
+        // To the end: a program's crate can be the first of another pair.
+        while let Some((_, program)) = RUNS
+            .iter()
+            .find(|(user, program)| wanted.contains(*user) && !wanted.contains(*program))
+        {
+            wanted.insert(program.to_string());
         }
         lines.extend(wanted.iter().map(|c| format!("crate {c}")));
     }

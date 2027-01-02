@@ -29,17 +29,17 @@ pub(super) fn renamed(world: &Fake, by: tehas_ports::Account, ago: i64) {
 }
 
 /// Issue 7 under alice's own label, put on 600 seconds back.
-fn approved() -> Fake {
-    site(From::Comment, &[], &[("alice", 600, true)])
+pub(super) fn approved() -> Fake {
+    site(From::Label, &[], &[("alice", 600, true)])
 }
 
 /// The host over `world` with bob on the list too, under `on_record`.
 fn two_listed(world: &Fake, on_record: Option<u64>) -> (World, tehas_adapter_api::serve::Served) {
-    let (w, served) = host(world, From::Comment);
+    let (w, served) = host(world, From::Label);
     let repo = format!("TEHAS_REPO={}", world.project().as_str());
     let tree = format!("TEHAS_WORK_REPO={}", w.checkout().display());
     let both = "TEHAS_ALLOWED_LABELERS='alice bob'";
-    w.slots(1, &[&*repo, &*tree, "TEHAS_COMMENT_APPROVAL=on", both]);
+    w.slots(1, &[&*repo, &*tree, both]);
     let ids = Home::new(&w.home).state(Kept::AccountIds);
     let kept = std::fs::read_to_string(&ids).unwrap();
     let mut kept: String = kept
@@ -60,7 +60,12 @@ fn two_listed(world: &Fake, on_record: Option<u64>) -> (World, tehas_adapter_api
 fn a_change_by_a_listed_person_leaves_the_approval_as_it_was() {
     for by in ["alice", "bob"] {
         let world = approved();
-        edited(&world, author(&world, by, Id::Recorded), 300, "More words.");
+        edited(
+            &world,
+            author(&world, by, Id::Recorded),
+            300,
+            &with_spec("More words."),
+        );
         renamed(&world, author(&world, by, Id::Recorded), 200);
         let (w, _served) = two_listed(&world, Some(uid("bob")));
         let out = w.poll().out;
@@ -100,8 +105,13 @@ const NONE: (&str, &str) = (
 fn an_edit_by_another_account_with_a_listed_login_holds_the_issue() {
     for (id, (why, clear)) in [(Id::Another, OTHER), (Id::Missing, NONE)] {
         let world = approved();
-        edited(&world, author(&world, "alice", id), 300, "Other words.");
-        let (w, _served) = host(&world, From::Comment);
+        edited(
+            &world,
+            author(&world, "alice", id),
+            300,
+            &with_spec("Other words."),
+        );
+        let (w, _served) = host(&world, From::Label);
         let out = w.poll().out;
         holds(
             &format!("edit {id:?}"),
@@ -120,7 +130,7 @@ fn a_new_title_by_another_account_with_a_listed_login_holds_the_issue() {
     for (id, (why, clear)) in [(Id::Another, OTHER), (Id::Missing, NONE)] {
         let world = approved();
         renamed(&world, author(&world, "alice", id), 300);
-        let (w, _served) = host(&world, From::Comment);
+        let (w, _served) = host(&world, From::Label);
         let out = w.poll().out;
         holds(
             &format!("title {id:?}"),
@@ -142,15 +152,15 @@ fn an_edit_under_a_listed_person_s_later_one_holds_too() {
         &world,
         author(&world, "alice", Id::Another),
         300,
-        "Other words.",
+        &with_spec("Other words."),
     );
     edited(
         &world,
         author(&world, "alice", Id::Recorded),
         200,
-        "Other words!",
+        &with_spec("Other words!"),
     );
-    let (w, _served) = host(&world, From::Comment);
+    let (w, _served) = host(&world, From::Label);
     let out = w.poll().out;
     holds("history", &w, &world, &out, "alice", OTHER.0, OTHER.1);
 }
@@ -169,15 +179,22 @@ fn without_kind(world: &Fake) -> tehas_ports::Account {
 fn a_change_by_a_listed_login_with_no_id_and_no_kind_holds_the_issue() {
     type Change = fn(&Fake);
     let changes: [(&str, Change); 5] = [
-        ("edit", |w| edited(w, without_kind(w), 300, "Other words.")),
+        ("edit", |w| {
+            edited(w, without_kind(w), 300, &with_spec("Other words."))
+        }),
         ("title", |w| renamed(w, without_kind(w), 300)),
         ("edit, then title", |w| {
-            edited(w, without_kind(w), 300, "Other words.");
+            edited(w, without_kind(w), 300, &with_spec("Other words."));
             renamed(w, without_kind(w), 200);
         }),
         ("edit under a later one", |w| {
-            edited(w, without_kind(w), 300, "Other words.");
-            edited(w, author(w, "alice", Id::Recorded), 200, "Other words!");
+            edited(w, without_kind(w), 300, &with_spec("Other words."));
+            edited(
+                w,
+                author(w, "alice", Id::Recorded),
+                200,
+                &with_spec("Other words!"),
+            );
         }),
         ("title under a later one", |w| {
             renamed(w, without_kind(w), 300);
@@ -187,7 +204,7 @@ fn a_change_by_a_listed_login_with_no_id_and_no_kind_holds_the_issue() {
     for (case, change) in changes {
         let world = approved();
         change(&world);
-        let (w, _served) = host(&world, From::Comment);
+        let (w, _served) = host(&world, From::Label);
         let out = w.poll().out;
         tehas_core::outln!("ROW {case} | started {:?}", w.started());
         holds(case, &w, &world, &out, "alice", NONE.0, NONE.1);
@@ -201,7 +218,7 @@ fn a_part_by_a_listed_login_with_no_id_and_no_kind_starts_nothing() {
     type Change = fn(&Fake);
     let changes: [(&str, Change); 3] = [
         ("author", |w| w.written_by(&w.key(7), without_kind(w))),
-        ("edit", |w| edited(w, without_kind(w), 800, "Words.")),
+        ("edit", |w| edited(w, without_kind(w), 800, WORDS)),
         ("title", |w| renamed(w, without_kind(w), 800)),
     ];
     for (case, change) in changes {
@@ -229,7 +246,7 @@ fn an_edit_by_a_listed_person_with_no_id_on_record_holds_until_it_is_recorded() 
         &world,
         author(&world, "bob", Id::Recorded),
         300,
-        "More words.",
+        &with_spec("More words."),
     );
     let (w, _served) = two_listed(&world, None);
     let out = w.poll().out;
@@ -255,7 +272,7 @@ fn an_edit_by_a_listed_person_with_no_id_on_record_holds_until_it_is_recorded() 
 #[test]
 fn a_change_by_an_app_is_healed_under_the_app_s_own_name() {
     let changes: [fn(&Fake, tehas_ports::Account); 2] = [
-        |w, by| edited(w, by, 300, "Other words."),
+        |w, by| edited(w, by, 300, &with_spec("Other words.")),
         |w, by| renamed(w, by, 300),
     ];
     for change in changes {
@@ -263,7 +280,7 @@ fn a_change_by_an_app_is_healed_under_the_app_s_own_name() {
         let mut by = author(&world, MILL.trim_end_matches("[bot]"), Id::Another);
         by.kind = AccountKind::Bot;
         change(&world, by);
-        let (w, _served) = host(&world, From::Comment);
+        let (w, _served) = host(&world, From::Label);
         let out = w.poll().out;
         assert_eq!(w.started(), "", "{out}");
         let command = format!("`tehas update --accept-id {MILL}`");
@@ -294,8 +311,7 @@ fn a_part_by_another_account_with_a_known_login_starts_nothing() {
         a
     };
     type Change<'a> = Box<dyn FnOnce(&Fake) + 'a>;
-    let edit =
-        |a: tehas_ports::Account| -> Change { Box::new(move |w| edited(w, a, 800, "Words.")) };
+    let edit = |a: tehas_ports::Account| -> Change { Box::new(move |w| edited(w, a, 800, WORDS)) };
     let title = |a: tehas_ports::Account| -> Change { Box::new(move |w| renamed(w, a, 800)) };
     let wrote =
         |a: tehas_ports::Account| -> Change { Box::new(move |w| w.written_by(&w.key(7), a)) };
@@ -364,7 +380,7 @@ fn a_driver_label_taken_off_by_another_account_with_a_listed_login_starts_nothin
                     .mark(lean)
                     .closed(tehas_ports::CloseReason::Done)
             });
-        let (w, _served) = host(&world, From::Comment);
+        let (w, _served) = host(&world, From::Label);
         pins_saved(&w, &[(READY, READY_PIN), (word, LEAN_PIN)]);
         let out = w.poll().out;
         let counts = id == Id::Recorded;
@@ -384,12 +400,12 @@ fn a_blocked_label_by_another_account_with_a_listed_login_still_holds() {
     let word = tehas_core::credit::GrantLabel::Blocked.name();
     for id in [Id::Recorded, Id::Another, Id::Missing] {
         let both = [Mark::Act(Act::Approve), Mark::Act(Act::Block)];
-        let world = site_with(&both, From::Comment, &[], &[("alice", 600, true)]);
+        let world = site_with(&both, From::Label, &[], &[("alice", 600, true)]);
         let now = tehas_core::time::now();
         let mut held = credited_mark(&world, both[1].clone(), "alice", now - 100, BLOCKED_PIN);
         held.by = Some(author(&world, "alice", id));
         let world = world.ticket(7, |t| t.seeded(held));
-        let (w, _served) = host(&world, From::Comment);
+        let (w, _served) = host(&world, From::Label);
         pins_saved(&w, &[(READY, READY_PIN), (word, BLOCKED_PIN)]);
         let out = w.poll().out;
         assert_eq!(w.started(), "", "{id:?}: {out}");

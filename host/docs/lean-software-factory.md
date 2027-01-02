@@ -33,7 +33,7 @@ with code.
 
 ## What tehas leaves out
 
-Lean is also what a factory does not do. Tehas never merges, deploys or
+Lean is also what a factory does not do. Tehas merges nothing unless you switch that on, and never deploys or
 touches production. It has no control plane of its own: issues and
 labels are the queue, the state and the record. One instance serves one
 repository, so its settings are two small files.
@@ -75,9 +75,10 @@ No. Every pull request waits for a person to review and merge it.
 
 ### Is this the lean driver?
 
-No. The lean driver, `tehas:lean`, is one way to run a single cycle and is
-still being built; see [Choosing the driver](/operating#choosing-the-driver).
-The whole factory is lean whichever driver runs a cycle.
+No. The lean driver, `tehas:lean`, is what runs a single cycle, and since
+2.4 the only one that does; see [Choosing the
+driver](/operating#choosing-the-driver). The whole factory is lean by the way
+it takes work, whatever runs a cycle.
 
 ### How much of it is proven?
 

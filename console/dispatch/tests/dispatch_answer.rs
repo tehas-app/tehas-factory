@@ -2,7 +2,8 @@
 //! of the same choice ticked by its account, and takes away one it cannot
 //! take. The answers are given through the real store, as the command gives
 //! them; the site answers from the ports' fake, served as the operator's
-//! site.
+//! site. A person's lift of a gate's hold is spent where an answer is, and is
+//! tried here on the same stops.
 
 mod common;
 
@@ -89,7 +90,7 @@ fn park_site(tick: Option<(&str, &str, i64)>) -> tehas_ports::fake::World {
     world.ticket(7, |t| {
         let t = t
             .title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(Mark::State(State::Question))
             .mark(Mark::State(State::NeedsPerson))
             .note(4001, "tehas-bot", At::new(AT), &park_body(&[" ", " "]));
@@ -107,7 +108,7 @@ fn park_site_unasked() -> tehas_ports::fake::World {
     let world = tehas_ports::fake::World::new();
     world.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(Mark::State(State::Question))
             .note(4001, "tehas-bot", At::new(AT), &park_body(&[" ", " "]))
     })
@@ -125,7 +126,7 @@ fn plan_site() -> tehas_ports::fake::World {
     let world = tehas_ports::fake::World::new();
     world.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(Mark::State(State::Question))
             .note(
                 4001,
@@ -185,7 +186,7 @@ fn park_site_writers() -> tehas_ports::fake::World {
     let world = tehas_ports::fake::World::new();
     world.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(Mark::State(State::Question))
             .mark(Mark::State(State::NeedsPerson))
             .note(4001, "tehas-bot", At::new(AT), &park_body(&[" ", " "]))
@@ -495,7 +496,7 @@ fn pressed(notes: &[(i64, &str)], beside: Beside) -> (String, String) {
         world = world.ticket(7, |t| t.mark(ready).seeded(on));
     }
     if beside == Beside::LabelAndText {
-        world = world.ticket(7, |t| t.text("Other words."));
+        world = world.ticket(7, |t| t.text(&common::with_spec("Other words.")));
     }
     let (w, served) = host(&world, "answer-pressed");
     let words = tehas_core::label_pins::GRANTING;
@@ -614,4 +615,463 @@ fn a_release_or_a_move_to_the_top_changes_nothing_on_a_stopped_issue() {
         let (ran, out) = pressed(&[(60, press)], Beside::Nothing);
         assert_eq!(ran, "", "{press}: {out}");
     }
+}
+
+/// #7 with a retry answered and #8 ready, on a host with the container `folder` of #7.
+fn answered_beside_eight(
+    name: &str,
+    folder: &str,
+) -> (common::World, tehas_adapter_api::serve::Served) {
+    let world = common::eight_ready(&park_site(None));
+    let (w, served) = host(&world, name);
+    common::pin_ready(&w);
+    stopped(&w);
+    answered(&w, "alice", &["retry"]);
+    common::docker_with(&w, &[("tehas-work-7", folder)]);
+    (w, served)
+}
+
+/// The answer goes where the start went and nowhere else: an issue that waits for its
+/// container keeps it, its place goes to the next, and it starts once the container is
+/// gone. So with a container of another factory.
+#[test]
+fn an_answered_retry_that_waits_for_a_container_keeps_its_answer() {
+    for folder in ["widget-7", "/other/work/widget-7"] {
+        let (w, _served) = answered_beside_eight("answer-container", folder);
+        fs::write(w.t().join("stays"), "").unwrap();
+        let r = w.poll();
+        assert_eq!(
+            (started(&w).as_str(), waiting(&w).as_str()),
+            ("8", "retry"),
+            "{}",
+            r.out
+        );
+        assert_eq!(w.park_q(7), "4001");
+        fs::write(w.t().join("left"), "").unwrap();
+        w.clear_calls();
+        let r = w.poll();
+        assert_eq!(
+            (started(&w).as_str(), waiting(&w).as_str()),
+            ("7", "none"),
+            "{}",
+            r.out
+        );
+    }
+}
+
+/// A gate that holds #7, by an answer of the store or by a comment, holds no other issue:
+/// #8, which a person lifted, starts in the same poll, and the one place is filled once.
+/// The answer stands, and starts #7 once when the gate lets it through.
+#[test]
+fn an_answered_retry_that_the_gate_holds_leaves_its_place_to_the_next() {
+    let by_comment = Some(("alice", "retry", AT + 3600));
+    for reply in [None, by_comment] {
+        let world = common::eight_ready(&park_site(reply));
+        let (w, _served) = host(&world, "answer-gate");
+        common::pin_ready(&w);
+        stopped(&w);
+        if reply.is_none() {
+            answered(&w, "alice", &["retry"]);
+        }
+        let kept = waiting(&w);
+        common::gate_unasked(&w, &world);
+        common::lifted(&w, 8);
+        let r = w.poll();
+        assert_eq!(
+            (started(&w), waiting(&w), w.park_q(7)),
+            ("8".to_string(), kept, "4001".to_string()),
+            "{reply:?}: {}",
+            r.out
+        );
+        let waits = "wait #7: the gate did not let its retry through, so nothing starts; the next poll looks again";
+        has(&r.out, waits);
+        let booked = tehas_core::plugin::gate::read_book_file(&w.home).0;
+        assert_eq!(booked.issues(), [7], "{reply:?}: {}", r.out);
+        common::lifted(&w, 7);
+        for poll in 1..=3 {
+            w.clear_calls();
+            let r = w.poll();
+            let starts = if poll == 1 { "7" } else { "" };
+            assert_eq!(started(&w), starts, "{reply:?}, poll {poll}: {}", r.out);
+        }
+        assert_eq!(waiting(&w), "none", "{reply:?}");
+    }
+}
+
+/// Docker is silent when the poll asks, or only when the start asks once more: each
+/// costs that poll alone.
+#[test]
+fn an_answered_retry_outlasts_a_docker_that_is_silent_for_one_poll() {
+    for late in [false, true] {
+        let (w, _served) = answered_beside_eight("answer-silent", "widget-7");
+        if late {
+            fs::write(w.t().join("left"), "").unwrap();
+            let docker = fs::read_to_string(w.t().join("bin/docker")).unwrap();
+            let docker = docker.split_once('\n').unwrap().1.to_string();
+            let once = "[ \"$1\" != ps ] || [ -e \"$T/was-late\" ] || { [ ! -e \"$T/looked\" ] || { : >\"$T/was-late\"; exit 1; }; : >\"$T/looked\"; }";
+            w.stub(
+                tehas_core::testing::DOCKER_BIN,
+                &format!("{once}\n{docker}"),
+            );
+        } else {
+            fs::write(w.t().join("silent"), "").unwrap();
+        }
+        let before = w.approval(".", 7);
+        let r = w.poll();
+        assert_eq!(
+            (started(&w).as_str(), waiting(&w).as_str()),
+            ("", "retry"),
+            "{late}: {}",
+            r.out
+        );
+        assert_eq!((w.park_q(7).as_str(), w.approval(".", 7)), ("4001", before));
+        assert_eq!(w.marks(None), 0, "{late}: {}", r.out);
+        let _ = fs::remove_file(w.t().join("silent"));
+        let r = w.poll();
+        assert_eq!(
+            (started(&w).as_str(), waiting(&w).as_str()),
+            ("7", "none"),
+            "{late}: {}",
+            r.out
+        );
+    }
+}
+
+/// So do the other things that hold a start behind the decision: here the sandbox image
+/// that an update still owes.
+#[test]
+fn an_answered_retry_outlasts_an_update_that_owes_its_image() {
+    let (w, _served) = answered_beside_eight("answer-owed-image", "widget-7");
+    let owed = tehas_core::home::Home::new(&w.home).state(tehas_core::home::State::UpdatePending);
+    fs::write(&owed, "sandbox\n").unwrap();
+    let r = w.poll();
+    assert_eq!(
+        (started(&w).as_str(), waiting(&w).as_str()),
+        ("", "retry"),
+        "{}",
+        r.out
+    );
+    fs::remove_file(&owed).unwrap();
+    let r = w.poll();
+    assert_eq!(
+        (started(&w).as_str(), waiting(&w).as_str()),
+        ("7", "none"),
+        "{}",
+        r.out
+    );
+}
+
+/// #7 parked with a retry answered, on a site that answers its first claim with `fault`.
+fn answered_on(
+    name: &str,
+    fault: Option<tehas_ports::fake::Fault>,
+) -> (common::World, common::Stand) {
+    use tehas_ports::fake::{Op, TicketsOp};
+    let site = park_site(None);
+    // The mark that is pinned is one of the site's.
+    let _ = common::ready_credit(&site);
+    common::ready_known(&site);
+    let w = common::World::new(name);
+    let s = w.serve_with(site, |f| match fault {
+        Some(fault) => f.on(Op::Tickets(TicketsOp::Mark), fault).times(1),
+        None => f,
+    });
+    bot_by_login(&w);
+    w.env("TEHAS_BOT_LOGIN", "tehas-bot");
+    common::pin_ready(&w);
+    stopped(&w);
+    answered(&w, "alice", &["retry"]);
+    common::docker_with(&w, &[]);
+    (w, s)
+}
+
+/// In front of the stand-in for docker: what its second list of containers does, which is
+/// the one that the start itself asks for.
+fn at_the_start(w: &common::World, does: &str) {
+    let docker = fs::read_to_string(w.t().join("bin/docker")).unwrap();
+    let docker = docker.split_once('\n').unwrap().1.to_string();
+    let second = format!(
+        "if [ \"$1\" = ps ] && [ ! -e \"$T/second\" ]; then if [ -e \"$T/first\" ]; then : >\"$T/second\"; {does}; else : >\"$T/first\"; fi; fi"
+    );
+    w.stub(
+        tehas_core::testing::DOCKER_BIN,
+        &format!("{second}\n{docker}"),
+    );
+}
+
+/// The answers of the stand-in store and of docker as they were.
+fn all_answer(w: &common::World) {
+    for f in ["store-answers", "store-answers.n", "silent"] {
+        let _ = fs::remove_file(w.t().join(f));
+    }
+    fs::write(w.t().join("left"), "").unwrap();
+}
+
+const BUSY: &str = "store: busy #7: the database is locked";
+
+/// What stands in the way of a start of #7 behind the decision, and how it goes away.
+struct Stop {
+    what: &'static str,
+    /// The site's answer to the first claim.
+    claim: Option<tehas_ports::fake::Fault>,
+    set: fn(&common::World, &common::Stand),
+    clear: fn(&common::World),
+}
+
+/// A plugin with a gate, pinned and served here, whose record of the fetch is damaged:
+/// it holds every start.
+fn gate_shut(w: &common::World, s: &common::Stand) {
+    common::gate_unasked(w, &s.world);
+}
+
+const SHUT: &str = "a gate that cannot be asked";
+
+fn stops() -> Vec<Stop> {
+    use tehas_core::home::{Home, State};
+    use tehas_ports::fake::Fault;
+    let stop = |what, set, clear| Stop {
+        what,
+        claim: None,
+        set,
+        clear,
+    };
+    let refused = |what, fault| Stop {
+        what,
+        claim: Some(fault),
+        set: |_, _| {},
+        clear: |_| {},
+    };
+    vec![
+        stop(SHUT, gate_shut, |w| {
+            fs::remove_file(w.home.join("plugins/guard/enablement.json")).unwrap()
+        }),
+        stop(
+            "an image that an update owes",
+            |w, _| fs::write(Home::new(&w.home).state(State::UpdatePending), "sandbox\n").unwrap(),
+            |w| fs::remove_file(Home::new(&w.home).state(State::UpdatePending)).unwrap(),
+        ),
+        stop(
+            "an image without the helper",
+            |w, _| {
+                w.env("PI_ENSEMBLE_IMAGE", "tehas-sandbox:test");
+                w.fs("fx/image.old", "");
+            },
+            |w| fs::remove_file(w.t().join("fx/image.old")).unwrap(),
+        ),
+        stop(
+            "a docker that is silent",
+            |w, _| fs::write(w.t().join("silent"), "").unwrap(),
+            all_answer,
+        ),
+        stop(
+            "a docker that is silent when the start asks",
+            |w, _| at_the_start(w, "exit 1"),
+            |_| {},
+        ),
+        stop(
+            "a container of another factory",
+            |w, _| common::docker_with(w, &[("tehas-work-7", "/other/work/widget-7")]),
+            all_answer,
+        ),
+        stop(
+            "a container that came since the poll looked",
+            |w, _| at_the_start(w, "echo tehas-work-7; exit 0"),
+            |_| {},
+        ),
+        stop(
+            "an approval that the store does not take",
+            |w, _| w.store_refuses("approval-record 7", 1, BUSY),
+            all_answer,
+        ),
+        stop(
+            "a store that does not say the attempt",
+            |w, _| w.store_refuses("cycle-show 7", 1, BUSY),
+            all_answer,
+        ),
+        stop(
+            "a lock that was taken since the poll looked",
+            |w, _| {
+                let nap = "command -p sleep 0.05";
+                at_the_start(w, &format!("setsid flock \"$T_CYCLES/7.lock\" sh -c ': >\"$T/locked\"; while [ ! -e \"$T/let-go\" ]; do {nap}; done' >/dev/null 2>&1 & while [ ! -e \"$T/locked\" ]; do {nap}; done"));
+            },
+            |w| {
+                fs::write(w.t().join("let-go"), "").unwrap();
+                let lock = fs::File::open(w.cycles_dir().join("7.lock")).unwrap();
+                lock.lock().unwrap();
+            },
+        ),
+        refused("a claim that timed out", Fault::Timeout),
+        refused(
+            "a claim that the site failed",
+            Fault::Server { applied: false },
+        ),
+        refused("a claim that is forbidden", Fault::Forbidden),
+        refused(
+            "a claim that may have landed",
+            Fault::TimeoutMaybe { applied: false },
+        ),
+    ]
+}
+
+/// Every stop of a start behind the decision and before its claim, with a retry that a
+/// person answered: the question and the answer stand as they were, and the first poll
+/// with nothing in its way starts #7 by them, once.
+#[test]
+fn an_answer_outlasts_every_stop_before_the_claim_and_starts_one_cycle() {
+    for stop in stops() {
+        let (w, s) = answered_on("answer-stops", stop.claim);
+        (stop.set)(&w, &s);
+        let out = w.poll().out;
+        let state = (started(&w), waiting(&w), w.park_q(7));
+        let as_before = (String::new(), "retry".to_string(), "4001".to_string());
+        assert_eq!(state, as_before, "{}: {out}", stop.what);
+        let approval = &w.row(&["approval-current", "7"])["approval"];
+        assert!(approval.is_null(), "{}: {approval}", stop.what);
+        (stop.clear)(&w);
+        for poll in 1..=3 {
+            let out = w.poll().out;
+            let state = (started(&w), waiting(&w));
+            let once = ("7".to_string(), "none".to_string());
+            assert_eq!(state, once, "{}, poll {poll}: {out}", stop.what);
+        }
+    }
+}
+
+/// The person's lift of the gate's hold of #7, as `tehas phase lift` writes it.
+fn lifted(w: &common::World) {
+    use tehas_core::plugin::gate;
+    let (_, mut book) = gate::read_book_file(&w.home);
+    assert!(gate::lift(&mut book, 7), "#7 is held: {book:?}");
+    gate::write_book(&w.home, &book).unwrap();
+}
+
+/// What the gate's book has of #7: whether its hold is lifted, or nothing.
+fn hold_of_7(w: &common::World) -> Option<bool> {
+    let (_, book) = tehas_core::plugin::gate::read_book_file(&w.home);
+    book.iter().find(|e| e.issue == 7).map(|e| e.lifted)
+}
+
+/// A gate that holds #7 for good, and a person's lift of it: every other stop of a start
+/// before its claim leaves the lift, and the first poll with nothing in its way starts #7
+/// by it, once.
+fn a_lift_outlasts(stops: impl Iterator<Item = Stop>) {
+    for stop in stops.filter(|s| s.what != SHUT) {
+        let (w, s) = answered_on("lift-stops", stop.claim);
+        gate_shut(&w, &s);
+        let out = w.poll().out;
+        let state = (started(&w), hold_of_7(&w));
+        assert_eq!(state, (String::new(), Some(false)), "{}: {out}", stop.what);
+        lifted(&w);
+        (stop.set)(&w, &s);
+        let out = w.poll().out;
+        let state = (started(&w), hold_of_7(&w));
+        assert_eq!(state, (String::new(), Some(true)), "{}: {out}", stop.what);
+        (stop.clear)(&w);
+        for poll in 1..=3 {
+            let out = w.poll().out;
+            let state = (started(&w), hold_of_7(&w));
+            assert_eq!(
+                state,
+                ("7".into(), None),
+                "{}, poll {poll}: {out}",
+                stop.what
+            );
+        }
+    }
+}
+
+// Every stop, in two halves that run side by side.
+#[test]
+fn a_lift_outlasts_every_stop_before_the_claim_and_starts_one_cycle() {
+    a_lift_outlasts(stops().into_iter().step_by(2));
+}
+
+#[test]
+fn a_lift_outlasts_every_other_stop_before_the_claim_and_starts_one_cycle() {
+    a_lift_outlasts(stops().into_iter().skip(1).step_by(2));
+}
+
+/// Four polls of #7, each of which has started `starts` cycles of it since the first.
+fn four_polls(what: &str, w: &common::World, starts: &str) -> String {
+    let mut said = String::new();
+    for poll in 1..=4 {
+        let out = w.poll().out;
+        assert_eq!(started(w), starts, "{what}, poll {poll}: {out}");
+        said += &out;
+    }
+    said
+}
+
+/// A question that does not go off the record behind the claim: its answer starts nothing
+/// more, whether the cycle comes, its unit fails, it puts no attempt on record, or it is
+/// refused.
+#[test]
+fn an_answer_that_cannot_be_spent_starts_no_second_cycle() {
+    for how in ["", "start-fails", "start-silent", "start-refused"] {
+        let (w, _s) = answered_on("answer-unspent", None);
+        w.store_refuses("question-answered 7", 1, BUSY);
+        if !how.is_empty() {
+            w.fs(&format!("fx/{how}"), "");
+        }
+        let said = four_polls(how, &w, "7");
+        let line = "WARN: #7: the question of its park could not be taken off the record (busy)";
+        assert_eq!(said.matches(line).count(), 1, "{how}: {said}");
+    }
+}
+
+/// A poll that is killed when it has the issue and has not spent the answer yet: the next
+/// one parks the issue and takes the answer away with a word to the person.
+#[test]
+fn a_poll_cut_off_behind_the_claim_starts_nothing_later_and_the_person_is_told() {
+    let (w, s) = answered_on("answer-cut", None);
+    let (bin, store) = (w.home.join("libexec/store"), w.t().join("store-bin"));
+    let cut = w.t().join("cut");
+    fs::remove_file(&bin).unwrap();
+    let body = format!(
+        "#!/usr/bin/env bash\n[ \"${{1:-}}\" != question-answered ] || {{ : >'{}'; exec sleep 60; }}\nexec '{}' \"$@\"\n",
+        cut.display(),
+        store.display()
+    );
+    tehas_core::testing::write_exe(&bin, body).unwrap();
+    let mut poll = w.poll_begun();
+    for _ in 0..1200 {
+        if cut.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    poll.kill().unwrap();
+    poll.wait().unwrap();
+    assert!(cut.exists());
+    fs::remove_file(&bin).unwrap();
+    tehas_core::testing::copy_exe(&store, &bin).unwrap();
+    assert_eq!((waiting(&w), w.park_q(7)), ("retry".into(), "4001".into()));
+    let said = four_polls("cut", &w, "");
+    has(&said, "park #7: it is marked ");
+    assert_eq!(waiting(&w), "none");
+    let notes = s.notes_on(7).join("\n");
+    let told = "Retry was asked for, but this issue is not parked, so nothing was started.";
+    assert_eq!(notes.matches(told).count(), 1, "{notes}");
+    assert!(s.marks_of(7).contains(&Mark::State(State::NeedsPerson)));
+}
+
+/// A start that rests on no answer takes the question off the record as well, so an
+/// answer that comes while it is on its way starts nothing behind it.
+#[test]
+fn an_answer_beside_a_start_of_the_host_starts_no_second_cycle() {
+    let (w, s) = answered_on("answer-other", None);
+    w.store_ok(&["answer-drop", "7", "--id", "4001"]);
+    // An issue that was stopped starts anew once its text is another.
+    let text = common::with_spec("Another text.");
+    s.world.clone().ticket(7, |t| t.text(&text));
+    let sum = tehas_core::sum::sha256_hex(text.as_bytes());
+    let now = tehas_core::time::now();
+    w.t_approve(7, "host", "host", now - 5, &["--body-sha", &sum]);
+    let answer = "\"$T/store-bin\" answer-record 7 --by alice --choice retry >\"$T/came\" 2>&1";
+    at_the_start(&w, answer);
+    let said = four_polls("host", &w, "7");
+    has(&said, "start #7 (");
+    lacks(&said, "retry answered");
+    let came = fs::read_to_string(w.t().join("came")).unwrap();
+    assert!(came.contains(r#""ok":true"#), "{came}");
 }

@@ -48,22 +48,23 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
+use tehas_core::call;
 use tehas_core::exit;
 use tehas_core::file::runnable;
+use tehas_core::git_call::{self, At};
 use tehas_core::kept::{self, Folder};
 use tehas_core::mask;
+use tehas_core::models::{self, CurlModels, NoAnswer};
 use tehas_core::settings::load::{self, Vars};
 use tehas_core::settings::rules::{check as rule_check, is_login, is_repo};
 use tehas_core::verb::Verb;
+use tehas_ports::{shown_address, ModelEndpoint, ModelServer, NoModels};
 
 const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"] [--new-app [--app-owner login] [--app-name name] | --app-id id --app-key-file f] [--app-client-id id --app-secret-file f] [--endpoint url] [--model id] [--model-key-file f|-] [--provider name] [--upstream url --upstream-spki \"pin[ pin]\" --upstream-cert f --upstream-cert-key f | --upstream direct] [--no-build] [--force]";
 
 /// The host git authenticates to; HELPER_KEY is its helper's config key.
 const GIT_HOST: &str = "github.com";
-
-/// The program the one host function starts; named once so the `git-argv`
-/// count sees one place for its calls (tehas-app/tehas-factory#5560).
-const GIT: &str = "git";
 
 #[derive(Debug)]
 enum Fail {
@@ -152,7 +153,7 @@ fn the_units_folder(vars: &Vars) -> Result<(), Fail> {
     }
     Err(Bad(format!(
         "TEHAS_INSTANCE_DIR of this shell is {}, and the factory's units read {}: nothing was changed. Run setup again in a new login shell, or after unset TEHAS_INSTANCE_DIR. If the first folder is the right one, write its path in {}",
-        ours_dir.display(),
+        tehas_core::settings::folder("TEHAS_INSTANCE_DIR", &ours_dir.to_string_lossy()),
         theirs_dir.display(),
         pointer.display()
     )))
@@ -327,7 +328,10 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
             "--control-issue" => {
                 let v = args.next().ok_or(Fail::Usage)?;
                 if !is_number(v) {
-                    return Err(Bad(format!("the control issue is a number, not: {v}")));
+                    return Err(Bad(format!(
+                        "the control issue is a number, not: {}",
+                        typed(v)
+                    )));
                 }
                 if !control_said {
                     control_said = true;
@@ -608,34 +612,79 @@ fn base_url(models: &Value, provider: &str) -> String {
         .to_string()
 }
 
-/// The ids of the models the endpoint lists. The key goes to curl on
-/// standard input, never on its command line.
-fn model_ids(endpoint: &str, key: &str) -> Vec<String> {
-    let mut config = "silent\nshow-error\nfail\nmax-time = 30\n".to_string();
-    if !key.is_empty() {
-        config.push_str(&format!("header = \"Authorization: Bearer {key}\"\n"));
-    }
-    let Ok(mut child) = Command::new("curl")
-        .args(["-K", "-", &format!("{endpoint}/models")])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-    else {
-        return Vec::new();
+/// The seconds the endpoint may take to list its models.
+const LIST_SECONDS: u64 = 30;
+
+/// Whether setup's own sentence says as much as curl's line for this exit: an
+/// address curl cannot read, no such host, no connection, an HTTP error, or
+/// out of time.
+fn said_by_setup(exit: Option<i32>) -> bool {
+    matches!(exit, Some(3 | 6 | 7 | 22 | 28))
+}
+
+/// Whether `line` holds the key, or the name or the password of the address.
+/// Any line may, where one of those two has a sign that ends a host: curl can
+/// take a part of it for the host then, and name that part alone.
+fn holds_secret(line: &str, endpoint: &str, key: &str) -> bool {
+    let login = endpoint.rsplit_once('@').map_or("", |(before, _)| {
+        before.split_once("://").map_or(before, |(_, login)| login)
+    });
+    let (name, password) = login.split_once(':').unwrap_or((login, ""));
+    login.contains(['@', '/', '?', '#'])
+        || [name, password, key]
+            .iter()
+            .any(|part| !part.is_empty() && line.contains(part))
+}
+
+/// The model server, asked through curl. What curl says is given to `print`
+/// where the sentences of [`offered`] say less, unless it holds a secret.
+fn model_server<'a>(
+    endpoint: &'a str,
+    key: &'a str,
+    print: impl Fn(&str) + 'a,
+) -> impl ModelServer + 'a {
+    CurlModels::new(move |args: &[String], input: &str, _| {
+        let answer = models::curl(args, input);
+        if let Err(NoAnswer::Failed(status, said)) = &answer {
+            if !said_by_setup(*status) && !holds_secret(said, endpoint, key) {
+                print(said);
+            }
+        }
+        answer
+    })
+    .list_within(LIST_SECONDS)
+}
+
+/// The ids of the models the endpoint lists, or the sentence that says why
+/// there are none.
+fn offered(server: &dyn ModelServer, endpoint: &str, key: &str) -> Result<Vec<String>, String> {
+    let at = if key.is_empty() {
+        ModelEndpoint::new(endpoint, "")
+    } else {
+        ModelEndpoint::holding(endpoint, key)
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(config.as_bytes());
-    }
-    let Ok(out) = child.wait_with_output() else {
-        return Vec::new();
+    let list = format!("{}/models", shown_address(endpoint));
+    let refused = |status: u16| format!("{list} refused the request with the status {status}");
+    let why = match server.offered(&at) {
+        Ok(ids) if !ids.is_empty() => return Ok(ids),
+        Ok(_) | Err(NoModels::Empty) => format!("{list} answered with no models"),
+        Err(NoModels::NotAsked) => {
+            format!("curl could not be started, so {list} was not asked")
+        }
+        Err(NoModels::KeyRefused(status)) => format!("{}: check the key", refused(status)),
+        Err(NoModels::NotThere(status)) => format!("{}: check the address", refused(status)),
+        Err(NoModels::Refused(Some(status))) => refused(status),
+        Err(NoModels::Refused(None)) => format!("{list} refused the request"),
+        Err(NoModels::NoList) => format!("{list} gave no list of models: check the address"),
+        Err(NoModels::BadAddress) => {
+            format!("curl cannot read the address {list}: check it, its name and password too")
+        }
+        Err(NoModels::NoHost) => format!("the host of {list} is not known"),
+        Err(NoModels::NoConnection) => format!("no connection could be made for {list}"),
+        Err(NoModels::Late) => format!("{list} gave no answer in {LIST_SECONDS} s"),
+        Err(_) => format!("{list} could not be reached"),
     };
-    let answer: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    answer["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["id"].as_str().map(str::to_string))
-        .collect()
+    Err(format!("{why}; nothing was written"))
 }
 
 struct Conflicts {
@@ -768,7 +817,7 @@ fn upstream_option(name: &str) -> &'static str {
     }
 }
 
-const SYSTEMCTL: &str = "systemctl";
+pub(crate) const SYSTEMCTL: &str = "systemctl";
 /// The unit of the MCP server, by the one name it has on every host.
 const MCP_UNIT: &str = "tehas-mcp.service";
 
@@ -1586,6 +1635,11 @@ fn way_on(why: &tehas_ports::Outcome, after: &str) -> String {
     }
 }
 
+/// The value of an option that is not taken, as the refusal says it.
+fn typed(value: &str) -> String {
+    tehas_core::settings::failed_word(value, "what was given")
+}
+
 /// What is said of the repository instance.env takes its releases from:
 /// they are read without an account unless the app is installed on that
 /// repository, so it has to be public, or private with the app on it;
@@ -1727,7 +1781,8 @@ fn files(dir: &Folder, args: &[String], adapter: &Path, bash: &str) -> Result<Wr
     };
     if let Some(why) = why {
         say(&format!(
-            "TEHAS_HOME is not valid: {why} (see the environment)"
+            "{} (see the environment)",
+            tehas_core::settings::invalid("TEHAS_HOME", &why)
         ));
         return Err(Stop(exit::SETTINGS));
     }
@@ -1826,7 +1881,7 @@ fn files_in(
         {
             say(&format!(
                 "--upstream {} needs --upstream-spki, --upstream-cert and --upstream-cert-key",
-                g.upstream
+                typed(&g.upstream)
             ));
             return Err(Fail::Usage);
         }
@@ -1887,7 +1942,7 @@ fn files_in(
         if let Some(not) = not {
             return Err(Bad(format!(
                 "the app's key: {} is not {not} (see {})",
-                app_key.display(),
+                tehas_core::settings::folder("TEHAS_ADAPTER_APP_KEY", &app_key.to_string_lossy()),
                 inst.display()
             )));
         }
@@ -1900,11 +1955,11 @@ fn files_in(
                 let taken = if key_parts {
                     format!(
                         "the app's key at {}, not at {}",
-                        left.key,
+                        tehas_core::settings::folder("TEHAS_ADAPTER_APP_KEY", &left.key),
                         app_key.display()
                     )
                 } else {
-                    format!("the app {}, not {kept_id}", left.id)
+                    format!("the app {}, not {}", typed(&left.id), typed(&kept_id))
                 };
                 return Err(Bad(format!(
                     "the shell tehas setup runs in has {0} set, and with it the factory would take {taken}: run unset {0} in that shell, then tehas setup again; no app was made and nothing was written",
@@ -1974,19 +2029,19 @@ fn files_in(
     if !is_repo(&g.repo) {
         return Err(Bad(format!(
             "the repository is owner/name, not: {}",
-            g.repo
+            typed(&g.repo)
         )));
     }
     if !is_logins(&g.labelers) {
         return Err(Bad(format!(
             "the labelers are logins separated by spaces, not: {}",
-            g.labelers
+            typed(&g.labelers)
         )));
     }
     if !is_endpoint(&g.endpoint) {
         return Err(Bad(format!(
             "the endpoint is an http or https address, not: {}",
-            g.endpoint
+            typed(&shown_address(&g.endpoint))
         )));
     }
     if g.endpoint.ends_with('/') {
@@ -1995,11 +2050,11 @@ fn files_in(
     if !is_provider(&g.provider) {
         return Err(Bad(format!(
             "the provider is a lowercase name, not: {}",
-            g.provider
+            typed(&g.provider)
         )));
     }
     if !g.model.is_empty() && !is_model(&g.model) {
-        return Err(Bad(format!("not a model id: {}", g.model)));
+        return Err(Bad(format!("not a model id: {}", typed(&g.model))));
     }
     // Each upstream value by the rule its setting holds. The certificate
     // and its key are root's files and setup runs as the person: the two
@@ -2007,8 +2062,9 @@ fn files_in(
     for (name, value, _) in upstream_writes(&g) {
         if let Err(why) = rule_check(name, &value) {
             return Err(Bad(format!(
-                "{} takes {value}: {why}",
-                upstream_option(name)
+                "{} does not take {}: {why}",
+                upstream_option(name),
+                typed(&value)
             )));
         }
     }
@@ -2026,7 +2082,8 @@ fn files_in(
         } else if configured {
             if g.new_app {
                 say(&format!(
-                    "instance.env names the app {kept_id} and its key is at {}: it is checked, no new app is made",
+                    "instance.env names the app {} and its key is at {}: it is checked, no new app is made",
+                    typed(&kept_id),
                     app_key.display()
                 ));
             }
@@ -2035,8 +2092,10 @@ fn files_in(
             }
         } else if !kept_id.is_empty() {
             return Err(Bad(format!(
-                "instance.env names the app {kept_id}, and its key is not at {}: give --app-id {kept_id} --app-key-file <key>",
-                app_key.display()
+                "instance.env names the app {}, and its key is not at {}: give --app-id {} --app-key-file <key>",
+                typed(&kept_id),
+                app_key.display(),
+                tehas_core::settings::failed_word(&kept_id, "<id>")
             )));
         } else if app_key.exists() {
             return Err(Bad(format!(
@@ -2064,11 +2123,15 @@ fn files_in(
                 g.app_name.clone()
             };
             if !is_login(&owner) {
-                return Err(Bad(format!("the app's owner is a login, not: {owner}")));
+                return Err(Bad(format!(
+                    "the app's owner is a login, not: {}",
+                    typed(&owner)
+                )));
             }
             if !is_app_name(&name) {
                 return Err(Bad(format!(
-                    "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {name}; give --app-name"
+                    "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {}; give --app-name",
+                    typed(&name)
                 )));
             }
             Way::New { owner, name }
@@ -2111,6 +2174,12 @@ fn files_in(
     } else {
         read_secret(&g.key_file, "the model key", "--model-key-file")?
     };
+    if key.chars().any(char::is_control) {
+        return Err(Bad(
+            "the model key has a control character in it, such as a line end; give it without"
+                .into(),
+        ));
+    }
 
     // Nothing that is there is replaced without --force.
     let mut conflicts = Conflicts {
@@ -2174,13 +2243,10 @@ fn files_in(
     )?;
 
     // The endpoint, before an app is made for a factory that has no model.
-    let ids = model_ids(&g.endpoint, &key);
-    if ids.is_empty() {
-        return Err(Die(format!(
-            "{}/models answered with no models; nothing was written",
-            g.endpoint
-        )));
-    }
+    let ids = {
+        let server = model_server(&g.endpoint, &key, |said| eprint!("{said}"));
+        offered(&server, &g.endpoint, &key).map_err(Die)?
+    };
     if g.model.is_empty() {
         g.model = if ids.len() == 1 {
             ids[0].clone()
@@ -2191,7 +2257,7 @@ fn files_in(
             }
             let pick = ask("Which one (number)", false);
             if !is_number(&pick) {
-                return Err(Bad(format!("not a number from the list: {pick}")));
+                return Err(Bad(format!("not a number from the list: {}", typed(&pick))));
             }
             let n: usize = pick.parse().unwrap_or(usize::MAX);
             ids.get(n - 1)
@@ -2207,8 +2273,8 @@ fn files_in(
     if !ids.contains(&g.model) {
         return Err(Die(format!(
             "{} does not offer {}; it offers: {}",
-            g.endpoint,
-            g.model,
+            shown_address(&g.endpoint),
+            tehas_core::settings::failed_word(&g.model, "the model given"),
             ids.join(" ")
         )));
     }
@@ -2402,7 +2468,8 @@ fn files_in(
             .collect::<Vec<_>>()
             .join(", ");
         say(&format!(
-            "the adapter's app {kept_id} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept"
+            "the adapter's app {} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept",
+            typed(&kept_id)
         ));
         for dir in dirs {
             let kept = Home::new(&tehas_home).token_dir(dir);
@@ -2473,7 +2540,7 @@ fn files_in(
             "{} names {} at {} with {}",
             models.display(),
             g.provider,
-            g.endpoint,
+            shown_address(&g.endpoint),
             g.model
         ));
     }
@@ -2776,7 +2843,7 @@ pub(crate) fn give_git_an_identity(
     if git_keeps_its_identity(git) {
         return Ok(());
     }
-    let noreply = noreply(id, login);
+    let noreply = tehas_core::accounts::noreply(id, login);
     for (key, value) in [("user.name", login), ("user.email", &noreply)] {
         let set = git().args(["config", "--global", key, value]).status();
         if status_of(set) != 0 {
@@ -2785,11 +2852,6 @@ pub(crate) fn give_git_an_identity(
     }
     tell(&format!("git commits as {login} <{noreply}>"));
     Ok(())
-}
-
-/// The commit address of the account `login` with the user `id`.
-pub(crate) fn noreply(id: &str, login: &str) -> String {
-    format!("{id}+{login}@users.noreply.github.com")
 }
 
 /// git as a child of this process, with its environment and so the
@@ -2806,7 +2868,7 @@ pub(crate) fn git_here() -> Command {
 /// record runs under it: for this git every config the environment
 /// names goes, so it neither writes to /dev/null nor reads a pair.
 pub(crate) fn the_person_s_git(vars: &Vars) -> Command {
-    let mut git = program(vars, GIT);
+    let mut git = git_call::by(|git| program(vars, git), At::Nowhere);
     for name in [
         "GIT_CONFIG_GLOBAL",
         "GIT_CONFIG_SYSTEM",
@@ -2927,30 +2989,31 @@ fn unassignable_owner_over(
     // name keeps its rule to itself and says nothing of its own.
     let repo = repo.as_str();
     let login = tehas_ports::Login::new(&owner);
+    let shown = tehas_core::settings::failed_word(&owner, "the account it names");
     let account = match who.account_by_login(&login) {
         Ok(account) => account,
         Err(tehas_ports::Outcome::NotFound) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE is not valid: the site has no account {owner} to assign issues in {repo} (see {dir}/instance.env)"
+                "TEHAS_ASSIGNEE is not valid: the site has no account {shown} to assign issues in {repo} (see {dir}/instance.env)"
             ));
         }
         Err(outcome) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} to the read of {owner} in {repo} (see {dir}/instance.env)",
+                "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} to the read of {shown} in {repo} (see {dir}/instance.env)",
                 line = outcome.line()
             ));
         }
     };
     match account.id.as_ref().map(|id| who.assignable(id)) {
         None => Some(format!(
-            "TEHAS_ASSIGNEE is not valid: the site has no stable id for {owner} to ask of {repo} (see {dir}/instance.env)"
+            "TEHAS_ASSIGNEE is not valid: the site has no stable id for {shown} to ask of {repo} (see {dir}/instance.env)"
         )),
         Some(Ok(true)) => None,
         Some(Ok(false)) => Some(format!(
-            "TEHAS_ASSIGNEE is not valid: the site does not say {owner} can be assigned issues in {repo} (see {dir}/instance.env)"
+            "TEHAS_ASSIGNEE is not valid: the site does not say {shown} can be assigned issues in {repo} (see {dir}/instance.env)"
         )),
         Some(Err(outcome)) => Some(format!(
-            "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} for {owner} in {repo} (see {dir}/instance.env)",
+            "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} for {shown} in {repo} (see {dir}/instance.env)",
             line = outcome.line()
         )),
     }
@@ -3001,6 +3064,9 @@ fn open_assignee_child(
 /// Seconds for the fast forward's fetch of origin, as `tehas update`
 /// gives its own.
 pub const FETCH_LIMIT: &str = "120";
+
+/// How long the look at the product's branch on the host may take, as a fetch.
+const PEEK_LIMIT: Duration = Duration::from_secs(120);
 
 /// What [`the_factory_git`] is asked to start. Every git call of setup
 /// and init-product that needs a credential comes through it, and so is
@@ -3065,7 +3131,10 @@ impl FactoryRan {
 /// token of the load in the call. The read of the checkout's origin goes
 /// through this same environment, so the url the guard holds is the url
 /// git itself would ride.
-fn neutral_git(vars: &Vars, command: &mut std::process::Command) {
+///
+/// `name` is git, or the program that starts it.
+fn neutral_git(vars: &Vars, name: &str) -> Command {
+    let mut command = tool(vars, name);
     // First every GIT_ name the load brought in is taken out of the
     // call: whatever the person's run carried under that stem, it
     // answers for nothing of the factory's git, on either road.
@@ -3090,6 +3159,7 @@ fn neutral_git(vars: &Vars, command: &mut std::process::Command) {
         .env_remove("SSH_ASKPASS")
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN");
+    command
 }
 
 /// The checkout's own origin url, read under [`neutral_git`]: no file of
@@ -3102,9 +3172,8 @@ fn neutral_git(vars: &Vars, command: &mut std::process::Command) {
 /// line is the one address; none is no origin, and more than one is no
 /// single address to keep to (tehas-app/tehas-factory#5560).
 fn origin_url(vars: &Vars, tree: &str, push: bool) -> Result<String, String> {
-    let mut command = tool(vars, GIT);
-    neutral_git(vars, &mut command);
-    let mut args: Vec<&str> = vec!["-C", tree, "remote", "get-url", "--all"];
+    let mut command = git_call::by(|git| neutral_git(vars, git), At::Checkout(tree.as_ref()));
+    let mut args: Vec<&str> = vec!["remote", "get-url", "--all"];
     if push {
         args.push("--push");
     }
@@ -3232,53 +3301,58 @@ pub fn the_factory_git(vars: &Vars, ask: FactoryGit<'_>) -> Result<FactoryRan, S
             if let Some(parent) = Path::new(&work).parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let mut c = tool(vars, GIT);
+            let mut c = git_call::by(|git| neutral_git(vars, git), At::New);
             c.args(clears)
                 .args(["clone", "-q", format!("{origin}/{repo}.git").as_str(), work]);
             (c, false)
         }
         FactoryGit::Fetch { work } => {
-            let mut c = tool(vars, "timeout");
-            c.args([FETCH_LIMIT, GIT, "-C", work])
-                .args(clears)
+            let timed = |git: &str| {
+                let mut c = neutral_git(vars, "timeout");
+                c.args([FETCH_LIMIT, git]);
+                c
+            };
+            let mut c = git_call::by(timed, At::Checkout(work.as_ref()));
+            c.args(clears)
                 .args(["fetch", "--quiet", "--prune", "origin"]);
             (c, false)
         }
         FactoryGit::Push { tree, branch } => {
-            let mut c = tool(vars, GIT);
-            c.args(["-C", tree])
-                .args(clears)
-                .args(["push", "-q", "origin", branch]);
+            let mut c = git_call::by(|git| neutral_git(vars, git), At::Checkout(tree.as_ref()));
+            c.args(clears).args(["push", "-q", "origin", branch]);
             (c, false)
         }
         FactoryGit::Peek { tree, branch } => {
-            let mut c = tool(vars, GIT);
-            c.args(["-C", tree])
-                .args(clears)
+            let mut c = git_call::by(|git| neutral_git(vars, git), At::Checkout(tree.as_ref()));
+            c.args(clears)
                 .args(["ls-remote", "--heads", "origin", branch]);
             (c, true)
         }
         FactoryGit::Pair => return Ok(FactoryRan::Pair(cred.0)),
     };
     command.env("TEHAS_CREDENTIAL_DIR", &cred.1);
-    neutral_git(vars, &mut command);
     if reads {
-        let done = command
-            .output()
-            .map_err(|e| format!("git could not start: {e}"))?;
-        let out = String::from_utf8_lossy(&done.stdout)
-            .trim_end_matches('\n')
-            .to_string();
-        Ok(FactoryRan::Git {
-            rc: status_of(Ok(done.status)),
-            out,
-        })
+        peeked(command, PEEK_LIMIT)
     } else {
         Ok(FactoryRan::Git {
             rc: status_of(command.status()),
             out: String::new(),
         })
     }
+}
+
+/// What the look at a branch of the host gives. A person waits for it at a
+/// terminal, and an empty answer lets the push go on: one that was not read to
+/// its end is no answer, and has the status of a call past its limit.
+fn peeked(command: Command, limit: Duration) -> Result<FactoryRan, String> {
+    let done = call::read_beside(command, limit);
+    if done.not_started() {
+        return Err(done.err);
+    }
+    Ok(FactoryRan::Git {
+        rc: u8::try_from(done.code()).unwrap_or(exit::FAILED),
+        out: done.out.trim_end_matches('\n').to_string(),
+    })
 }
 
 /// The credential token of the factory's git and of the children it
@@ -3992,7 +4066,8 @@ fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(
         );
         return Ok(());
     }
-    give_git_an_identity(&|| tool(vars, GIT), login, id).map_err(Die)
+    let git = || git_call::by(|git| tool(vars, git), At::Nowhere);
+    give_git_an_identity(&git, login, id).map_err(Die)
 }
 
 /// The App's token check, run as every later command on the host will see
@@ -4656,6 +4731,7 @@ fn with_provider(mut models: Value, p: &str, url: &str, api_key: &str, model: &s
 mod tests {
     use super::*;
     use std::net::IpAddr;
+    use tehas_core::git_pins::PINS;
     use tehas_core::home::State;
     use tehas_core::sandbox::HELPER_KEY;
 
@@ -4699,6 +4775,14 @@ mod tests {
             tehas_ports::Client::new(id.to_string(), tehas_ports::Secret::new(secret))
         });
         made
+    }
+
+    /// A key can be typed for a model.
+    #[test]
+    fn the_long_value_of_an_option_is_not_said() {
+        assert_eq!(typed("m 1"), "what was given");
+        assert_eq!(typed("hunter2hunter"), "what was given");
+        assert_eq!(typed("M1"), "M1");
     }
 
     #[test]
@@ -5510,7 +5594,7 @@ mod tests {
         assert!(missing_setting(&vars)
             .unwrap()
             .starts_with("PI_RUKAS_FOLLOW=release follows "));
-        vars.set("PI_RUKAS_FOLLOW", "release:1.0");
+        vars.set("PI_RUKAS_FOLLOW", "release:2");
         assert_eq!(missing_setting(&vars), None);
     }
 
@@ -6082,7 +6166,7 @@ mod tests {
         let lines = [id, "TEHAS_ADAPTER_APP_KEY=\"~/elsewhere.pem\""];
         let (end, _) = again_on_2_1("quoted-tilde", &lines, "elsewhere.pem", &[]);
         assert!(
-            end.contains("~/elsewhere.pem is not an absolute path"),
+            end.contains("TEHAS_ADAPTER_APP_KEY is not an absolute path"),
             "{end}"
         );
     }
@@ -7172,6 +7256,196 @@ mod tests {
         format!("http://{addr}/v1")
     }
 
+    /// Each way an endpoint gives no list has its sentence, with the address
+    /// and never the key or the password.
+    #[test]
+    fn an_endpoint_that_lists_nothing_is_said_with_what_to_do() {
+        use tehas_ports::fake::FakeModels;
+        use tehas_ports::NoModels;
+        let url = "http://me:pw@m/v1";
+        let said = |server: &FakeModels| offered(server, url, "a-token").unwrap_err();
+        for (why, sentence) in [
+            (
+                NoModels::NotAsked,
+                "curl could not be started, so http://m/v1/models was not asked",
+            ),
+            (
+                NoModels::KeyRefused(499),
+                "http://m/v1/models refused the request with the status 499: check the key",
+            ),
+            (
+                NoModels::NotThere(498),
+                "http://m/v1/models refused the request with the status 498: check the address",
+            ),
+            (
+                NoModels::Refused(Some(497)),
+                "http://m/v1/models refused the request with the status 497",
+            ),
+            (
+                NoModels::Refused(None),
+                "http://m/v1/models refused the request",
+            ),
+            (NoModels::Late, "http://m/v1/models gave no answer in 30 s"),
+            (NoModels::Silent, "http://m/v1/models could not be reached"),
+            (
+                NoModels::BadAddress,
+                "curl cannot read the address http://m/v1/models: check it, its name and password too",
+            ),
+            (
+                NoModels::NoHost,
+                "the host of http://m/v1/models is not known",
+            ),
+            (
+                NoModels::NoConnection,
+                "no connection could be made for http://m/v1/models",
+            ),
+            (
+                NoModels::NoList,
+                "http://m/v1/models gave no list of models: check the address",
+            ),
+            (
+                NoModels::Empty,
+                "http://m/v1/models answered with no models",
+            ),
+        ] {
+            let server = FakeModels::default().fails(url, why);
+            assert_eq!(said(&server), format!("{sentence}; nothing was written"));
+        }
+        // A list whose entries have no name is no list.
+        let server = FakeModels::default().offers(url, &[]);
+        assert_eq!(
+            said(&server),
+            "http://m/v1/models answered with no models; nothing was written"
+        );
+        let server = FakeModels::default().offers(url, &["m1"]);
+        assert_eq!(offered(&server, url, ""), Ok(vec!["m1".to_string()]));
+    }
+
+    /// curl's own line is left out where setup says as much, and shown for the
+    /// rest, such as a certificate curl does not trust.
+    #[test]
+    fn curls_line_is_shown_only_where_setup_says_less() {
+        for exit in [3, 6, 7, 22, 28] {
+            assert!(said_by_setup(Some(exit)), "{exit}");
+        }
+        for exit in [Some(35), Some(60), None] {
+            assert!(!said_by_setup(exit), "{exit:?}");
+        }
+    }
+
+    /// The real curl, asked at addresses whose password has signs of its own:
+    /// nothing it says of them is printed, and the sentence shows no password.
+    #[test]
+    fn what_curl_says_of_an_address_is_printed_without_its_password() {
+        let shown = "http://127.0.0.1:1/v1/models";
+        let refused = format!("no connection could be made for {shown}; nothing was written");
+        for password in ["p[w", "p]w", "p{w", "p}w", "p[1-3]w", "p{a,b}w"] {
+            let url = format!("http://me:{password}@127.0.0.1:1/v1");
+            let printed = std::cell::RefCell::new(String::new());
+            let server = model_server(&url, "a-token", |said| printed.borrow_mut().push_str(said));
+            let end = offered(&server, &url, "a-token").unwrap_err();
+            assert_eq!(*printed.borrow(), "", "{password}");
+            assert_eq!(end, refused, "{password}");
+        }
+        // A port that is no number is an address curl cannot read.
+        let url = "http://me:pw@127.0.0.1:x1/v1";
+        let printed = std::cell::RefCell::new(String::new());
+        let server = model_server(url, "", |said| printed.borrow_mut().push_str(said));
+        assert_eq!(
+            offered(&server, url, "").unwrap_err(),
+            "curl cannot read the address http://127.0.0.1:x1/v1/models: check it, its name and password too; nothing was written"
+        );
+        assert_eq!(*printed.borrow(), "");
+    }
+
+    /// A line of curl's with the key, the name or the password in it is a
+    /// secret's; one about a certificate is not.
+    #[test]
+    fn a_line_with_a_secret_in_it_is_known() {
+        let url = "http://me-name:pw-word@m/v1";
+        for line in [
+            "at http://me-name:pw-word@m/v1",
+            "pw-word",
+            "me-name",
+            "a-token",
+        ] {
+            assert!(holds_secret(line, url, "a-token"), "{line}");
+        }
+        let line = "curl: (60) SSL certificate problem: self-signed certificate";
+        assert!(!holds_secret(line, url, "a-token"));
+        assert!(!holds_secret(line, "http://m/v1", ""));
+        // With one of these in it curl may take a part of it for the host.
+        for sign in ["@", "/", "?", "#"] {
+            for login in [format!("me:pw{sign}x"), format!("me{sign}x:pw")] {
+                let url = format!("http://{login}@m/v1");
+                assert!(holds_secret(line, &url, ""), "{url}");
+            }
+        }
+    }
+
+    /// No sentence of a run shows the name and the password of an address:
+    /// one that is no address, one nobody answers at, one that lacks the
+    /// model, and one that ends in the model list.
+    #[test]
+    fn no_sentence_shows_the_password_of_an_address() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let up = models_endpoint().replace("http://", "http://me:pw-secret@");
+        let run = |name: &str, endpoint: &str, model: &str| {
+            let d = scratch(name);
+            let mut args = vec!["--repo", "a/b", "--labelers", "alice"];
+            args.extend_from_slice(&["--endpoint", endpoint, "--model", model]);
+            args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+            let end = match files_law(d.path(), &a(&args), d.path()) {
+                Err(Bad(m) | Die(m)) => m,
+                _ => String::new(),
+            };
+            let said = SAID.with(|said| said.borrow().join("\n"));
+            format!("{end}\n{said}")
+        };
+        for (name, endpoint, model, holds) in [
+            ("pw-none", "me:pw-secret@m", "m1", "not: m"),
+            (
+                "pw-silent",
+                "http://me:pw-secret@127.0.0.1:1/v1",
+                "m1",
+                "no connection could be made for http://127.0.0.1:1/v1/models",
+            ),
+            ("pw-lacks", &up, "m9", "does not offer m9"),
+            ("pw-list", &up, "m1", "names main at http://127.0.0.1:"),
+        ] {
+            let said = run(name, endpoint, model);
+            assert!(said.contains(holds), "{name}: {said}");
+            assert!(!said.contains("pw-secret"), "{name}: {said}");
+        }
+    }
+
+    /// A key with a control character in it is refused before anything is
+    /// asked, and is not said.
+    #[test]
+    fn a_model_key_with_a_line_end_in_it_is_refused() {
+        let d = scratch("key-line-end");
+        let file = d.join("key");
+        std::fs::write(&file, "a-token\r\n").unwrap();
+        let args = ["--repo", "a/b", "--labelers", "alice", "--endpoint", SILENT];
+        let pins = format!("{PIN_A} {PIN_B}");
+        let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        args.extend(["--model-key-file".to_string(), file.display().to_string()]);
+        args.extend(
+            upstream_args(UP_URL, &pins, UP_CERT, UP_KEY)
+                .iter()
+                .map(|s| s.to_string()),
+        );
+        match files_law(d.path(), &args, d.path()) {
+            Err(Bad(m)) => {
+                assert!(m.contains("the model key has a control character"), "{m}");
+                assert!(!m.contains("a-token"), "{m}");
+            }
+            Err(Die(m)) => panic!("the endpoint was asked: {m}"),
+            _ => panic!("the key was taken"),
+        }
+    }
+
     /// With an upstream named the GitHub App step is skipped: the run
     /// asks no app and makes none, `--new-app` among the options included.
     /// `direct` and no upstream keep the step as it is.
@@ -8196,14 +8470,15 @@ mod tests {
             "1",
             "git reads no system file config"
         );
-        let gh_config = format!("{home}/state/gh-config");
+        let gh_config = Home::new(&home).state_dir().join("gh-config");
+        let gh_config = gh_config.to_str().unwrap();
         assert_eq!(
             vars.text("GH_CONFIG_DIR"),
             gh_config,
             "gh gets a config directory of the run's own"
         );
         assert!(
-            Path::new(&gh_config).is_dir(),
+            Path::new(gh_config).is_dir(),
             "the run's gh config directory was made"
         );
         assert_eq!(vars.text("PATH"), "/usr/bin:/bin", "nothing goes on PATH");
@@ -8835,33 +9110,35 @@ mod tests {
     fn an_owner_the_child_host_does_not_assign_is_refused() {
         use tehas_ports::fake::{FakeSite, World};
         use tehas_ports::{AccountKind, Standing};
-        let d = scratch("assignee-child-no");
-        let (mut vars, adapter) = child_tree(&d);
-        vars.set("TEHAS_ASSIGNEE", "dave");
-        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
-        let world = World::new()
-            .with_account("dave", AccountKind::Person, Standing::Read)
-            .assignable("dave", false);
-        let site = FakeSite::new(&world);
-        let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
-            use tehas_ports::Site;
-            site.identity(
-                &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
-                tehas_ports::Caller::new("test"),
-            )
-            .map_err(|why| why.line().to_string())
-        })
-        .expect("an unassignable owner is refused");
-        assert!(
-            line.starts_with(
-                "TEHAS_ASSIGNEE is not valid: the site does not say dave can be assigned issues in acme/widget"
-            ),
+        for (owner, shown) in [("dave", "dave"), ("hunter2hunter", "the account it names")] {
+            let d = scratch("assignee-child-no");
+            let (mut vars, adapter) = child_tree(&d);
+            vars.set("TEHAS_ASSIGNEE", owner);
+            vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+            let world = World::new()
+                .with_account(owner, AccountKind::Person, Standing::Read)
+                .assignable(owner, false);
+            let site = FakeSite::new(&world);
+            let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
+                use tehas_ports::Site;
+                site.identity(
+                    &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
+                    tehas_ports::Caller::new("test"),
+                )
+                .map_err(|why| why.line().to_string())
+            })
+            .expect("an unassignable owner is refused");
+            assert!(
+            line.starts_with(&format!(
+                "TEHAS_ASSIGNEE is not valid: the site does not say {shown} can be assigned issues in acme/widget"
+            )),
             "the refusal says what the site said: {line}"
         );
-        assert!(
-            line.contains("instance.env"),
-            "the refusal names where to look: {line}"
-        );
+            assert!(
+                line.contains("instance.env"),
+                "the refusal names where to look: {line}"
+            );
+        }
     }
 
     /// Where no adapter host stands the ask refuses without opening a
@@ -9279,7 +9556,7 @@ mod tests {
         let record = d.join("git-calls");
         write_exe(
             bin.join(GIT_BIN),
-            "#!/bin/sh\ncase \" $* \" in\n  *\" remote get-url \"*) echo \"GETURL $*\" >>\"$TEHAS_GIT_RECORD\"; if [ -n \"${TEHAS_GIT_ORIGINS-}\" ]; then echo \"$TEHAS_GIT_ORIGINS\" | tr ' ' '\\n'; else echo \"${TEHAS_GIT_ORIGIN-https://github.com/${TEHAS_REPO}.git}\"; fi; exit 0;;\nesac\n{\n  echo \"CALL $*\"\n  echo \"TEHAS_CREDENTIAL_DIR=${TEHAS_CREDENTIAL_DIR-<unset>}\"\n  echo \"GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-<unset>}\"\n  echo \"GIT_ASKPASS=${GIT_ASKPASS-<unset>}\"\n  echo \"SSH_ASKPASS=${SSH_ASKPASS-<unset>}\"\n  echo \"GIT_CONFIG_COUNT=${GIT_CONFIG_COUNT-<unset>}\"\n  echo \"GIT_CONFIG_PARAMETERS=${GIT_CONFIG_PARAMETERS-<unset>}\"\n  echo \"GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL-<unset>}\"\n  echo \"GIT_CONFIG_SYSTEM=${GIT_CONFIG_SYSTEM-<unset>}\"\n  echo \"HOME=${HOME-<unset>}\"\n  echo \"GH_TOKEN=${GH_TOKEN-<unset>}\"\n  echo \"GITHUB_TOKEN=${GITHUB_TOKEN-<unset>}\"\n} >>\"$TEHAS_GIT_RECORD\"\nexit 0\n",
+            "#!/bin/sh\ncase \" $* \" in\n  *\" --version \"*) echo \"git version 2.53.0\"; exit 0;;\n  *\" remote get-url \"*) echo \"GETURL $*\" >>\"$TEHAS_GIT_RECORD\"; if [ -n \"${TEHAS_GIT_ORIGINS-}\" ]; then echo \"$TEHAS_GIT_ORIGINS\" | tr ' ' '\\n'; else echo \"${TEHAS_GIT_ORIGIN-https://github.com/${TEHAS_REPO}.git}\"; fi; exit 0;;\nesac\n{\n  echo \"CALL $*\"\n  echo \"TEHAS_CREDENTIAL_DIR=${TEHAS_CREDENTIAL_DIR-<unset>}\"\n  echo \"GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-<unset>}\"\n  echo \"GIT_ASKPASS=${GIT_ASKPASS-<unset>}\"\n  echo \"SSH_ASKPASS=${SSH_ASKPASS-<unset>}\"\n  echo \"GIT_CONFIG_COUNT=${GIT_CONFIG_COUNT-<unset>}\"\n  echo \"GIT_CONFIG_PARAMETERS=${GIT_CONFIG_PARAMETERS-<unset>}\"\n  echo \"GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL-<unset>}\"\n  echo \"GIT_CONFIG_SYSTEM=${GIT_CONFIG_SYSTEM-<unset>}\"\n  echo \"HOME=${HOME-<unset>}\"\n  echo \"GH_TOKEN=${GH_TOKEN-<unset>}\"\n  echo \"GITHUB_TOKEN=${GITHUB_TOKEN-<unset>}\"\n} >>\"$TEHAS_GIT_RECORD\"\nexit 0\n",
         )
         .unwrap();
         write_exe(
@@ -9532,7 +9809,10 @@ mod tests {
         the_factory_git(&vars, FactoryGit::Fetch { work }).ok();
         let reads = url_reads(&record);
         assert!(
-            reads.contains("-C /work/widget remote get-url --all origin"),
+            reads.contains(&format!(
+                "-C /work/widget {} remote get-url --all origin",
+                PINS.join(" ")
+            )),
             "the fetch read: {reads}"
         );
         assert!(
@@ -9552,7 +9832,10 @@ mod tests {
         .ok();
         let reads = url_reads(&record);
         assert!(
-            reads.contains("-C /work/widget remote get-url --all --push origin"),
+            reads.contains(&format!(
+                "-C /work/widget {} remote get-url --all --push origin",
+                PINS.join(" ")
+            )),
             "the push read: {reads}"
         );
         assert!(
@@ -9622,6 +9905,25 @@ mod tests {
         assert!(said.contains("GH_TOKEN=<unset>"), "no load token: {said}");
     }
 
+    #[test]
+    fn a_look_at_the_branch_that_is_late_or_cut_off_is_no_absence() {
+        let sh = |script: &str, limit: u64| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            peeked(command, Duration::from_secs(limit)).map(|ran| (ran.rc(), ran.out()))
+        };
+        let began = std::time::Instant::now();
+        assert_eq!(sh("printf 'a\\n'", 20), Ok((0, "a".into())));
+        assert_eq!(sh("exit 0", 20), Ok((0, String::new())), "no such branch");
+        assert_eq!(sh("exit 128", 20), Ok((128, String::new())));
+        assert_eq!(sh("exec sleep 60", 1), Ok((124, String::new())));
+        // git is gone, and a helper that it left still holds its output.
+        assert_eq!(sh("sleep 60 & exit 0", 1), Ok((124, String::new())));
+        assert!(began.elapsed() < Duration::from_secs(40));
+        let none = peeked(Command::new("/nonexistent/git"), Duration::from_secs(1));
+        assert!(none.err().unwrap().contains("could not be run"));
+    }
+
     /// The push rides the cycle's kept folder, and carries the helper
     /// with the one origin: the ask names the cycle's row, wider than
     /// the reads by pull requests and the reading of issues, and no
@@ -9676,7 +9978,8 @@ mod tests {
         );
         assert!(
             said.contains(&format!(
-                "CALL -C /work/widget -c credential.helper= -c credential.helper=!{}/sandbox/tehas-git-credential https://github.com fetch --quiet --prune origin",
+                "CALL -C /work/widget {} -c credential.helper= -c credential.helper=!{}/sandbox/tehas-git-credential https://github.com fetch --quiet --prune origin",
+                PINS.join(" "),
                 d.path().display()
             )),
             "the fetch of origin, with the helper: {said}"

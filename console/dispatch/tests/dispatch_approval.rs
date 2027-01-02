@@ -62,17 +62,16 @@ fn ready_site(login: Option<&str>) -> tehas_ports::fake::World {
             let ev = credited_mark(&world, ready.clone(), login, AT, READY_PIN);
             world.ticket(7, |t| {
                 t.title("Seven")
-                    .text("Words.")
+                    .text(common::WORDS)
                     .mark(ready.clone())
                     .seeded(ev)
             })
         }
         None => world.ticket(7, |t| {
-            t.title("Seven").text("Words.").mark(ready.clone()).event(
-                Happened::Marked(ready.clone()),
-                None,
-                Some(At::new(AT)),
-            )
+            t.title("Seven")
+                .text(common::WORDS)
+                .mark(ready.clone())
+                .event(Happened::Marked(ready.clone()), None, Some(At::new(AT)))
         }),
     }
 }
@@ -160,7 +159,7 @@ fn an_outsiders_comment_one_written_after_the_label_and_one_edited_after_it_are_
     let ev = credited_mark(&world, ready.clone(), "alice", AT, READY_PIN);
     let site = world.ticket(7, |t| {
         t.title("Seven")
-            .text(&format!("![a]({A}/1111)"))
+            .text(&common::with_spec(&format!("![a]({A}/1111)")))
             .mark(ready)
             .seeded(ev)
             .note(
@@ -222,7 +221,7 @@ fn pr_site() -> tehas_ports::fake::World {
     let world = tehas_ports::fake::World::new();
     let _ = world.clone().ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(Mark::State(State::Question))
             .mark(Mark::State(State::NeedsPerson))
             .note(4001, "tehas-bot", At::new(AT), &park_body(&[" ", " "]))
@@ -349,7 +348,7 @@ fn a_ready_issue_past_the_history_read_starts_nothing_and_is_not_held() {
     let past = 2 * (tehas_ports::ALL_MAX.get() + 1);
     let site = world.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(ready.clone())
             .events(past, At::new(AT - 100_000))
             .seeded(ev)

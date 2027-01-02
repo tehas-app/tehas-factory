@@ -65,10 +65,9 @@ pub fn newest(x: &mut dyn Exec, url: &str) -> Result<Option<(String, String)>, S
         ..Cmd::new("timeout", fetch::tags(url))
     });
     if !done.ok {
-        let why = done.why.unwrap_or_else(|| {
-            let said = super::shown(&done.err, false);
-            format!("it was asked without an account, and git says {said}")
-        });
+        let asked = "it was asked without an account: ";
+        let ahead = if done.why.is_none() { asked } else { "" };
+        let why = format!("{ahead}{}", done.told());
         return Err(format!("{url} did not say which releases it has: {why}"));
     }
     version_pin::newest(&done.text()).map_err(|why| format!("{url}: {why}"))
@@ -596,6 +595,7 @@ mod tests {
             start: &start,
             uid: "1000",
             bash: "bash",
+            forget: &|_, _| panic!("nothing is to be forgotten"),
         };
         let models = ModelFile {
             json: serde_json::json!({}),
@@ -644,7 +644,7 @@ mod tests {
             said.came.push(update::Came {
                 name: "a".to_string(),
                 commit: commit.to_string(),
-                refusal,
+                refusal: refusal.map(tehas_core::plugin::state::Refusal::of),
             });
             said
         };
@@ -791,10 +791,13 @@ mod tests {
         tags(&mut f.x, &[(C, "v2.0.0-rc.1")]);
         let (got, _) = go(&mut f, (None, None), &mut unasked, &mut 0);
         assert_eq!(got.unwrap_err().0, 3);
-        f.x.on("ls-remote", fails("could not resolve host"));
+        f.x.on("ls-remote", fails("fatal: Could not resolve host: x"));
         let (got, _) = go(&mut f, (None, None), &mut unasked, &mut 0);
         let (rc, why) = got.unwrap_err();
-        assert!(rc == 1 && why.contains("could not resolve host"), "{why}");
+        assert!(
+            rc == 1 && why.contains("Could not resolve host (rest hidden)"),
+            "{why}"
+        );
         assert_eq!(f.file(), f.text);
     }
 

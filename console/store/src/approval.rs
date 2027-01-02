@@ -1,5 +1,5 @@
 //! The approval verbs: approval-record, approval-current, approval-view,
-//! approval-hosts, approval-consumed and approval-used. An
+//! approval-hosts and approval-consumed. An
 //! issue has at most one unused approval; the current one is the used row with the highest
 //! `used_by`. Order never depends on `at`, which mixes GitHub's clock with the
 //! host's.
@@ -20,7 +20,6 @@ pub enum Call {
     View { issue: i64, want: Option<i64> },
     Hosts,
     Consumed,
-    Used,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,13 +40,8 @@ pub struct Record {
     pub easy: bool,
     /// The label event a person's label start rests on, and the label's id:
     /// given together, with `--how approved` alone, and the row's proof is
-    /// `event`. For a comment start they hold the comment's id and the
-    /// label's id.
+    /// `event`.
     pub event: Option<(String, String)>,
-    /// The word to write the row's proof as: `event`, `host` or `comment`.
-    /// The claim gives it; left out, the proof is derived from `how` and the
-    /// event pair, as before.
-    pub proof: Option<&'static str>,
     /// The newest time of a granting label's event the start used up. Only
     /// a start on a label event gives it.
     pub consumed_through: Option<i64>,
@@ -56,7 +50,7 @@ pub struct Record {
     pub body_form: Option<&'static str>,
     /// The `at` of the root row a retry row rests on: given with
     /// `--how outage-retry` alone. The row's proof, event id and label id
-    /// are copied from that row, which must be a proven row; the retry row
+    /// are copied from that row, which must be a base; the retry row
     /// is no base of its own.
     pub rests_issue_at: Option<i64>,
 }
@@ -70,12 +64,14 @@ pub const MILLWRIGHT: &str = tehas_core::grammar::MILLWRIGHT;
 
 /// The keys `--input-file` may hold: what the cycle is given with the
 /// approval. Each list is a JSON array and `refresh_of` an object or null;
-/// the readers check the entries. `driver` is written only when it is
-/// `DRIVER`: no driver means classic, which is every record written before it
-/// existed.
+/// the readers check the entries. `driver` names the word of a start's
+/// driver: since 2.4 every start writes one, and a row that names none is
+/// from before it existed, which readers take as lean. The old driver's word
+/// is still accepted here and refused by the reader of starts. `driver_by` is written
+/// only when it is `BY_DEFAULT`: the host's default chose lean, and no label
+/// did.
 const INPUT_LISTS: [&str; 2] = ["links", "retry_context"];
 const INPUT_BOUND: u64 = tehas_core::file::READ_BOUND;
-const DRIVER: &str = "lean";
 /// The last edit of the text the start was decided on, an object: the cycle
 /// holds the one it reads to it.
 const LAST_EDIT: &str = tehas_core::approval::LastEdit::KEY;
@@ -83,6 +79,7 @@ const LAST_EDIT: &str = tehas_core::approval::LastEdit::KEY;
 /// label list read whole, and this approval answers it. Only true is
 /// written: a start without it may not take the label off.
 pub const ATTENTION: &str = "attention";
+const BY_DEFAULT: &str = tehas_core::driver::BY_DEFAULT;
 
 /// The kinds of approval a person gave, which a millwright or refresh start rests on.
 /// The host's approval is one of them. `outage-retry` is not: a retry row is no
@@ -128,7 +125,6 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
         "approval-consumed" => {
             Args::parse("approval-consumed", rest, &[], false).map(|_| Call::Consumed)
         }
-        "approval-used" => Args::parse("approval-used", rest, &[], false).map(|_| Call::Used),
         "approval-view" => Args::parse("approval-view", rest, &[("--attempt", Kind::Value)], true)
             .and_then(|a| {
                 Ok(Call::View {
@@ -177,7 +173,6 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
             ("--input-file", Kind::Value),
             ("--event-id", Kind::Value),
             ("--label-id", Kind::Value),
-            ("--proof", Kind::Value),
             ("--consumed-through", Kind::Value),
             ("--rests-issue-at", Kind::Value),
             ("--easy", Kind::Switch),
@@ -228,32 +223,6 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
         return Err(a.usage("--consumed-through", "is given only with --event-id"));
     }
     let body_form = a.word("--body-form", &[("raw", "raw")])?;
-    // The word the claim names for the row's proof. Left out, the proof is
-    // derived as before; given, it must fit the how and the event pair, so
-    // no caller writes a proof its row cannot mean.
-    let proof = a.strict("--proof", "event, host or comment", proof_word)?;
-    if let Some(w) = proof {
-        let use_event =
-            w == tehas_core::approval::PROOF_EVENT || w == tehas_core::approval::PROOF_COMMENT;
-        if use_event && event.is_none() {
-            return Err(a.usage(
-                "--proof",
-                &format!("{w} is given only with --event-id and --label-id"),
-            ));
-        }
-        if w == tehas_core::approval::PROOF_HOST && how != HOST {
-            return Err(a.usage("--proof", &format!("host is given only with --how {HOST}")));
-        }
-        if w == tehas_core::approval::PROOF_COMMENT && how != APPROVED {
-            return Err(a.usage(
-                "--proof",
-                &format!("comment is given only with --how {APPROVED}"),
-            ));
-        }
-        if w == tehas_core::approval::PROOF_COMMENT && consumed_through.is_some() {
-            return Err(a.usage("--consumed-through", "is given only with a label event"));
-        }
-    }
     // A retry row is no base of its own: it names the root row it rests on,
     // and the store copies the root's proof to it. Nothing else takes the flag.
     let rests_issue_at = a.strict("--rests-issue-at", "a Unix time", verbs::unix)?;
@@ -311,22 +280,10 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
         input,
         easy,
         event,
-        proof,
         consumed_through,
         body_form,
         rests_issue_at,
     })))
-}
-
-/// A proof word: one of the three `tehas_core::approval` names.
-fn proof_word(s: &str) -> Option<&'static str> {
-    [
-        tehas_core::approval::PROOF_EVENT,
-        tehas_core::approval::PROOF_HOST,
-        tehas_core::approval::PROOF_COMMENT,
-    ]
-    .into_iter()
-    .find(|w| *w == s)
 }
 
 /// The inputs as stored: the file's JSON object, with only the known keys and
@@ -344,11 +301,19 @@ fn read_input(path: &Path, issue: i64) -> Result<String, Fail> {
         } else if key == "refresh_of" {
             value.is_object() || value.is_null()
         } else if key == "driver" {
-            value == DRIVER
+            // The old driver's word stays accepted as an inert name: the
+            // store keeps the rows an upgrade brings, and the reader of
+            // starts is what refuses a record that names it.
+            value.as_str().is_some_and(|s| {
+                tehas_core::driver::Driver::named(s).is_some()
+                    || s == tehas_core::driver::CLASSIC_WORD
+            })
         } else if key == LAST_EDIT {
             value.is_object()
         } else if key == ATTENTION {
             value == &Value::Bool(true)
+        } else if key == "driver_by" {
+            value == BY_DEFAULT
         } else {
             return Err(bad(&format!(
                 "holds a key it may not: {}",
@@ -370,19 +335,16 @@ pub fn run(home: &Path, call: &Call) -> Result<String, Fail> {
         Call::View { issue, want } => view(home, *issue, *want),
         Call::Hosts => verbs::look(home, |c| hosts(home, c)),
         Call::Consumed => verbs::look(home, consumed),
-        Call::Used => verbs::look(home, used),
     }
 }
 
-/// What a row's proof is: the word the claim gave it, or the host's own
-/// start, a label event, or none. The words belong to
+/// What a row's proof is: the host's own start, a label event, or none. The words belong to
 /// `tehas_core::approval`.
 fn proof(r: &Record) -> Option<&'static str> {
-    r.proof.or(if r.how == HOST {
-        Some(tehas_core::approval::PROOF_HOST)
-    } else {
-        r.event.as_ref().map(|_| tehas_core::approval::PROOF_EVENT)
-    })
+    if r.how == HOST {
+        return Some(tehas_core::approval::PROOF_HOST);
+    }
+    r.event.as_ref().map(|_| tehas_core::approval::PROOF_EVENT)
 }
 
 /// `approval-consumed`: for each issue a start used up applications of, the
@@ -408,52 +370,6 @@ fn consumed(c: &Connection) -> Result<String, Fail> {
     Ok(line(
         "approval-consumed",
         &[("consumed", format!("[{}]", rows.join(",")))],
-    ))
-}
-
-/// `approval-used`: the comment ids of the approval comments that started
-/// something, lowest issue first. The rows are the ones recorded with the
-/// proof of a comment; a used comment id approves nothing again, even after
-/// a copy of the store is put back.
-/// Beside them, each issue's newest start: a comment written at or before
-/// it approves nothing.
-fn used(c: &Connection) -> Result<String, Fail> {
-    let mut q = c
-        .prepare(
-            "SELECT issue, event_id FROM approvals
-             WHERE proof = ?1 AND event_id IS NOT NULL AND used_at IS NOT NULL
-             ORDER BY issue, at",
-        )
-        .q()?;
-    let rows = q
-        .query_map([tehas_core::approval::PROOF_COMMENT], |r| {
-            Ok(obj(&[
-                ("issue", j(r.get::<_, i64>(0)?)),
-                ("id", j(r.get::<_, String>(1)?)),
-            ]))
-        })
-        .q()?
-        .collect::<Result<Vec<_>, _>>()
-        .q()?;
-    let mut q = c
-        .prepare("SELECT issue, started_at FROM cycles ORDER BY issue")
-        .q()?;
-    let starts = q
-        .query_map([], |r| {
-            Ok(obj(&[
-                ("issue", j(r.get::<_, i64>(0)?)),
-                ("at", j(r.get::<_, i64>(1)?)),
-            ]))
-        })
-        .q()?
-        .collect::<Result<Vec<_>, _>>()
-        .q()?;
-    Ok(line(
-        "approval-used",
-        &[
-            ("used", format!("[{}]", rows.join(","))),
-            ("starts", format!("[{}]", starts.join(","))),
-        ],
     ))
 }
 
@@ -553,7 +469,7 @@ pub(crate) fn record(home: &Path, r: &Record, body_form: Option<&str>) -> Result
             ));
         }
         // A retry row rests on its root: the row it names must stand and be
-        // proven, and its proof, event id and label id are the row's own. The
+        // a base, and its proof, event id and label id are the row's own. The
         // proof of a row is thus never what a caller gave for it alone. The
         // read is before the pruning below, and the pruning keeps the root.
         let root = match r.rests_issue_at {
@@ -580,11 +496,11 @@ pub(crate) fn record(home: &Path, r: &Record, body_form: Option<&str>) -> Result
                             &format!("there is no row to rest on at {}", t),
                         )
                     })?;
-                if !tehas_core::approval::proven(root.0.as_deref()) {
+                if !tehas_core::approval::base_proven(root.0.as_deref()) {
                     return Err(refuse(
                         "unproven",
                         r.issue,
-                        "the row it would rest on has no proof",
+                        "the row it would rest on has no proof a start may rest on",
                     ));
                 }
                 Some(root)
@@ -858,8 +774,8 @@ pub fn retain(c: &Connection, issue: i64) -> Result<(), Fail> {
 /// issue's newest consumed mark is not deleted: it is taken out of every
 /// start's reach instead, used and of no start, so no start, base or record
 /// reads it and the mark still says what a start used up. Older such rows
-/// go. A row of an approval comment is taken out of reach the same way and
-/// never goes: its comment id is what `approval-used` names.
+/// go. A row whose proof is `comment` is taken out of reach the same way and
+/// never goes: its comment's id stays on record.
 pub(crate) fn delete_used(c: &Connection, issue: i64, below: i64) -> Result<(), Fail> {
     let comment = tehas_core::approval::PROOF_COMMENT;
     let doomed =
@@ -1141,6 +1057,9 @@ pub fn view_of(answer: &Value, want: Option<i64>) -> Result<String, Fail> {
     }
     if !at_input("driver").is_null() {
         p.push(("driver", at_input("driver").to_string()));
+    }
+    if !at_input("driver_by").is_null() {
+        p.push(("driver_by", at_input("driver_by").to_string()));
     }
     if !at_input(LAST_EDIT).is_null() {
         p.push((LAST_EDIT, at_input(LAST_EDIT).to_string()));

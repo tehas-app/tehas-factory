@@ -1,6 +1,6 @@
 //! cycle-heartbeat and publish.
 
-use crate::live::{fail_writes, text, KEEP, LOST_AFTER};
+use crate::live::{fail_writes, text, KEEP, LOST_AFTER, UPDATED_AT};
 use crate::verbs_tests::*;
 use serde_json::Value;
 use std::fs::{self, File};
@@ -168,11 +168,12 @@ fn a_quiet_cycle_whose_lock_is_free_is_lost() {
     assert_eq!(v["cycles"], serde_json::json!([]));
     assert_eq!(v["last"]["status"], "lost");
     assert_eq!(v["last"]["running"], false);
-    assert_eq!(v["last"]["updatedAt"], 1010 + LOST_AFTER);
+    assert_eq!(v["last"][UPDATED_AT], 1010 + LOST_AFTER);
     assert_eq!(v["last"]["statusText"], "Building");
     let e: Value = serde_json::from_str(&read(&home, "endings.json")).unwrap();
     assert_eq!(
         e,
+        // Written out here: a reader of the views asks by this name.
         serde_json::json!([{"issue": 20, "status": "lost", "step": "build",
                             "startedAt": 1000, "updatedAt": 1010 + LOST_AFTER}])
     );
@@ -181,6 +182,62 @@ fn a_quiet_cycle_whose_lock_is_free_is_lost() {
     publish(&home, later + 500, &[]).unwrap();
     assert_eq!(read(&home, "running.json"), before);
     assert_eq!(count(&home, "endings"), 0);
+}
+
+// Harm: a factory with a cycle that has just begun is told as idle, and is
+// updated or stopped under it.
+#[test]
+fn a_cycle_is_in_the_view_from_the_moment_it_is_on_record() {
+    let home = home("publish-begun");
+    let (lock, attempt) = start_by(&home, 21, "alice", "approved", 1000);
+    let shown = |at: i64| -> Value {
+        publish(&home, at, &[]).unwrap();
+        serde_json::from_str(&read(&home, "running.json")).unwrap()
+    };
+    let begun = serde_json::json!({"cycles": [{"issue": 21, "running": true,
+        "status": "running", "step": "starting", "statusText": "", "startedAt": 1000,
+        "console": "console-21.txt", "attempt": attempt, "how": "approved", "by": "alice"}],
+        "last": null});
+    assert_eq!(shown(1000), begun);
+    let quiet = 1000 + LOST_AFTER + 1;
+    assert_eq!(shown(quiet), begun, "its lock is held");
+    drop(lock);
+    assert_eq!(shown(quiet - 1), begun, "not quiet for long enough");
+    let lost = shown(quiet);
+    assert_eq!(lost["cycles"], serde_json::json!([]));
+    let last = &lost["last"];
+    assert_eq!(
+        (&last["status"], &last["step"]),
+        (&"lost".into(), &"starting".into())
+    );
+    assert_eq!(last[UPDATED_AT], 1000 + LOST_AFTER);
+    // An end is an end, heard from or not.
+    end_at(&home, quiet + 1, 21, attempt, "failed", None);
+    let ended = shown(quiet + 1);
+    assert_eq!(ended["cycles"], serde_json::json!([]));
+    assert_eq!(ended["last"]["status"], "failed");
+
+    // Its first report changes neither the cycle nor its start.
+    let (_lock, attempt) = start_by(&home, 21, "alice", "approved", 2000);
+    let begun = shown(2000)["cycles"][0].clone();
+    beat(&home, 2030, 21, true, "running", "develop", "");
+    let heard = shown(2030)["cycles"][0].clone();
+    assert_eq!(
+        (&heard["step"], &heard[UPDATED_AT]),
+        (&"develop".into(), &2030.into())
+    );
+    for key in [
+        "issue",
+        "attempt",
+        "startedAt",
+        "running",
+        "how",
+        "by",
+        "console",
+    ] {
+        assert_eq!(begun[key], heard[key], "{key}");
+    }
+    assert_eq!(begun["attempt"], attempt);
 }
 
 /// A missing lock file is no proof that no one holds the lock: the cycle may
@@ -253,7 +310,7 @@ fn a_short_end_publishes_the_cycle_as_ended(
     assert_eq!(v["last"]["issue"], issue, "{mode}");
     assert_eq!(v["last"]["status"], word, "{mode}");
     assert_eq!(v["last"]["running"], false, "{mode}");
-    assert_eq!(v["last"]["updatedAt"], 1020, "{mode}");
+    assert_eq!(v["last"][UPDATED_AT], 1020, "{mode}");
     // The step and the notice of the last heartbeat the cycle sent are kept.
     assert_eq!(v["last"]["step"], "develop", "{mode}");
     assert_eq!(v["last"]["statusText"], "Writing the fix", "{mode}");
@@ -261,7 +318,7 @@ fn a_short_end_publishes_the_cycle_as_ended(
     assert_eq!(
         e,
         serde_json::json!([{"issue": issue, "status": word, "step": Value::Null,
-                            "startedAt": 1000, "updatedAt": 1020}]),
+                            "startedAt": 1000, (UPDATED_AT): 1020}]),
         "{mode}"
     );
     // Past LOST_AFTER with a free lock: the lost rule has nothing to relabel,
@@ -270,12 +327,12 @@ fn a_short_end_publishes_the_cycle_as_ended(
     let v: Value = serde_json::from_str(&read(&home, "running.json")).unwrap();
     assert_eq!(v["cycles"], serde_json::json!([]), "{mode}");
     assert_eq!(v["last"]["status"], word, "{mode}");
-    assert_eq!(v["last"]["updatedAt"], 1020, "{mode}");
+    assert_eq!(v["last"][UPDATED_AT], 1020, "{mode}");
     let e: Value = serde_json::from_str(&read(&home, "endings.json")).unwrap();
     assert_eq!(e.as_array().unwrap().len(), 1, "{mode}");
     assert_eq!(e[0]["status"], word, "{mode}");
     assert_eq!(e[0]["startedAt"], 1000, "{mode}");
-    assert_eq!(e[0]["updatedAt"], 1020, "{mode}");
+    assert_eq!(e[0][UPDATED_AT], 1020, "{mode}");
     // The short end writes its line of history, with the word of the end
     // (T11.3).
     assert_eq!(
@@ -517,6 +574,73 @@ fn a_marker_that_cannot_be_removed_is_named_as_a_removal() {
     assert!(line.starts_with("remove live/health.down: "), "{line}");
 }
 
+/// The harm: a page that anyone can open has the name of the account, in the path
+/// that a program put into a reason.
+#[test]
+fn no_text_of_a_published_report_names_the_home() {
+    let (home, _locks) = fixture_home();
+    let at = home.path().display().to_string();
+    let account = tehas_core::served::account().unwrap();
+    let account = account.display().to_string();
+    let texts = |status: &str| {
+        serde_json::json!({
+            "status": status,
+            "output": format!("holding: the limit cannot be read ({at}/state/limit.json)."),
+            "hold": format!("holding: {at}/a and {at}"),
+            "checks": {
+                "slice": {"hold": format!("holding: {at}/state/limit.json")},
+                "read": {"reason": format!("{at}/read-log/keys.log is gone; {at}/read/current.pem")},
+                "units": [at],
+                "mask": {"reason": format!("{account}/.config/tehas/env, ({account}")},
+            },
+        })
+        .to_string()
+    };
+    let file = home.path().join("report");
+    fs::write(&file, texts("warn")).unwrap();
+    let file = file.to_str().unwrap();
+    publish(&home, NOW, &["--health", file, "--dispatch", file]).unwrap();
+    for name in ["health.json", "dispatch.json"] {
+        let text = read(&home, name);
+        assert!(!text.contains(&at), "{name}: {text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let reason = "~/tehas/read-log/keys.log is gone; ~/tehas/read/current.pem";
+        assert_eq!(v["checks"]["read"]["reason"], reason);
+        assert_eq!(v["checks"]["units"][0], "~/tehas");
+        assert_eq!(v["checks"]["mask"]["reason"], "~/.config/tehas/env, (~");
+        assert_eq!(v["status"], "warn");
+    }
+}
+
+/// The harm: the driver's notice is cut to its length inside the name of the account, and
+/// anyone is served the rest of it.
+#[test]
+fn a_notice_that_is_cut_inside_the_home_names_no_piece_of_it() {
+    let home = home("beat-cut");
+    let (_lock, _) = start_by(&home, 41, "alice", "approved", 1000);
+    let account = tehas_core::served::account().unwrap();
+    let account = account.display().to_string();
+    let name_at = account.rfind('/').unwrap() + 1;
+    for within in 1..account.len() - name_at {
+        let front = "n ".repeat(200)[..300 - name_at - within].to_string();
+        let notice = format!("{front}{account}/x");
+        beat(
+            &home,
+            1000 + within as i64,
+            41,
+            true,
+            "running",
+            "build",
+            &notice,
+        );
+        publish(&home, NOW, &[]).unwrap();
+        let running = read(&home, "running.json");
+        assert!(running.contains("n n "), "{running}");
+        let piece = &account[..name_at + 1];
+        assert!(!running.contains(piece), "{within}: {running}");
+    }
+}
+
 #[test]
 fn a_report_that_is_not_an_object_writes_nothing() {
     let home = home("publish-bad");
@@ -614,19 +738,12 @@ fn a_rename_that_fails_fails_the_call_and_leaves_no_temp_file() {
 fn ends_of_a_finished_cycle_are_gone_when_a_write_fails() {
     // #62 is the running cycle -- quiet since 1_000_250 but its lock held, so
     // the lost rule does not touch it -- and the only cycle the rows keep. The
-    // views of #60 and #99 are two files no publish writes: #60 has a row and
-    // no heartbeat of the open attempt, and #99 has neither. Both are removals
-    // only, and they are what shows whether the removals ran before the writes
-    // or after them.
+    // views of #60 and #99 are two files no publish writes: #60 is approved and
+    // has never started, and #99 has no row at all. Both are removals only, and
+    // they are what shows whether the removals ran before the writes or after
+    // them.
     let home = home("publish-partial-write");
-    // A cycle of the store's record, ended or not, is a cycle the read finds
-    // only through a heartbeat of its open attempt: with none, it is no view at
-    // all, and its file is one publish must remove. The lock is what cycle-start
-    // asks for, and it is given up at once.
     approve(&home, 60, "alice", "approved");
-    let lock = hold(&home, 60);
-    ok_at(&home, 1_000_000, &["cycle-start", "60"]);
-    drop(lock);
     // #62 is the running cycle, its lock held to the end of the test.
     let (_held, _) = start_by(&home, 62, "alice", "approved", 1_000_200);
     beat(&home, 1_000_250, 62, true, "running", "build", "");
@@ -686,14 +803,11 @@ fn ends_of_a_finished_cycle_are_gone_when_a_write_fails() {
 }
 
 /// The store of `ends_of_a_finished_cycle_are_gone_when_a_write_fails`: #62
-/// running with its lock held, #60 a cycle with no heartbeat of its open
-/// attempt, and a view under live/cycles/ for each of 60, 62 and 99.
+/// running with its lock held, #60 approved and never
+/// started, and a view under live/cycles/ for each of 60, 62 and 99.
 fn partial_home(name: &str) -> (TestDir, Held) {
     let home = home(name);
     approve(&home, 60, "alice", "approved");
-    let lock = hold(&home, 60);
-    ok_at(&home, 1_000_000, &["cycle-start", "60"]);
-    drop(lock);
     let (held, _) = start_by(&home, 62, "alice", "approved", 1_000_200);
     beat(&home, 1_000_250, 62, true, "running", "build", "");
     fs::create_dir_all(Home::new(home.path()).live_dir().join("cycles")).unwrap();
@@ -891,7 +1005,7 @@ fn cycle_end_keeps_the_last_notice_and_step() {
     assert_eq!(v["last"]["status"], "handoff");
     assert_eq!(v["last"]["step"], "review");
     assert_eq!(v["last"]["statusText"], "Asked for a review");
-    assert_eq!(v["last"]["updatedAt"], 1020);
+    assert_eq!(v["last"][UPDATED_AT], 1020);
     let e: Value = serde_json::from_str(&read(&home, "endings.json")).unwrap();
     assert_eq!(e[0]["step"], Value::Null);
 }
@@ -906,13 +1020,22 @@ fn a_restarted_issue_does_not_show_its_earlier_attempt() {
     let (_lock, attempt) = start_by(&home, 40, "alice", "approved", 2000);
     publish(&home, 2000, &[]).unwrap();
     let v: Value = serde_json::from_str(&read(&home, "running.json")).unwrap();
-    assert_eq!(v, serde_json::json!({"cycles": [], "last": null}));
+    let c = &v["cycles"][0];
+    assert_eq!((&c["issue"], &c["startedAt"]), (&40.into(), &2000.into()));
+    assert_eq!(
+        (&c["step"], &c["statusText"]),
+        (&"starting".into(), &"".into())
+    );
+    assert_eq!(
+        (v["cycles"].as_array().unwrap().len(), &v["last"]),
+        (1, &Value::Null)
+    );
     // Its end is kept as lost, from when it was last heard from.
     let e: Value = serde_json::from_str(&read(&home, "endings.json")).unwrap();
     assert_eq!(
         e,
         serde_json::json!([{"issue": 40, "status": "lost", "step": "build",
-                            "startedAt": 1000, "updatedAt": 1010 + LOST_AFTER}])
+                            "startedAt": 1000, (UPDATED_AT): 1010 + LOST_AFTER}])
     );
     // An end with no heartbeat of its own carries nothing of the earlier one.
     end_at(&home, 2010, 40, attempt, "failed", None);

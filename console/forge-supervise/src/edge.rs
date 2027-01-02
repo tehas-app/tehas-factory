@@ -60,8 +60,8 @@ use tehas_adapter_api::typed::encode;
 use tehas_adapter_api::words::{self, scope_word};
 use tehas_core::text::{masked, posted};
 use tehas_ports::{
-    Act, Actor, At, BlueprintNo, Caller, Facts, Got, Mark, Outcome, Passing, ProjectId, Refusal,
-    Sent, Unread,
+    Act, Actor, At, BlueprintNo, Caller, ChangeDigest, ChangeFilter, ChangeStates, Facts, Got,
+    Mark, Outcome, Passing, ProjectId, Refusal, Sent, Unread,
 };
 
 use crate::args::{self, Call};
@@ -680,6 +680,55 @@ impl<'e> Upstream<'e> {
         }
     }
 
+    /// That the head branch of the change a merge names is the one of the
+    /// cycle's issue, in this project, asked of the site right before: the
+    /// number says who opened the change, not whose work it merges. A read
+    /// that does not name the change says no branch, so it refuses, and so does
+    /// one that does not read; one that failed ends the merge as it did, unsent.
+    fn own_branch(&mut self, issue: u64, args: &Item) -> Result<(), Denied> {
+        const NOT: rules::Why = rules::Why::MergeOwn;
+        let Some(tehas_ports::Write::MergeAs { no, .. }) = merges::write_of(args) else {
+            return Err(rules::Why::Unread.into());
+        };
+        // `Unread` would tell of a merge that may have been made.
+        let failed = |why| match why {
+            Outcome::Unread(_) => Denied::from(NOT),
+            why => unwritten(why).into(),
+        };
+        let lent = choose(&self.edge.who, Port::CodeHost);
+        // One number of the listing, without its text: a whole change may be
+        // more than a frame holds.
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            numbers: vec![no],
+            ..ChangeFilter::default()
+        };
+        let ask = encode(&(&filter, tehas_ports::ALL_MAX)).map_err(|_| NOT)?;
+        let got = self
+            .handle(Port::CodeHost, &lent)
+            .and_then(|on| self.call(Port::CodeHost, "changes", on, ask, &lent, None));
+        let item = match got {
+            Ok(End::Answer(item)) => item,
+            Ok(End::Outcome(why, _)) | Err(why) => return Err(failed(why)),
+        };
+        type Listed = Got<tehas_ports::Whole<ChangeDigest>>;
+        let found = match tehas_adapter_api::typed::decode::<Listed>(&item) {
+            Ok(Ok(found)) => found,
+            Ok(Err(why)) => return Err(failed(why)),
+            Err(_) => return Err(NOT.into()),
+        };
+        match found.items() {
+            [one]
+                if one.no == no
+                    && !one.from_fork
+                    && rules::branch_of_cycle(issue, one.head.as_str()) =>
+            {
+                Ok(())
+            }
+            _ => Err(NOT.into()),
+        }
+    }
+
     /// The merge's one call, its handle opened again where the journal took
     /// so long that the host connection went.
     fn send_merge(&mut self, ask: &Ask, args: Item, lent: &Lent) -> Result<End, Outcome> {
@@ -759,6 +808,12 @@ impl<'e> Upstream<'e> {
         };
         let op = planned.as_ref().map_or(rules::Op::Other, rules::Write::op);
         let mut state = held.hold()?;
+        // Before the handle: a merge that is not allowed asks the host nothing.
+        if let Err(item) = &planned {
+            if merges::is_merge(ask.port, &ask.method) {
+                held.may_merge(&state, item)?;
+            }
+        }
         // Opened once the state is held: a wait for it leaves no handle
         // on a host connection gone quiet.
         let handle = self.handle(ask.port, lent)?;
@@ -771,6 +826,21 @@ impl<'e> Upstream<'e> {
             return Err(why.into());
         }
         self.until = Some(until);
+        if let (true, Err(item)) = (merges::is_merge(ask.port, &ask.method), &planned) {
+            // It leaves the row a second: a slow read ends as a read.
+            self.until = Some(until - rules::LEAST - 1);
+            let own = self.own_branch(state.own, item);
+            self.until = Some(until);
+            if let Err(denied) = own {
+                self.until = None;
+                // The limit is of writes, and the read is asked without one:
+                // a site out of reach takes none of them.
+                if self.unserved || matches!(denied.0, Outcome::Unavailable { .. }) {
+                    state.uncount();
+                }
+                return Err(denied);
+            }
+        }
         let mut cause = None;
         let end = match planned {
             Ok(write) => {
@@ -803,6 +873,15 @@ impl<'e> Upstream<'e> {
         );
         if self.unserved && refused {
             state.uncount();
+        }
+        if (ask.port, ask.method.as_str()) == (Port::CodeHostWrites, "open-change") {
+            if let Ok(End::Answer(item)) = &end {
+                type Opened = Got<tehas_ports::Posted<tehas_ports::ChangeNo>>;
+                if let Ok(Ok(opened)) = tehas_adapter_api::typed::decode::<Opened>(item) {
+                    state.changes.insert(opened.id.get());
+                    self.edge.own.opened(state.own, opened.id.get());
+                }
+            }
         }
         end.map_err(|outcome| Denied(outcome, cause))
     }

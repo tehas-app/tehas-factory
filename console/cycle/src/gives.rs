@@ -11,11 +11,9 @@ use crate::caps;
 use crate::start::{is_record, record_value};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
 use tehas_core::call;
@@ -59,12 +57,6 @@ fn list_unread(why: &tehas_ports::Outcome) -> String {
     )
 }
 
-fn status_of(s: std::process::ExitStatus) -> i32 {
-    s.code()
-        .or_else(|| s.signal().map(|n| 128 + n))
-        .unwrap_or(127)
-}
-
 /// Why a verb gave no answer. Said on the issue, so it names no host path.
 #[derive(Debug, PartialEq)]
 pub enum NoAnswer {
@@ -100,33 +92,24 @@ fn ask(home: &Path, verb: &str, args: &[String]) -> Result<Value, NoAnswer> {
 
 fn ask_within(home: &Path, verb: &str, args: &[String], secs: u64) -> Result<Value, NoAnswer> {
     let bin = attach(home).ok_or(NoAnswer::NotInstalled)?;
-    let (mut reader, writer) = std::io::pipe().map_err(|_| NoAnswer::NotRun)?;
-    let child = {
-        let mut cmd = Command::new("timeout");
-        cmd.args(["-k", "2", &secs.to_string()])
-            .arg(&bin)
-            .arg(verb)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(writer.try_clone().map_err(|_| NoAnswer::NotRun)?)
-            .stderr(writer);
-        // The child holds no token: the environment is closed, as the
-        // fetch start's is, so no name of the caller rides the start. It
-        // is marked as the cycle's own, so it rides the cycles' socket.
-        tehas_core::attach_env::close(&mut cmd);
-        cmd.env(CYCLE_MARK, Socket::Cycle.name());
-        cmd.spawn()
-    };
-    let mut child = child.map_err(|_| NoAnswer::NotRun)?;
-    let mut out = String::new();
-    let _ = reader.read_to_string(&mut out);
-    let status = child.wait().map_err(|_| NoAnswer::NotRun)?;
-    // timeout's own statuses: 124 after TERM, 137 after the KILL of -k.
-    match status_of(status) {
-        0 => {}
-        124 | 137 => return Err(NoAnswer::TimedOut),
-        rc => return Err(NoAnswer::Exited(rc)),
+    let mut cmd = Command::new(&bin);
+    cmd.arg(verb).args(args);
+    // The child holds no token: the environment is closed, as the
+    // fetch start's is, so no name of the caller rides the start. It
+    // is marked as the cycle's own, so it rides the cycles' socket.
+    tehas_core::attach_env::close(&mut cmd);
+    cmd.env(CYCLE_MARK, Socket::Cycle.name());
+    let ran = call::read_grace(cmd, Duration::from_secs(secs), Duration::from_secs(2));
+    if ran.not_started() {
+        return Err(NoAnswer::NotRun);
     }
+    match ran.status {
+        Some(0) if !ran.unread => {}
+        // 137 is one that had to be ended by force, and with 124 a program says so itself.
+        None | Some(0 | 124 | 137) => return Err(NoAnswer::TimedOut),
+        Some(rc) => return Err(NoAnswer::Exited(rc)),
+    }
+    let out = ran.out + &ran.err;
     let line = out.trim_end_matches('\n');
     if line.contains('\n') {
         return Err(NoAnswer::Unusable);
@@ -202,9 +185,10 @@ fn take_within(
     for line in ran.err.lines().filter(|line| !line.is_empty()) {
         eprintln!("{}", tehas_core::mask::mask(line));
     }
-    // A call that outlived its bound was stopped by it: the refusal names the
-    // repository, the verb and the seconds waited on.
-    if ran.status.is_none() {
+    // A call that outlived its bound was stopped by it, and one whose answer was
+    // not read to its end has none: the refusal names the repository, the verb
+    // and the seconds waited on.
+    if ran.status.is_none() || (ran.ok() && ran.unread) {
         return Err(format!(
             "the issue's files could not be checked (attach: {verb} of {repo} gave no answer \
              within {secs} seconds)"
@@ -266,7 +250,7 @@ fn gives_no_dir(issue: u64, dir: &Path, approval: &str) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|_| unmade)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).map_err(|_| unmade)?;
     let manifest = dir.join("manifest.json");
-    let text = attach::manifest::nothing(&issue.to_string(), approval, false);
+    let text = attach::manifest::nothing(&issue.to_string(), approval);
     fs::write(&manifest, text).map_err(|_| unmade)?;
     fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).map_err(|_| unmade)?;
     Ok(())
@@ -565,16 +549,9 @@ pub fn image_labels(image: &str) -> String {
 
 /// A docker that does not answer is as one that does not say.
 fn inspect(image: &str, format: &str) -> Option<String> {
-    let out = Command::new("timeout")
-        .args([
-            "-k", "2", "10", "docker", "image", "inspect", "--format", format, image,
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    out.ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format", format, image]);
+    call::read_grace(cmd, Duration::from_secs(10), Duration::from_secs(2)).answer()
 }
 
 /// Whether a `tehas.rukas.polyfills` label names the issue-comments polyfill.
@@ -734,28 +711,18 @@ pub(crate) fn stands(how: &str, by: &str, allowed: &str) -> bool {
     how == "host" || events::allowed_in(allowed, by)
 }
 
-/// Whether a record rests on a person's approval [`base`] takes. A row
-/// whose proof is the word `comment` stands as a base only while the
-/// instance has comment approval on.
+/// Whether a record rests on a person's approval [`base`] takes.
 fn millwright_base(record: &str) -> bool {
     is_record(record)
         && record_value(Path::new(record))
-            .and_then(|r| {
-                base(
-                    &r,
-                    &env("TEHAS_ALLOWED_LABELERS"),
-                    tehas_core::settings::rules::switch(&env("TEHAS_COMMENT_APPROVAL"))
-                        .unwrap_or(false),
-                )
-            })
+            .and_then(|r| base(&r, &env("TEHAS_ALLOWED_LABELERS")))
             .is_some()
 }
 
 /// The person's approval a record rests on, {at, by, how, body_sha256}: its
 /// [`root`]. None for a missing record, a link, a shape it does not know, a
-/// row with no proof, a comment row while comment approval is off, or an
-/// account that does not stand on the list now ([`stands`]).
-fn base(r: &Value, allowed: &str, comment_approval: bool) -> Option<Value> {
+/// row with no proof, a row whose proof is a comment, or an account that does not stand on the list now ([`stands`]).
+fn base(r: &Value, allowed: &str) -> Option<Value> {
     let base = root(r, r.get("rests_on").unwrap_or(&Value::Null))?;
     let ok = shaped(base, "at", |s| {
         s.bytes()
@@ -763,7 +730,7 @@ fn base(r: &Value, allowed: &str, comment_approval: bool) -> Option<Value> {
     }) && shaped(base, "by", |s| {
         s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }) && shaped(base, "proof", |s| {
-        tehas_core::approval::base_proven(Some(s), comment_approval)
+        tehas_core::approval::base_proven(Some(s))
     }) && shaped(base, "body_sha256", |s| {
         s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     });
@@ -1006,7 +973,7 @@ mod tests {
             "body_sha256": "a".repeat(64), "refreshes": 1, "rests_on": person("alice")});
         for mut shape in [person("alice"), millwright, refresh] {
             shape["driver"] = json!("lean");
-            let got = base(&shape, "alice bob", true).expect("an approval");
+            let got = base(&shape, "alice bob").expect("an approval");
             assert_eq!(got["by"], "alice");
             assert_eq!(got["how"], "approved");
         }
@@ -1020,35 +987,26 @@ mod tests {
         let millwright = json!({"at": "2026-10-02T00:00:00Z", "by": "tehas-millwright", "how": "millwright",
             "body_sha256": "a".repeat(64), "rests_on": host.clone()});
         for shape in [host, millwright] {
-            let got = base(&shape, "alice", true).expect("an approval");
+            let got = base(&shape, "alice").expect("an approval");
             assert_eq!(got["how"], "host");
         }
-        assert!(base(&person("host"), "alice", true).is_none());
+        assert!(base(&person("host"), "alice").is_none());
     }
 
     #[test]
     fn an_approval_that_is_not_one_is_refused() {
-        assert!(base(&person("alice"), "bob", true).is_none());
-        assert!(base(&person("alice\n"), "alice", true).is_none());
-        assert!(base(&person("al ice"), "al ice", true).is_none());
-        assert!(base(
-            &json!({"how": "millwright", "rests_on": null}),
-            "alice",
-            true
-        )
-        .is_none());
-        assert!(base(
-            &json!({"how": "fixer", "rests_on": person("alice")}),
-            "alice",
-            true,
-        )
-        .is_none());
+        assert!(base(&person("alice"), "bob").is_none());
+        assert!(base(&person("alice\n"), "alice").is_none());
+        assert!(base(&person("al ice"), "al ice").is_none());
+        assert!(base(&json!({"how": "millwright", "rests_on": null}), "alice").is_none());
+        let fixer = json!({"how": "fixer", "rests_on": person("alice")});
+        assert!(base(&fixer, "alice").is_none());
         let mut odd = person("alice");
         odd["how"] = json!("millwright-tick");
-        assert!(base(&odd, "alice", true).is_none());
+        assert!(base(&odd, "alice").is_none());
         let mut short = person("alice");
         short["body_sha256"] = json!("abc");
-        assert!(base(&short, "alice", true).is_none());
+        assert!(base(&short, "alice").is_none());
     }
 
     /// Design step 5: a row of no proof is no base, a retry row is no base
@@ -1058,18 +1016,18 @@ mod tests {
         // The row of a store of before the proof, or of a claim of no event.
         let mut none = person("alice");
         none.as_object_mut().unwrap().remove("proof");
-        assert!(base(&none, "alice", true).is_none());
+        assert!(base(&none, "alice").is_none());
         // A retry row is no base of its own, with a root or without one.
         let mut retry = person("alice");
         retry["how"] = json!("outage-retry");
-        assert!(base(&retry, "alice", true).is_none());
+        assert!(base(&retry, "alice").is_none());
         retry["rests_on"] = person("alice");
-        assert_eq!(base(&retry, "alice", true).unwrap()["how"], "approved");
+        assert_eq!(base(&retry, "alice").unwrap()["how"], "approved");
         // The root must hold proof and stand on the list.
         let mut off = person("alice");
         off["how"] = json!("outage-retry");
         off["rests_on"] = person("mallory");
-        assert!(base(&off, "alice", true).is_none());
+        assert!(base(&off, "alice").is_none());
         let mut unproven = person("alice");
         unproven["how"] = json!("outage-retry");
         unproven["rests_on"] = {
@@ -1077,30 +1035,19 @@ mod tests {
             r.as_object_mut().unwrap().remove("proof");
             r
         };
-        assert!(base(&unproven, "alice", true).is_none());
+        assert!(base(&unproven, "alice").is_none());
         // The host's own row names no account to allow.
         let mut host = person("host");
         host["how"] = json!("host");
         host["proof"] = json!("host");
-        assert_eq!(base(&host, "", true).unwrap()["how"], "host");
+        assert_eq!(base(&host, "").unwrap()["how"], "host");
     }
 
-    /// With `TEHAS_COMMENT_APPROVAL=on` a person's comment row is a
-    /// base of its own.
     #[test]
-    fn a_comment_row_is_a_base_with_comment_approval_on() {
+    fn a_comment_row_is_no_base() {
         let mut said = person("alice");
         said["proof"] = json!("comment");
-        assert!(base(&said, "alice", true).is_some());
-    }
-
-    /// With the setting off a comment row is still no base, exactly
-    /// as before comment approval.
-    #[test]
-    fn a_comment_row_is_no_base_with_comment_approval_off() {
-        let mut said = person("alice");
-        said["proof"] = json!("comment");
-        assert!(base(&said, "alice", false).is_none());
+        assert!(base(&said, "alice").is_none());
     }
 
     /// A scratch directory of its own, with no program in it: a home with no
@@ -1510,7 +1457,7 @@ mod tests {
             ),
             Ok(())
         );
-        let nothing = attach::manifest::nothing("7", "null", false);
+        let nothing = attach::manifest::nothing("7", "null");
         assert_eq!(
             fs::read_to_string(dir.join("manifest.json")).unwrap(),
             nothing
@@ -1648,6 +1595,10 @@ mod tests {
     fn a_program_that_does_not_answer_in_time_is_told_from_one_that_answers_wrong() {
         let d = with_program("slow", "sleep 5");
         assert_eq!(ask_within(&d, "changed", &[], 1), Err(NoAnswer::TimedOut));
+        // Nor is it an answer while a program that it started may still say more.
+        let said = r#"sleep 20 & echo '{"api":1,"ok":true,"verb":"changed"}'"#;
+        let d = with_program("held", said);
+        assert_eq!(ask_within(&d, "changed", &[], 1), Err(NoAnswer::TimedOut));
         for (body, no) in [
             ("exit 124", NoAnswer::TimedOut),
             ("exit 3", NoAnswer::Exited(3)),
@@ -1776,6 +1727,21 @@ printf '%s\n' '{"api":1,"ok":true,"verb":"issue"}'
         );
     }
 
+    /// A fetch whose program answered while another still holds its output has not
+    /// answered.
+    #[test]
+    fn a_fetch_that_is_not_read_to_its_end_is_no_answer() {
+        let _held = crate::testenv::hold();
+        let d = scratch("held-child");
+        let bin = d.join("attach");
+        let said = r#"{"api":1,"ok":true,"verb":"issue"}"#;
+        let script = format!("#!/bin/sh\nsetsid sleep 4 &\necho '{said}'\n");
+        tehas_core::testing::write_exe(&bin, script).unwrap();
+        let got = take_within(&bin, "issue", &["7", "dir"], "{}", "1", 1);
+        let why = got.expect_err("half an answer was taken");
+        assert!(why.contains("gave no answer within 1 seconds"), "{why}");
+    }
+
     /// The cycle's checker is started marked as the cycle's, by both
     /// roads, the verbs that fetch nothing and the fetch: it rides the
     /// cycles' socket of the host and counts with the cycles, never the
@@ -1854,10 +1820,7 @@ printf '{"api":1,"ok":true,"verb":"%s"}\n' "$1"
                 continue;
             }
             let text = fs::read_to_string(path).expect("the source reads");
-            let body = text
-                .split("#[cfg(test)]\nmod tests")
-                .next()
-                .unwrap_or_default();
+            let body = tehas_core::testing::product_code(&text);
             for closer in closers {
                 closed.extend(body.matches(closer).map(|_| format!("{name}: {closer}")));
             }

@@ -123,7 +123,7 @@ fn parked_world() -> tehas_ports::fake::World {
     );
     site.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(Mark::State(State::Question))
             .mark(Mark::Project(
                 MarkName::new("needs-human-attention").unwrap(),
@@ -142,7 +142,10 @@ fn parked_world() -> tehas_ports::fake::World {
             )
     })
     .ticket(8, |t| {
-        t.title("Eight").text("Words.").mark(ready).seeded(asked)
+        t.title("Eight")
+            .text(common::WORDS)
+            .mark(ready)
+            .seeded(asked)
     })
 }
 

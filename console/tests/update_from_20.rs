@@ -74,7 +74,9 @@ fn a_2_0_console_that_crosses_with_a_follow_line_too_low_is_stopped_by_this_rele
     let r = cross(&h);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "PI_RUKAS_FOLLOW=release:0.16 follows a line");
-    has(&r.out, "set PI_RUKAS_FOLLOW=release:0.17,");
+    // Harm: the line to set comes first, and the older release that runs the
+    // update refuses it.
+    has(&r.out, "; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 (");
     has(
         &r.out,
         &h.instance_dir().join("instance.env").display().to_string(),
@@ -82,18 +84,61 @@ fn a_2_0_console_that_crosses_with_a_follow_line_too_low_is_stopped_by_this_rele
     has(&r.out, "nothing was switched");
     assert_eq!(current(&h), "versions/v2.0.1");
     // The line it names is the one that crosses.
-    instance_20(&mut h, "release:0.17");
+    instance_20(&mut h, "release:2.2");
     let r = cross(&h);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "PI_RUKAS_FOLLOW");
     assert_eq!(current(&h), "versions/v2.1.0");
 }
 
+/// The host's clone holds the pi-rukas followed, as a host that built its image
+/// from it does.
 #[test]
-fn lines_whose_newest_release_this_release_cannot_judge_still_cross_from_a_2_0_console() {
+fn a_commit_followed_that_is_too_old_stops_the_crossing_before_it_switches() {
+    let mut h = Host::new("from20");
+    for (version, crosses) in [("2.1.1", false), ("next", false), ("2.2.0", true)] {
+        home_20(&h);
+        h.rukas_clone(&"a".repeat(40));
+        let clone = h.home.join("repos/pi-rukas");
+        fs::create_dir_all(clone.join("extension")).unwrap();
+        let text = format!("{{\"version\": \"{version}\"}}\n");
+        fs::write(clone.join("extension/package.json"), text).unwrap();
+        let git = |args: &str| h.sh(&format!("git -C '{}' {args}", s(&clone)));
+        git("add extension/package.json");
+        git("commit -q --no-gpg-sign -m version");
+        let follow = format!("commit:{}", git("rev-parse HEAD").out.trim());
+        instance_20(&mut h, &follow);
+        // What install.sh asks on a host that runs from a checkout.
+        let models = h.instance_dir().join("models.json");
+        let listed = r#"{"providers": {"test-provider": {"apiKey": "unused", "models": [{"id": "test-model"}]}}}"#;
+        fs::write(models, listed).unwrap();
+        let found = h.sh("\"$TEHAS_SETTINGS_CMD\" update findings \"$(id -u)\"");
+        assert_eq!(found.rc, if crosses { 0 } else { 78 }, "{}", found.out);
+        if !crosses {
+            has(&found.out, "PI_RUKAS_FOLLOW names ");
+            // Harm: a refused value may be a secret put in the wrong place.
+            lacks(&found.out, &follow);
+        }
+        let r = cross(&h);
+        if crosses {
+            assert_eq!(r.rc, 0, "{}", r.out);
+            assert_eq!(current(&h), "versions/v2.1.0");
+            continue;
+        }
+        assert_eq!(r.rc, 78, "{}", r.out);
+        has(&r.out, "PI_RUKAS_FOLLOW names ");
+        lacks(&r.out, &follow);
+        has(&r.out, "; drop the line to follow the pin this release carries, or name a commit or branch of v2.2.0 or later, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 (");
+        has(&r.out, "nothing was switched");
+        assert_eq!(current(&h), "versions/v2.0.1");
+    }
+}
+
+#[test]
+fn lines_this_release_runs_or_cannot_judge_still_cross_from_a_2_0_console() {
     let mut h = Host::new("from20");
     let commit = format!("commit:{}", "a".repeat(40));
-    for follow in ["release:0", "release:1.0", "branch:main", commit.as_str()] {
+    for follow in ["release:2", "branch:main", commit.as_str()] {
         home_20(&h);
         instance_20(&mut h, follow);
         let r = cross(&h);

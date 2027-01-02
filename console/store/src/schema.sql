@@ -139,8 +139,9 @@ CREATE INDEX endings_recent ON endings (ended_at DESC);
 -- 3.4 approvals: one approval is one start. A used_at that is null is one
 -- start still owed. by_account is the actor of the labelled event, and
 -- body_sha256 is the text the approval binds to. input_json (v2) is what the
--- cycle is given with it: links, retry_context, refresh_of, and
--- driver when the start is not classic.
+-- cycle is given with it: links, retry_context, refresh_of, and the
+-- word of the start's driver. Since 2.4 every start names one; a row
+-- that names none is older, which readers take as lean.
 -- easy (v9) says a refresh start ran as an easy merge (#1031): a row of the
 -- same approval that says 1 has had the one easy merge that approval is owed,
 -- and no second one starts on it.
@@ -348,7 +349,10 @@ CREATE UNIQUE INDEX questions_comment ON questions (comment_id) WHERE withdrawn_
 -- written, which a line written late (a lost cycle's) has after its at;
 -- signalled (v30) is 1 when a signal stopped the cycle. reported (v31) is 1 on
 -- a line a cycle's report wrote, 0 on one the store wrote for a start with no
--- report: a refused start, tehas stop, a lost cycle.
+-- report: a refused start, tehas stop, a lost cycle. fault_class (v39) is whose
+-- fault the end was and retry (v39) whether a retry may help, as
+-- tehas_core::outcome::fault decides them; both NULL on an end with no such
+-- word and on every line from before v39.
 CREATE TABLE cycle_history (
   id INTEGER PRIMARY KEY,
   issue INTEGER NOT NULL, attempt INTEGER NOT NULL, at INTEGER NOT NULL,
@@ -360,7 +364,10 @@ CREATE TABLE cycle_history (
   step_number INTEGER, step_total INTEGER, round INTEGER,
   recorded_at INTEGER,
   signalled INTEGER NOT NULL DEFAULT 0 CHECK (signalled IN (0, 1)),
-  reported INTEGER NOT NULL DEFAULT 1 CHECK (reported IN (0, 1))
+  reported INTEGER NOT NULL DEFAULT 1 CHECK (reported IN (0, 1)),
+  fault_class TEXT
+    CHECK (fault_class IN ('model','provider','limit','platform','unknown')),
+  retry INTEGER CHECK (retry IN (0, 1))
 );
 CREATE INDEX cycle_history_issue ON cycle_history (issue, at);
 CREATE TABLE plan_history (

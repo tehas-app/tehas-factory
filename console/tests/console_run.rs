@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, link_exe, write_exe, GIT_BIN};
+use tehas_core::testing::{copy_exe, link_exe, write_exe};
 
 /// A tree as install.sh leaves it, a scratch home and the stubs. The
 /// instance names no GitHub App of its own (the shell's T_APP_WORLD=0): the
@@ -737,6 +737,44 @@ fn the_dead_writes_verb_refuses_both_its_old_words_with_plain_words_and_a_one() 
     h.untouched();
 }
 
+/// The old name draws nothing and reads nothing, with each flag it had, with
+/// live files to draw and with no home: one line on standard error, exit 0.
+#[test]
+fn the_dead_screen_says_one_line_and_draws_nothing_with_any_of_its_flags() {
+    let h = Host::new("top-dead");
+    h.no_instance();
+    let tehas = h.tehas();
+    let said = "tehas top: this command shows nothing any more, and its name goes in 3.0: \
+                tehas status shows the factory, its queue and its cycles, tehas console <issue> \
+                one cycle, and the system's own top the load of the host";
+    let each = || {
+        for words in [
+            "top",
+            "top --once",
+            "top --json",
+            "top --every 5",
+            "top --once --every 5",
+            "top --help",
+            "help top",
+        ] {
+            let r = h.sh(&format!("{tehas} {words} 2>/dev/null"));
+            assert_eq!(r.out, "", "{words} on standard output");
+            rc(&r, 0);
+            let r = h.sh(&format!("{tehas} {words} 2>&1 >/dev/null"));
+            rc(&r, 0);
+            assert_eq!(r.out, said, "{words} on standard error");
+        }
+    };
+    let live = tehas_core::home::Home::new(&h.home).live_dir();
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join("console-7.txt"), "one\n").unwrap();
+    each();
+    assert_eq!(entries(&live), 1, "the live files are as they were");
+    fs::remove_dir_all(&h.home).unwrap();
+    each();
+    h.untouched();
+}
+
 #[test]
 fn the_carried_check_word_answers_as_the_new_check_word_for_word_and_in_exit() {
     let h = Host::new("check-carry");
@@ -881,7 +919,7 @@ fn the_poll_is_given_what_a_shells_load_exports_no_more_and_no_fewer() {
             "refs/remotes/origin/main",
         ],
     ] {
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(&checkout)
             .args(args)
@@ -1002,6 +1040,7 @@ cases!(with_no_instance_env {
     tehasbot_health_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot health";
     tehasbot_status_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot status";
     tehasbot_mcp_serve_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot mcp serve";
+    tehasbot_read_serve_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot read serve";
     tehasbot_dispatch_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot dispatch";
     tehasbot_preview_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot preview";
     tehasbot_refresh_pr_50_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot refresh --pr 50";
@@ -1027,6 +1066,7 @@ cases!(with_a_setting_no_rule_allows {
     tehasbot_health_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot health";
     tehasbot_status_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot status";
     tehasbot_mcp_serve_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot mcp serve";
+    tehasbot_read_serve_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot read serve";
     tehasbot_dispatch_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot dispatch";
     tehasbot_preview_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot preview";
     tehasbot_refresh_pr_50_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot refresh --pr 50";
@@ -1052,6 +1092,7 @@ cases!(with_an_instance_file_that_ends_its_shell {
     tehasbot_health_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot health";
     tehasbot_status_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot status";
     tehasbot_mcp_serve_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot mcp serve";
+    tehasbot_read_serve_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot read serve";
     tehasbot_dispatch_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot dispatch";
     tehasbot_preview_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot preview";
     tehasbot_refresh_pr_50_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot refresh --pr 50";

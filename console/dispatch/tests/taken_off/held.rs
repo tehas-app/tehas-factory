@@ -43,22 +43,20 @@ fn by_carol(from: From, standing: Option<Standing>) -> Fake {
 /// less or none does not.
 #[test]
 fn a_hold_comment_of_an_account_off_the_list_counts_by_its_right() {
-    for from in [From::Epic, From::Comment] {
-        for (standing, want) in [
-            (None, "7 "),
-            (Some(Standing::None), "7 "),
-            (Some(Standing::Read), "7 "),
-            (Some(Standing::Triage), ""),
-            (Some(Standing::Write), ""),
-            (Some(Standing::Admin), ""),
-        ] {
-            let (started, out) = managed(&by_carol(from, standing), from);
-            assert_eq!(started, want, "{from:?} {standing:?}: {out}");
-        }
-        let named = "<!-- industry:hold by=carol -->";
-        let (started, out) = after_comment(from, "alice", 400, named);
-        assert_eq!(started, "", "{from:?}: {out}");
+    for (standing, want) in [
+        (None, "7 "),
+        (Some(Standing::None), "7 "),
+        (Some(Standing::Read), "7 "),
+        (Some(Standing::Triage), ""),
+        (Some(Standing::Write), ""),
+        (Some(Standing::Admin), ""),
+    ] {
+        let (started, out) = managed(&by_carol(From::Epic, standing), From::Epic);
+        assert_eq!(started, want, "{standing:?}: {out}");
     }
+    let named = "<!-- industry:hold by=carol -->";
+    let (started, out) = after_comment(From::Epic, "alice", 400, named);
+    assert_eq!(started, "", "{out}");
 }
 
 /// A right that could not be read is a doubt: the issue waits with its label
@@ -66,47 +64,42 @@ fn a_hold_comment_of_an_account_off_the_list_counts_by_its_right() {
 /// the comment. A listed account's own label gets past it.
 #[test]
 fn a_right_that_could_not_be_read_keeps_the_issue_waiting() {
-    for from in [From::Epic, From::Comment] {
-        for fault in [Fault::Forbidden, Fault::Timeout] {
-            let world = by_carol(from, Some(Standing::Read));
-            let site =
-                Faulty::new(FakeSite::new(&world)).on(Op::Identity(IdentityOp::Standing), fault);
-            let site = Arc::new(CleanIds::new(Arc::new(site)));
-            let (w, _served) = host_on(site, &world, &[from]);
-            manage(&w);
-            let out = w.poll().out;
-            assert_eq!(w.started(), "", "{from:?} {fault:?}: {out}");
-            assert!(!w.off(7, Mark::Act(Act::Approve)), "{from:?}: {out}");
-            has(&out, "whether that account may hold it could not be read");
-            has(&out, "by an account of TEHAS_ALLOWED_LABELERS gets past it");
-            lacks(&out, "industry:hold");
-            assert_eq!(said_of(&world, 7), Vec::<String>::new(), "{out}");
-            let now = tehas_core::time::now();
-            let ready = Mark::Act(Act::Approve);
-            let anew = credited_mark(&world, ready.clone(), "alice", now - 1, READY_PIN);
-            world.ticket(7, |t| t.mark(ready).seeded(anew));
-            let out = w.poll().out;
-            assert_eq!(w.started(), "7 ", "{from:?} {fault:?}: {out}");
-        }
+    for fault in [Fault::Forbidden, Fault::Timeout] {
+        let world = by_carol(From::Epic, Some(Standing::Read));
+        let site = Faulty::new(FakeSite::new(&world)).on(Op::Identity(IdentityOp::Standing), fault);
+        let site = Arc::new(CleanIds::new(Arc::new(site)));
+        let (w, _served) = host_on(site, &world, &[From::Epic]);
+        manage(&w);
+        let out = w.poll().out;
+        assert_eq!(w.started(), "", "{fault:?}: {out}");
+        assert!(!w.off(7, Mark::Act(Act::Approve)), "{out}");
+        has(&out, "whether that account may hold it could not be read");
+        has(&out, "by an account of TEHAS_ALLOWED_LABELERS gets past it");
+        lacks(&out, "industry:hold");
+        assert_eq!(said_of(&world, 7), Vec::<String>::new(), "{out}");
+        let now = tehas_core::time::now();
+        let ready = Mark::Act(Act::Approve);
+        let anew = credited_mark(&world, ready.clone(), "alice", now - 1, READY_PIN);
+        world.ticket(7, |t| t.mark(ready).seeded(anew));
+        let out = w.poll().out;
+        assert_eq!(w.started(), "7 ", "{fault:?}: {out}");
     }
 }
 
 /// An author the site does not name whole holds, and nobody is asked.
 #[test]
 fn a_hold_comment_of_an_author_the_site_does_not_name_counts() {
-    for from in [From::Epic, From::Comment] {
-        for no_id in [true, false] {
-            let world = site(from, &[600], &[(MILL, 100, true)]);
-            let mut ghost = credited(&world, "ghost");
-            if no_id {
-                ghost.id = None;
-            } else {
-                ghost.kind = AccountKind::Unknown;
-            }
-            said_by(&world, 7, ghost, 400, &[HOLD]);
-            let (started, out) = managed(&world, from);
-            assert_eq!(started, "", "{from:?} {no_id}: {out}");
+    for no_id in [true, false] {
+        let world = site(From::Epic, &[600], &[(MILL, 100, true)]);
+        let mut ghost = credited(&world, "ghost");
+        if no_id {
+            ghost.id = None;
+        } else {
+            ghost.kind = AccountKind::Unknown;
         }
+        said_by(&world, 7, ghost, 400, &[HOLD]);
+        let (started, out) = managed(&world, From::Epic);
+        assert_eq!(started, "", "{no_id}: {out}");
     }
 }
 
@@ -123,7 +116,7 @@ fn wide(blocked: bool) -> Fake {
         let e = credited_mark(&world, ready.clone(), MILL, now - 100, READY_PIN);
         let on = tehas_ports::Item::Ticket(first.clone());
         world = world.ticket(n, |t| {
-            let t = t.title("Part").text("Words.").author("alice");
+            let t = t.title("Part").text(WORDS).author("alice");
             let t = t.mark(ready.clone()).seeded(e);
             if blocked && n < 30 {
                 t.blocker(on)
@@ -253,7 +246,7 @@ fn a_hold_since_the_plan_label_keeps_a_finished_plan_from_its_start() {
         pins_saved(&w, &[(READY, READY_PIN), (plan_word, PLAN_PIN)]);
         let record = Home::new(&w.home).plan_start(7);
         std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-        let sum = plan_sum_of("Seven", "Words.");
+        let sum = tehas_dispatch::text::plan_sum_of("Seven", WORDS);
         let start = serde_json::json!({"by": "alice", "sum": sum, "event": event});
         std::fs::write(&record, start.to_string()).unwrap();
         let out = w.poll().out;
@@ -268,29 +261,24 @@ fn a_hold_since_the_plan_label_keeps_a_finished_plan_from_its_start() {
     }
 }
 
-/// The retry after an outage and the refine of a park: a hold since the
-/// approval spends each with one line, and one that was not read leaves each
-/// owed.
+/// The retry after an outage: a hold since the approval spends it with one
+/// line, and one that was not read leaves it owed.
 #[test]
 fn what_a_park_is_owed_starts_nothing_once_a_comment_holds_the_issue() {
-    for from in [From::Epic, From::Comment] {
-        for park in [OUTAGE, VAGUE] {
-            for (ago, goes) in [(Some(700), true), (Some(300), false), (None, false)] {
-                let (w, _served, world) = parked(from, READY, &[], park, &[], 0);
-                manage(&w);
-                match ago {
-                    Some(ago) => held_by_alice(&world, ago),
-                    None => world.fail_comments(7),
-                }
-                let out = w.poll().out;
-                let ran = w.started() == "7 " || w.plan_calls().contains('7');
-                assert_eq!(ran, goes, "{from:?} {} {ago:?}: {out}", park.1);
-                let owed = u64::from(ago.is_some());
-                assert_eq!(spent(&w), owed, "{from:?} {} {ago:?}: {out}", park.1);
-                let said = out.matches("a comment by 'alice' h").count();
-                assert_eq!(said, usize::from(ago == Some(300)), "{from:?}: {out}");
-            }
+    for (ago, goes) in [(Some(700), true), (Some(300), false), (None, false)] {
+        let (w, _served, world) = parked(From::Epic, READY, &[], OUTAGE, &[], 0);
+        manage(&w);
+        match ago {
+            Some(ago) => held_by_alice(&world, ago),
+            None => world.fail_comments(7),
         }
+        let out = w.poll().out;
+        let ran = w.started() == "7 ";
+        assert_eq!(ran, goes, "{ago:?}: {out}");
+        let owed = u64::from(ago.is_some());
+        assert_eq!(spent(&w), owed, "{ago:?}: {out}");
+        let said = out.matches("a comment by 'alice' h").count();
+        assert_eq!(said, usize::from(ago == Some(300)), "{out}");
     }
 }
 
@@ -430,7 +418,7 @@ fn starts_beside(waiting: u64, unread: bool) {
         let e = credited_mark(&world, ready.clone(), who, now - 100, READY_PIN);
         let on = on.clone();
         world = world.ticket(n, |t| {
-            let t = t.title("Part").text("Words.").author("alice");
+            let t = t.title("Part").text(WORDS).author("alice");
             let t = t.mark(ready.clone()).seeded(e);
             if n < 30 {
                 t.blocker(on)
@@ -442,22 +430,16 @@ fn starts_beside(waiting: u64, unread: bool) {
     if unread {
         world.fail_comments(30);
     }
-    let (w, _served) = host(&world, From::Comment);
+    let (w, _served) = host(&world, From::Label);
     w.t_approve(30, "host", "host", now - 50, &["--body-form", "raw"]);
     let out = w.poll().out;
     assert_eq!(w.started(), "30 ", "{waiting} {unread}: {out}");
 }
 
-/// The comments the poll did not read for an approval by comment, past its
-/// bound, are no doubt about a hold where nothing asks for one.
+/// No program manages the host, so nothing asks for a hold: neither a read of
+/// the comments that failed nor any number of issues beside it keeps the start.
 #[test]
-fn comments_past_the_bound_of_the_approvals_keep_no_other_start() {
-    starts_beside(19, false);
-    starts_beside(20, false);
-}
-
-/// Nor is a read of them that failed.
-#[test]
-fn comments_not_read_for_an_approval_keep_no_other_start() {
+fn a_start_of_the_host_waits_for_no_comments_where_no_program_manages_it() {
     starts_beside(0, true);
+    starts_beside(20, false);
 }

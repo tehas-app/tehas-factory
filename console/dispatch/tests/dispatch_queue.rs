@@ -23,7 +23,7 @@ fn tehas_blocked_alone_from_the_millwright_holds_the_issue_but_does_not_start_it
     let world = site
         .ticket(7, |t| {
             t.title("Seven")
-                .text("Words.")
+                .text(common::WORDS)
                 .marked(blocked.clone(), "tehas-bot")
                 .note(
                     10,
@@ -35,7 +35,7 @@ fn tehas_blocked_alone_from_the_millwright_holds_the_issue_but_does_not_start_it
         })
         .ticket(12, |t| {
             t.title("Twelve")
-                .text("Words.")
+                .text(common::WORDS)
                 .closed(tehas_ports::CloseReason::Done)
         });
     let w = World::new("queue-alone-millwright");
@@ -241,12 +241,15 @@ fn ready_two() -> tehas_ports::fake::World {
     );
     site.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(ready.clone())
             .seeded(asked.clone())
     })
     .ticket(8, |t| {
-        t.title("Eight").text("Words.").mark(ready).seeded(asked)
+        t.title("Eight")
+            .text(common::WORDS)
+            .mark(ready)
+            .seeded(asked)
     })
 }
 
@@ -292,6 +295,7 @@ fn a_dry_poll_on_an_aged_fault_starts_no_probe_and_keeps_the_hold() {
     assert_eq!(w.started(), "");
     lacks(&r.out, "start #");
     lacks(&r.out, "push probe");
+    has(&r.out, "would ask the sandbox whether it can push");
     assert_eq!(w.calls("systemd-run"), "");
     assert!(Home::new(&w.home).state(State::PushProbeRc).exists());
     assert_eq!(kept_fault(&w), text, "the dry poll touches no file");
@@ -430,7 +434,7 @@ const CHANGES: tehas_ports::fake::Op =
 /// The pin of the blocked label, by the id the served site gives its mark.
 const BLOCK_PIN: &str = "LA_act_block";
 
-const BLOCK_MARK: &str = tehas_core::label_pins::GRANTING[4];
+const BLOCK_MARK: &str = tehas_core::label_pins::GRANTING[3];
 
 /// `own` open pull requests of the factory from #60, the last with `last` as
 /// its body, beside the two ready issues.
@@ -664,11 +668,14 @@ fn ready_three_edited() -> tehas_ports::fake::World {
         READY_PIN,
     );
     let world = site.ticket(9, |t| {
-        t.title("Nine").text("Words.").mark(ready).seeded(asked)
+        t.title("Nine")
+            .text(common::WORDS)
+            .mark(ready)
+            .seeded(asked)
     });
     world.set_now(tehas_ports::At::new(tehas_core::time::now() - 30));
     for n in [7, 8, 9] {
-        world.edit_elsewhere(&world.key(n), "More words.", "alice");
+        world.edit_elsewhere(&world.key(n), &common::with_spec("More words."), "alice");
     }
     world
 }
@@ -711,7 +718,7 @@ fn six_blocked() -> tehas_ports::fake::World {
     (11..=16).fold(site, |w, n| {
         w.ticket(n, |t| {
             t.title("Later")
-                .text("Words.")
+                .text(common::WORDS)
                 .mark(blocked.clone())
                 .seeded(asked.clone())
                 .note(

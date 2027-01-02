@@ -246,6 +246,37 @@ fn plain(v: &J) -> J {
     })
 }
 
+/// The cause a failure names. Lean names none: of a failure of its own checks
+/// it is then the step and the names of what was red, from the last of them that
+/// was red. pi-rukas 3.0 to 3.4 name one check, so it says `ci:full`; the names of
+/// criteria are read where a driver gives them.
+fn cause(entry: &J, failure: &J) -> J {
+    let named = plain(failure.get("cause"));
+    if named != J::str("") || *failure.get("kind") != J::str("verify") {
+        return named;
+    }
+    let J::Arr(checks) = entry.get("gates").get("verify") else {
+        return named;
+    };
+    let Some(red) = checks.iter().rfind(|c| *c.get("kind") == J::str("red")) else {
+        return named;
+    };
+    let names = ["tiers", "criteria"]
+        .into_iter()
+        .flat_map(|k| match red.get(k) {
+            J::Arr(a) => a.as_slice(),
+            _ => &[],
+        });
+    let words: Vec<String> = std::iter::once(red.get("state"))
+        .chain(names)
+        .filter_map(|n| match plain(n) {
+            J::Str(s) if !s.is_empty() => Some(s),
+            _ => None,
+        })
+        .collect();
+    plain(&J::Str(words.join(":")))
+}
+
 /// A number of at least 0, as written; else 0.
 fn at_least_zero(v: &J) -> J {
     match v {
@@ -325,7 +356,7 @@ pub fn summary(ndjson: &Path, result: Option<(&Path, u64)>) -> String {
                     ("kind", plain(f.get("kind"))),
                     ("step", plain(f.get("step"))),
                     ("role", plain(f.get("role"))),
-                    ("cause", plain(f.get("cause"))),
+                    ("cause", cause(e, f)),
                 ]),
                 None => J::Null,
             },
@@ -521,6 +552,43 @@ mod tests {
                 r#""reviewHeld":false,"from":{"roles":"result","failure":"result"},"reasonJudged":true}"#
             )
         );
+    }
+
+    #[test]
+    fn a_failure_of_lean_s_checks_names_what_was_red() {
+        let d = TestDir::new("progress");
+        let log = file(&d, "e.jsonl", "");
+        let green = r#"{"state":"ci","kind":"green","tiers":null,"criteria":null}"#;
+        let red = r#"{"state":"ci","kind":"red","tiers":["full"],"criteria":["AC2","AC3"]}"#;
+        let tier = r#"{"state":"ci","kind":"red","tiers":["fast"],"criteria":null}"#;
+        for (kind, own, checks, want) in [
+            ("verify", "", red.to_string(), "ci:full:AC2:AC3"),
+            ("verify", "", format!("{red},{tier}"), "ci:fast"),
+            ("verify", "", format!("{red},{green}"), "ci:full:AC2:AC3"),
+            ("verify", "", green.to_string(), ""),
+            // A name that is empty, or is none, leaves no mark of its own.
+            (
+                "verify",
+                "",
+                red.replace(r#""full""#, r#""","full",7"#),
+                "ci:full:AC2:AC3",
+            ),
+            ("verify", "", String::new(), ""),
+            // Another failure is not of the checks, and a cause that is named stays.
+            ("process", "", red.to_string(), ""),
+            ("verify", "self-killed", red.to_string(), "self-killed"),
+        ] {
+            let result = file(
+                &d,
+                "r.json",
+                &format!(
+                    r#"{{"schemaVersion":5,"issues":[{{"issue":7,"failure":{{"kind":"{kind}","cause":"{own}","message":"m"}},"gates":{{"verify":[{checks}]}}}}]}}"#
+                ),
+            );
+            let s = summary(&log, Some((&result, 7)));
+            let want = format!(r#""role":"","cause":"{want}"}}"#);
+            assert!(s.contains(&want), "{kind} {own} {checks}: {s}");
+        }
     }
 
     #[test]

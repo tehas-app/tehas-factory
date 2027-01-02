@@ -6,12 +6,13 @@
 //! and issue are checked shapes; its reason is free text, masked, then cut.
 
 use crate::args::{Args, Shape};
-use crate::tools::{Dirs, ToolError};
+use crate::error::{self, Fault, ReadError, SourceFile};
+use crate::tools::Dirs;
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
-use tehas_core::mask::mask;
+use tehas_core::mask::mask_cut;
 
 pub const FILE: &str = "dispatch.log";
 /// The most decisions one answer holds.
@@ -236,15 +237,8 @@ pub fn tool() -> Value {
     })
 }
 
-fn bad(why: &str) -> ToolError {
-    ToolError::BadArgs(why.to_string())
-}
-
-fn file_error(why: &str) -> ToolError {
-    ToolError::File {
-        file: FILE.into(),
-        why: why.into(),
-    }
+fn unread(fault: Fault) -> ReadError {
+    SourceFile::Log(FILE.into()).bad(fault)
 }
 
 /// What `factory_decisions` takes: the most decisions of an answer.
@@ -254,25 +248,23 @@ pub struct DecisionsArgs {
 }
 
 impl DecisionsArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         let limit = match args.shape() {
             Shape::Nothing => LIMIT_DEFAULT,
             Shape::Object => {
                 if let Some(k) = args.keys().find(|k| *k != "limit") {
-                    return Err(bad(&format!(
-                        "{k} is not an argument; limit is the only one"
-                    )));
+                    return Err(error::unknown(k, "; limit is the only one"));
                 }
                 if args.has("limit") {
                     args.get("limit")
                         .whole()
                         .filter(|n| (1..=LIMIT_MAX).contains(n))
-                        .ok_or_else(|| bad(&format!("limit is from 1 to {LIMIT_MAX}")))?
+                        .ok_or_else(|| error::range("limit", LIMIT_MAX))?
                 } else {
                     LIMIT_DEFAULT
                 }
             }
-            Shape::Other => return Err(bad("the arguments are an object")),
+            Shape::Other => return Err(error::not_object(error::AN_OBJECT)),
         };
         Ok(DecisionsArgs { limit })
     }
@@ -307,7 +299,7 @@ impl From<DecisionsAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<DecisionsAnswer, ToolError> {
+pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<DecisionsAnswer, ReadError> {
     let limit = asked.limit;
     let (text, whole) = tail(&dirs.logs.join(FILE))?;
     let mut last: VecDeque<Decision> = VecDeque::new();
@@ -323,7 +315,7 @@ pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<DecisionsAnswer
             time: d.time.to_string(),
             decision: d.word.to_string(),
             issue: d.issue,
-            reason: mask(d.reason).chars().take(REASON_MAX).collect(),
+            reason: mask_cut(d.reason, REASON_MAX),
         })
         .collect();
     Ok(DecisionsAnswer { decisions, whole })
@@ -331,30 +323,24 @@ pub(crate) fn call(dirs: &Dirs, asked: &DecisionsArgs) -> Result<DecisionsAnswer
 
 /// The last `TAIL_BYTES` of a plain file, never one through a link, from its
 /// first whole line, and whether that is the whole file.
-fn tail(path: &std::path::Path) -> Result<(String, bool), ToolError> {
-    let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            file_error("is not written yet")
-        } else {
-            file_error("could not be read")
-        }
-    })?;
+fn tail(path: &std::path::Path) -> Result<(String, bool), ReadError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| unread(Fault::opening(e)))?;
     if !meta.file_type().is_file() {
-        return Err(file_error("is not a plain file"));
+        return Err(unread(Fault::NotPlain));
     }
-    let mut f = std::fs::File::open(path).map_err(|_| file_error("could not be read"))?;
+    let mut f = std::fs::File::open(path).map_err(|_| unread(Fault::Unreadable))?;
     // The file opened is the one checked, not a link put in its place since.
-    let opened = f.metadata().map_err(|_| file_error("could not be read"))?;
+    let opened = f.metadata().map_err(|_| unread(Fault::Unreadable))?;
     if opened.dev() != meta.dev() || opened.ino() != meta.ino() || !opened.is_file() {
-        return Err(file_error("is not a plain file"));
+        return Err(unread(Fault::Replaced));
     }
     let start = opened.len().saturating_sub(TAIL_BYTES);
     f.seek(SeekFrom::Start(start))
-        .map_err(|_| file_error("could not be read"))?;
+        .map_err(|_| unread(Fault::Unreadable))?;
     let mut bytes = Vec::with_capacity(opened.len().min(TAIL_BYTES) as usize);
     f.take(TAIL_BYTES)
         .read_to_end(&mut bytes)
-        .map_err(|_| file_error("could not be read"))?;
+        .map_err(|_| unread(Fault::Unreadable))?;
     let from = if start == 0 {
         0
     } else {

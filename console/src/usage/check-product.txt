@@ -6,31 +6,45 @@ Usage:
   tehas check-product --sandbox   the same, then run the product's gates on a
                                   fresh clone in the sandbox image
 
-The checks, on the commit origin's default branch points at, since a cycle
-reads only what is committed there:
+The checks, on the commit that cycles start from, the tip of TEHAS_BRANCH as
+the checkout last fetched it, or of origin's default branch where that is not
+set, since a cycle reads only what is committed there:
   origin    the checkout is a clone of TEHAS_REPO
-  default   origin/HEAD is set, so the default branch is known locally
+  default   the branch that cycles start from is in the checkout: TEHAS_BRANCH,
+            or the default branch, which origin/HEAD names
   agents    AGENTS.md is there
-  gate      .pi/verify-cmd has a line that is not empty or a comment
+  gate      .pi/verify-cmd has a line that is not empty or a comment. When there
+            is a .pi/work.json, it is JSON of version 1, and its verify.fast
+            and verify.full, the checks of a cycle, are texts
   model     .pi/settings.json, when the product has one, names a model the
             instance's models.json lists
+            (a failure only where the host's settings of Pi trust every
+            project; else no cycle reads that file, and the line is a note)
   install   what a cycle installs before it starts: the first command of
             .pi/install-cmd, else one install for each lockfile at the root
             or one directory down (bun.lock, package-lock.json, Cargo.lock
             and the others of tehas_core::install). Never a failure without
             --sandbox
 
---sandbox clones the checkout's origin/HEAD into $TEHAS_HOME/tmp/<name>, the
+One line more, a note and no check, where TEHAS_CYCLE_MERGE is on and
+.pi/work.json there says "autoMerge": true:
+  merge     a cycle may merge into that branch. Whether the branch requires
+            status checks is not looked at; the manual says how to see it, in
+            /new-project#before-a-cycle-may-merge
+
+--sandbox clones that commit into $TEHAS_HOME/tmp/<name>, the
 repository name of TEHAS_REPO. The clone is made as a cycle's workspace is:
-the default branch at origin's tip and
-TEHAS_CLONE_DEPTH commits of its history, with origin/<default branch> and
-origin/HEAD set, then a work branch with one
-empty commit, so a gate that diffs against origin/main finds its base and a
-change of nothing. In the image, as this user, it runs the install at the
+that branch alone and TEHAS_CLONE_DEPTH commits of its history, with
+origin/<branch> and origin/HEAD set, then a work branch with one empty commit,
+so a gate that diffs against origin/<branch> finds its base and a change of
+nothing. In the image, as this user, it runs the install at the
 root of the clone, then, in a worktree of the clone as pi-rukas makes one,
-.pi/worktree-setup when there is one, the first command of
-.pi/verify-cmd-full (else .pi/verify-cmd) and, when there is one, of
-.pi/smoke-cmd. An install that fails, or a tool the image lacks, fails the
+.pi/worktree-setup when there is one, then verify.fast and verify.full of
+.pi/work.json, as a cycle does, and last the first command of .pi/smoke-cmd
+when there is one. Where .pi/work.json names neither, or is not there, it
+runs the first command of .pi/verify-cmd-full (else .pi/verify-cmd) in their
+place. A .pi/work.json that cannot be read fails the gate check and runs no
+gate. An install that fails, or a tool the image lacks, fails the
 install check and runs no gate. Both containers get the limits a cycle's
 container gets on this host, in tehas.slice. The gates may run for
 TEHAS_VERIFY_TIMEOUT seconds; a container still running then is killed and
@@ -44,4 +58,4 @@ failed; 64 a wrong argument; 78 the instance settings are missing or
 malformed, or with --sandbox the slice cannot be used.
 
 Instance settings (lib/config.sh): TEHAS_REPO, required; TEHAS_WORK_REPO,
-derived. --sandbox also uses PI_ENSEMBLE_IMAGE and TEHAS_VERIFY_TIMEOUT.
+derived; TEHAS_BRANCH, else the default branch. --sandbox also uses PI_ENSEMBLE_IMAGE and TEHAS_VERIFY_TIMEOUT.

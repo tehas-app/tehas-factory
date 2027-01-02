@@ -13,8 +13,7 @@ server reads the runs of the last 30 days and the outcomes of the year from
 it.
 
 This is about how the factory works, not about the product: nothing in it says
-what changed in which file. It is not the visitor analytics of
-`TEHAS_SITE_ANALYTICS_SRC`, which counts visits to the pages.
+what changed in which file, and nobody's visit to the pages is counted.
 
 ## What is recorded, and when
 
@@ -75,7 +74,9 @@ seconds and durations are seconds, as integers, except `runner_ms` and
 `run_roles.ms`, which are milliseconds.
 
 `PRAGMA user_version` is the schema version, today 8. Within one version
-columns are only added. A change of a column's meaning, or a column removed,
+columns are only added: 2.4 added `runs.fault_class` and `runs.retry` within
+8, and a file of schema 8 without them gets them the first time it is opened,
+NULL on every run there. A change of a column's meaning, or a column removed,
 raises the version. Schema 5 removed `samples.watts`, which nothing writes
 since energy use left core in 2.0. Schema 6 removes `runs.contractor_id`:
 outsource was dropped in 2.0, and no release ever wrote a value there.
@@ -219,6 +220,15 @@ call; one that a caller killed during the call leaves is removed by
 | `driver` | The driver the start's approval bound: `classic` or `lean`. NULL where the approval holds no driver or another word, on every run from before the column, and on a planning turn. NULL reads as classic | 3 |
 | `tool_calls`, `tool_errors` | The result's `usage.toolCalls` and `usage.toolErrors`: the tool calls the run's children started, a codemode script's nested calls included, and those that ended in an error. NULL where the result has none: a pi-rukas before v0.14.66 (`features.usageTools`), a result that could not count them, a planning turn | 4 |
 | `result_driver` | The result's `driver`: the engine that ran the issue, `classic` or `lean`, beside `driver`, the one the approval bound. NULL where the result names none or another word | 4 |
+| `fault_class` | Whose fault the end was: `model`, `provider`, `limit`, `platform` or `unknown`, by the table of [the factory API](/api#whose-fault-it-was) from the run's own columns. A `cap` or `failure_kind` that the history lacks comes from the runner's result, so the word can differ there from the one of `tehas history --json`. Every `failed` run has one, a `handoff` or `parked` run only `provider`. NULL on any other end, on a planning turn and on every run from before the column. Nothing gives `platform` yet | 8 |
+| `retry` | 1 when a retry may help (`provider`, `platform`), 0 when not. Advice to a reader: it starts nothing. NULL where `fault_class` is | 8 |
+
+The `driver` column holds `classic` rows from releases before 2.4, when
+classic was a driver. Those rows are read as history, and the CHECK that
+accepts the two words stays for their sake: an old row is stored, read and
+counted like any other, and no later cleanup may take `classic` from it. A
+new row never gets `classic`: lean has been the only driver since 2.4, and
+every start since then names its driver in its approval.
 
 The outcome of a work run, the first row that matches, top to bottom.
 `tehas_core::outcome::end` decides it:
@@ -240,8 +250,10 @@ longer had the session, `refused` when no turn ran, and `failed` otherwise.
 
 ### run_steps
 
-The steps of a run, from the result's `steps`, else from the `step-started`
-lines of the runner's progress log.
+The steps of a run, with their times, in the order they ran: of a lean run from
+the driver's own record, else from the result's `steps`, else from the
+`step-started` lines of the runner's progress log. A time the record does not
+hold is NULL, and a step that never ended has no `seconds`.
 
 | Column | Source | Since |
 | --- | --- | --- |
@@ -294,6 +306,10 @@ reader will not take is no row: one the runner marks `unstable`, one of another
 issue, one that named no milliseconds or milliseconds of more than three runs of
 `TEHAS_VERIFY_TIMEOUT`, or the rows past the 500th of one cycle. A database made
 before schema 2 holds no rows.
+
+**Do not count on rows from a cycle of 2.4.** The lines were written by the driver that 2.4
+took out, and lean is not known to write them. A cycle without them has no row here, and
+NULL in `gate_runs` and `gate_ms`.
 
 ### issue_events
 
@@ -355,9 +371,8 @@ and `dispatch` for a work run, `progress`, `result` and `dispatch` for a
 planning turn). A log belongs to a run by the time in its name. The
 failure cause is as stored, which is masked. A planning session also has
 `filed`, `[{"issue":N,"url":"..."}]`, the issues that turn filed, read from
-`~/tehas/state/refined.jsonl`: one line per issue a refining session filed,
-`{at, source, filed, url}`, written when the host files it, the last 500 lines
-kept. A session's are the lines whose `source` is the session's issue and whose
+`~/tehas/state/refined.jsonl`: one line per issue that a planning session filed,
+`{at, source, filed, url}`. Nothing writes to it any more. A session's are the lines whose `source` is the session's issue and whose
 `at` falls from its start to two minutes after its end. It is left out when
 there are none. A line of another shape, or of a hundred thousand bytes or
 more, is skipped, and a file that is not a plain file, or one past a MiB, is
@@ -467,15 +482,18 @@ commands of the gate) are masked by the console's rules before they are filtered
 and cut. `tehas-cycle` does so for its line of history and its progress summary,
 and the analytics for what they read themselves. A secret is found by its shape,
 or by its value: as it is, with other line ends (returns), or with the escapes
-of a JSON text, also of one inside another. A value of several lines is not
-found when its line ends became spaces, were dropped or indented, or when one
-line of it stands alone. Neither is an encoded value: [what the mask does not
-catch](/host#what-the-mask-reads) is on the host's page. The branch, the pull
-request's address and the ids of the build are filtered to plain characters and
-not masked; of these the database keeps the pull request's number, the build's
-commit, and the build's version, which it masks. A name that is hidden whole is
-`withheld`, and a second role of that name `withheld-2`, so the step, the
-failure and the usage still count. Of a long text only the start is read. Rows
+of a JSON text, also of one inside another. One line of a value of several lines is
+not found when it stands alone. Neither is an encoded value: [what the mask does not
+catch](/host#what-the-mask-reads) is on the host's page. The branch and the pull
+request's address are filtered to plain characters and not masked; of these the
+database keeps the pull request's number. The build's commit is kept where it is one,
+and its version is masked. A word is given whole or not at
+all: one in which the mask hides something is `withheld`. In a failure cause what the
+mask hides is shown as `***`. A word, and a cause after that, is `withheld` when it
+holds a secret's value once both are filtered alike, also with spaces, tabs, line
+ends or signs between its characters, while at least eight characters of the value
+are left by that. A second role of that name is `withheld-2`, so the step,
+the failure and the usage still count. Of a long text only the start is read. Rows
 written by an earlier release stay as they are.
 
 What was agreed with the program that archives the factories' runs (tehas #377):

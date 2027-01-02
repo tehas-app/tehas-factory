@@ -179,12 +179,7 @@ fn a_test_clock_that_is_no_unix_time_stops_a_debug_build_and_a_release_build_ign
     let w = World::new("bad-clock");
     arm_site(&w);
     w.status();
-    for cmd in [
-        "tehas status",
-        "tehas status --json",
-        "tehas top --once",
-        "tehas top --json",
-    ] {
+    for cmd in ["tehas status", "tehas status --json"] {
         let r = w.sh(&format!(
             "TEHAS_STORE_TEST_NOW=soon {}",
             root().join("bin").join(cmd).display()
@@ -300,9 +295,19 @@ fn status_json_a_fresh_idle_factory_one_object_of_the_promised_shape() {
     assert_eq!(
         field(
             &v,
-            &["state", "stale", "reasons", "paused", "limit", "running", "demand", "hold"]
+            &[
+                "state",
+                "stale",
+                "reasons",
+                "paused",
+                "limit",
+                "running",
+                "runningKnown",
+                "demand",
+                "hold"
+            ]
         ),
-        json!({"state":"pass","stale":false,"reasons":[],"paused":{"local":false,"label":false},"limit":{"state":"none"},"running":[],"demand":{"waiting":0},"hold":null})
+        json!({"state":"pass","stale":false,"reasons":[],"paused":{"local":false,"label":false},"limit":{"state":"none"},"running":[],"runningKnown":true,"demand":{"waiting":0},"hold":null})
     );
     assert!(v["age"].as_f64().unwrap() < 60.0, "{v}");
 }
@@ -430,6 +435,32 @@ fn status_json_a_busy_factory_lists_its_running_cycles() {
         "\"number\""
     );
     shape(&r.out);
+}
+
+// Harm: a factory with a cycle that has just begun is told as idle, and is
+// updated or stopped under it.
+#[test]
+fn a_cycle_on_record_that_was_not_heard_from_yet_is_running() {
+    let w = World::new("json-begun");
+    arm_site(&w);
+    let r = w.store_locked(12, &["cycle-start", "12", "--by-hand"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let r = status_then(&w, &[]);
+    has(&r.out, "#12 running, step starting, started ");
+    let r = w.summary(&["--json"]);
+    shape(&r.out);
+    let v = json_of(&r);
+    assert_eq!(v["runningKnown"], true);
+    let rows = v["running"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{v}");
+    let row = &rows[0];
+    assert_eq!(row["issue"], 12);
+    assert_eq!(row["status"], "running");
+    assert_eq!(row["progress"]["step"], "starting");
+    assert!(
+        row["since"].is_string() && row.get("updatedAt").is_none(),
+        "{row}"
+    );
 }
 
 #[test]

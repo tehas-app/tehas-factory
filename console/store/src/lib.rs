@@ -101,7 +101,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: store init [--force] [--version <v> --commit <sha> --instance <name> --repo <owner/name>] [--json|--say] | migrate --backup <dir> [--json|--say] | migrate --dry-run [--backup <dir>] [--json] | check [--json] | batch | cycle-start | cycle-image | cycle-end | cycle-show | settings-view | cycle-note | cycle-stop-asked | cycle-heartbeat | publish | park | park-show | park-retry | park-told | question-asked | question-known | question-adopt | question-answered | answer-record | answer-drop | question-show | question-list | approval-record | approval-current | approval-view | plan-begin | plan-answer | plan-end | plan-wait | plan-note | plan-show | plan-view | history-show | backup | copy | prune | sweep-locks | locks-held | upkeep | poll-record | poll-show | poll-idle | poll-begin | link-record | project-pin";
+const USAGE: &str = "usage: store init [--force] [--version <v> --commit <sha> --instance <name> --repo <owner/name>] [--json|--say] | migrate --backup <dir> [--json|--say] | migrate --dry-run [--backup <dir>] [--json] | check [--json] | batch | cycle-start | cycle-image | cycle-end | cycle-show | cycles-started | settings-view | cycle-note | cycle-stop-asked | cycle-heartbeat | publish | park | park-show | park-retry | park-told | question-asked | question-known | question-adopt | question-answered | answer-record | answer-drop | question-show | question-list | approval-record | approval-current | approval-view | plan-begin | plan-answer | plan-end | plan-wait | plan-note | plan-show | plan-view | history-show | backup | copy | prune | sweep-locks | locks-held | upkeep | poll-record | poll-show | poll-idle | poll-begin | link-record | project-pin";
 
 /// The longest a value the caller passes may be. The four come from an
 /// instance's settings and a checkout's git, not from a container.
@@ -522,13 +522,13 @@ fn migrate(file: &Path, dir: &Path, settings: &Settings, now: i64) -> Result<Str
     // made leaves the store exactly as it was -- no schema, no version, no row.
     // It holds the database as the verb found it, under the name the answer
     // gives, which is the copy whose bytes predate whatever the step does next.
-    let reported = db::backup(&conn, &copies, target, now).map_err(line)?;
+    let (reported, _) = db::backup(&conn, &copies, target, now).map_err(line)?;
     // The copy under the version the file came with, asked of only when the two
     // names differ. A database at the version this binary writes is copied once:
     // the same bytes under two names would be a directory of backups saying a
     // migration happened when none did.
     if target != from {
-        db::backup(&conn, &copies, from, now).map_err(line)?;
+        keep_the_old(&conn, &copies, from, now).map_err(line)?;
     }
     // The step is its own transaction and its own lock: a database already at
     // the version this binary writes has no step to run. Both
@@ -563,6 +563,30 @@ fn migrate(file: &Path, dir: &Path, settings: &Settings, now: i64) -> Result<Str
     ))
 }
 
+/// The copy `migrate` leaves under the version the store came from, the one a
+/// person goes back to. Another migrate may have taken the store on since the
+/// version was read. The copy would then hold the new store under the old
+/// version's name, so it is taken away again: the migrate that took the store
+/// on made its own copy before.
+fn keep_the_old(
+    conn: &rusqlite::Connection,
+    copies: &Path,
+    from: i64,
+    now: i64,
+) -> Result<(), db::DbError> {
+    let (copy, copied) = db::backup(conn, copies, from, now)?;
+    if copied.schema == from {
+        return Ok(());
+    }
+    std::fs::remove_file(&copy).map_err(|e| {
+        db::DbError::Unreadable(format!(
+            "cannot remove the backup {}, which holds schema {} and not {from}: {e}",
+            copy.display(),
+            copied.schema
+        ))
+    })
+}
+
 /// `migrate --dry-run --backup <dir>`: the steps of `migrate` before its first
 /// change, on the real file and the real directory. The write open with its
 /// quick_check, the version, the backup directory and the copies, each refused
@@ -594,7 +618,7 @@ fn rehearse(file: &Path, dir: &Path, now: i64) -> Result<String, (u8, String)> {
     };
     for &version in versions {
         match db::backup(&conn, &copies, version, now) {
-            Ok(copy) => made.push(copy),
+            Ok((copy, _)) => made.push(copy),
             Err(e) => {
                 tried = Err(e);
                 break;

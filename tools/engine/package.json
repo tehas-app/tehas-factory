@@ -11,8 +11,7 @@
     "acorn": "8.17.0"
   },
   "overrides": {
-    "tar": "8.2.2",
-    "minimatch": "11.0.25",
-    "@isaacs/nonrecursive-glob-match": "1.1.11"
+    "tar": "8.2.3",
+    "minimatch": "11.0.25"
   }
 }

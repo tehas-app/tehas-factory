@@ -1,8 +1,10 @@
 //! The mask of a text read in pieces, as `console --mask` reads its input:
 //! what is written is what mask() writes for the whole text, until MOST or
-//! more is left uncut. Less than twice MOST bytes of the input are
-//! held at once: less than MOST is kept from one piece to the next, and one
-//! line of at most MOST is read before the reader looks again.
+//! more is left uncut. Only where mask() cannot tell the line of a value with
+//! escapes, and leaves out the whole text, is it the piece that is left out.
+//! Less than twice MOST bytes of the input are held at once: less than MOST is
+//! kept from one piece to the next, and one line of at most MOST is read before
+//! the reader looks again.
 //!
 //! A piece ends only at a line end the mask holds nothing open across: no
 //! key block runs over it, no secret value hidden is cut by it, and no kept
@@ -21,8 +23,8 @@
 //! MOST is hidden whole.
 
 use super::{
-    guard_markers, key_blocks, mask_by, sums, without_format, Values, ENV_SECRETS, MARKER_GAP,
-    PRIVATE, SUMS, UNBUILT,
+    apart, escapes, form_spans, guard_markers, hide_in_turn, key_blocks, mask_by, sums,
+    trace::Trace, without_format, Held, Values, ENV_SECRETS, MARKER_GAP, PRIVATE, SUMS, UNBUILT,
 };
 use std::io::{self, BufRead, Write};
 
@@ -126,11 +128,19 @@ impl Reader<'_> {
         }
         let text = without_format(&String::from_utf8_lossy(held));
         let open = open_ends(self.values, self.reach > 0, &text);
-        let ends = text.rmatch_indices('\n').map(|(at, _)| at);
+        // How far the text goes on past each end. A value is met whatever
+        // returns stand in it, so they are not counted.
+        let (mut past, mut from) = (0, text.len());
+        let ends = text.rmatch_indices('\n').map(|(at, _)| {
+            let bytes = text[at + 1..from].bytes();
+            past += bytes.filter(|b| *b != b'\r').count();
+            from = at + 1;
+            past
+        });
         let (n, _) = (0..open.len())
             .rev()
             .zip(ends)
-            .find(|(n, at)| !open[*n] && text.len() - (at + 1) >= self.reach)?;
+            .find(|(n, past)| !open[*n] && *past >= self.reach)?;
         let at = held.iter().enumerate().filter(|(_, b)| **b == b'\n').nth(n);
         at.map(|(at, _)| at + 1)
     }
@@ -268,44 +278,48 @@ fn drain(from: &mut dyn BufRead) -> io::Result<()> {
 fn open_ends(values: &Values, values_asked: bool, text: &str) -> Vec<bool> {
     let ends = |s: &str| s.bytes().filter(|b| *b == b'\n').count();
     let mut open = vec![false; ends(text)];
-    let piece = |piece: &str, first: usize, open: &mut [bool]| {
+    // A kept marker holds no line end, so the ends keep their numbers.
+    let piece = |piece: &str, open: &mut [bool]| {
         if values_asked {
-            let mut ids: Vec<usize> = (first..first + ends(piece)).collect();
-            values.hide_holding(&guard_markers(piece).0, Some((&mut ids, open)));
+            let text = guard_markers(piece).0;
+            let mut held = form_spans(values, None, &text, false);
+            let mut masked = Trace::of(&text, 0);
+            // Nothing is hidden when the values were not built.
+            let _ = hide_in_turn(values, None, &mut masked, false);
+            held.extend(masked.places());
+            hold_ends(&text, &apart(held), open);
         }
     };
     let (mut from, mut first) = (0, 0);
     for (start, _, end) in key_blocks(text) {
-        piece(&text[from..start], first, &mut open);
+        piece(&text[from..start], &mut open[first..]);
         first += ends(&text[from..start]);
         let n = ends(&text[start..end]);
         open[first..first + n].fill(true);
         first += n;
         from = end;
     }
-    piece(&text[from..], first, &mut open);
+    piece(&text[from..], &mut open[first..]);
+    if values_asked {
+        match escapes::places(values, None, text, false) {
+            Some(places) => {
+                let places = places.iter().map(|p| p.start as usize..p.end as usize);
+                hold_ends(text, &places.collect::<Vec<_>>(), &mut open);
+            }
+            None => open.fill(true),
+        }
+    }
     open
 }
 
 /// The line ends of `s` inside one of `found`, sorted and apart, marked in
-/// `held`; `ids` names each end of `s` in turn and is left naming the others.
-pub(super) fn hold_ends(
-    s: &str,
-    found: &[std::ops::Range<usize>],
-    ids: &mut Vec<usize>,
-    held: &mut [bool],
-) {
+/// `held`, which starts at the first of them.
+fn hold_ends(s: &str, found: &[std::ops::Range<usize>], held: &mut [bool]) {
     let mut spans = found.iter().peekable();
-    let mut kept = Vec::with_capacity(ids.len());
-    for ((at, _), id) in s.match_indices('\n').zip(ids.iter()) {
+    for ((at, _), held) in s.match_indices('\n').zip(held) {
         while spans.next_if(|r| r.end <= at).is_some() {}
-        if spans.peek().is_some_and(|r| r.start <= at) {
-            held[*id] = true;
-        } else {
-            kept.push(*id);
-        }
+        *held |= spans.peek().is_some_and(|r| r.start <= at);
     }
-    *ids = kept;
 }
 
 /// How far past a line end the text must be read before the mask can tell
@@ -315,23 +329,49 @@ pub(super) fn hold_ends(
 /// was read, within its longest value of the text it is given, whose `***`
 /// may each stand for a value of the longest. A value of several lines that
 /// holds a `*` may be met in the stars of a value before it, and a gap
-/// stands for a marker of any length: with either, never far enough.
-pub(super) fn reach(list: &[String], values: &Values) -> usize {
-    let lines = list.iter().filter(|v| v.contains('\n'));
-    let Some(longest_lines) = lines.clone().map(String::len).max() else {
+/// stands for a marker of any length: with either, never far enough. The
+/// forms of the values are found in the text as it came, so they add no pass. A value
+/// with escapes takes [`escapes::ESCAPED`] times its length at most.
+pub(super) fn reach(list: &Held, values: &Values) -> usize {
+    let all = || list.whole.iter().chain(&list.forms).chain(&list.in_files);
+    let several = all().filter(|v| v.contains('\n')).map(String::len);
+    let Some(longest_lines) = several.max() else {
         return 0;
     };
-    let gap = list.iter().any(|v| v.contains(MARKER_GAP));
-    if gap || lines.clone().any(|v| v.contains('*')) {
+    let mut given = list.whole.iter().filter(|v| v.contains('\n'));
+    if all().any(|v| v.contains(MARKER_GAP)) || given.any(|v| v.contains('*')) {
         return usize::MAX;
     }
-    let longest = list.iter().map(String::len).max().unwrap_or(0);
+    let longest = list.whole.iter().map(String::len).max().unwrap_or(0);
     let passes = match values {
-        Values::Steps(steps) => steps.len(),
+        Values::Steps(steps) => steps.iter().filter(|step| !step.is_form()).count(),
         Values::Unbuilt => 0,
     };
     let pass = longest.saturating_mul(longest.div_ceil(3) + 1);
-    longest_lines.saturating_add(passes.saturating_mul(pass))
+    let written = longest_lines.saturating_mul(escapes::ESCAPED);
+    written.saturating_add(passes.saturating_mul(pass))
+}
+
+/// The text read a few bytes at a time and written in pieces, each end cut
+/// that can be.
+#[cfg(test)]
+pub(super) fn in_pieces(
+    values: &Values,
+    sums: Option<&sums::Sums>,
+    reach: usize,
+    text: &str,
+    out: &mut Vec<u8>,
+) {
+    let reader = Reader {
+        values,
+        sums,
+        reach,
+        every_end: sums.is_some(),
+        least: 1,
+        most: text.len() + 1,
+    };
+    let mut given = std::io::BufReader::with_capacity(7, text.as_bytes());
+    reader.read(&mut given, out).unwrap();
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! is selected does not depend on the real suite. test/select_test.sh runs it
 //! on the real workspace and through scripts/verify.sh --changed.
 
-use super::{select, test_targets, RUNS};
+use super::{select, RUNS};
 use std::fs;
 use tehas_core::testdir::TestDir;
 
@@ -67,6 +67,8 @@ const WORKSPACE: &str = r#"{"workspace_root": "/w", "packages": [
   {"name": "tehas-dispatch", "manifest_path": "/w/dispatch/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "tehas-mcp", "manifest_path": "/w/mcp/Cargo.toml", "dependencies": [
+    {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
+  {"name": "tehas-plugin-gate", "manifest_path": "/w/plugin-gate/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "report", "manifest_path": "/w/merge/Cargo.toml", "dependencies": [
     {"name": "store", "kind": "dev", "path": "/w/store"}]},
@@ -272,7 +274,7 @@ fn a_change_in_the_store_selects_what_depends_on_it_at_any_depth_of_any_kind() {
     let t = Tree::new();
     assert_eq!(
         t.pick_ws(&["console/store/src/db.rs"]),
-        "crate console\ncrate report\ncrate store\ncrate summary\ncrate tehas-cycle\ncrate tehas-dispatch\ncrate tehas-ops"
+        "crate console\ncrate report\ncrate store\ncrate summary\ncrate tehas-cycle\ncrate tehas-dispatch\ncrate tehas-ops\ncrate tehas-plugin-gate"
     );
 }
 
@@ -281,19 +283,31 @@ fn a_crate_whose_tests_run_the_stores_program_selects_the_store_and_no_more() {
     let t = Tree::new();
     assert_eq!(
         t.pick_ws(&["console/dispatch/src/poll.rs"]),
-        "crate console\ncrate store\ncrate tehas-dispatch"
+        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch\ncrate tehas-plugin-gate"
     );
     assert_eq!(
         t.pick_ws(&["console/cycle/src/work.rs"]),
-        "crate console\ncrate store\ncrate tehas-cycle"
+        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch\ncrate tehas-plugin-gate"
     );
     assert_eq!(
         t.pick_ws(&["console/src/main.rs"]),
-        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch"
+        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch\ncrate tehas-plugin-gate"
     );
     assert_eq!(
         t.pick_ws(&["console/tests/console.rs"]),
-        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch"
+        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch\ncrate tehas-plugin-gate"
+    );
+}
+
+/// The console's tests run the program of the plugins' gate (the law that its
+/// refusals say no secret), and the console does not depend on it, so only the
+/// list of programs brings them in for a change of the gate alone.
+#[test]
+fn a_change_of_the_plugins_gate_alone_selects_the_console_whose_tests_run_it() {
+    let t = Tree::new();
+    assert_eq!(
+        t.pick_ws(&["console/plugin-gate/src/main.rs"]),
+        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch\ncrate tehas-plugin-gate"
     );
 }
 
@@ -302,7 +316,7 @@ fn a_path_in_the_operations_crate_selects_it_the_console_that_takes_it_and_the_s
     let t = Tree::new();
     assert_eq!(
         t.pick_ws(&["console/ops/src/health.rs"]),
-        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch\ncrate tehas-ops"
+        "crate console\ncrate store\ncrate tehas-cycle\ncrate tehas-dispatch\ncrate tehas-ops\ncrate tehas-plugin-gate"
     );
     let mut v: serde_json::Value = serde_json::from_str(WORKSPACE).unwrap();
     v["packages"][0]["dependencies"]
@@ -597,27 +611,208 @@ fn hidden_files_under_test_are_not_test_files() {
     assert_eq!(t.pick(&["lib/config.sh"]), "test test/a_test.sh");
 }
 
+/// A word it does not take, `--help` too, begins no gate: the script alone in
+/// an empty directory, where any step it began would write a line.
 #[test]
-fn test_targets_are_the_test_kind_with_their_file_from_the_checkout() {
-    let json = r#"{"workspace_root": "/w", "packages": [
-      {"name": "tehas-mcp", "targets": [
-        {"name": "tehas-mcp", "kind": ["lib"], "src_path": "/w/mcp/src/lib.rs"},
-        {"name": "mcp", "kind": ["test"], "src_path": "/w/mcp/tests/mcp.rs"}]},
-      {"name": "console", "targets": [
-        {"name": "surface", "kind": ["test"], "src_path": "/w/tests/surface.rs"},
-        {"name": "console", "kind": ["bin"], "src_path": "/w/src/main.rs"}]}]}"#;
-    let got = test_targets(json).unwrap();
-    let want = [
-        ("tehas-mcp", "mcp", "console/mcp/tests/mcp.rs"),
-        ("console", "surface", "console/tests/surface.rs"),
-    ];
-    assert_eq!(got.len(), 2);
-    for (p, n, f) in want {
+fn the_gate_refuses_a_word_it_does_not_take_before_any_step() {
+    let d = TestDir::new("verify-words");
+    std::fs::create_dir(d.join("scripts")).unwrap();
+    let script = d.join("scripts/verify.sh");
+    std::fs::write(&script, include_str!("../../../../scripts/verify.sh")).unwrap();
+    for words in [
+        &["--help"][..],
+        &["--fast"],
+        &["--full", "--changed"],
+        &["--changed", ""],
+    ] {
+        let o = std::process::Command::new("bash")
+            .arg(&script)
+            .args(words)
+            .env("TEHAS_VERIFY_STOP", "1")
+            .env("TEHAS_VERIFY_LOGS", d.join("logs"))
+            .env("TMPDIR", d.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(64), "{words:?}: {said}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "", "{words:?}");
+        assert!(said.contains("--full and --changed"), "{words:?}: {said}");
+    }
+}
+
+/// The checkout this crate is in, and its workspace as `cargo metadata` gives
+/// it, the selector's own question.
+fn real() -> (&'static std::path::Path, &'static str) {
+    static META: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let meta = META.get_or_init(|| {
+        let out =
+            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                .args([
+                    "metadata",
+                    "--offline",
+                    "--no-deps",
+                    "--format-version",
+                    "1",
+                ])
+                .args(["--manifest-path", "console/Cargo.toml"])
+                .current_dir(root)
+                .output()
+                .expect("cargo metadata runs");
         assert!(
-            got.iter()
-                .any(|t| (t.0.as_str(), t.1.as_str(), t.2.as_str()) == (p, n, f)),
-            "{p} {n} {f}"
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    });
+    (root, meta)
+}
+
+fn pick_real(path: &str) -> Vec<String> {
+    let (root, meta) = real();
+    select(root, &[path.to_string()], || Some(meta.to_string()))
+}
+
+/// The console's law that the gate's refusals say no secret
+/// (console/tests/settings_secret.rs) runs the gate's program, built with it.
+#[test]
+fn in_the_real_workspace_a_change_of_the_plugins_gate_alone_selects_the_console() {
+    let picked = pick_real("console/plugin-gate/src/main.rs");
+    for want in ["crate console", "crate tehas-plugin-gate"] {
+        assert!(picked.iter().any(|l| l == want), "{want}: {picked:?}");
+    }
+}
+
+/// The pairs a test of the real workspace may name and that need no selection:
+/// the crate, the program's crate, and why.
+const NOT_RUN: &[(&str, &str, &str)] = &[(
+    "tehas-core",
+    "console",
+    "the token asker finds the console beside an installed program; its tests put a copy of their own program there",
+)];
+
+/// Who takes whose program from beside its own executable, read from the
+/// sources: <crate>, <crate of the program>, the places. A program is named
+/// through a helper that looks there (`built`, `above`), or by a join at most
+/// five lines after `current_exe`.
+fn programs_taken(
+    root: &std::path::Path,
+    meta: &str,
+) -> std::collections::BTreeMap<(String, String), Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(meta).unwrap();
+    let ws = format!("{}/", v["workspace_root"].as_str().unwrap());
+    let mut dirs = Vec::new();
+    let mut bins = std::collections::HashMap::new();
+    for p in v["packages"].as_array().unwrap() {
+        let name = p["name"].as_str().unwrap().to_string();
+        let manifest = p["manifest_path"].as_str().unwrap();
+        let dir = manifest
+            .strip_prefix(&ws)
+            .unwrap_or("")
+            .trim_end_matches("Cargo.toml");
+        dirs.push((format!("console/{dir}"), name.clone()));
+        for t in p["targets"].as_array().unwrap() {
+            if t["kind"].as_array().unwrap().iter().any(|k| k == "bin") {
+                bins.insert(t["name"].as_str().unwrap().to_string(), name.clone());
+            }
+        }
+    }
+    dirs.sort_by_key(|(d, _)| std::cmp::Reverse(d.len()));
+    let call =
+        regex::Regex::new(r#"\b(built|above|join|with_file_name)\(\s*"([a-z_-]+)""#).unwrap();
+    let mut found: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+    let mut todo = vec![root.join("console")];
+    while let Some(dir) = todo.pop() {
+        for e in fs::read_dir(&dir).unwrap().map(Result::unwrap) {
+            let path = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().unwrap().is_dir() {
+                if name != "target" && !name.starts_with('.') {
+                    todo.push(path);
+                }
+                continue;
+            }
+            if !name.ends_with(".rs") {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let user = &dirs
+                .iter()
+                .find(|(d, _)| rel.starts_with(d.as_str()))
+                .unwrap()
+                .1;
+            let mut exe_at = None;
+            for (n, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+                if line.contains("current_exe") {
+                    exe_at = Some(n);
+                }
+                for c in call.captures_iter(line) {
+                    let helper = matches!(&c[1], "built" | "above");
+                    let near = exe_at.is_some_and(|at| n - at <= 5);
+                    let program = bins.get(&c[2]).filter(|p| *p != user);
+                    if let Some(program) = program.filter(|_| helper || near) {
+                        found
+                            .entry((user.clone(), program.clone()))
+                            .or_default()
+                            .push(format!("{rel}:{}", n + 1));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The pairs of `RUNS` are not written down anywhere else: a crate whose tests
+/// run a sibling's program, which it does not depend on, is selected for a
+/// change of that program only if the list names the pair. So each pair the
+/// sources show is held to the selection itself: a change in the program's
+/// crate alone selects the crate whose tests run it.
+#[test]
+fn in_the_real_workspace_a_change_of_a_program_selects_every_crate_whose_tests_run_it() {
+    let (root, meta) = real();
+    let found = programs_taken(root, meta);
+    assert!(
+        found.contains_key(&("console".into(), "tehas-cycle".into())),
+        "the search finds no program: {found:?}"
+    );
+    let v: serde_json::Value = serde_json::from_str(meta).unwrap();
+    let ws = v["workspace_root"].as_str().unwrap();
+    let mut missing = Vec::new();
+    for ((user, program), at) in &found {
+        if NOT_RUN.iter().any(|(u, p, _)| u == user && p == program) {
+            continue;
+        }
+        let manifest = v["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == program.as_str())
+            .unwrap()["manifest_path"]
+            .as_str()
+            .unwrap();
+        let dir = manifest
+            .strip_prefix(ws)
+            .unwrap()
+            .trim_end_matches("Cargo.toml");
+        let picked = pick_real(&format!("console{dir}src/x.rs"));
+        if !picked
+            .iter()
+            .any(|l| l == "cargo" || *l == format!("crate {user}"))
+        {
+            missing.push(format!("{user} runs {program} ({})", at.join(", ")));
+        }
+    }
+    assert!(missing.is_empty(), "not selected:\n{}", missing.join("\n"));
+    for (user, program, why) in NOT_RUN {
+        assert!(
+            found.contains_key(&(user.to_string(), program.to_string())),
+            "{user} no longer takes {program}; take it off the list: {why}"
         );
     }
-    assert!(test_targets("{}").is_none());
 }

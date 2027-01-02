@@ -48,7 +48,8 @@ The traits that stand between the code and an outside system today.
 | --- | --- | --- | --- | --- |
 | `Tickets`, `TicketWrites` | `console/ports/src/tickets.rs`, answered by the adapter (T4.3) | a ticket's digest, its marks going on and off, the factory's labels made, a mark put on or taken off | yes | `tehas_ports::fake` |
 | `Runs` | `console/ports/src/runs.rs`, read only; a site that serves none refuses it as unsupported | the runs of a project's automation: a list by commit, branch and workflow, and one run by its number | yes | `tehas_ports::fake` |
-| `GitHub` | `console/core/src/access.rs` | a collaborator's permission | partly | in `access.rs` tests |
+| `ModelServer` | `console/ports/src/model.rs`, answered over curl by `console/core/src/models/server.rs`; a plugin's `model.chat` still asks beside it | the server the agents' models answer from: the models an endpoint offers, and whether one reads a picture | yes | `tehas_ports::fake` |
+| `AccessSource` | `console/core/src/access.rs` | a collaborator's permission | partly | in `access.rs` tests |
 | `Net` | `console/attach/src/take.rs` | fetching an issue's files | yes | in attach's tests |
 | `Hands` | `console/dispatch/src/finish.rs`, `auto_finish.rs` | the finish's effects | partly | in dispatch's tests |
 | `Catalog`, `Refresh`, `Signins` | `console/plugin/src/gate.rs`, `gate/catalog.rs` | the gate of the views: a plugin's facts, a press's refresh (no runner answers it since #3312) and the sign-in | yes | in the crate's tests |
@@ -196,7 +197,7 @@ of a manifest changes the table in the same commit.
 | Crate | Depends on | Its tests also use |
 | --- | --- | --- |
 | tehas-ports | nothing of the workspace | |
-| tehas-adapter-api | tehas-ports | attach |
+| tehas-adapter-api | tehas-ports | attach, tehas-core |
 | tehas-plugin-manifest | tehas-ports | |
 | tehas-core | tehas-plugin-manifest, tehas-ports | tehas-plugin-manifest |
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |
@@ -205,19 +206,18 @@ of a manifest changes the table in the same commit.
 | analytics | tehas-core | tehas-core, tehas-cycle, tehas-mcp |
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
-| tehas-host-feed | tehas-core | tehas-core |
-| tehas-mesh-feed | tehas-core | |
 | tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-operator, tehas-plugin-api |
 | tehas-forge | tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | |
-| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | tehas-adapter-api, tehas-core, tehas-forge |
+| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-forge, tehas-mcp |
 | tehas-dispatch | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-mcp | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-core, tehas-dispatch |
-| tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
+| tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core |
 | console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-forge-supervise, tehas-ops, tehas-ports | tehas-core, tehas-dispatch, tehas-forge, tehas-mcp, tehas-ops |
-| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api, tehas-forge-supervise |
+| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise |
 | tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api, tehas-core |
-| tehas-xtask | tehas-adapter, tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | tehas-core |
+| tehas-lean | nothing of the workspace | tehas-core |
+| tehas-xtask | tehas-adapter, tehas-adapter-api, tehas-core, tehas-lean, tehas-ops, tehas-ports | tehas-core |
 
 The same test checks the direction (R8). Each crate has a layer, inner
 to outer as the rows are grouped above, and a normal edge points to an
@@ -241,24 +241,23 @@ each step changes this table, the layers and the test together.
 
 ## Kept for the 2.1 plugins
 
-Some crates have no caller in 2.0 on purpose. They hold the plumbing of the
-features 2.0 took out of core (T14, T16), kept for the 2.1 plugins that bring
-those features back
+One crate holds plumbing of the features 2.0 took out of core (T14, T16) for
+the plugins that bring those features back
 (`docs/specs/2026-11-22-plugin-lab.md`,
-`docs/specs/2026-11-22-plugin-surfaces-2.1.md`). A dead-code pass of 2.0.x
-leaves them alone.
+`docs/specs/2026-11-22-plugin-surfaces-2.1.md`). The cycles use it too. A
+dead-code pass leaves the crate in place.
 
 | Crate | Kept for |
 | --- | --- |
-| `console/attach` | the `files:` grant and the plugin mode of attachments; 2.0's cycles use it too |
-| `console/mesh-feed` | the host-made `feed:mesh` |
-| `console/host-feed` | the host-made `feed:host` |
+| `console/attach` | the `files:` grant and the plugin mode of attachments |
 
-`console/xtask/tests/kept_for_plugins.rs` fails when one of them leaves the
-workspace or loses its tests, and when this table does not name it. A crate
-leaves the list only with the plugin specification change that drops its
-use. core's `outside.rs`, the rules of an outside page for the `frame`
-surface, is kept too, but it is live: `tehas host-message` calls it.
+`console/xtask/tests/kept_for_plugins.rs` fails when a crate of the table
+leaves the workspace or loses its tests, and when this table does not name
+it. A crate leaves the list only with the plugin specification change that
+drops its use. The sources of `feed:mesh` and `feed:host` are not kept
+(tehas-app/tehas-factory#5994): the two feeds were never built. core's
+`outside.rs`, the rules of an outside page for the `frame` surface, is kept
+too, but it is live: `tehas host-message` calls it.
 
 ## Grouping (R5)
 
@@ -300,7 +299,6 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 
 | Check | Floor | Where | Reason |
 | --- | --- | --- | --- |
-| gh-argv, tests-stub-gh | 1 each | `console/tests/top_snapshot.rs` | the short name "gh" of a process in a fixture of /proc (`"name":"gh"`, #2859), which tehas top shows. Nothing runs gh. A pattern that skipped it would be fragile and allowing the file would hide a later gh call there, so it stays counted as a floor |
 | gh-argv, tests-stub-gh | 2 each | `console/xtask/src/pins/tests.rs` | the pinned tool named "gh" in the tests of the release's list of pinned tools (`host/versions.env`; ports spec, Decided 71). Nothing runs gh there; the name is the tool's |
 | home-layout | 16, in the bash and the units | `install.sh` 12, `host/systemd/` 4 | T8's freeze, below |
 | gh-argv | 1, in the bash | `scripts/tag-release.sh` 1 | T8's freeze, below |
@@ -312,19 +310,25 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | label-words, home-layout, raw-statuses, tests-stub-gh | 1093, 19, 179 and 73, rc.1 floors (frozen, may only fall); 1467, 20, 198 and 131 at alpha.1; planned for 2.1 (#3768 for label-words and home-layout, #3774 for raw-statuses and the Rust tests, #2597 for the 4 shell test lines outside T8's floor) | the rest, per area | rc.1 floors, below |
 | github-rest, gh-argv, label-words, untyped-signatures | 26, 2, 4 and 16 | `console/src/tickets.rs` 30 and `console/src/epics.rs` 18 | the reads of `tehas tickets` and `tehas epics`, which the two commands still build for themselves: the GraphQL pages, fields and cursors (19 and 7), the one `gh` run each (`tickets.rs` line 97, `epics.rs` line 92), the word `"epic"` (the `EPIC_LABEL` constant, `epics.rs` line 194, and three test nodes), and the readers and test builders that take `serde_json::Value` (8 each). Cause: reads the tickets port does not answer yet, it has no open-epics or changed-since read (the B52 plan's finding). A written floor for 2.0 (the trio PM's ruling, 2026-11-27); falls with #3440, the owner's line (open, milestone 2.1), which moves the two commands onto the ports' reads. Until then the tests of #3441, `the_files_keep_their_bytes` and `the_file_keeps_its_bytes`, pin the bytes of the two files, so the move changes none. A count here may only fall: a match added to these two files is a rise |
 | github-rest | 24, in the MCP answers | `console/mcp/src/tools.rs` 8, `console/mcp/src/tickets.rs` 4, `console/mcp/tests/tools.rs` 7, `console/mcp/tests/tickets.rs` 5 | tehas's own `createdAt` and `updatedAt` in the answers of `factory_issues`, `factory_endings`, `factory_console`, `factory_ticket` and `factory_tickets`, and in the ticket files those answers are read from. The MCP tools' answers are public (`host/docs/contract.md`, "Public", and `host/docs/mcp-server.md`), so the names are frozen for 2.0. All twenty appear in `api/surface-2.0.txt`: the table's fifteen and the five served separately in `console/mcp/src/rpc.rs`, whose entries the surface guard reads from `tickets::entries` and `git::entries_in`. The five carry no output schema, so their lines stop after the arguments: a written departure, until they get one. They copy GitHub's names, but no GitHub call is made there. Counted, not allowed, so a GitHub read added to these files is a rise. A count here may only fall |
-| github-rest | 22, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/src/snapshot.rs` 1, `console/tests/status.rs` 2, `console/tests/top/mod.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. The two of `status.rs` are its tests' asserts of the keys and the value of the completed items of `live/status.json`; the file's other `createdAt` and `updatedAt` lines, which answered the snapshot's read as GitHub gave it, moved to the answer templates of `tests/fixtures/` on the fixture fold of 2026-12-01. A count here may only fall |
+| github-rest | 19, in the live files | `console/src/queue.rs` 4, `console/store/src/live.rs` 2, `console/store/src/live_tests.rs` 8, `console/tests/status.rs` 2, `console/mcp/tests/sessions.rs` 2, `console/mcp/tests/logs.rs` 1 | the `createdAt` and `updatedAt` of the lists of `live/status.json` (`host/docs/tools-health.md`) and the `updatedAt` of the cycles of `live/running.json`, which tehas writes and the MCP answers above pass on unchanged. The files under `live/` are internal (`host/docs/contract.md`), but a rename here would rename the frozen answers, so they stay with them for 2.0. Counted, not allowed: `queue.rs` and `status.rs` hold other matches, which stay T4's. The two of `status.rs` are its tests' asserts of the keys and the value of the completed items of `live/status.json`; the file's other `createdAt` and `updatedAt` lines, which answered the snapshot's read as GitHub gave it, moved to the answer templates of `tests/fixtures/` on the fixture fold of 2026-12-01. A count here may only fall |
 | github-rest | 7, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 5, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, and the `closedAt` of the completed list of `live/status.json`, the keys of the files of the row above. 7 is what `scripts/architecture.py` counts in `host/fun` on 2026-12-01; the row said 6, missing the issues model's `closedAt`. Counted, not allowed. A count here may only fall |
 | tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `.tehas/architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
 | git-argv, docker-argv, systemd-calls | 230, 271 and 198 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
 | Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is no gh on `PATH` any more, as tehas puts no gh there: `stop_tickets` (`console/src/commands.rs` line 523) makes it through `wiring::tickets` (`console/src/main.rs` line 651), the ticket writes of the operator's site, asked as the factory's own account (`Actor::Ours`). Where no site stands there is no handle, and stop says why and exits 78. On a read-only instance the site's writes are held, as every write handle's are. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 110) from the site's actors; it takes the factory's account in its place, and this is a written departure from that; it ends when stop asks as the operator (#3652, milestone 2.1) |
-| std4 §7, decisions with weight in proved Rust (a should rule) | a written departure, no check counts it | `console/core/src/credit.rs`, `console/core/src/accounts.rs`, `console/plugin-api/src/grant.rs`, and the rest of the decisions not surveyed yet | where the decisions live holds: the pages decide nothing of weight, their models shape what a page shows, and the permissions, transitions and limits are decided in Rust. The proofs do not: Kani proofs stand in five modules only (`console/core/src/grant.rs`, `slice.rs` and `retry.rs`, `console/attach/src/unpack.rs` and `zip.rs`). Proved first: the credit of an approval (`credit.rs`, `judge`), the accounts that may authorise work (`accounts.rs`, `vouch`) and what a plugin's run may reach (`plugin-api/src/grant.rs`); then the store's transitions and the limits, each proved or written down with its reason. Met by #4359 (milestone 2.2) |
+| std4 §7, decisions with weight in proved Rust (a should rule) | a written departure, no check counts it | `console/core/src/credit.rs`, `console/core/src/accounts.rs`, `console/plugin-api/src/grant.rs`, and the rest of the decisions not surveyed yet | where the decisions live holds: the pages decide nothing of weight, their models shape what a page shows, and the permissions, transitions and limits are decided in Rust. The proofs do not: Kani proofs stand in five modules only (`console/core/src/grant.rs`, `slice.rs` and `retry.rs`, `console/forge-supervise/src/proofs.rs` and `rules/proofs.rs`). Proved first: the credit of an approval (`credit.rs`, `judge`), the accounts that may authorise work (`accounts.rs`, `vouch`) and what a plugin's run may reach (`plugin-api/src/grant.rs`); then the store's transitions and the limits, each proved or written down with its reason. Met by #4359 (milestone 2.2) |
+| std5 C10, the exit statuses 64 and 75 | a written departure, no check counts it | every command of `tehas`, with `console/core/src/exit.rs` and `host/docs/contract.md`, "Exit statuses" | std5 wants 2 for wrong usage and 3 to 63 for a command's own statuses. The commands of tehas say 64 for a bad argument and 75 for a call that may pass later: these statuses are frozen through 2.x, and programs read them. A new command follows the API it joins, so `tehas read-key`, `tehas read-cert` and `tehas read confirm` keep them too (tehas-app/tehas-factory#5937). It ends with a major release that changes the statuses of all commands together |
 | Value forms of the upstream settings, written three times | a written departure, no check counts it | `console/core/src/settings/rules.rs` (the `upstream`, `spki-pins` and `path` rules), `bootstrap.sh` (its plugin part) and `host/release/install` | the four settings of an upstream (`TEHAS_ADAPTER_UPSTREAM`, `_SPKI`, `_CERT`, `_CERT_KEY`) are held to their forms by the Rust settings rules when tehas loads, and again by `bootstrap.sh` and the release installer, which take the same values as options. The two scripts run as root before tehas is built or downloaded on the host, so they cannot ask the Rust rules, and a value they let through would be written into the adapter host's unit and then stop every load with 78. So the forms are written once in each, with the same reasons. install.sh compares the unit's four lines with the instance's settings as text and holds no forms. A shared table of good and bad values run against all three would hold them equal (2.1.1) |
 | C10, the `gh` face of tehas-forge | a written departure, no check counts it | `console/forge/src/gh.rs`, `console/forge/src/gh/`, `console/forge/src/exit.rs` | run as `gh`, tehas-forge is to stand in for gh 2.107.0 on the lines of `api/forge/subset.toml`, so that pi-rukas v1.0.0 runs unchanged: statuses 0, 1, 4 and 8 as gh's, and no help or usage of C10's form. Today it serves `--version`, the reads of issues, of pull requests, their checks and runs, of labels' names and of the project, the writes of issues, labels and pull requests and two fixed questions for one's own comments, ends `pr ready` and a pull request's label changes with 10, as nothing serves them yet, and refuses every other line with 64. Six things are not gh's: 64 for a line it does not serve, where gh says 1 for a flag it does not know and 0 for its help; a `--version` of one line, where gh prints two; 10 for a line that is not served here, by the program or by the host's adapter, with nothing changed; 5 for a list of labels that lacks some, which it counts on standard error; a field or line that the ports do not answer, which is left out and named in `tehas-forge help gh`; and 0 for a write that a read-only host did not make, with one line on standard error that says so. The program's own face keeps C10, with 2 for wrong usage where tehas's older commands have 64. It ends when pi-rukas asks the program's own face (tehas-app/tehas-factory#5666) |
 | R1, a second module with the words of `gh` | allowed by name in github-rest, gh-argv and tests-stub-gh | `console/forge/src/gh.rs`, `console/forge/src/gh/`, `console/forge/tests/` | the lines, flags and field names of the face above are written in one owner module beside the adapter's; today that is the lines that read issues, pull requests, runs, labels' names and the project, the lines that write issues, labels and pull requests, two questions of the code host's query language that are matched to the letter and never sent, the ids of the rows still to be served, the version and one error of an old gh. What it asks names ports and methods only, and nothing runs gh. Allowed for tehas-app/tehas-factory#5666; it ends with the face, when pi-rukas asks the program's own face |
-| R1, the `gh` lines of pi-rukas as text | allowed by name in github-rest, gh-argv and tests-stub-gh | `console/xtask/src/gh_lines.rs`, `console/xtask/src/gh_lines/`, `console/xtask/tests/gh_lines.rs` | the release gate reads the `gh` lines that pi-rukas writes and compares them with `api/forge/subset.toml`, so the lines that no row needs and the made-up ones of its tests stand here as text. Nothing runs gh: it runs tehas-forge under that name, with no socket behind it, and stops where there is one. It ends with the `gh` face, when pi-rukas asks the program's own face |
+| R1, the `gh` lines of pi-rukas as text | allowed by name in github-rest, gh-argv and tests-stub-gh | `console/xtask/src/gh_lines.rs`, `console/xtask/src/gh_lines/`, `console/xtask/src/gh_lines/command_tests.rs` | the release gate reads the `gh` lines that pi-rukas writes and compares them with `api/forge/subset.toml`, so the lines that no row needs and the made-up ones of its tests stand here as text. Nothing runs gh: it runs tehas-forge under that name, with no socket behind it, and stops where there is one. It ends with the `gh` face, when pi-rukas asks the program's own face |
 | R1, the tagging command's read of the list of releases | allowed by name in github-rest | `console/xtask/src/tag/pages.rs`, `console/xtask/src/tag/pages/tests.rs` | an installed host reads the public list of releases in one answer of a bounded size, so `cargo xtask tag` weighs that list before a tag adds a page to it. The task runs `gh` as a person or the release does, with no adapter host beside it, so the address of the list and the filter of its fields are written there, and nothing else of GitHub is; the test of the read holds the same words as text, for its stand-in of `gh`. It ends when the list a host reads has no such bound, or when the task asks through the adapter |
 | std5 repository.md §8, build provenance: a release workflow whose output a host trusts makes provenance of SLSA v1.1 Build Level 2 or better for it: signed, from a hosted build platform | a written departure, no check counts it | `.github/workflows/release.yml`, the packages of a release | no release carries provenance yet. In its place, each package that a host installs is signed, and the host checks the signature with the public key it already has before it takes the package. The packages are built on a hosted runner, in a job that has no signing key. Another job signs them: it starts only after a person has approved the run, it alone is given the key, it builds nothing, and it compares each package with the sum the build gave. A release that has no packages is its tag and its notes, and what uses it pins the tag's commit. What this leaves uncovered: there is no statement, signed by the build platform, of which commit, which workflow and which machine made a package. The signature says that the holder of the key let the package go, not how it was made. Who wants to know that must trust the project or build the package again. What ends the departure: the release workflow makes this provenance for every package that a host installs, and says how to check it. The ticket for it is tehas-app/tehas-factory#5950 |
 | std5 repository.md, "Where a tag stands": a release candidate and a final, patches too, are tagged on the default branch | a written departure, no check counts it | `.github/workflows/release.yml`, the look at the tag's place | Here a patch, vX.Y.Z with Z above 0, may be tagged on its minor's branch, named `vX.Y`, from the day the first final of that minor is published, whatever the default branch holds. It may have alphas and betas there first, though std5 gives a patch no stages and allows it candidates alone: a large patch is then tried as signed packages before its final. The branch of 2.2 alone has another name, `v22_riphub`. A fix then does not wait for what else the default branch took in, and once that holds a later minor it has no other place to stand. The patch has the last published final of its minor among its ancestors, and its fixes are on the default branch too where they apply. The branch is protected as the default branch is: changes by reviewed pull request, no force push, no deletion. No patch is released from a branch that is not protected in this way. The release workflow checks the place from the tags, the published releases and the history. It cannot check the protection of the branch and of the `v*` tags, which are rules on the code host, nor that a fix is on the default branch as well. The person who approves the release does: they read `git log <last final>..<commit>`, and every commit in it came by a pull request they know. What ends the departure: an edition of the standard that allows this place. |
+| std5 contracts.md C11, the flags of features | a written departure, no check counts it | `console/core/src/features.rs`, `.tehas/features.toml` | `.tehas/features.toml` records every feature with its state, written by the `feature` jig. The registry the programs run by is not generated from it: `features.rs` is older than the rule and holds what the record has no key for, the setting, the programs and the units of each feature. A test holds the two to the same names and states. The rule has no setting for a shipped feature. All four keep one, for their names are public through 2.x: `TEHAS_PLUGIN`, since plugins are off until a host turns them on; `TEHAS_ADAPTER`, a selector that names the adapter; `TEHAS_ADAPTER_UPSTREAM`, which names an address and is no switch; and `TEHAS_LEAN`, where `off` stops every command with 78 and does not only warn, so that nobody takes the only driver for turned off. It ends when tehas takes the `tehas-flags` packages |
+| std5 repository.md §3, the jobs of a pull request use no network | a written departure, no check counts it | `.github/workflows/jigs.yml` | the job downloads the pinned `tehas-jig`, held to its sha256, and fetches the latest stamp of the line `std5` from the public standard, which has no sum. It needs no token. It ends for the program once the runners bring it; the fetch ends only if this repository freezes one stamp |
+| std5 repository.md §3, the jobs of a pull request use no network | a written departure, no check counts it | `.github/workflows/finish-docker.yml` | the job downloads Rust, held to its sha256, and the crates of the lock file, and builds a small image from Ubuntu, held to its digest, with the git of that release, which has no sum. It needs no token. It ends once the runners bring Rust and an image with git |
+| std5 contracts.md C4: within a major a public name is only added, never renamed, removed or given a new meaning | a written departure, no check counts it | the command `tehas top` with its flags, and the settings `TEHAS_DESIGN`, `TEHAS_COMMENT_APPROVAL`, `TEHAS_SITE_INDEXING`, `TEHAS_SITE_ANALYTICS_SRC`, `TEHAS_SITE_ANALYTICS_NAME` and `TEHAS_SITE_ANALYTICS_COOKIE` | they lose their effect in 2.4, within the major. What each did has another way that stays, or nothing else of tehas needs it, so it goes without waiting for 3.0. The names stay valid until 3.0: the command ends with 0 and says on standard error that it shows nothing, and a line of a setting loads with any value, is warned of once at each load and is not read. The contract lists each with what its readers do, under "Amended for 2.4", and `api/frozen-2.x.txt` holds the names |
+| std5 contracts.md C4: within a major a public name is only added, never renamed, removed or given a new meaning | a written departure, no check counts it | the labels `tehas:refine`, `tehas:refined` and `tehas:replaced` | they lose their effect in 2.4, within the major. What each did has another way that stays, or nothing else of tehas needs it, so it goes without waiting for 3.0. The names stay valid until 3.0: an issue may carry the three labels: none starts a session, and an open issue with `tehas:refine` is told once. While that label is on an issue, no cycle starts there by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider; an answered retry of a park, a refresh and `tehas:finish` go on. The contract says what the readers do, under "Amended for 2.4", and `api/frozen-2.x.txt` holds the names |
 
 ### The bash that stays (T8)
 
@@ -624,7 +628,7 @@ with the console's hourly read of every issue for the floor's words
 The two parts add up to each check's count and its `max`: 713 and 4 is
 717, 193 and 7 is 200. The floors were, for `github-rest`, the 4 of the
 sandbox image's own gh wrapper (T8), which has left the image since; for `gh-argv`, the /proc fixture of
-`console/tests/top_snapshot.rs` (1), the pinned tool "gh" in
+`console/tests/top_snapshot.rs` (1), which left with `tehas top` in 2.4, the pinned tool "gh" in
 `console/ops/src/pins/` (3) and the bash of T8 (3).
 
 The causes, per area:
@@ -788,7 +792,7 @@ T5's last steps, planned for 2.1 (#3768).
 | the console | 36 |
 | cycle | 14 |
 | ops | 12 |
-| mesh-feed | 3 |
+| the mesh read, since gone | 3 |
 | mcp | 2 |
 | **alpha.1 floor** | **198** |
 
@@ -811,9 +815,7 @@ took clauses for `Some(4xx)` and `4xx..=5xx` arms, comparisons and fields
 of names ending in status or code, and `HTTP {}` format strings, and
 counted 20 the old pattern missed (core 14, ops 5, dispatch 1); the max
 moved then because the pattern saw more, not because code added calls).
-The 198 above stands as the alpha.1 history. console/src/top.rs is
-allowed: its 401 and 201 are the clamped test's terminal columns and
-rows.
+The 198 above stands as the alpha.1 history.
 
 Cause: gh's error text, which names GitHub's HTTP statuses, is still
 read outside the adapter to classify a failure, and most of the count is
@@ -822,20 +824,17 @@ the tests of that reading: core's retry and fault classifiers
 (`auto_finish.rs` 14, `dispatch_auto_finish.rs` 11), the console's
 security shim (`gh_shim.rs` 15, gone into the adapter with TF-B52's
 plan PR 14) and status (`status.rs` 8), cycle's
-failed end and supervise. The journal's 5 went in #3265. mesh-feed's 3
-are the factory's own viiwork mesh answering its `judge`, a contract
-tehas makes with itself and asked with no adapter token: the file is
-allowed by name. Whose fault a failed call was is now asked once, of
-`Outcome::sites_fault` on the ports: the end-fault record, the cycle's
-failed end and `retry::sites_fault` ask it and read no status of
-their own. T4 turns the rest into the ports' named outcomes, read in
+failed end and supervise. The journal's 5 went in #3265. The mesh read's
+3 went with its crate (tehas-app/tehas-factory#5994). Whose fault a
+failed call was is now asked once, of `Outcome::sites_fault` on the
+ports: the end-fault record, the cycle's failed end and
+`retry::sites_fault` ask it and read no status of their own. T4 turns the rest into the ports' named outcomes, read in
 the adapter. End: T4's remaining lane, planned for 2.1 (#3774).
 
 #### tests-stub-gh
 
-The floors above were 82 at alpha.1 and are 10 now: T8's shell tests,
-79 at alpha.1 and 7 now (83 at the freeze), the /proc fixture of
-`console/tests/top_snapshot.rs` (1) and the pinned tool's tests in
+The floors above were 82 at alpha.1 and are 9 now: T8's shell tests,
+79 at alpha.1 and 7 now (83 at the freeze), and the pinned tool's tests in
 `console/xtask/src/pins/tests.rs` (2). The rest at alpha.1, 131:
 
 | Area | tests-stub-gh |
@@ -899,16 +898,21 @@ the v3 move of 2026-12-05; what stays open is here.
   reads through) are page code, outside the island and render files
   R11's `kit-own-fetch` counts: #4237, the front-end clean-up, holds
   them as its finding.
-- `py-escape` is 0 and `mypy --strict` is not in CI over the
-  repository's own two scripts yet. New Python enters typed, as R12 asks
-  of new code. The checker job of the standard's CI table is open work,
-  and #4237 names tsc over the page scripts outside the kit.
+- The job `types` (`.github/workflows/types.yml`) runs `mypy --strict`
+  over the repository's own Python and shellcheck over its shell.
+  `py-escape` stays 0. A written departure from std5 `repository.md`,
+  section 3: clippy and tsc run in the job `verify` instead, as steps of
+  `scripts/verify.sh`, since a second run would build the workspace once
+  more and find the same. `verify` leaves out a pull request from a fork,
+  so there the two run only once its change is on a branch here. tsc reads the kit and the plugins' types there;
+  the page scripts outside the kit are #4237's. The job uses the network
+  for its two checkers, each held to its sha256.
 
 ### Temporary rises
 
 Empty since #2890. A T15 pull request that raises a count narrows the check in the same pull request: a test file whose every match is the check's data or tehas's own words goes in the check's `allowed`, by name and with what it covers, or a list copied in many tests gets one owner. A real finding goes to the step that fixes it in the plan.
 
-#2890 cleared the rows of #2859, #2860, #2866 and #2879 that way. Allowed by name: console/tests/store_paths.rs for label-words and home-layout (the store lint's patterns and sample lines), console/tests/host_bridge.rs for raw-statuses (the docs server's 404), and console/cycle/tests/headless_caps.rs, top_snapshot.rs, top_view.rs, top_frame.rs, drain.rs, host_message.rs, limit.rs, export.rs, history.rs and api.rs for github-rest (the runner's --json and that of tehas top, drain, host-message, limit, export, history and api, tehas's running.json). The list of tools every test stubs to fail has one owner, console/core/src/testing.rs, allowed in gh-argv, in place of eight copies of the deny list and three lists of tools stubbed to fail; that took out 10 in gh-argv and tests-stub-gh, 5 of them older than T15. Its findings moved: two github-rest lines to T4's Done, one untyped-signatures line to T7's, and the /proc fixture to the floor above. Counts at #2890: github-rest 819, gh-argv 386, tests-stub-gh 401, home-layout 491, label-words 1855, raw-statuses 259.
+#2890 cleared the rows of #2859, #2860, #2866 and #2879 that way. Allowed by name: console/tests/store_paths.rs for label-words and home-layout (the store lint's patterns and sample lines), console/tests/host_bridge.rs for raw-statuses (the docs server's 404), and console/cycle/tests/headless_caps.rs, drain.rs, host_message.rs, limit.rs, export.rs, history.rs and api.rs for github-rest (the runner's --json and that of tehas drain, host-message, limit, export, history and api). The list of tools every test stubs to fail has one owner, console/core/src/testing.rs, allowed in gh-argv, in place of eight copies of the deny list and three lists of tools stubbed to fail; that took out 10 in gh-argv and tests-stub-gh, 5 of them older than T15. Its findings moved: two github-rest lines to T4's Done, one untyped-signatures line to T7's, and a /proc fixture to the floor above, which left with `tehas top` in 2.4. Counts at #2890: github-rest 819, gh-argv 386, tests-stub-gh 401, home-layout 491, label-words 1855, raw-statuses 259.
 
 ### Fork values
 

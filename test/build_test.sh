@@ -79,7 +79,7 @@ t_cycle || t_bad "no tehas-cycle: $t_cycle_why"
 T_ENV_ALWAYS+=("TEHAS_CONSOLE=$T_CONSOLE" "TEHAS_CYCLE_BIN=$T_CYCLE")
 uid=$(id -u)
 # pi-rukas's newest release tag, so the build asks no network.
-t_stub git 'printf "%s\trefs/tags/v1.0.80\n" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+t_stub git 'printf "%s\trefs/tags/v3.4.80\n" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 t_stub docker 'case "$1" in
   build)
     # The base is built from a tree on standard input.
@@ -106,22 +106,24 @@ t_stub docker 'case "$1" in
   rmi) [ "$2" != "${RMI_FAILS:-}" ] || exit 1 ;;
   run)
     # The smoke run the build starts in the image it made is asked of bash,
-    # and the answer that lets the tag move is a step that started. Every
-    # case of this file builds an image that passes: a refusal of the smoke run
-    # is checked in test/sandbox_build_smoke_test.sh.
+    # and the answer that lets the tag move is a lean turn that reached its
+    # own end with a result document. Every case of this file builds an image
+    # that passes: a refusal of the smoke run is checked in
+    # test/sandbox_build_smoke_test.sh.
     # Its vipune check, the run with a cpuset, answers the quiet line.
     for a in "$@"; do [ "$a" != --cpuset-cpus ] || { echo quiet; exit 0; }; done
     for a in "$@"; do
       if [ "$a" = --entrypoint ]; then
-        # A stable line of the NDJSON the runner prints, which is the answer
-        # that lets the uid tag move. It is read from a file rather than written
-        # here: this stub body stands between single quotes, and the characters
-        # that quote the keys of a JSON object have no place inside them.
-        cat "$T_ROOT/test/fixtures/smoke-started.json"
+        # The NDJSON of a lean turn and its result document, which is the
+        # answer that lets the uid tag move. It is read from a file rather than
+        # written here: this stub body stands between single quotes, and the
+        # characters that quote the keys of a JSON object have no place inside
+        # them.
+        cat "$T_ROOT/test/fixtures/smoke-lean.json"
         exit 0
       fi
     done
-    if [ -n "${CAPS:-}" ]; then echo "$CAPS"; else cat "$T_ROOT/test/fixtures/headless-1.0.0/capabilities.json"; fi ;;
+    if [ -n "${CAPS:-}" ]; then echo "$CAPS"; else cat "$T_ROOT/test/fixtures/headless-2.2.0/capabilities.json"; fi ;;
 esac'
 # Six builds before this one, oldest first; the last also had the uid tag, which
 # the build moves. A build stages beside itself: the host's copy, not the tree's.

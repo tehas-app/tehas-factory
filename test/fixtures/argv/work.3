@@ -1,6 +1,8 @@
 run
 --pull=never
 --rm
+--name
+tehas-prepare-7-@PID@
 --cgroup-parent
 tehas.slice
 --memory
@@ -33,7 +35,7 @@ HOME=/home/vscode
 -w
 @T@/home/tehas/work/widget
 -v
-@T@/home/tehas/work/widget-7:@T@/home/tehas/work/widget
+@T@/home/tehas/work/widget-7.starting.@START@:@T@/home/tehas/work/widget
 --entrypoint
 bash
 tehas/pi-rukas:uid@UID@

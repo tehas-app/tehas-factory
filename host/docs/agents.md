@@ -48,6 +48,9 @@ All of it is read-only. Work is submitted and authorized on the code host, as
 
 ## Ask this factory over MCP
 
+MCP is deprecated from 2.4 and leaves the factory in 3.0, which has no MCP server:
+[what takes its place](/contract#deprecated-the-mcp-server). Until then it works as before.
+
 A factory can also answer questions about itself over MCP, when its owner has
 switched that on. Every tool is read only. The server is at
 `https://<domain>/mcp`, over Streamable HTTP, and every request needs the header
@@ -103,6 +106,6 @@ The tools, their arguments and the limits are in [The MCP server](/mcp-server).
   `tehas:improvement` was filed by the factory. It is a proposal like any
   agent's issue: a person
   decides, and a person applies `tehas:ready`.
-- **Merging.** Nothing merges on its own.
+- **Merging.** Nothing merges on its own unless a person switched that on.
 - **Secrets and accounts** when installing: the bot's token, the allow list and
   the model endpoint are the owner's to choose.

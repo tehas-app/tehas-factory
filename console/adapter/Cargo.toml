@@ -19,8 +19,8 @@ path = "src/main.rs"
 [dependencies]
 # The printing that ends quietly when stdout's reader has gone, and
 # vetting's read of the installed adapter's route table and operations,
-# which core keeps behind its `mask` feature.
-tehas-core = { path = "../core", features = ["mask"] }
+# which core keeps behind its `parsers` feature.
+tehas-core = { path = "../core", features = ["parsers"] }
 # The wire profile, the socket table, the shim over the adapter's instance,
 # the served side of a caller socket, and the operator's seam.
 tehas-adapter-api = { path = "../adapter-api" }
@@ -66,6 +66,8 @@ x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 libc = "0.2"
 
 [dev-dependencies]
+# The measure of a law on how fast work is (src/testing.rs there). Tests only.
+tehas-core = { path = "../core", features = ["testing"] }
 # The route-words laws ride the shim's own entry supply (src/host/
 # route_words_laws.rs): the same crate the host links, opened by the
 # default-off `law-entries` feature (tehas-app/tehas-factory#5608).

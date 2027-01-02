@@ -30,6 +30,7 @@ use tehas_core::credit::{Credit, GrantLabel};
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::Home;
 use tehas_core::issue_pull::is_change_of;
+use tehas_core::log_line;
 use tehas_core::time::from_iso;
 use tehas_core::units;
 use tehas_core::verb::Verb;
@@ -135,10 +136,6 @@ struct Term {
     grace: Duration,
 }
 
-/// Why a start on an approval comment did not run when its used mark could
-/// not be posted.
-const USED_MARK_FAILED: &str = "the mark that its approval comment is used could not be posted";
-
 impl Term {
     /// A host command of the poll: the same bound the status is run under.
     const HOST: Term = Term {
@@ -176,13 +173,9 @@ enum Then {
     Unusable,
 }
 
-/// What `approval` takes: the row's time, what the person last acted on the
-/// ticket, and the comment id when the start rests on an approval comment.
-type ApprovalTaken = (
-    i64,
-    Option<tehas_ports::events::TicketActed>,
-    Option<String>,
-);
+/// What `approval` takes: the row's time, and what the person last acted on
+/// the ticket.
+type ApprovalTaken = (i64, Option<tehas_ports::events::TicketActed>);
 
 /// The proof a person's label start is recorded with: the label event, its
 /// label and the label's id, and how far the start uses up the issue's
@@ -193,10 +186,6 @@ struct Claim {
     event_id: String,
     label_id: String,
     through: Option<i64>,
-    /// The word of the proof when the credit rests on something but a
-    /// label event: the comment approval's word. None lets the store
-    /// derive the proof, as a label start always does.
-    proof: Option<&'static str>,
 }
 
 /// What a start's action names of its credit: the query, its issue and the
@@ -623,6 +612,15 @@ impl Writer {
             Some(line) => line.to_string(),
             None => format!("start #{n} ({} by {by})", text(a, "verb")),
         });
+        // Before anything is written: the start keeps its approval and its label for
+        // a poll to which docker answers. The cycle would refuse, and be a person's.
+        if let Some(why) = self.container_left(n) {
+            log.push(log_line::skip(
+                n,
+                format!("{why}, so nothing starts; the next poll looks again"),
+            ));
+            return Then::Skipped;
+        }
         let refresh_pr = a.get("refresh_pr").and_then(Value::as_u64);
         if let Some(pr) = refresh_pr {
             if self.still_held(n, log) {
@@ -654,19 +652,20 @@ impl Writer {
             }
         }
         let mut left_out = Vec::new();
-        let (recorded, pending_act, used_comment) = match self.approval(n, a, &mut left_out, log) {
-            Ok((at, pending, used)) => (at, pending, used),
+        let (recorded, pending_act) = match self.approval(n, a, &mut left_out, log) {
+            Ok(taken) => taken,
             Err((w, line)) => {
                 return match w.as_str() {
                     "refused" => {
-                        log.push(format!("skip #{n}: {line}, so nothing starts"));
+                        log.push(log_line::skip(n, format!("{line}, so nothing starts")));
                         Then::Skipped
                     }
                     "used" => {
                         let at = text(a, "at");
                         let at = if at.is_empty() { "now" } else { at };
-                        log.push(format!(
-                            "skip #{n}: its approval of {at} started a cycle already"
+                        log.push(log_line::skip(
+                            n,
+                            format!("its approval of {at} started a cycle already"),
                         ));
                         Then::Skipped
                     }
@@ -709,11 +708,11 @@ impl Writer {
                 return Then::Failed;
             }
         };
-        let (park_now, unasked) = match self.park_unask(n, log) {
+        let (park_now, question) = match self.park_of(n) {
             Ok(p) => p,
             Err(w) => {
                 log.push(format!(
-                    "ERROR: #{n}: the question of its park could not be taken off the record ({w}), not starting a cycle"
+                    "ERROR: #{n}: the question of its park could not be read ({w}), not starting a cycle"
                 ));
                 self.withdraw(n, a, recorded, log);
                 return Then::Failed;
@@ -740,7 +739,6 @@ impl Writer {
         let assign = !owner.is_empty() && refresh_pr.is_none();
         let Some(wrote) = self.claim_mark(n, log) else {
             self.withdraw(n, a, recorded, log);
-            self.park_reask(n, unasked.as_deref(), false, log);
             return Then::Skipped;
         };
         match wrote {
@@ -757,10 +755,6 @@ impl Writer {
                     log.push(Writer::unrecorded(n));
                 }
                 self.withdraw(n, a, recorded, log);
-                // A held start neither went nor was given up: its question is
-                // asked of nobody again.
-                let held = matches!(other, Wrote::Held(_));
-                self.park_reask(n, unasked.as_deref(), !held, log);
                 // It waits by design, and nothing is wrong: no failed poll.
                 if let Wrote::Held(hold) = other {
                     self.held(n, "its start", &hold, log);
@@ -778,6 +772,12 @@ impl Writer {
         }
         *marked = true;
         self.starts += 1;
+        if let Some(question) = question {
+            self.park_unask(n, question, log);
+        }
+        if self.lifted.contains(&n) {
+            self.lift_spend(n, log);
+        }
         if let Some(key) = super::ticket(n) {
             self.claim_rest(n, &key, &removed, assign, log);
         }
@@ -825,7 +825,15 @@ impl Writer {
                 "outage-retry" => OUTAGE_AGAIN,
                 _ => "",
             };
-            let said = format!("Tehas cycle started on `{host}` at {when} UTC (authorized by {whose} {how}). This issue is owned by the cycle until `tehas:running` is removed.{again}{left}");
+            // Said with the start too, so once and not at each poll.
+            let warned = match text(a, "warning") {
+                "" => String::new(),
+                w => format!(
+                    "\n\n{}\n\nThe cycle starts all the same.",
+                    tehas_core::text::posted(w)
+                ),
+            };
+            let said = format!("Tehas cycle started on `{host}` at {when} UTC (authorized by {whose} {how}). This issue is owned by the cycle until `tehas:running` is removed.{again}{left}{warned}");
             self.say(n, &said, log);
         }
         if let Some(say) = self.say_now {
@@ -833,20 +841,7 @@ impl Writer {
                 say(&line);
             }
         }
-        // The comment that approved this start is marked used where a person
-        // can see it before the cycle starts: a copy of the store put back
-        // finds the mark beside the row. A mark that cannot be posted, asked
-        // twice, starts nothing.
-        let marked = used_comment.as_ref().is_none_or(|id| {
-            let mark = tehas_core::approval::used_mark_text(id);
-            self.say(n, &mark, log) || self.say(n, &mark, log)
-        });
-        let started = if marked {
-            self.unit_start(n, before, log)
-        } else {
-            Err(USED_MARK_FAILED.to_string())
-        };
-        let why = match started {
+        let why = match self.unit_start(n, before, log) {
             Ok(()) => {
                 self.analytics(&["event".into(), n.to_string(), "started".into()], log);
                 return Then::Started;
@@ -877,11 +872,7 @@ impl Writer {
         } else {
             "apply `tehas:ready`".to_string()
         };
-        if marked {
-            self.say(n, &format!("Tehas could not start the cycle for this issue on `{host}`: `tehas-cycle@{n}.service` did not come up: {why}. See `journalctl --user -u tehas-cycle@{n}` and `~/tehas/logs/dispatch.log` there. To retry, {retry}."), log);
-        } else {
-            self.say(n, &format!("Tehas could not start the cycle for this issue on `{host}`: {why}. See `~/tehas/logs/dispatch.log` there. To retry, {retry}."), log);
-        }
+        self.say(n, &format!("Tehas could not start the cycle for this issue on `{host}`: `tehas-cycle@{n}.service` did not come up: {why}. See `journalctl --user -u tehas-cycle@{n}` and `~/tehas/logs/dispatch.log` there. To retry, {retry}."), log);
         Then::Failed
     }
 
@@ -914,31 +905,21 @@ impl Writer {
                 "the label event credited now is not the one its start was decided on".to_string(),
             );
         }
-        let proof = matches!(c.proof(), tehas_core::credit::Proof::Comment)
-            .then_some(tehas_core::approval::PROOF_COMMENT);
         let through = credits.used_through(n);
-        // A comment start uses up no label application: its own id is what
-        // it uses up once, and the store keeps that mark. Only a label
-        // row carries the mark of the applications the start used up; the
-        // store refuses `--consumed-through` on a comment row, as it names
-        // no label event a consumption could belong to.
-        if through.is_none() && on == Some(n) && proof.is_none() {
+        if through.is_none() && on == Some(n) {
             return Err("its label history gives no mark of what the start uses up".to_string());
         }
         Ok(Claim {
             label: c.label(),
             event_id: c.event_id().to_string(),
             label_id: c.label_id().to_string(),
-            through: proof.map(|_| None).unwrap_or(through),
-            proof,
+            through,
         })
     }
 
-    /// approved_record: the approval on record with its inputs. Its time,
-    /// the act its record would raise once the start takes the issue, and
-    /// the id of the approval comment the claim used when the start rests
-    /// on one, which the reply that marks it used names; or the store's
-    /// word and line, an empty word being a read that failed.
+    /// approved_record: the approval on record with its inputs. Its time, and
+    /// the act its record would raise once the start takes the issue; or the
+    /// store's word and line, an empty word being a read that failed.
     /// `left_out` gets the authors of a comments retry whose permission on
     /// the repository could not be read, so the start comment can name them.
     fn approval(
@@ -1003,8 +984,10 @@ impl Writer {
         };
         let mut input = Map::new();
         input.insert("links".into(), a.get("links").cloned().unwrap_or(json!([])));
-        if let Some(v) = a.get("driver") {
-            input.insert("driver".into(), v.clone());
+        for k in ["driver", "driver_by"] {
+            if let Some(v) = a.get(k) {
+                input.insert(k.into(), v.clone());
+            }
         }
         if let Some(v) = a.get(LastEdit::KEY) {
             input.insert(LastEdit::KEY.into(), v.clone());
@@ -1131,7 +1114,6 @@ impl Writer {
             event: claim
                 .as_ref()
                 .map(|c| (c.event_id.clone(), c.label_id.clone())),
-            proof: claim.as_ref().and_then(|c| c.proof),
             consumed_through: claim
                 .as_ref()
                 .and_then(|c| c.through)
@@ -1153,11 +1135,7 @@ impl Writer {
                 let pending = (given == "approved" && label_at.is_some())
                     .then(|| tehas_core::raise::approved(&v.to_string()))
                     .flatten();
-                let comment_used = claim
-                    .as_ref()
-                    .filter(|c| c.proof.is_some())
-                    .map(|c| c.event_id.clone());
-                Ok((at, pending, comment_used))
+                Ok((at, pending))
             }
             Err(f) => {
                 let w = word(&f);
@@ -1431,69 +1409,46 @@ impl Writer {
         Some(json!({"context": given, "left_out": left_out}))
     }
 
-    /// park_unask: the question of the issue's park off the record. Whether
-    /// it has a park, and the question taken; Err with the store's word.
-    fn park_unask(
-        &mut self,
-        n: u64,
-        log: &mut Vec<String>,
-    ) -> Result<(bool, Option<String>), String> {
-        let park = self
-            .calls
-            .store(&Verb::ParkShow { issue: n })
-            .map_err(|f| word(&f))?;
-        let Some(p) = park.get("park").filter(|p| !p.is_null()) else {
+    /// Whether the issue has a park, and the question of it that is on record. Asked
+    /// before the claim, so a store that cannot say it starts nothing.
+    fn park_of(&mut self, n: u64) -> Result<(bool, Option<String>), String> {
+        let shown = self.calls.store(&Verb::ParkShow { issue: n });
+        let shown = shown.map_err(|f| word(&f))?;
+        let Some(park) = shown.get("park").filter(|p| !p.is_null()) else {
             return Ok((false, None));
         };
-        let q = id(p.get("question"));
-        if q.is_empty() {
-            return Ok((true, None));
-        }
-        match self.calls.store(&Verb::QuestionWithdrawn {
+        let question = id(park.get("question"));
+        Ok((true, (!question.is_empty()).then_some(question)))
+    }
+
+    /// park_unask: the question of the issue's park off the record, right behind the
+    /// claim. The store hangs the answer of `tehas answer` on the question, so this is
+    /// what spends it: a start that stops before it leaves both, and the next poll starts
+    /// by that answer. One that does not go is said and stops nothing any more: the
+    /// question is of the attempt before, so the cycle's own record retires it.
+    fn park_unask(&mut self, n: u64, question: String, log: &mut Vec<String>) {
+        let off = Verb::QuestionWithdrawn {
             issue: n,
-            id: q.clone(),
-        }) {
-            Ok(_) => Ok((true, Some(q))),
-            Err(f) if word(&f) == "unknown" => Ok((true, None)),
-            Err(f) => {
-                // A withdraw that timed out may have been done all the same:
-                // the question goes back.
-                if word(&f) == "timeout" {
-                    self.park_reask(n, Some(&q), true, log);
-                }
-                Err(word(&f))
-            }
+            id: question,
+        };
+        // One that timed out may have been done: then it is not known any more.
+        match self.store_try(3, &off) {
+            Err(f) if word(&f) != "unknown" => log.push(format!(
+                "WARN: #{n}: the question of its park could not be taken off the record ({}); the cycle that starts retires it",
+                word(&f)
+            )),
+            _ => {}
         }
     }
 
-    /// park_reask: the question a start took off the record, put back, and
-    /// told as asked again where `tell` says so.
-    fn park_reask(&mut self, n: u64, q: Option<&str>, tell: bool, log: &mut Vec<String>) -> bool {
-        let Some(q) = q else {
-            return true;
-        };
-        match self.store_try(
-            3,
-            &Verb::QuestionReasked {
-                issue: n,
-                id: q.to_string(),
-                kind: "park".into(),
-                offers: None,
-            },
-        ) {
-            Ok(v) => {
-                if tell {
-                    self.raise_asked(n, &v.to_string(), log);
-                }
-                true
-            }
-            Err(f) => {
-                log.push(format!(
-                    "WARN: could not put the park question of #{n} back on the record ({}): its boxes start nothing now",
-                    word(&f)
-                ));
-                false
-            }
+    /// The person's lift of the gate's hold that this start went by, off the kept
+    /// book, right behind the claim: a start that stops before it leaves the lift, and
+    /// the next poll starts by it.
+    fn lift_spend(&self, n: u64, log: &mut Vec<String>) {
+        if let Err(e) = crate::gatestep::spend(&self.home, n) {
+            log.push(format!(
+                "WARN: #{n}: the lift of its gate hold could not be spent ({e}); it carries one more start"
+            ));
         }
     }
 
@@ -1512,15 +1467,26 @@ impl Writer {
         self.restore(n, recorded, false, log);
     }
 
+    /// Why it is not known that no container of the issue is left, if it is not.
+    /// One that outlived its cycle may be at work in the workspace that a cycle
+    /// moves aside. The poll ended what it could before it decided
+    /// (`tehas_core::left_containers`), so this is one that came since, or a docker
+    /// that does not answer.
+    fn container_left(&self, n: u64) -> Option<String> {
+        match tehas_core::sandbox::containers_of(&self.docker, n) {
+            None => Some("docker did not say whether a container of it is left".to_string()),
+            Some(left) => (!left.is_empty())
+                .then(|| format!("its container {} is still there", left.join(", "))),
+        }
+    }
+
     /// Whether a cycle of the issue holds its lock, said: it outlived its
     /// stop, or began since the poll read the locks, and may still write marks
     /// of its own. A lock that cannot be looked at counts as held.
     fn still_held(&self, n: u64, log: &mut Vec<String>) -> bool {
         let holds = held(&Home::new(&self.home).cycle_note(n, Note::Lock));
         if holds {
-            log.push(format!(
-                "skip #{n}: a cycle still holds its lock, so it is not marked and nothing starts; the next poll looks again"
-            ));
+            log.push(log_line::skip(n, "a cycle still holds its lock, so it is not marked and nothing starts; the next poll looks again"));
         }
         holds
     }
@@ -1573,7 +1539,8 @@ impl Writer {
             (true, Some(who)) => who,
             _ => return,
         };
-        let owner = self.host.owner.clone();
+        let owner =
+            tehas_core::settings::failed_word(&self.host.owner, "the account of TEHAS_ASSIGNEE");
         match self.send(
             n,
             &Write::Assign {
@@ -1609,7 +1576,13 @@ impl Writer {
     /// unmark of the label cannot start again on one approval. A start that
     /// gave up before its unit keeps nothing: its label is recorded again by
     /// the next poll.
-    fn restore(&mut self, n: u64, at: i64, keep_mark: bool, log: &mut Vec<String>) -> bool {
+    pub(super) fn restore(
+        &mut self,
+        n: u64,
+        at: i64,
+        keep_mark: bool,
+        log: &mut Vec<String>,
+    ) -> bool {
         match self.store_try(
             3,
             &Verb::ApprovalUndo {

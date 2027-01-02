@@ -33,21 +33,46 @@ disk or not. It sits above
 starting cycles:
 
 1. **Build output in kept workspaces.** For each issue with a kept workspace
-   (`<name>-<n>` and `<name>-<n>.before-retry`) that no cycle is running, and
-   whose lock and directories have all gone untouched for that long: every
-   directory anywhere in the tree whose name is one of `TEHAS_CLEAN_DIRS`, and
-   `<name>-<n>.state/cache`, the cycle's copy of the code index. The issue's
+   (`<name>-<n>` and `<name>-<n>.before-retry.<time>`) that no cycle is running, and
+   whose lock and directories have all gone untouched for that long: the
+   directories in the tree whose name is one of `TEHAS_CLEAN_DIRS`, when git
+   ignores all that is in them, and
+   `<name>-<n>.state/cache`, the cycle's copy of the code index. A name that begins with a
+   dot counts as every other one of the list; a directory with a dot that is not in the
+   list is passed over with all that is in it. A directory by that
+   name that holds a file which git tracks or does not ignore is the project's own,
+   such as `src/target/`. It stays, and so does one with a repository of its own in it
+   or around it. The rule: a directory goes only when all of this is known, and every
+   doubt keeps it, low on disk too, as a directory that cannot be read, a git that warns, or
+   an index that is not whole. The line is `kept <directory>: <why>`, said once and again
+   when the reason changes; the dry run says them all. A file that git ignores, in an
+   ignored directory of such a name, goes, whoever wrote it. A file of the
+   project's own that is not at its place is looked for right in the directory, by its name alone
+   or with directories of its path. So files and directories that were moved there without a
+   `git add` keep it, and so does a namesake of a deleted file. Moved deeper into it, or there under another
+   name, they are not found, and go with the build output. Build output that no
+   `.gitignore` names stays until the
+   workspace itself goes. The issue's
    lock is held while they go, as the 7-day sweep holds it, so no cycle starts
-   meanwhile. What stays is what a person reads: `.git`, the sources, what the
+   meanwhile, and nothing goes until docker says that no container of the issue is
+   left. What stays is what a person reads: `.git`, the sources, what the
    agents wrote there, uncommitted changes, `.state/memory` and
-   `.state/sessions`. It runs no git command in a workspace except one:
+   `.state/sessions`. What git ignores is asked in an empty repository made for the
+   question, with the index of the workspace and its `.gitignore` files read as data, so
+   nothing that the workspace's settings name is run. An agent can have written both, so
+   the host's own checkout is asked as well which files the commits had that the workspace
+   started from: what either of them tracks stays. `state/cycles/<n>.started-from` has
+   them for each workspace of the issue, the ones set aside too. A workspace that is older
+   than this release has no such record, and no directory of the list goes from it until the
+   workspace does, also when the issue is started again. The cleaner runs no git command in the
+   workspace's own repository except one:
    `git -C <worktree> rev-parse --absolute-git-dir`, to name the gitdir of a
    worktree for the age rule, in a tree a cycle wrote. That call is confined: the
    bound and git itself are named by absolute path before the environment is
    cleared, so neither is answered by a helper a cycle planted on the tehas user's
-   `PATH`; no config file is read at all - no system file, no global file, none of
-   the tree's own - and `core.fsmonitor`, the one hook `rev-parse` could act on,
-   is pinned off on the command line; and the answer is used only when it names an
+   `PATH`; no system file and no global file of git's settings is read; the hooks,
+   with those that the tree's own settings name, and `core.fsmonitor` are pinned off
+   on the command line; and the answer is used only when it names an
    existing directory
    under `~/tehas/work`. A cycle makes its worktrees in its container, where the
    workspace is mounted at the shared checkout's path, so a worktree's `.git`
@@ -62,9 +87,9 @@ starting cycles:
    worktrees` - which is what a stale worktree record reads as, and is a different
    thing from the young answer beside it. It follows no
    symlink (a link named `target` stays a link and what it points at is not
-   touched). It enters no dot-name: every name `TEHAS_CLEAN_DIRS` can hold is
-   un-dotted, so this gives up no build output, and it is what keeps a
-   workspace's own trees, whatever a container called them, out of the removal.
+   touched). It enters no directory with a dot but one that `TEHAS_CLEAN_DIRS` names, which
+   by the default list keeps the workspace's worktrees out of the walk; `.git` cannot be in
+   the list, and a directory that holds a repository stays.
    A removal needs the issue's lock to be there and freeable. The lock is asked
    for once per issue before any removal, since taking the lock of a name that is
    not there would make it: no lock file, or one that is not a plain file, means
@@ -142,7 +167,15 @@ starting cycles:
    is not low, <n> bytes`, or `its target was written within <N> hours, <n>
    bytes`, and a taken one
    `removed <path>: the build output of clone <name>, <n> bytes`.
-8. **A caller's token no session holds.** `~/tehas/state/adapter-logins/<login>`,
+8. **The folder of a killed finish.** `<name>-<n>.finish.<pid>` beside the kept
+   workspaces, the repository a [finish](/tools-tehasbot#tehasbot-cycle) works
+   in, whatever its age. A finish holds a lock in it, and so does every git it
+   started, so a folder in use is left alone also when its number is another
+   process's by now. The container of that run, `tehas-finish-<n>-<pid>`, is
+   removed first if one is left. Until docker says that it is gone the folder
+   stays, with a warning, and the run ends with 1. A taken one says `removed <path>: the folder of a finish
+   that was killed, <n> bytes`.
+9. **A caller's token no session holds.** `~/tehas/state/adapter-logins/<login>`,
    the token a caller gave a session that acts as its login
    ([A session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)),
    when no one holds that session's lock, `<login>.lock` beside it: what a

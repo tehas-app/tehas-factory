@@ -7,7 +7,7 @@ jig = "feature"
 version = "1"
 spec = ".tehas/jigs/specs/feature"
 region = "feature"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+sha256 = "fa8add53ea7031127934d07b42d4cef5311ea36dd72d89b6723b01f9aca42308"
 
 [[output]]
 path = ".tehas/jigs/jigs.toml"
@@ -25,7 +25,7 @@ jig = "fuzz-target"
 version = "2"
 spec = "fuzz/specs"
 region = "fuzz-targets"
-sha256 = "d662e07b7079d465dfa32d8a9af9059d1fc9372657f5501121995985f3c2a5c4"
+sha256 = "19516009b5a83676ac505d54e41bfa7cd88aaa5604759eaf47f0fd75de2e5f76"
 
 [[output]]
 path = "fuzz/fuzz_targets/adapter_frame.rs"
@@ -162,6 +162,14 @@ jig = "fuzz-target"
 version = "2"
 spec = "fuzz/specs/log_lines.toml"
 sha256 = "7a087cf028f4517ead5b04ed99e3520cd33bb838f455ef1ff5ae6f59669720cc"
+
+[[output]]
+path = "fuzz/fuzz_targets/manifest_read.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/manifest_read.toml"
+sha256 = "b03f5aac917e9b584795bbf11ef94372b995b35bddb57c7d4c2e01e5be31d6c3"
 
 [[output]]
 path = "fuzz/fuzz_targets/model_chat.rs"

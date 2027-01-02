@@ -492,17 +492,31 @@ Where `forge.sock` is not served the variable is left out too, for tehas-forge h
 no other road. The start says why the socket is not served, and `tehas status`
 that it was not.
 
-The variable chooses a program and takes no right away. In 2.3 the container of
-a cycle still holds a token, mounted at `/run/tehas/adapter`, for git and for one
-line: `gh pr ready N`, or `gh pr ready N --undo`, with N a plain number. tehas-forge
-holds none and does not serve that line, so the switch gives it to the plugin's
-`gh`, for the project forge.sock says the container is of and with no variable
-and no option of the caller. With `TEHAS_EGRESS=1` it goes through the factory's
-proxy, whose address the switch knows. Such a write is not in the journal and does not
-count among the cycle's 50. Where the project cannot be asked nothing is sent
-and the status is 1. In any other form the line stays with tehas-forge, which
-refuses it, and so does the line of a planning turn. No other line goes to the
-plugin's `gh`, one that tehas-forge refuses neither.
+The variable chooses a program and takes no right away. The container of
+a cycle still holds a token, mounted at `/run/tehas/adapter`, for git and for
+three lines:
+
+- `gh pr ready N`, or `gh pr ready N --undo`, with N a plain number;
+- `gh api 'repos/{owner}/{repo}/branches/BRANCH'`;
+- `gh api 'repos/{owner}/{repo}/rules/branches/BRANCH?per_page=100'`.
+
+The last two are reads. With them the driver learns which checks a branch requires
+where the code host blocks a pull request though every check passed. What they show
+is the names of the checks, the kinds of the branch's rules and who owns each rule,
+and the branch's last commit. The braces are
+typed as they stand here, and `gh` puts the container's project in their place. The
+branch is one part of the path, so a `/` in its name is typed `%2F`. A name with a
+`%` or one of `! ' ( )` in it, or with a `-` or a `.` in front, is not taken.
+
+tehas-forge holds no token and does not serve these lines, so the switch gives them
+to the plugin's `gh`, for the project forge.sock says the container is of and with
+no variable and no option of the caller. With `TEHAS_EGRESS=1` they go through the
+factory's proxy, whose address the switch knows. None of the three is in the
+journal, and what `pr ready` writes does not count among the cycle's 50. On a read-only instance it writes
+nothing, and the two reads are answered. Where the project cannot be asked nothing is
+sent and the status is 1. In any other form a line stays with tehas-forge, which
+refuses it, and so does each of the three in a planning turn. No other line goes to
+the plugin's `gh`, one that tehas-forge refuses neither.
 
 `tehas-forge help` lists the commands, and `tehas-forge <noun> <verb> --help` says what one does:
 
@@ -597,6 +611,7 @@ runs, labels' names and the project, and the writes of issues, labels and pull r
 | `issue view N --json FIELDS` | `author`, `body`, `createdAt`, `labels`, `number`, `state`, `title`, `updatedAt`, `url`; or `comments` alone |
 | `issue list [--state S] --limit N --json FIELDS` | `number`, `state`, `title`, `url` |
 | `issue list --search WORDS [--state S] --limit N --json FIELDS` | the same |
+| `issue list --label NAME... [--state S] --limit N --json FIELDS` | those of `issue view`, of the issues that carry every label named: the labels narrow the list before the limit |
 | `pr view N [-R OWNER/NAME] --json FIELDS [--jq .state]` | `author`, `baseRefName`, `body`, `createdAt`, `headRefName`, `headRefOid`, `isCrossRepository`, `isDraft`, `labels`, `mergeStateStatus`, `mergeable`, `number`, `state`, `title`, `updatedAt`, `url`; or `comments` or `reviews` alone; `--jq .title` too |
 | `pr view --json number` | `number`, of the pull request of the branch that is checked out |
 | `pr list [--state S] [--head BRANCH] --limit N --json FIELDS` | `baseRefName`, `body`, `headRefName`, `headRefOid`, `headRepository`, `isCrossRepository`, `labels`, `number`, `state`, `title`, `url` |
@@ -615,7 +630,7 @@ runs, labels' names and the project, and the writes of issues, labels and pull r
 | `pr comment N --body-file FILE` | none: prints the comment's address |
 | `pr edit N --body-file FILE` | none: prints the pull request's address |
 | `pr merge N (--squash \| --merge \| --rebase) --match-head-commit COMMIT [--delete-branch] [--subject TEXT]` | none, and prints nothing |
-| `pr ready N [--undo]`, `pr edit N` with `--add-label` or `--remove-label` | none yet: each ends with 10 and asks nothing |
+| `pr ready N [--undo]`, `api repos/{owner}/{repo}/branches/BRANCH`, `api repos/{owner}/{repo}/rules/branches/BRANCH?per_page=100`, `pr edit N` with `--add-label` or `--remove-label` | none yet: each ends with 10 and asks nothing |
 | `label create NAME --color HEX [--description TEXT] --force` | none, and prints nothing. Without `--force` it ends with 10: a person or the factory makes the label |
 | `--version` | none: one line, with the program's own name beside the version |
 
@@ -628,7 +643,8 @@ Where the adapter has none the field is left out, one line on standard error
 says so, and the status stays 0. These differ from gh too:
 
 - `issue list` without `--search` has the issue that changed last first, where
-  gh has the newest.
+  gh has the newest. With `--label` a question that is not answered ends with
+  1 and prints nothing.
 - `--search` takes words alone. A line with a qualifier (`in:title`), a word
   left out (`-word`), a phrase in quotes, `AND`, `OR` or `NOT` is refused with
   64. It looks in titles and texts, where gh looks in comments too, and the adapter leaves out
@@ -762,6 +778,12 @@ of the program's own face and of `gh`.
 | a write | frame | `forbidden spent` | this cycle has made its 50 writes, its limit; nothing was written | 9 | 1 |
 | a write | frame | `forbidden comment-scope` | comments only on this cycle's own issue and on issues it created | 9 | 1 |
 | a write | frame | `forbidden edit-scope` | edits only issues this cycle created, never its own or another | 9 | 1 |
+| `code-host-writes.merge-as` | frame | `forbidden merge-setting` | did not merge {it}: this factory does not let its cycles merge. A person merges it, or whoever runs the factory sets TEHAS_CYCLE_MERGE=1 | 9 | 1 |
+| `code-host-writes.merge-as` | frame | `forbidden merge-file` | did not merge {it}: the project does not ask for it. A person merges it, or the project sets autoMerge to true in .pi/work.json on the branch its cycles start from | 9 | 1 |
+| `code-host-writes.merge-as` | frame | `forbidden merge-both` | did not merge {it}: a person merges it. For a cycle to, whoever runs the factory sets TEHAS_CYCLE_MERGE=1, and the project sets autoMerge to true in .pi/work.json on the branch its cycles start from | 9 | 1 |
+| `code-host-writes.merge-as` | frame | `forbidden merge-base` | did not merge {it}: a cycle merges into the branch it started from alone. A person merges it | 9 | 1 |
+| `code-host-writes.merge-as` | frame | `forbidden merge-own` | did not merge {it}: the factory does not know it as this cycle's own pull request on its issue's branch. A person merges it | 9 | 1 |
+| `code-host-writes.merge-as` | frame | `forbidden merge-held` | did not merge {it}: a hold stands on the issue, on its epic or on the pull request, or whether one does could not be read. The pull request stays open for a person | 9 | 1 |
 | a write | frame | `forbidden person-mark` | nothing was changed: this label steers what tehas builds, so a person sets it or takes it off, in the browser | 9 | 1 |
 | a write | frame | `forbidden person-start` | not posted: this comment could approve or start work, so a person writes it, in the browser | 9 | 1 |
 | a write | frame | `forbidden person-retry` | not posted: a comment that says this and nothing more would start a new cycle, which a person does. Reply so in the browser | 9 | 1 |

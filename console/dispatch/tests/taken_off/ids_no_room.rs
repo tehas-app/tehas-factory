@@ -3,7 +3,7 @@
 
 use super::ids::{author, says, Id};
 use super::ids_doubt::held_for_accounts;
-use super::ids_edit::{edited, renamed};
+use super::ids_edit::{approved, edited, renamed};
 use super::*;
 
 const NO_COUNT: &str = "is there and does not count: it has another user id";
@@ -25,8 +25,7 @@ fn said(case: &str, w: &World, world: &Fake, what: &str) {
     }
 }
 
-/// With comment approval and without it, by the text and by the title, of an
-/// issue's own approval and of its epic's.
+/// By the text and by the title, of an issue's own approval and of its epic's.
 #[test]
 fn a_change_that_does_not_count_is_said_with_no_room() {
     type Change = fn(&Fake, tehas_ports::Account, i64);
@@ -35,7 +34,7 @@ fn a_change_that_does_not_count_is_said_with_no_room() {
         ("title", renamed),
     ];
     for (case, change) in changes {
-        for (from, ago) in [(From::Comment, 300), (From::Epic, 300), (From::Epic, 800)] {
+        for (from, ago) in [(From::Label, 300), (From::Epic, 300), (From::Epic, 800)] {
             let world = match ago {
                 300 => site(from, &[], &[("alice", 600, true)]),
                 _ => site(from, &[600], &[(MILL, 100, true)]),
@@ -51,7 +50,7 @@ fn a_change_that_does_not_count_is_said_with_no_room() {
 #[test]
 fn a_blocked_comment_that_does_not_count_is_said_with_no_room() {
     let word = tehas_core::credit::GrantLabel::Blocked.name();
-    let world = site_with(&[Mark::Act(Act::Block)], From::Comment, &[600], &[]);
+    let world = site_with(&[Mark::Act(Act::Block)], From::Label, &[], &[]);
     let now = tehas_core::time::now();
     let on = credited_mark(
         &world,
@@ -68,10 +67,37 @@ fn a_blocked_comment_that_does_not_count_is_said_with_no_room() {
         });
     let marker = format!("<!-- {word} by=12 -->");
     says(&world, ("alice", Id::Another), 90, &marker);
-    let (w, _served) = host(&world, From::Comment);
+    let (w, _served) = host(&world, From::Label);
     pins_saved(&w, &[(READY, READY_PIN), (word, BLOCKED_PIN)]);
     w.limit(0, true, "", "industry: nothing waiting");
     said("blocked", &w, &world, &format!("a `{word}` comment"));
+}
+
+/// A person's choice of the driver, taken off by another account with their
+/// login.
+#[test]
+fn a_driver_label_whose_removal_does_not_count_is_said_with_no_room() {
+    const LEAN_PIN: &str = "LA_choice_lean";
+    let word = tehas_core::credit::GrantLabel::Lean.name();
+    let world = approved();
+    let lean = Mark::Choice(tehas_ports::Choice::Lean);
+    let now = tehas_core::time::now();
+    let on = credited_mark(&world, lean.clone(), "alice", now - 700, LEAN_PIN);
+    let mut off = credited_mark(&world, lean.clone(), "alice", now - 650, LEAN_PIN);
+    off.what = Happened::Unmarked(lean.clone());
+    off.by = Some(author(&world, "alice", Id::Another));
+    // A closed issue carries it, so the poll reads the label's id.
+    let world = world
+        .ticket(7, |t| t.seeded(on).seeded(off))
+        .ticket(901, |t| {
+            t.title("Old")
+                .mark(lean)
+                .closed(tehas_ports::CloseReason::Done)
+        });
+    let (w, _served) = host(&world, From::Label);
+    pins_saved(&w, &[(READY, READY_PIN), (word, LEAN_PIN)]);
+    w.limit(0, true, "", "industry: nothing waiting");
+    said("driver", &w, &world, &format!("a removal of {word}"));
 }
 
 /// A change by the account on record is no doubt, and a drained factory says
@@ -79,9 +105,9 @@ fn a_blocked_comment_that_does_not_count_is_said_with_no_room() {
 #[test]
 fn a_change_that_counts_or_a_drained_factory_says_nothing_with_no_room() {
     for (id, drained) in [(Id::Recorded, false), (Id::Another, true)] {
-        let world = site(From::Comment, &[], &[("alice", 600, true)]);
+        let world = site(From::Label, &[], &[("alice", 600, true)]);
         edited(&world, author(&world, "alice", id), 300, "Other words.");
-        let (w, _served) = host(&world, From::Comment);
+        let (w, _served) = host(&world, From::Label);
         match drained {
             true => w.limit(0, false, "", "draining"),
             false => w.limit(0, true, "", "industry: nothing waiting"),

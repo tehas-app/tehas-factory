@@ -157,11 +157,11 @@ fn parse_reads_the_arguments_in_order() {
     assert_eq!(a.console, "c");
     assert_eq!(a.arch, "aarch64");
     assert_eq!(a.programs[1], "m");
-    assert_eq!(a.programs[5], "y");
-    assert_eq!(a.programs[6], "k");
+    assert_eq!(a.programs[6], "y");
+    assert_eq!(a.programs[7], "k");
     assert!(a.programs[0].is_empty());
     assert!(a.programs[2].is_empty());
-    assert!(a.programs[7].is_empty());
+    assert!(a.programs[5].is_empty());
     assert_eq!(run_args(&[]).arch, "x86_64");
 }
 
@@ -842,6 +842,8 @@ fn two_written_packages_that_disagree_are_refused_by_the_read_back() {
 /// each with why. Every other program is in each list below.
 const NOT_INSTALLED: &[(&str, &str)] = &[
     ("tehas-xtask", "the development tasks of scripts/"),
+    ("tehas-lean", "the test commands scripts/lean-*.sh run"),
+    ("serve_fake", "the fake adapter host of the shell tests"),
     (
         "tehas-operator",
         "the plugins' operator, still being built: tehas plugin test finds it beside the console of a build of the workspace",
@@ -919,6 +921,12 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
     for dir in &dirs {
         if repo.join(format!("console/{dir}src/main.rs")).is_file() {
             programs.insert(package_name(&read(&format!("console/{dir}Cargo.toml"))));
+        }
+        // A program beside the package's own one, by its file.
+        let more = fs::read_dir(repo.join(format!("console/{dir}src/bin")));
+        for file in more.into_iter().flatten() {
+            let name = file.unwrap().path().with_extension("");
+            programs.insert(name.file_name().unwrap().to_str().unwrap().to_string());
         }
     }
     for (name, why) in NOT_INSTALLED {

@@ -17,18 +17,18 @@ reset
 t_run "$build"
 t_eq "$t_rc" 0
 t_contains "$(t_calls git)" "ls-remote --tags https://github.com/Up-Owner/pi-rukas.git"
-t_contains "$(t_calls git)" "-C $T/home/tehas/repos/pi-rukas archive --add-file=$home/sandbox/base.Dockerfile $head"
+t_contains "$(t_calls git | sed 's/ -c [^ ]*//g')" "-C $T/home/tehas/repos/pi-rukas archive --add-file=$home/sandbox/base.Dockerfile $head"
 t_eq "$(cat "$fx/base-context")" "tree"
 t_contains "$(t_calls docker)" "build -f base.Dockerfile -t $base --build-arg=TEHAS_UID=$uid --build-arg=GITHUB_SHA=$head"
 t_contains "$(t_calls docker)" "--build-arg=OO_VERSION=$(sed -n 's/^OO_VERSION=//p' "$home/versions.env") -"
 t_lacks "$(t_calls docker | sed 's/ --pull=never / /')" "pull"
 t_contains "$(t_calls docker)" "--build-arg PI_RUKAS_IMAGE=$base --build-arg PI_RUKAS_COMMIT=$head"
 t_contains "$(t_calls docker)" "tag tehas/pi-rukas:"
-t_contains "$t_out" "with pi-rukas $head (release v1.0.80), issue images: 1, also tagged tehas/pi-rukas:uid$uid"
+t_contains "$t_out" "with pi-rukas $head (release v3.4.80), issue images: 1, also tagged tehas/pi-rukas:uid$uid"
 # A plain build does not ask what the current image is on.
 t_lacks "$(t_calls docker)" "image inspect"
 # A clone that already holds the commit is not fetched.
-t_lacks "$(t_calls git)" "fetch"
+t_lacks "$(t_calls git)" " fetch "
 # The bases of this uid but this build's lose their tags.
 t_contains "$(t_calls docker)" "image ls --format {{.Tag}} tehas/pi-rukas-base"
 
@@ -141,14 +141,14 @@ t_contains "$recipe" 'tar -xJf /tmp/node.tar.xz -C /opt/tehas-node --strip-compo
 t_lacks "$recipe" 'tar -xJf /tmp/node.tar.xz -C /usr/local '
 t_contains "$recipe" 'for b in node npm npx; do ln -sf "/opt/tehas-node/bin/$b" "/usr/local/bin/$b"; done'
 # A global npm install still lands in /usr/local, on PATH, as before the move.
-t_contains "$recipe" "printf 'prefix=/usr/local\n' >/opt/tehas-node/etc/npmrc"
-t_contains "$recipe" 'test "$(npm prefix -g)" = /usr/local'
+t_contains "$recipe" $'printf \'prefix=/usr/local\\n\' >/opt/tehas-node/etc/npmrc \\\n && test "$(npm prefix -g)" = /usr/local'
 # tehas's node starts a node script bin by its path, not a product's node.
 t_contains "$recipe" 'exec /opt/tehas-node/bin/node %s "$@"'
 t_lacks "$recipe" 'ln -sf "$PWD/node_modules/.bin/$bin" "/usr/local/bin/$bin"'
 # The build proves it: a node first on PATH that only fails.
 t_contains "$recipe" 'printf '"'"'#!/bin/sh\nexit 97\n'"'"' >/tmp/no-node/node'
 t_contains "$recipe" 'PATH=/tmp/no-node:$PATH pi --version'
+t_contains "$recipe" '&& if takes; then echo "base: pi $PI_VERSION takes the settings of a project that nobody trusted"'
 
 t_case "the recipe's links run a node script on tehas's node and link anything else (#2607)"
 # The recipe's loop, run by sh against a scratch tree.
@@ -195,7 +195,7 @@ reset
 : >"$fx/fetch-brings"
 t_run "$build"
 t_eq "$t_rc" 0
-t_contains "$(t_calls git)" "-C $T/home/tehas/repos/pi-rukas fetch -q --tags --force origin"
+t_contains "$(t_calls git | sed 's/ -c [^ ]*//g')" "-C $T/home/tehas/repos/pi-rukas fetch -q --tags --force origin"
 t_lacks "$(t_calls git)" "fetch -q origin $head"
 reset
 : >"$fx/no-commit"
@@ -211,7 +211,7 @@ reset
 : >"$fx/fetch-id-brings"
 t_run "$build"
 t_eq "$t_rc" 0
-t_contains "$(t_calls git)" "-C $T/home/tehas/repos/pi-rukas fetch -q origin $head"
+t_contains "$(t_calls git | sed 's/ -c [^ ]*//g')" "-C $T/home/tehas/repos/pi-rukas fetch -q origin $head"
 t_contains "$(t_calls docker)" "-t $base"
 
 t_case "a base that does not build stops the build before the base is asked anything"
@@ -239,13 +239,23 @@ done
 
 t_case "a base whose contract tehas work cannot use is not built on, and each gap is named"
 reset
-jq '.contracts.resultSchema.version = 6 | .verbs["work-classic"].flags -= ["--timeout"]' "$caps" >"$fx/caps.json"
+jq '.contracts.resultSchema.version = 6 | .verbs["work-lean"].flags -= ["--timeout", "--base"]' "$caps" >"$fx/caps.json"
 t_run "$build"
 t_eq "$t_rc" 1
 t_contains "$t_out" "does not support what tehas work needs, not building"
 t_contains "$t_out" "result schema version 6, not 5"
 t_contains "$t_out" "the flag --timeout"
+t_contains "$t_out" "the flag --base"
 t_lacks "$(t_calls docker)" "build --build-arg"
+
+t_case "a lean answer that names no restart anywhere still builds"
+reset
+# tehas passes the runner no restart: an answer whose every verb is without the
+# flag is a base to build on, not a gap.
+jq 'del(.verbs[].flags[] | select(. == "--restart"))' "$caps" >"$fx/caps.json"
+t_run "$build"
+t_eq "$t_rc" 0
+t_lacks "$t_out" "does not support"
 
 t_case "a base with no answer, or one that is not JSON, is not built on"
 reset
@@ -286,7 +296,7 @@ reset
 echo "$head" >"$fx/label"
 t_run "$build --if-moved"
 t_eq "$t_rc" 0
-t_contains "$t_out" "tehas/pi-rukas:uid$uid is on $head, release v1.0.80"
+t_contains "$t_out" "tehas/pi-rukas:uid$uid is on $head, release v3.4.80"
 t_lacks "$(t_calls docker)" "build"
 
 t_case "with --if-moved an image on another commit is rebuilt"
@@ -301,7 +311,7 @@ reset
 echo "$old" >"$fx/label"
 t_run "$build --check"
 t_eq "$t_rc" 3
-t_contains "$t_out" "is on $old, release v1.0.80 is $head"
+t_contains "$t_out" "is on $old, release v3.4.80 is $head"
 t_eq "$(t_calls docker | grep -c -e '^build' -e '^pull')" 0
 
 t_case "--check of an image with no label says so"
@@ -333,7 +343,7 @@ reset
 rm -f "$fx/head"
 t_run "$build"
 t_eq "$t_rc" 1
-t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=release:1.0 in https://github.com/Up-Owner/pi-rukas.git"
+t_contains "$t_out" "no pi-rukas commit answers to PI_RUKAS_FOLLOW in the repository of PI_RUKAS_REPO"
 t_eq "$(t_calls docker)" ""
 
 t_case "branch:<name> builds on the head of that branch"
@@ -350,7 +360,7 @@ reset
 sed -i 's/^PI_RUKAS_FOLLOW=.*/PI_RUKAS_FOLLOW=main/' "$home/versions.env"
 t_run "$build"
 t_eq "$t_rc" 1
-t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=main"
+t_contains "$t_out" "no pi-rukas commit answers to PI_RUKAS_FOLLOW in the repository of PI_RUKAS_REPO"
 t_eq "$(t_calls git)$(t_calls docker)" ""
 sed -i 's/^PI_RUKAS_FOLLOW=.*/PI_RUKAS_FOLLOW=release/' "$home/versions.env"
 
@@ -405,7 +415,7 @@ t_lacks "$(t_calls git)" "ls-remote"
 t_contains "$(t_calls docker)" "--build-arg PI_RUKAS_COMMIT=$commit40"
 
 t_case "an instance whose PI_RUKAS_FOLLOW is not valid, or has no image here, builds nothing, with 78"
-for bad in main "commit:${commit40:0:39}" "" release release:2 release:0.16; do
+for bad in main "commit:${commit40:0:39}" "" release release:4 release:1.0; do
   reset
   t_instance "${T_MINIMAL[@]}" "PI_RUKAS_FOLLOW=$bad"
   t_run "$build"

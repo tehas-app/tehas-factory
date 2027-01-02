@@ -2,7 +2,6 @@
 //! client meant: the client's words are held to the store's grammar here, so
 //! the two cannot drift.
 
-use crate::verbs_tests::label_of;
 use crate::{answer, approval, cycle, db, order, park, plugin, poll, upkeep, verbs};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -17,14 +16,6 @@ const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc
 const TITLE_SHA: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const HEAD: &str = "76543210fedcba9876543210fedcba9876543210";
-
-/// The label `plan-begin --auto` must carry. Its one owner is the table at
-/// `host/labels.tsv`, whose row of the millwright's refine mark names the
-/// word: the sample asks the table for it, so the store's test writes no
-/// label of its own (R1, T2).
-fn refine_label() -> String {
-    label_of("Act::Refine")
-}
 
 /// Samples of the variants; together they cover every arm of `arm`.
 fn samples() -> Vec<Verb> {
@@ -121,6 +112,7 @@ fn samples() -> Vec<Verb> {
         },
         Verb::CycleShow { issue: 5 },
         Verb::CyclesRunning,
+        Verb::CyclesStarted,
         Verb::LocksHeld,
         Verb::ParkShow { issue: 5 },
         Verb::ParkRetry { issue: 5 },
@@ -249,8 +241,7 @@ fn samples() -> Vec<Verb> {
             plugin: s("floorplan"),
             no_calls: true,
         },
-        Verb::ParksOwed { refine: false },
-        Verb::ParksOwed { refine: true },
+        Verb::ParksOwed,
         Verb::QuestionKnown {
             issue: 5,
             id: s("1234"),
@@ -308,9 +299,7 @@ fn samples() -> Vec<Verb> {
         Verb::PlanBegin {
             issue: 5,
             by: s("alice"),
-            label: refine_label(),
             brief_file: s("/tmp/plan-5.brief"),
-            auto: true,
             event_id: Some(s("LE_1")),
             epic: Some(4),
         },
@@ -353,7 +342,6 @@ fn samples() -> Vec<Verb> {
             refresh_pr: None,
             refresh_head: None,
             event: None,
-            proof: None,
             consumed_through: None,
             raw_form: false,
             rests_issue_at: None,
@@ -371,7 +359,6 @@ fn samples() -> Vec<Verb> {
             refresh_pr: None,
             refresh_head: None,
             event: Some((s("LE_one"), s("LA_blocked"))),
-            proof: None,
             consumed_through: Some(s("1700000000")),
             raw_form: false,
             rests_issue_at: None,
@@ -389,7 +376,6 @@ fn samples() -> Vec<Verb> {
             refresh_pr: None,
             refresh_head: None,
             event: None,
-            proof: None,
             consumed_through: None,
             raw_form: true,
             rests_issue_at: None,
@@ -406,13 +392,11 @@ fn samples() -> Vec<Verb> {
             comment_id: None,
             refresh_pr: None,
             refresh_head: None,
-            event: Some((s("C_12345"), s("LA_blocked"))),
-            proof: Some(tehas_core::approval::PROOF_COMMENT),
+            event: Some((s("LE_two"), s("LA_blocked"))),
             consumed_through: None,
             raw_form: true,
             rests_issue_at: None,
         },
-        Verb::ApprovalUsed,
         Verb::PollRecord {
             started: s("1700000000.5"),
             cpu_ms: s("12"),
@@ -486,7 +470,7 @@ fn arm(v: &Verb) -> usize {
         Verb::PluginRunBegin { .. } => 29,
         Verb::PluginRunEnd { .. } => 30,
         Verb::PluginRuns { .. } => 31,
-        Verb::ParksOwed { .. } => 41,
+        Verb::ParksOwed => 41,
         Verb::QuestionKnown { .. } => 42,
         Verb::QuestionReasked { .. } => 43,
         Verb::QuestionAnswered { .. } => 44,
@@ -511,12 +495,12 @@ fn arm(v: &Verb) -> usize {
         Verb::PublishDispatch { .. } => 63,
         Verb::HistoryCycles { .. } => 64,
         Verb::ApprovalConsumed => 65,
-        Verb::ApprovalUsed => 66,
-        Verb::ProjectPin { .. } => 67,
-        Verb::ProjectPinShow => 68,
-        Verb::PlanWait { .. } => 69,
-        Verb::JournalForPerson { .. } => 70,
-        Verb::JournalNeverSent { .. } => 71,
+        Verb::ProjectPin { .. } => 66,
+        Verb::ProjectPinShow => 67,
+        Verb::PlanWait { .. } => 68,
+        Verb::JournalForPerson { .. } => 69,
+        Verb::JournalNeverSent { .. } => 70,
+        Verb::CyclesStarted => 71,
     }
 }
 
@@ -656,7 +640,6 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                     input: None,
                     easy: false,
                     event: None,
-                    proof: None,
                     consumed_through: None,
                     body_form: None,
                     rests_issue_at: None,
@@ -677,7 +660,6 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                 refresh_pr: None,
                 refresh_head: None,
                 event: Some((s("LE_one"), s("LA_two"))),
-                proof: None,
                 consumed_through: Some(s("1700000009")),
                 raw_form: false,
                 rests_issue_at: None,
@@ -696,7 +678,6 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                     input: Some(std::path::PathBuf::from("/tmp/5.input.json")),
                     easy: false,
                     event: Some((s("LE_one"), s("LA_two"))),
-                    proof: None,
                     consumed_through: Some(1_700_000_009),
                     body_form: None,
                     rests_issue_at: None,
@@ -717,7 +698,6 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                 refresh_pr: None,
                 refresh_head: None,
                 event: None,
-                proof: None,
                 consumed_through: None,
                 raw_form: false,
                 rests_issue_at: Some(s("1699999000")),
@@ -736,7 +716,6 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                     input: Some(std::path::PathBuf::from("/tmp/5.input.json")),
                     easy: false,
                     event: None,
-                    proof: None,
                     consumed_through: None,
                     body_form: None,
                     rests_issue_at: Some(1_699_999_000),
@@ -767,7 +746,6 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                     input: None,
                     easy: false,
                     event: None,
-                    proof: None,
                     consumed_through: None,
                     body_form: Some("raw"),
                     rests_issue_at: None,
@@ -825,8 +803,7 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                 comment_id: None,
                 refresh_pr: None,
                 refresh_head: None,
-                event: Some((s("C_12345"), s("LA_blocked"))),
-                proof: Some(tehas_core::approval::PROOF_COMMENT),
+                event: Some((s("LE_two"), s("LA_blocked"))),
                 consumed_through: None,
                 raw_form: true,
                 rests_issue_at: None,
@@ -844,8 +821,7 @@ fn the_store_reads_each_value_where_the_client_put_it() {
                     refresh: None,
                     input: Some(std::path::PathBuf::from("/tmp/5.input.json")),
                     easy: false,
-                    event: Some((s("C_12345"), s("LA_blocked"))),
-                    proof: Some(tehas_core::approval::PROOF_COMMENT),
+                    event: Some((s("LE_two"), s("LA_blocked"))),
                     consumed_through: None,
                     body_form: Some("raw"),
                     rests_issue_at: None,

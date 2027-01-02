@@ -9,7 +9,7 @@ Tehas is [The Lean Software Factory](/lean-software-factory), powered by the
 [Pi coding agent](https://pi.dev) and [pi-rukas](https://github.com/trail-openers/pi-rukas). It turns an
 issue into a reviewed pull request without a person driving an agent session. Issues on the code host are the only control plane: you label an issue,
 tehas works on it, and the result comes back as a pull request and comments on
-that issue. A human merges. Tehas never deploys and never touches production.
+that issue. A human merges, unless you let cycles merge. Tehas never deploys and never touches production.
 
 All inference runs on self-hosted models, on an OpenAI-compatible endpoint the
 operator names. The example instance uses [viiwork](https://github.com/janit/viiwork),
@@ -40,9 +40,9 @@ The examples on this site come from the instance that works on tehas itself:
 you: write an issue with acceptance criteria
 you: apply the label tehas:ready            <- the authorization to spend compute
 dispatcher: picks it, labels it tehas:running
-pi-rukas /work cycle, in a sandbox on the host:
-    explore -> plan -> worktrees -> develop -> verify gates
-    -> adversarial loop -> commit + PR -> six-pass review
+lean, pi-rukas's driver, in a sandbox on the host:
+    read the spec block -> develop -> finish -> gate
+    -> two reviewers -> PR -> review with proofs -> checks of the PR
 dispatcher: labels it tehas:awaiting-merge, comments the PR link,
             posts pi-rukas's handoff and token usage on the PR
 you: review, click through, merge
@@ -52,10 +52,9 @@ If the cycle cannot finish, or its pull request waits for more than a merge,
 the issue gets `needs-human-attention` and one comment saying where and why it
 stopped, with pi-rukas's handoff.
 
-The six-pass review blocks a change at the severity the product's own doctrine
-states, and where it states none at pi-rukas's default of HIGH. Here that bar is
-HIGH. See [Operating tehas](/operating)
-for what a finding does and what a cycle may defer.
+Of what the review finds, only findings of grade CRITICAL and HIGH that a check
+proved hold a pull request back; the others are listed. See
+[Operating tehas](/operating#4-review-and-merge).
 
 ## What runs where
 
@@ -77,16 +76,13 @@ the factory works the same without it.
 | [viiwork](https://github.com/janit/viiwork) | A flexible meshed inference platform for both home and enterprise grade hardware. One possible model backend, the one the example instance uses. tehas does not require it | Use any other OpenAI-compatible endpoint               |
 | Work by hand         | `tehas dev`, for a person with an account on the host; one step as root lets the account in. See [Operating](/operating) | Work arrives as issues only |
 | Previews             | `TEHAS_PREVIEWS=on` with `TEHAS_DOMAIN`, and a `preview/Dockerfile` in the product. See [Previews](/edge) | A pull request is read on the code host only   |
-| Search indexing      | `TEHAS_SITE_INDEXING=on`, for an instance published on the internet                                    | Every page says noindex                                |
-| Visitor analytics    | `TEHAS_SITE_ANALYTICS_SRC` and `TEHAS_SITE_ANALYTICS_NAME`, for an instance that wants to count visits     | No script is loaded                                    |
-| Pixel design         | `TEHAS_DESIGN=pixel`: the whole site in 16-bit pixel art                                        | Every page is beesknees26                              |
 
 ## Start here
 
 - [Start](/start): what to tell your coding agent to set tehas up for
   your repository, and what you will be asked.
 - [Plain dashboard](/dashboard): what is in line, being worked on (with its live console),
-  waiting for you and done. The front page, in every design.
+  waiting for you and done. The front page.
 - [The Lean Software Factory](/lean-software-factory): what makes tehas lean.
 - [Pi software factory](/pi-software-factory): what tehas is made of, and
   what it adds to running Pi by hand.

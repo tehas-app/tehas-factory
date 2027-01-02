@@ -800,7 +800,11 @@ fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
         "issue list --limit x --json number",
         "issue list --limit 5 --json number,labels",
         "issue list --limit 5 --json number --state merged",
-        "issue list --limit 5 --json number --label bug",
+        "issue list --limit 5 --json number --label",
+        "issue list --limit 5 --json comments --label bug",
+        "issue list --limit 5 --json number --label bug --search words",
+        "issue list --limit 5 --json number --label bug --assignee bob",
+        "issue list --json number --label bug",
         "issue list --limit 5 --json number --search",
         "issue list --limit 5 --json number --search is:pr",
         "issue list --limit 5 --json number --search=",
@@ -867,6 +871,14 @@ fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
         "api graphql -f query=x",
         "api /repos/acme/widget/actions/runs/7",
         "api /repos/acme/widget/actions/runs/7/jobs --paginate",
+        "api repos/{owner}/{repo}/branches/a/b",
+        "api repos/{owner}/{repo}/branches/",
+        "api repos/{owner}/{repo}/branches/main?per_page=100",
+        "api repos/{owner}/{repo}/rules/branches/main",
+        "api repos/{owner}/{repo}/rules/branches/?per_page=100",
+        "api repos/acme/widget/branches/main",
+        "api repos/{owner}/{repo}/branches/main -X DELETE",
+        "api repos/{owner}/{repo}/branches/main --jq .private",
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         unasked(|sock| {

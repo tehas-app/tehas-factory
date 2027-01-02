@@ -20,20 +20,18 @@
 //! error.
 //!
 //! `outcome` shapes the runner's answer. A drafted plan (exit 12) is kept in
-//! <keep>/draft.json for update. Only a refine session offers to file it as a
-//! new issue. A plan session's draft with no open points is marked `clear`:
-//! the dispatcher decides whether it needs the tick its question asks for.
+//! <keep>/draft.json for update. One with no open points is marked `clear`: the
+//! dispatcher decides whether it needs the tick its question asks for.
 
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
 use tehas_core::plan::{
-    checked, clip_plan, holds_whole, later_parts, made, refusal_document, text_of, APPLY_READY,
-    CLIP, FILE_AND_CLOSE, SPEC_INFO,
+    checked, clip_plan, holds_whole, made, refusal_document, text_of, text_over, APPLY_READY,
+    SPEC_INFO,
 };
 use tehas_core::question;
 
-mod file;
 mod form;
 mod start;
 mod turn;
@@ -54,12 +52,7 @@ const MAX_SUFFIX: usize = 13;
 /// What a turn is asked to plan when the brief holds no title at all.
 const NO_TITLE: &str = "the work in .tehas/brief.md";
 const DRAFTED: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, or reply in your own words to change it.";
-const DRAFTED_REFINE: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, `2` (File as a new issue) to file it as its own issue, or reply in your own words to change it.";
-/// What a drafted plan in a refine session is asked when it says nothing of
-/// later parts: one more answer says the plan holds the whole of the issue.
-/// It is `4` because the question lists it after the end of the session,
-/// which is `3`: the number a person knows as the end must stay the end.
-const DRAFTED_REFINE_CLOSE: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, `2` (File as a new issue) to file it as its own issue, `4` (File as a new issue and close this one) to file it and close this issue, or reply in your own words to change it.";
+const TAKE_ALL_THE_SAME: &str = "You can take the plan all the same, or reply to change it first.";
 /// What a drafted plan the check refuses is asked, around the rule it failed.
 const WITHHELD: &str = "Tehas does not offer this plan as the text of an issue";
 const WITHHELD_NEXT: &str =
@@ -147,18 +140,14 @@ fn clear(d: &Value, spec: &str) -> bool {
         && holds_whole(&clip_plan(spec), spec)
 }
 
-/// The document of a turn's end. With `close` the plan was filed on the
-/// answer that says the original has nothing left: the key travels with the
-/// filed list, so a later poll closing the original reads it from the kept
-/// outcome, not from an answer it no longer holds.
-pub fn outcome(
-    rc: i64,
-    session: &str,
-    keep: &Path,
-    doc: &str,
-    refine: bool,
-    close: bool,
-) -> Result<String, String> {
+/// What a turn that made no title is asked. pi-rukas keeps the words a session
+/// began with, so a reply cannot mend them: the next turn would end the same.
+fn no_name() -> String {
+    format!("pi-rukas could not make a title for the plan: all that it had was a word for a kind of work, such as `Bug` or `Feature`. It takes the words of an issue's title up to the first full stop, semicolon or dash, so `Bug. The page is blank` leaves `Bug`. A reply does not change that. Give the issue a title that begins with what is to change, end this planning session, and apply `{}` again.", tehas_core::credit::GrantLabel::Plan.name())
+}
+
+/// The document of a turn's end.
+pub fn outcome(rc: i64, session: &str, keep: &Path, doc: &str) -> Result<String, String> {
     let d: Value = serde_json::from_str(doc)
         .map_err(|_| "the runner's answer could not be read".to_string())?;
     if !d.is_object() {
@@ -189,6 +178,11 @@ pub fn outcome(
         .collect::<Vec<_>>()
         .join("\n\n");
     let said = text_of(d.get("text"));
+    // From pi-rukas 3.4 on a title that is only a word for a kind of work ends
+    // the turn, with a text beside its failure or with the failure alone.
+    let no_title = d
+        .pointer("/failure/reason")
+        .is_some_and(|v| v == "stub-title");
     let ask = |q: String| json!({"question": q, "options": []});
     let mut filed = Vec::new();
     let mut more = "";
@@ -197,9 +191,6 @@ pub fn outcome(
             let url = d.get("url").filter(|u| !u.is_null()).or(d.get("issueUrl"));
             if let Some(u) = url.and_then(Value::as_str).filter(|u| filed_ok(u)) {
                 filed.push(u.to_string());
-            }
-            if close && !filed.is_empty() {
-                more = ",\"close\":true";
             }
             let title = text_of(d.get("title"));
             let named = if title.is_empty() {
@@ -228,8 +219,8 @@ pub fn outcome(
                 format!("Open points, with the planner's proposals:\n\n{numbered}\n\n")
             };
             // A draft the check refuses is never offered: the tick would be
-            // refused anyway, and filing it would put the same text on a new
-            // issue. The person reads why and replies, or ends the session.
+            // refused anyway. The person reads why and replies, or ends the
+            // session.
             if let Err(refused) = checked(&draft) {
                 return Ok(document(
                     session,
@@ -239,34 +230,22 @@ pub fn outcome(
                     "",
                 ));
             }
-            let mut options = vec![
-                json!({"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}),
-            ];
-            let tick = if refine {
-                let (words, tick) = filing_answers(&spec);
-                options.extend(words.iter().map(|(l, d)| json!({"label": l, "description": d})));
-                tick
-            } else {
-                // `clear` tells the dispatcher to write the draft onto the
-                // issue without another tick, so it is said only of a draft
-                // the checks of #1210 let through: one that says nothing of
-                // the issue is asked about, like any other draft.
-                if clear(&d, &spec) {
-                    more = ",\"clear\":true";
-                }
-                DRAFTED
-            };
-            let text = format!("{said}\n\n### {title}\n\n{}", clip_plan(&spec));
-            // `shown`: the plan as this question displays it, which a tick to
-            // file files byte for byte (plan/file.rs). None is kept for a plan
-            // the comment does not show whole: nothing is filed for it.
-            if let Some((title, body)) = displayed(&text, &title, &spec) {
-                draft["shown"] = json!({"title": title, "body": body});
+            // The block the issue would hold: the runner's, or else the one of
+            // the request.
+            let brief = std::fs::read(keep.join("brief.md")).unwrap_or_default();
+            let was = json!({"body": String::from_utf8_lossy(&brief)});
+            let warning = tehas_core::lean_says::warning(&text_over(&draft, &was).1);
+            // `clear` tells the dispatcher to write the draft onto the
+            // issue without another tick, so it is said only of a draft
+            // the checks of #1210 let through: one that says nothing of
+            // the issue is asked about, like any other draft.
+            if clear(&d, &spec) {
+                more = ",\"clear\":true";
             }
-            std::fs::write(keep.join("draft.json"), format!("{draft}\n"))
-                .map_err(|_| "the drafted plan could not be kept".to_string())?;
-            (text, json!({"question": open + tick, "options": options}))
+            let text = format!("{said}\n\n### {title}\n\n{}", clip_plan(&spec));
+            (text, json!({"question": warned(warning, open + DRAFTED), "options": [{"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}]}))
         }
+        11 if no_title => (String::new(), ask(no_name())),
         11 if qs.len() == 1 => (said, ask(asked[0].clone())),
         11 if qs.len() > 1 => (
             said,
@@ -284,92 +263,18 @@ pub fn outcome(
     Ok(document(session, &text, &question, &filed, more))
 }
 
-/// The filing answers of a refine draft's offer, put after the update: the
-/// plain filing always, and the one that closes when the plan says nothing
-/// of later parts. A plan that says nothing of later parts cannot answer
-/// whether the original has anything left: the person says it with this
-/// answer, which closes the original with the filing. The question lists it
-/// after the end of the session (q_render), so the end keeps its number.
-/// Each answer's label and description, and the words of the question that
-/// match them. No function's signature of this file names `Value`: the
-/// untyped-signatures ceiling of R4.
-fn filing_answers(spec: &str) -> (&'static [(&'static str, &'static str)], &'static str) {
-    if later_parts(spec).is_none() {
-        (
-            &[
-                (
-                    "File as a new issue",
-                    "file the plan above as one new issue",
-                ),
-                (
-                    FILE_AND_CLOSE,
-                    "file the plan above as one new issue and close this issue",
-                ),
-            ],
-            DRAFTED_REFINE_CLOSE,
-        )
-    } else {
-        (
-            &[(
-                "File as a new issue",
-                "file the plan above as one new issue",
-            )],
-            DRAFTED_REFINE,
-        )
-    }
-}
-
-/// The offer of a drafted plan whose filing was lost and whose look found
-/// nothing (plan/file.rs, `settle`): the same answers as the first offer,
-/// the plain filing and the one that closes when the plan still answers for
-/// itself, so the person can answer again. The numbers and the end are the
-/// dispatcher's to render, as ever.
-pub fn reoffer(session: &str, keep: &Path) -> Result<String, String> {
-    let draft: Value = serde_json::from_str(
-        &std::fs::read_to_string(keep.join("draft.json"))
-            .map_err(|_| "the drafted plan is not kept".to_string())?,
-    )
-    .map_err(|_| "the drafted plan could not be read".to_string())?;
-    let (Some(title), Some(body)) = (
-        draft.pointer("/shown/title").and_then(Value::as_str),
-        draft.pointer("/shown/body").and_then(Value::as_str),
-    ) else {
-        return Err("the plan is not kept as its question showed it".to_string());
+/// The question with what lean cannot deliver of the block before it. The
+/// planner's open points and the answers come first: where the comment would
+/// cut them for the warning, one sentence stands in for it, or nothing.
+fn warned(warning: Option<String>, asked: String) -> String {
+    let Some(warning) = warning else {
+        return asked;
     };
-    let spec = draft.get("spec").and_then(Value::as_str).unwrap_or(body);
-    let mut options = vec![
-        json!({"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}),
-    ];
-    let (words, tick) = filing_answers(spec);
-    options.extend(
-        words
-            .iter()
-            .map(|(l, d)| json!({"label": l, "description": d})),
-    );
-    let text = format!(
-        "The earlier answer to file the plan did not reach the site, and the look found no issue filed under its title: the plan stands unfiled. Answer again to file it.\n\n### {title}\n\n{body}"
-    );
-    Ok(document(
-        session,
-        &text,
-        &json!({"question": tick, "options": options}),
-        &[],
-        "",
-    ))
-}
-
-/// The title and plan a drafted plan's question displays, as its comment
-/// shows `text` (`question::turn_text`): what a tick to file files. None when
-/// the comment does not show the plan whole, cut by `clip` or by the
-/// comment's own bound.
-fn displayed(text: &str, title: &str, spec: &str) -> Option<(String, String)> {
-    if spec.chars().nth(CLIP).is_some() {
-        return None;
-    }
-    let (title, body) = (question::turn_text(title), question::turn_text(spec));
-    let shown = question::turn_text(text);
-    let whole = !title.contains('\n') && shown.ends_with(&format!("### {title}\n\n{body}"));
-    (whole && !body.trim().is_empty()).then_some((title, body))
+    [warning.as_str(), tehas_core::lean_says::SHORT]
+        .iter()
+        .map(|w| format!("{w}\n\n{TAKE_ALL_THE_SAME}\n\n{asked}"))
+        .find(|q| question::question_fits(q))
+        .unwrap_or(asked)
 }
 
 /// The first line of the brief, which is its `# ` heading, without the marker.
@@ -594,7 +499,7 @@ fn read_draft(keep: &Path) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tehas_core::plan::REFUSED;
+    use tehas_core::plan::{CLIP, REFUSED};
 
     fn keep() -> tehas_core::testdir::TestDir {
         tehas_core::testdir::TestDir::new("plan")
@@ -609,7 +514,7 @@ mod tests {
     #[test]
     fn a_draft_offers_to_update_the_issue_and_is_kept() {
         let k = keep();
-        let out = outcome(12, "abc", &k, DRAFT, false, false).unwrap();
+        let out = outcome(12, "abc", &k, DRAFT).unwrap();
         let v = parsed(&out);
         assert_eq!(v["text"], "Drafted.\n\n### Fast\n\nDo it.");
         assert_eq!(
@@ -622,7 +527,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(k.join("draft.json")).unwrap(),
-            "{\"shown\":{\"body\":\"Do it.\",\"title\":\"Fast\"},\"spec\":\"Do it.\",\"title\":\"Fast\"}\n"
+            "{\"spec\":\"Do it.\",\"title\":\"Fast\"}\n"
         );
         assert!(out.starts_with("{\"session\":\"abc\",\"text\":"));
     }
@@ -632,48 +537,41 @@ mod tests {
     #[test]
     fn a_draft_with_no_open_points_is_clear_and_still_carries_its_question() {
         let k = keep();
-        let v = parsed(&outcome(12, "abc", &k, CLEAR, false, false).unwrap());
+        let v = parsed(&outcome(12, "abc", &k, CLEAR).unwrap());
         assert_eq!(v["clear"], true);
         // What the dispatcher posts when the start is not allowed: today's.
         assert_eq!(v["question"]["question"], DRAFTED);
         assert_eq!(
             std::fs::read_to_string(k.join("draft.json")).unwrap(),
-            "{\"shown\":{\"body\":\"Do it.\",\"title\":\"Fast\"},\"spec\":\"Do it.\",\"title\":\"Fast\"}\n"
+            "{\"spec\":\"Do it.\",\"title\":\"Fast\"}\n"
         );
     }
 
     #[test]
     fn only_a_plan_session_that_says_it_has_no_open_points_is_clear() {
         let k = keep();
-        let not = |doc: &str, refine: bool| {
+        let not = |doc: &str| {
             assert!(
-                parsed(&outcome(12, "abc", &k, doc, refine, false).unwrap())
+                parsed(&outcome(12, "abc", &k, doc).unwrap())
                     .get("clear")
                     .is_none(),
                 "{doc}"
             )
         };
-        not(DRAFT, false);
-        not(CLEAR, true);
+        not(DRAFT);
         // No list is not an empty list, and an entry that is no question is
         // still something the planner left open.
-        not(r#"{"title":"Fast","spec":"Do it."}"#, false);
-        not(
-            r#"{"title":"Fast","spec":"Do it.","questions":null}"#,
-            false,
-        );
-        not(r#"{"title":"Fast","spec":"Do it.","questions":[7]}"#, false);
+        not(r#"{"title":"Fast","spec":"Do it."}"#);
+        not(r#"{"title":"Fast","spec":"Do it.","questions":null}"#);
+        not(r#"{"title":"Fast","spec":"Do it.","questions":[7]}"#);
         // Nothing to write, and a plan the issue could not hold whole.
-        not(
-            r#"{"text":"t","title":"Fast","spec":" \n","questions":[]}"#,
-            false,
-        );
+        not(r#"{"text":"t","title":"Fast","spec":" \n","questions":[]}"#);
         let big = json!({"title": "Big", "spec": "x".repeat(40_001), "questions": []});
-        not(&big.to_string(), false);
+        not(&big.to_string());
         // One that is short enough once its secret is masked is held whole.
         let spec = format!("{} ghp_abcdefghijklmnop1234", "x".repeat(39_980));
         let masked = json!({"title": "Big", "spec": spec, "questions": []});
-        let doc = outcome(12, "abc", &k, &masked.to_string(), false, false).unwrap();
+        let doc = outcome(12, "abc", &k, &masked.to_string()).unwrap();
         assert_eq!(parsed(&doc)["clear"], true);
     }
 
@@ -681,14 +579,14 @@ mod tests {
     fn only_a_drafted_plan_is_clear() {
         let k = keep();
         for rc in [0, 10, 11] {
-            let v = parsed(&outcome(rc, "abc", &k, CLEAR, false, false).unwrap());
+            let v = parsed(&outcome(rc, "abc", &k, CLEAR).unwrap());
             assert!(v.get("clear").is_none(), "{rc}");
         }
     }
 
     /// A draft the text check refuses is never marked `clear` and never
     /// offered: the question says the rule, shows the open points and has no
-    /// box but the end of the session, in a plan or a refine session alike.
+    /// box but the end of the session.
     #[test]
     fn a_draft_the_check_refuses_is_never_clear_nor_offered() {
         let k = keep();
@@ -717,25 +615,22 @@ mod tests {
             let doc = json!({"text": "Drafted.", "title": title, "spec": spec,
                 "questions": [{"question": "Which index?", "resolution": "The code index."}]})
             .to_string();
-            for refine in [false, true] {
-                let v = parsed(&outcome(12, "abc", &k, &doc, refine, false).unwrap());
-                assert!(v.get("clear").is_none(), "{doc}: {v}");
-                assert_eq!(v["question"]["options"], json!([]), "{doc}: {v}");
-                let asked = v["question"]["question"].as_str().unwrap();
-                assert!(asked.starts_with("Open points, with the planner's proposals:\n\n1. Which index?\n   Proposed: The code index.\n\n"), "{asked}");
-                assert!(asked.contains(&format!("{WITHHELD}: the ")), "{asked}");
-                assert!(asked.ends_with(WITHHELD_NEXT), "{asked}");
-                // The plan is still shown, so the person sees what was refused.
-                assert!(v["text"].as_str().unwrap().contains(spec), "{v}");
-                // And kept, so a hand-written tick is refused by update too.
-                assert!(k.join("draft.json").is_file());
-            }
+            let v = parsed(&outcome(12, "abc", &k, &doc).unwrap());
+            assert!(v.get("clear").is_none(), "{doc}: {v}");
+            assert_eq!(v["question"]["options"], json!([]), "{doc}: {v}");
+            let asked = v["question"]["question"].as_str().unwrap();
+            assert!(asked.starts_with("Open points, with the planner's proposals:\n\n1. Which index?\n   Proposed: The code index.\n\n"), "{asked}");
+            assert!(asked.contains(&format!("{WITHHELD}: the ")), "{asked}");
+            assert!(asked.ends_with(WITHHELD_NEXT), "{asked}");
+            // The plan is still shown, so the person sees what was refused.
+            assert!(v["text"].as_str().unwrap().contains(spec), "{v}");
+            // And kept, so a hand-written tick is refused by update too.
+            assert!(k.join("draft.json").is_file());
         }
         let doc = json!({"text": "Drafted.", "title": "feat: faster search",
             "spec": "## Deliverables\n\n1. Search is faster.\n\n- # Faster search [context param]"})
         .to_string();
-        let asked = parsed(&outcome(12, "abc", &k, &doc, false, false).unwrap())["question"]
-            ["question"]
+        let asked = parsed(&outcome(12, "abc", &k, &doc).unwrap())["question"]["question"]
             .as_str()
             .unwrap()
             .to_string();
@@ -744,104 +639,8 @@ mod tests {
             format!("{WITHHELD}: the body echoes the planner's context: it holds lines that end in `[context param]`. {WITHHELD_NEXT}")
         );
         // The same document with a title and a text that hold says `clear`.
-        let v = parsed(&outcome(12, "abc", &k, CLEAR, false, false).unwrap());
+        let v = parsed(&outcome(12, "abc", &k, CLEAR).unwrap());
         assert_eq!(v["clear"], true);
-    }
-
-    /// A draft whose Later parts section names work decides for itself: two
-    /// answers, as before.
-    #[test]
-    fn a_refine_draft_also_offers_to_file_a_new_issue() {
-        let k = keep();
-        let doc = json!({"text": "Drafted.", "title": "Fast",
-                         "spec": "Do it.\n\n## Later parts\n\n- the rest",
-                         "questions": [{"question": "Both?", "resolution": "Yes"}]})
-        .to_string();
-        let v = parsed(&outcome(12, "abc", &k, &doc, true, false).unwrap());
-        assert!(v["question"]["question"]
-            .as_str()
-            .unwrap()
-            .ends_with(DRAFTED_REFINE));
-        let labels: Vec<&str> = v["question"]["options"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|o| o["label"].as_str().unwrap())
-            .collect();
-        assert_eq!(labels, ["Update this issue", "File as a new issue"]);
-    }
-
-    /// A refine draft that says nothing of later parts, as the real drafts
-    /// of `core/tests/drafts` are: the question carries a third answer that
-    /// files the plan and closes the original. The same plan with a Later
-    /// parts section is asked as before: the section decides, not the person.
-    #[test]
-    fn a_refine_draft_without_a_later_parts_section_offers_to_close_too() {
-        let k = keep();
-        let (title, spec) = include_str!("../core/tests/drafts/e2e-fixture-24-1.drafted.md")
-            .split_once("\n\n")
-            .unwrap();
-        let said = |spec: &str| {
-            let doc = json!({"text": "Drafted.", "title": title, "spec": spec, "questions": []})
-                .to_string();
-            let v = parsed(&outcome(12, "abc", &k, &doc, true, false).unwrap());
-            let labels: Vec<String> = v["question"]["options"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|o| o["label"].as_str().unwrap().to_string())
-                .collect();
-            (
-                labels,
-                v["question"]["question"].as_str().unwrap().to_string(),
-            )
-        };
-        let (labels, asked) = said(spec);
-        assert_eq!(
-            labels,
-            [
-                "Update this issue",
-                "File as a new issue",
-                "File as a new issue and close this one"
-            ]
-        );
-        assert!(asked.ends_with(DRAFTED_REFINE_CLOSE), "{asked}");
-        // The new answer stands last, so the numbers of the two before it
-        // do not move.
-        assert_eq!(labels[0], tehas_core::plan::UPDATE);
-        // With the section the person is asked nothing of it.
-        let with = format!("{spec}\n\n## Later parts\n\n- Division of `u64`.\n");
-        let (labels, asked) = said(&with);
-        assert_eq!(labels, ["Update this issue", "File as a new issue"]);
-        assert!(asked.ends_with(DRAFTED_REFINE), "{asked}");
-        // A plan session never gets the third answer: it files nothing.
-        let doc =
-            json!({"text": "Drafted.", "title": title, "spec": spec, "questions": []}).to_string();
-        let v = parsed(&outcome(12, "abc", &k, &doc, false, false).unwrap());
-        let labels: Vec<&str> = v["question"]["options"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|o| o["label"].as_str().unwrap())
-            .collect();
-        assert_eq!(labels, ["Update this issue"]);
-    }
-
-    /// The document of a filing answers the close with a key the dispatcher
-    /// reads, and never without a filing.
-    #[test]
-    fn the_filing_document_says_close_only_when_an_issue_stands_filed() {
-        let k = keep();
-        let ran = r#"{"title":"Fast","url":"https://fake.test/acme/widget/b/8"}"#;
-        let v = parsed(&outcome(0, "abc", &k, ran, false, true).unwrap());
-        assert_eq!(v["close"], true);
-        assert_eq!(v["filed"], json!(["https://fake.test/acme/widget/b/8"]));
-        // No address was read as filed: nothing stands closed either.
-        let v = parsed(&outcome(0, "abc", &k, r#"{"title":"Fast"}"#, false, true).unwrap());
-        assert!(v.get("close").is_none(), "{v}");
-        // An ordinary filing says nothing of the original.
-        let v = parsed(&outcome(0, "abc", &k, ran, false, false).unwrap());
-        assert!(v.get("close").is_none(), "{v}");
     }
 
     #[test]
@@ -854,8 +653,6 @@ mod tests {
             "abc",
             &k,
             r#"{"title":"Fast","url":"https://fake.test/acme/widget/b/8"}"#,
-            false,
-            false,
         )
         .unwrap();
         assert_eq!(
@@ -870,9 +667,7 @@ mod tests {
             "not a url",
         ] {
             let doc = json!({"url": bad}).to_string();
-            assert!(!outcome(0, "abc", &k, &doc, false, false)
-                .unwrap()
-                .contains("\"filed\""));
+            assert!(!outcome(0, "abc", &k, &doc).unwrap().contains("\"filed\""));
         }
     }
 
@@ -885,8 +680,6 @@ mod tests {
                 "s",
                 &k,
                 r#"{"text":"Q.","questions":[{"question":"Which?","resolution":"A"}]}"#,
-                false,
-                false,
             )
             .unwrap(),
         );
@@ -900,25 +693,39 @@ mod tests {
                 "s",
                 &k,
                 r#"{"questions":[{"question":"A?"},{"question":"B?"}]}"#,
-                false,
-                false,
             )
             .unwrap(),
         );
         assert_eq!(two["question"]["question"], "The planner asked 2 questions. Answer each by its number in a reply.\n\n1. A?\n\n2. B?");
-        let dup = parsed(&outcome(10, "s", &k, r#"{"text":"Like #3."}"#, false, false).unwrap());
+        let dup = parsed(&outcome(10, "s", &k, r#"{"text":"Like #3."}"#).unwrap());
         assert_eq!(dup["question"]["question"], DUPLICATE);
+    }
+
+    /// The two answers of pi-rukas 3.4 for `Bug. The page is blank`: a turn's own,
+    /// with its text, and the one of a failure, which has none.
+    #[test]
+    fn a_turn_that_made_no_title_tells_the_person_what_to_do() {
+        let k = keep();
+        for doc in [
+            r#"{"exitCode":11,"status":"stub-title","text":"The descriptor produced only a type-word title.","questions":[],"failure":{"reason":"stub-title","detail":"the descriptor \"Bug\" produced a stub title; nothing was filed"}}"#,
+            r#"{"exitCode":11,"status":"stub-title","filed":false,"failure":{"reason":"stub-title"}}"#,
+        ] {
+            let v = parsed(&outcome(11, "s", &k, doc).unwrap());
+            assert_eq!(v["question"]["question"], no_name(), "{doc}");
+            assert_eq!(v["question"]["options"], json!([]), "{doc}");
+            assert_eq!(v["text"], "", "{doc}");
+        }
     }
 
     #[test]
     fn a_turn_that_says_nothing_or_cannot_be_read_prints_nothing() {
         let k = keep();
         assert_eq!(
-            outcome(11, "s", &k, "{}", false, false),
+            outcome(11, "s", &k, "{}"),
             Err("the turn said and asked nothing".into())
         );
         assert_eq!(
-            outcome(11, "s", &k, "not json", false, false),
+            outcome(11, "s", &k, "not json"),
             Err("the runner's answer could not be read".into())
         );
     }
@@ -927,7 +734,7 @@ mod tests {
     fn a_long_plan_is_cut_and_says_so() {
         let k = keep();
         let doc = json!({"title": "Big", "spec": "x".repeat(50_000)}).to_string();
-        let v = parsed(&outcome(12, "s", &k, &doc, false, false).unwrap());
+        let v = parsed(&outcome(12, "s", &k, &doc).unwrap());
         let t = v["text"].as_str().unwrap();
         assert!(t.ends_with("(cut: the plan is longer than a comment holds)"));
         assert!(t.chars().count() < 41_000);
@@ -1352,15 +1159,15 @@ mod tests {
             .to_string()
     }
 
-    /// A plan with a secret of two lines in it is still shown and filed as one
-    /// text, without the secret.
+    /// A plan with a secret of two lines in it is still shown whole,
+    /// without the secret.
     #[test]
-    fn a_plan_with_a_secret_is_filed_as_it_is_shown() {
-        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+    fn a_plan_with_a_secret_is_shown_without_it() {
+        const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
         // The mask reads the environment once for a process, so the case runs
         // again in one of its own that has the secret.
         if std::env::var("MADEUP_SECRET").is_err() {
-            let name = "plan::tests::a_plan_with_a_secret_is_filed_as_it_is_shown";
+            let name = "plan::tests::a_plan_with_a_secret_is_shown_without_it";
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", name])
                 .env("MADEUP_SECRET", SECRET)
@@ -1375,10 +1182,13 @@ mod tests {
                 "## Plan\r\n\nlogin {} refused\n- [ ] one\n",
                 SECRET.replace('\n', end)
             );
-            let text = format!("Drafted.\n\n### Fast\n\n{spec}");
-            let (title, body) = displayed(&text, "Fast", &spec).expect("the plan is shown whole");
-            assert_eq!(title, "Fast");
-            assert_eq!(body, "## Plan\n\nlogin *** refused\n- \u{2610} one");
+            let k = keep();
+            let ran = json!({"text": "Drafted.", "title": "Fast", "spec": spec, "questions": []});
+            let doc = parsed(&outcome(12, "abc", &k, &ran.to_string()).unwrap());
+            assert_eq!(
+                question::turn_text(doc["text"].as_str().unwrap()),
+                "Drafted.\n\n### Fast\n\n## Plan\n\nlogin *** refused\n- \u{2610} one"
+            );
             // One too long is shown cut, and no half of the secret at the cut.
             let secret = SECRET.replace('\n', end);
             let spec = format!("{}{secret}{}", "x ".repeat(CLIP / 2 - 10), " y".repeat(100));
@@ -1387,61 +1197,16 @@ mod tests {
                 let k = keep();
                 let ran =
                     json!({"text": "Drafted.", "title": title, "spec": spec, "questions": []});
-                let doc = parsed(&outcome(12, "abc", &k, &ran.to_string(), true, false).unwrap());
+                let doc = parsed(&outcome(12, "abc", &k, &ran.to_string()).unwrap());
                 let asked = doc["question"]["question"].as_str().unwrap();
                 assert_eq!(asked.contains(WITHHELD), refused, "{asked}");
                 let text = doc["text"].as_str().unwrap();
                 assert!(text.contains("(cut: the plan is longer"), "{text:.200}");
-                for piece in ["first-h", "4417", "second-h", "9026"] {
+                for piece in ["first-h", "4q17", "second-h", "9z26"] {
                     assert!(!text.contains(piece), "{piece} is shown");
                 }
             }
         }
-    }
-
-    /// The plan a tick to file files is the plan the question displayed,
-    /// byte for byte: the comment the dispatcher posts is `turn_text` of the
-    /// turn's text, and it ends with the kept title and body. Mentions,
-    /// comment openers, boxes and CRs come out as the comment shows them.
-    #[test]
-    fn the_filed_plan_is_the_plan_the_question_displayed() {
-        let k = keep();
-        let spec = "## Plan\r\n\nAsk @alice about it.\n- [ ] one\n\
-                    <!-- pi-rukas:provenance v1 plan-session=abc -->\n";
-        let ran = json!({"text": "Drafted.", "title": "Ping @bob", "spec": spec, "questions": []});
-        let doc = parsed(&outcome(12, "abc", &k, &ran.to_string(), true, false).unwrap());
-        let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
-        let (title, body) = (
-            kept["shown"]["title"].as_str().unwrap(),
-            kept["shown"]["body"].as_str().unwrap(),
-        );
-        let posted = question::turn_text(doc["text"].as_str().unwrap());
-        assert!(
-            posted.ends_with(&format!("### {title}\n\n{body}")),
-            "{posted}"
-        );
-        assert_eq!(title, "Ping @\u{200b}bob");
-        assert!(
-            body.contains("@\u{200b}alice") && !body.contains("@alice"),
-            "{body}"
-        );
-        assert!(
-            body.contains(r"<\!-- pi-rukas:provenance v1 plan-session=abc"),
-            "{body}"
-        );
-        assert!(!body.contains('\r') && body.contains("☐ one"), "{body}");
-    }
-
-    /// A plan the comment cuts is kept as shown by nobody: a tick files
-    /// nothing a person did not see whole.
-    #[test]
-    fn a_plan_the_comment_cuts_keeps_nothing_to_file() {
-        let k = keep();
-        let spec = "Search reads the index. ".repeat(2000);
-        let ran = json!({"text": "Drafted.", "title": "Big", "spec": spec, "questions": []});
-        outcome(12, "abc", &k, &ran.to_string(), true, false).unwrap();
-        let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
-        assert!(kept.get("shown").is_none(), "{kept}");
     }
 
     /// An address with a line end in it names no issue filed (was
@@ -1454,11 +1219,11 @@ mod tests {
             "https://fake.test/acme/widget/t/41\n",
         ] {
             let ran = json!({"title": "Faster search", "url": url}).to_string();
-            let doc = parsed(&outcome(0, "abc-123", &k, &ran, false, false).unwrap());
+            let doc = parsed(&outcome(0, "abc-123", &k, &ran).unwrap());
             assert!(doc.get("filed").is_none(), "{doc}");
         }
         let ran = json!({"title": "T", "url": "https://fake.test/acme/widget/t/41"});
-        let doc = parsed(&outcome(0, "abc-123", &k, &ran.to_string(), false, false).unwrap());
+        let doc = parsed(&outcome(0, "abc-123", &k, &ran.to_string()).unwrap());
         assert_eq!(doc["filed"], json!(["https://fake.test/acme/widget/t/41"]));
     }
 
@@ -1470,12 +1235,10 @@ mod tests {
     fn a_draft_with_a_block_from_the_runner_writes_it_at_the_top() {
         let k = keep();
         let spec = assembled("## Outcome\n\nThe p95 is under 100 ms.");
-        outcome(12, "abc", &k, &shown(&spec), false, false).unwrap();
+        outcome(12, "abc", &k, &shown(&spec)).unwrap();
         let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
         assert_eq!(kept["block"], RUNNER_BLOCK);
         assert_eq!(kept["spec"], spec.as_str());
-        // What a tick to file files: the plan as the question shows it.
-        assert_eq!(kept["shown"]["body"], question::turn_text(&spec));
         let was = json!({"title": "search",
                          "body": "```pi-spec v1\n{\"intent\":\"old\"}\n```\n\nWhat the person wrote."});
         let v = parsed(&update("s", &k, &was.to_string()).unwrap());
@@ -1484,13 +1247,116 @@ mod tests {
         assert_eq!(tehas_core::plan::spec_block(body).unwrap(), RUNNER_BLOCK);
     }
 
+    const A_MANUAL_ONE: &str =
+        r#"{"criteria": [{"id": "AC1", "text": "It looks right.", "verify": "manual"}]}"#;
+
+    /// What lean cannot deliver of the block stands in the question, before a
+    /// person takes the plan, and the plan is offered as ever.
+    #[test]
+    fn a_drafted_block_with_a_criterion_no_run_can_check_is_said_with_the_offer() {
+        let k = keep();
+        let spec =
+            assembled("## Outcome\n\nFast.").replace("{\n  \"problem\": \"fast\"\n}", A_MANUAL_ONE);
+        let v = parsed(&outcome(12, "abc", &k, &shown(&spec)).unwrap());
+        let asked = v["question"]["question"].as_str().unwrap();
+        assert!(
+            asked.starts_with("The lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 is `manual`: "),
+            "{asked}"
+        );
+        assert!(
+            asked.ends_with(&format!(
+                "\n\nYou can take the plan all the same, or reply to change it first.\n\n{DRAFTED}"
+            )),
+            "{asked}"
+        );
+        assert_eq!(v["question"]["options"][0]["label"], "Update this issue");
+        assert_eq!(v["clear"], true);
+        assert!(
+            !v["text"].as_str().unwrap().contains("cannot deliver"),
+            "{v}"
+        );
+    }
+
+    /// The comment of a question whose block has five `manual` criteria, or
+    /// none, with an open point of `more` characters at its end.
+    fn asked_with(manual: bool, more: usize) -> (String, String) {
+        let k = keep();
+        let verify = if manual { "manual" } else { "test" };
+        let criteria: Vec<Value> = (1..=5)
+            .map(|i| json!({"id": format!("AC{i}"), "text": "It is so.", "verify": verify}))
+            .collect();
+        let block = json!({ "criteria": criteria }).to_string();
+        let spec =
+            assembled("## Outcome\n\nFast.").replace("{\n  \"problem\": \"fast\"\n}", &block);
+        let mut d: Value = serde_json::from_str(&shown(&spec)).unwrap();
+        // The mention is one character longer in the comment than here.
+        d["questions"] = json!([{"question": format!("Ask @alice? {}", "x".repeat(more)), "resolution": "LAST"}]);
+        let v = parsed(&outcome(12, "abc", &k, &d.to_string()).unwrap());
+        let asked = v["question"]["question"].as_str().unwrap().to_string();
+        (
+            asked,
+            question::q_render(question::Kind::Plan, 7, 1, &v, ""),
+        )
+    }
+
+    /// The warning gives way to the open points: at each edge of the bound the
+    /// comment holds the whole question, first with the lines, then with one
+    /// sentence, then with no warning.
+    #[test]
+    fn a_warning_never_pushes_an_open_point_out_of_the_question() {
+        let size = |manual| {
+            question::q_clean(&asked_with(manual, 1).0, 40_000)
+                .chars()
+                .count()
+                - 1
+        };
+        let short = format!(
+            "{}\n\n{TAKE_ALL_THE_SAME}\n\n",
+            tehas_core::lean_says::SHORT
+        );
+        let bare = size(false);
+        let edges = [
+            (size(true), "- AC5 is `manual`: "),
+            (bare + short.chars().count(), tehas_core::lean_says::SHORT),
+            (bare, "Open points, "),
+        ];
+        for (i, (taken, first)) in edges.iter().enumerate() {
+            let room = question::QUESTION_MAX - taken;
+            let (_, body) = asked_with(true, room);
+            assert!(body.contains(first), "edge {i}: {body}");
+            assert!(body.contains("Proposed: LAST"), "edge {i}: {body}");
+            assert!(body.contains(DRAFTED), "edge {i}: {body}");
+            if let Some((_, next)) = edges.get(i + 1) {
+                let (_, body) = asked_with(true, room + 1);
+                assert!(!body.contains(first), "past edge {i}: {body}");
+                assert!(body.contains(next), "past edge {i}: {body}");
+                assert!(body.contains("Proposed: LAST"), "past edge {i}: {body}");
+                assert!(body.contains(DRAFTED), "past edge {i}: {body}");
+            }
+        }
+    }
+
+    /// A plan with no block of its own keeps the issue's, so that one is read.
+    #[test]
+    fn a_draft_with_no_block_is_judged_by_the_one_the_issue_keeps() {
+        let k = keep();
+        std::fs::write(
+            k.join("brief.md"),
+            format!("# Fast\n\n```pi-spec v1\n{A_MANUAL_ONE}\n```\n"),
+        )
+        .unwrap();
+        let v = parsed(&outcome(12, "abc", &k, CLEAR).unwrap());
+        let asked = v["question"]["question"].as_str().unwrap();
+        assert!(asked.contains("- AC1 is `manual`: "), "{asked}");
+    }
+
     /// A `pi-spec v1` fence in the drafted prose below the runner's block is
     /// renamed as pi-rukas renames one, so the issue holds one block.
     #[test]
     fn a_drafted_prose_fence_named_pi_spec_is_not_written_as_a_second_block() {
         let k = keep();
         let prose = "## Outcome\n\nAn example:\n\n```pi-spec v1\n{\"problem\":\"quoted\"}\n```";
-        outcome(12, "abc", &k, &shown(&assembled(prose)), false, false).unwrap();
+        outcome(12, "abc", &k, &shown(&assembled(prose))).unwrap();
         let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
         assert_eq!(kept["block"], RUNNER_BLOCK);
         let renamed = assembled(
@@ -1515,12 +1381,12 @@ mod tests {
         // the runner placed: nothing is renamed and nothing is kept for it.
         let low = format!("{prose}\n\n## Spec (pi-spec v1)\n\n{RUNNER_BLOCK}");
         for spec in [prose.to_string(), low] {
-            outcome(12, "abc", &k, &shown(&spec), false, false).unwrap();
+            outcome(12, "abc", &k, &shown(&spec)).unwrap();
             let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
             assert!(kept.get("block").is_none(), "{kept}");
             assert_eq!(kept["spec"], spec.as_str());
         }
-        outcome(12, "abc", &k, &shown(prose), false, false).unwrap();
+        outcome(12, "abc", &k, &shown(prose)).unwrap();
         let was = json!({"title": "search",
                          "body": "```pi-spec v1\n{\"intent\":\"old\"}\n```\n\nWhat the person wrote."});
         let v = parsed(&update("s", &k, &was.to_string()).unwrap());
@@ -1536,7 +1402,7 @@ mod tests {
             "## Spec (pi-spec v1)\n\nNo block.".to_string(),
             "## Spec (pi-spec v1)\n\n```pi-spec v1\nnot json\n```".to_string(),
         ] {
-            outcome(12, "abc", &k, &shown(&top), false, false).unwrap();
+            outcome(12, "abc", &k, &shown(&top)).unwrap();
             let kept = parsed(&std::fs::read_to_string(k.join("draft.json")).unwrap());
             assert!(kept.get("block").is_none(), "{kept}");
             assert_eq!(kept["spec"], top.as_str());

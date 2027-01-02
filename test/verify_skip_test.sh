@@ -11,11 +11,10 @@ tree=$T/tree
 g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
 fresh() {
   rm -rf "$tree"
-  mkdir -p "$tree/scripts"
-  cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/"
+  mkdir -p "$tree/scripts" && echo 'print("## Architecture test")' >"$tree/scripts/architecture.py"
+  cp "$T_ROOT/scripts/verify.sh" "$T_ROOT/scripts/target-ref.sh" "$tree/scripts/"
   cp "$T_ROOT/scripts/check-generic.sh" "$tree/scripts/"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/check-bash-lines.sh"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/check-test-lines.sh"
+  for s in check-bash-lines check-test-lines; do printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$tree/scripts/$s.sh"; done
   printf '%s\n' '#!/usr/bin/env bash' 'echo "test test/a_test.sh"' >"$tree/scripts/select-tests.sh"
   # The shell suite answers what $T/suite_out holds, so a case can make the
   # runner report checks it did not run.

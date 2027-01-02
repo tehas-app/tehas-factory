@@ -19,7 +19,7 @@
 use crate::apply::start::Host;
 use crate::apply::Writer;
 use crate::clock::iso_now;
-use crate::decide::{decide_held, iso, root_goes, Action, Halt, LabelChange, PlanStep};
+use crate::decide::{decide_held, iso, root_goes, Action, Halt, HeldIssue, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
 use crate::read::host::{hostname, push_fault_aged_out};
 use crate::read::run::Calls;
@@ -32,11 +32,12 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tehas_core::credit::Credits;
 use tehas_core::hold::{Held, Report, HELD_TEXT_MAX};
 use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::left_containers;
 use tehas_core::poll_cost::{read_tally, Writes};
 use tehas_core::verb::Verb;
 
@@ -99,6 +100,7 @@ pub fn here(home: &Path) -> PathBuf {
 
 /// A line of the poll's log, as log() prints it.
 fn say(line: &str) {
+    debug_assert!(tehas_core::log_line::is_formed(line), "{line}");
     tehas_core::outln!("{} {line}", iso_now());
 }
 
@@ -115,6 +117,25 @@ fn refresh_warn(snap: &Value) -> impl Iterator<Item = &str> {
 fn pass(lines: &[String]) {
     for l in lines {
         tehas_core::outln!("{l}");
+    }
+}
+
+/// A step of the poll beside its decision that writes or starts something. The one
+/// place that asks for such a step whether the poll is dry: both ways are named,
+/// `act`, and the lines that a dry poll says in its place.
+fn beside(
+    dry: bool,
+    w: &mut Writer,
+    would: impl FnOnce(&mut Writer) -> Vec<String>,
+    act: impl FnOnce(&mut Writer, &mut Vec<String>),
+) {
+    let mut lines = Vec::new();
+    match dry {
+        true => lines = would(w),
+        false => act(w, &mut lines),
+    }
+    for l in &lines {
+        say(l);
     }
 }
 
@@ -281,7 +302,7 @@ fn own_words(hook: bool, words: &[&str]) -> Vec<String> {
 
 /// The poll's own defaults for the two bounds of a planning turn: seconds a
 /// turn may run, and turns a session may take.
-const PLAN_DEFAULTS: (u64, u64) = (3600, 20);
+const PLAN_DEFAULTS: (u64, u64) = (3600, crate::settings::PLAN_MAX_TURNS);
 
 /// One bound of a planning turn as the poll was given it, read by the rule
 /// the settings load reads it with, so the poll refuses what the load
@@ -293,7 +314,7 @@ fn plan_bound(
     default: u64,
     max: Option<u64>,
 ) -> Result<u64, String> {
-    let invalid = |why: &str| format!("{name} is not valid: {why}");
+    let invalid = |why: &str| tehas_core::settings::invalid(name, why);
     let Some(given) = given else {
         return Ok(default);
     };
@@ -451,7 +472,6 @@ fn writer(
             },
         },
         ended: None,
-        spend: None,
         status_due: false,
         changed: false,
         port_calls: Default::default(),
@@ -485,6 +505,7 @@ fn writer(
         assignee: None,
         credits: None,
         ready_off: Vec::new(),
+        lifted: Vec::new(),
     }
 }
 
@@ -754,10 +775,27 @@ pub fn run_poll(
         ));
         return 78;
     }
+    let work_dir = PathBuf::from(std::env::var("TEHAS_WORK_DIR").unwrap_or_default());
+    let works = work_dir.parent().unwrap_or(Path::new("/"));
+    if !dry {
+        let secs = std::env::var("TEHAS_POLL_SECS").ok();
+        let secs: u64 = secs.and_then(|s| s.parse().ok()).unwrap_or(120);
+        if let Err(e) = tehas_core::tree_ages::count(home, works, 2 * secs) {
+            say(&format!("WARN: the age of the workspaces could not be counted ({e}), so none gets older by this poll"));
+        }
+    }
     let started = tehas_core::time::now_f64();
     let adopted = adopt_login(home, settings);
     let settings = adopted.as_ref().unwrap_or(settings);
     let mut w = writer(home, settings, 0, tehas_core::time::now(), events);
+    // Before the decision, so that an issue whose container stays takes no place.
+    let docker = tehas_core::sandbox::DOCKER;
+    beside(
+        dry,
+        &mut w,
+        |_| left_containers::would_end(home, docker, works),
+        |_, lines| lines.extend(left_containers::end(home, docker, works)),
+    );
     w.assignee = match wiring.assignee {
         Some(Ok(id)) => Some(id),
         Some(Err(why)) => {
@@ -863,29 +901,16 @@ fn body(
     // poll pays it for no reason. A journal the store would not answer is not
     // an empty one, so its WARN is said and the settling waits for the next
     // poll.
-    if !dry {
-        let mut lines = Vec::new();
-        let open = w.journal_open(&mut lines);
-        for l in &lines {
-            say(l);
-        }
+    beside(dry, w, Writer::would_settle, |w, lines| {
+        let open = w.journal_open(lines);
         if let Some(open) = open.filter(|open| !open.is_empty()) {
-            let mut lines = Vec::new();
-            w.settle_actions(w.before, open, &mut lines);
-            for l in &lines {
-                say(l);
-            }
+            w.settle_actions(w.before, open, lines);
         }
-    }
-    if !dry {
-        let mut lines = Vec::new();
-        w.owed_notes(&mut lines);
-        for l in &lines {
-            say(l);
-        }
-    }
-    if !dry && status_due(home, w.before) {
-        refresh_status(w);
+    });
+    beside(dry, w, Writer::would_send_owed, Writer::owed_notes);
+    if status_due(home, w.before) {
+        let would = "would run the status, which gives the shipped label to each closed issue that a merged pull request closed and that lacks it";
+        beside(dry, w, |_| vec![would.into()], |w, _| refresh_status(w));
     }
     let now = w.before;
     let mut src = Sources {
@@ -907,6 +932,7 @@ fn body(
         said: Vec::new(),
         credit: None,
         faults: Vec::new(),
+        titles_read: None,
     };
     // The queue read goes through the ports: the board's open work, the
     // tickets' marks, types and closed running issues, and the code host's
@@ -959,6 +985,11 @@ fn body(
     for l in refresh_warn(&snap) {
         say(l);
     }
+    if let Some(next) = src.titles_read.take().filter(|_| !dry) {
+        if let Err(e) = crate::read::titles::keep(home, &next) {
+            say(&format!("WARN: up to where the titles were read could not be kept, so the next poll reads them again: {e}"));
+        }
+    }
     // What this poll read of the branch's check, before it decides: a word
     // that no longer stands is gone whatever the poll then does.
     if !dry {
@@ -970,16 +1001,15 @@ fn body(
     // While a push fault stands nothing starts that could find out that the push
     // works again. Past its wait the poll starts a check that belongs to no
     // issue, when something waits for it. The fault on record still holds this
-    // poll. A dry poll starts none.
-    if !dry {
-        if let Some(line) = w.push_probe_said() {
-            say(&line);
-        }
-        if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
-            && may_start(&snap)
-        {
-            say(&w.push_probe());
-        }
+    // poll. A dry poll says so and starts none.
+    if let Some(line) = (!dry).then_some(&*w).and_then(Writer::push_probe_said) {
+        say(&line);
+    }
+    if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
+        && may_start(&snap)
+    {
+        let would = |_: &mut Writer| vec!["would ask the sandbox whether it can push".to_string()];
+        beside(dry, w, would, |w, lines| lines.push(w.push_probe()));
     }
     // Before its first start, and
     // only when one stands ready to be made, the poll asks the image once
@@ -1003,42 +1033,65 @@ fn body(
     // Who credits each approval is judged on the pins as the poll settled
     // them, and the poll says which issues wait on their label history.
     let mut credits = credits(home, settings, &mut src, &pins, &Snapshot::parse(&snap));
-    for (n, by) in crate::read::credit::doubted_authors(home, settings, &credits) {
-        snap["issues"][n.to_string()]["approval_by"] = json!([{"author": by}]);
-    }
     // An issue a read of which fails during the decision is held, and the
     // rest decided again (`decide_held`). Whether a comment holds work is
     // read last, once the decision would begin it.
     let mut held = Vec::new();
     let mut holds = Holds::new(now);
-    let mut d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
-    loop {
-        if !fill(&src, &mut snap, &d.needs) {
-            if d.hold_asks.is_empty() {
-                break;
+    // The issues whose retry the gate stopped: the decision ended on each before it came to
+    // the others, so the rest is decided again without it.
+    let mut stopped = BTreeSet::new();
+    let mut gate = crate::gatestep::GateStep::default();
+    let mut gate_begun = None;
+    let mut d = loop {
+        let mut d = decide_without(
+            Snapshot::parse(&snap),
+            &stopped,
+            settings,
+            &credits,
+            dry,
+            &mut held,
+        );
+        loop {
+            if !fill(&src, &mut snap, &d.needs) {
+                if d.hold_asks.is_empty() {
+                    break;
+                }
+                read_holds(
+                    &mut src,
+                    &d.hold_asks,
+                    &d.hold_order,
+                    &mut holds,
+                    &mut credits,
+                    || identity(w.port_calls.clone()),
+                );
             }
-            read_holds(
-                &mut src,
-                &d.hold_asks,
-                &d.hold_order,
-                &mut holds,
-                &mut credits,
-                || identity(w.port_calls.clone()),
+            d = decide_without(
+                Snapshot::parse(&snap),
+                &stopped,
+                settings,
+                &credits,
+                dry,
+                &mut held,
             );
         }
-        d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
-    }
-    w.credits = Some(credits.clone());
-    // The gate of a cycle start (part 1.2): before any start is applied, a
-    // plugin holding the point `hook:before:cycle.started` is asked once at
-    // the door for each issue it gates, and a start with no answer starts
-    // nothing. A dry poll applies nothing, so it asks nothing either: the
-    // door would run the plugin's code for a poll that decides no write.
-    let gate = if dry {
-        crate::gatestep::GateStep::default()
-    } else {
-        crate::gatestep::poll_the_gate(home, settings, &d, now)
+        // The gate of a cycle start (part 1.2): before any start is applied, a
+        // plugin holding the point `hook:before:cycle.started` is asked once at
+        // the door for each issue it gates, and a start with no answer starts
+        // nothing. A dry poll applies nothing, so it asks nothing either: the
+        // door would run the plugin's code for a poll that decides no write.
+        if dry {
+            break d;
+        }
+        let begun = *gate_begun.get_or_insert_with(Instant::now);
+        let step = crate::gatestep::poll_the_gate(home, settings, &d, now, begun);
+        let again = step.stopped_retry(&d);
+        gate = step.behind(gate);
+        if !again.is_some_and(|n| stopped.insert(n)) {
+            break d;
+        }
     };
+    w.credits = Some(credits.clone());
     for l in crate::gatestep::said(&gate) {
         say(&l);
     }
@@ -1050,6 +1103,7 @@ fn body(
         crate::gatestep::keep(home, &gate);
         crate::gatestep::book_report(&mut d, &gate);
     }
+    w.lifted = gate.lifted.clone();
     end.tidy = d.tidy;
     w.host.bot = d.bot.clone();
     write_demand_file(home, &d);
@@ -1085,6 +1139,12 @@ fn body(
         let a = match step {
             PlanStep::Say(l) => {
                 say(&d.log[l]);
+                continue;
+            }
+            PlanStep::Would(l, a) => {
+                if d.may_say(a) {
+                    say(&d.log[l]);
+                }
                 continue;
             }
             PlanStep::SweepLocks => {
@@ -1187,7 +1247,8 @@ fn body(
     if d.exit == 0 && d.tidy && !dry {
         write_starts(home, &d);
     }
-    if d.exit == 0 && d.tidy && !d.paused && !dry {
+    // A dry poll goes through the same steps, whose hands say what they would do.
+    if d.exit == 0 && d.tidy && !d.paused {
         let mut root = RootCheck {
             snap: Snapshot::parse(&snap),
             settings,
@@ -1196,9 +1257,9 @@ fn body(
             src: &mut src,
             identity,
         };
-        let doubts = finish_step(home, root.again(), w, &snap, &d);
+        let doubts = finish_step(home, root.again(), w, &snap, &d, dry);
         report_again(home, w, &mut d, doubts);
-        auto_finish_step(home, root, w, &snap, &d);
+        auto_finish_step(home, root, w, &snap, &d, dry);
     }
     // A poll that held an issue for a read it could not make still says so
     // in its status, having decided the rest.
@@ -1206,6 +1267,19 @@ fn body(
         return 1;
     }
     d.exit
+}
+
+/// [`decide_held`] on `s`, where the retries of `stopped` wait for the gate.
+fn decide_without(
+    mut s: Snapshot,
+    stopped: &BTreeSet<u64>,
+    settings: &Settings,
+    credits: &Credits,
+    dry: bool,
+    held: &mut Vec<HeldIssue>,
+) -> crate::Decision {
+    s.gate_stopped.clone_from(stopped);
+    decide_held(&s, settings, credits, dry, held)
 }
 
 /// Read what `asks` need for a hold into `credits`, within what the poll's
@@ -1240,7 +1314,7 @@ fn read_holds(
 }
 
 /// The epics outside the open work that an approval may come from: those of
-/// `finishes` and of the issues owed a retry, a refine or a refresh, and of
+/// `finishes` and of the issues owed a retry or a refresh, and of
 /// those with a planning session that waits for the answer to its question or
 /// for its own turn. A session whose record names what it was opened on asks
 /// that epic alone.
@@ -1249,8 +1323,7 @@ fn epics_of(
     work: &tehas_ports::OpenWork,
     finishes: BTreeSet<u64>,
 ) -> BTreeSet<u64> {
-    let parks = [&snap.owed, &snap.refines_owed];
-    let parks = parks.into_iter().flatten().flatten().flatten();
+    let parks = snap.owed.iter().flatten().flatten();
     let mut asked = finishes;
     asked.extend(parks.filter_map(|p| p.issue));
     asked.extend(&snap.refresh_requests);
@@ -1320,9 +1393,7 @@ fn finishes(home: &Path, settings: &Settings, snap: &Snapshot) -> BTreeSet<u64> 
 
 /// Who credits each approval: the snapshot's reads judged on `pins`, with
 /// the lines of the issues that wait said. A poll that read nothing to
-/// judge credits nothing. With `TEHAS_COMMENT_APPROVAL=on` the poll reads
-/// the comments of the issues it would start, which the judge weighs when
-/// no label event credits a start; off, it reads none.
+/// judge credits nothing.
 fn credits(
     home: &Path,
     settings: &Settings,
@@ -1341,31 +1412,6 @@ fn credits(
     if consumed.is_none() {
         say("tehas: the state store's marks of what each start used up could not be read, so no label starts work this poll");
     }
-    let approves = if settings.comment_approval {
-        let used = crate::read::store::approval_used(&mut src.calls);
-        if used.is_none() {
-            say("tehas: the state store's mark of the approval comments already used could not be read, so no comment starts work this poll");
-        }
-        let s = snap;
-        match src.blueprints.as_mut() {
-            Some(bp) => {
-                let (map, lines) = credit::approves(
-                    &mut **bp,
-                    &inputs.work,
-                    &src.mark_name,
-                    &|n| crate::text::approval_sum(s.issues.get(&n)?.edit.as_ref()?),
-                    used.as_ref(),
-                );
-                for line in &lines {
-                    say(line);
-                }
-                Some(map)
-            }
-            None => Some(std::collections::BTreeMap::new()),
-        }
-    } else {
-        None
-    };
     let Some(tickets) = src.tickets.as_mut() else {
         return credit::nothing(pins, &approvers);
     };
@@ -1380,7 +1426,6 @@ fn credits(
         &approvers,
         &src.mark_name,
         consumed.as_ref(),
-        approves.as_ref(),
     );
     for line in &j.lines {
         say(line);
@@ -1431,6 +1476,8 @@ impl<'s> RootCheck<'_, 's> {
 /// The poll's hands for the finish step: its writes and the host's
 /// `tehas-cycle finish`, or the command `TEHAS_FINISH_CMD` names for a test.
 struct FinishHands<'a, 's> {
+    /// The hands of a dry poll do nothing and say what they would do.
+    dry: bool,
     root: RootCheck<'a, 's>,
     w: &'a mut Writer,
     cmd: String,
@@ -1446,8 +1493,15 @@ impl crate::finish::Hands for FinishHands<'_, '_> {
         self.root.stands(n, root, self.w)
     }
 
+    fn goes(&mut self, would: String) -> bool {
+        self.goes_on(&would)
+    }
+
     fn unlabel(&mut self, n: u64) -> bool {
         let label = crate::finish::LABEL;
+        if !self.goes_on(&format!("would take {label} off #{n}")) {
+            return true;
+        }
         let done = format!("finish #{n}: {label} off");
         let fail = format!("WARN: label change on #{n} failed: --remove-label {label}");
         let off = LabelChange::new(n, &[label], fail)
@@ -1469,6 +1523,9 @@ impl crate::finish::Hands for FinishHands<'_, '_> {
     }
 
     fn acted(&mut self, n: u64, by: &str, at: &str) {
+        if self.dry {
+            return;
+        }
         // `ticket.acted` of the ask the step took, keyed on the moment the
         // asker's label event says (T11.9).
         let mut log = Vec::new();
@@ -1505,6 +1562,10 @@ impl crate::auto_finish::Hands for FinishHands<'_, '_> {
         self.root.stands(n, root, self.w)
     }
 
+    fn goes(&mut self, would: String) -> bool {
+        self.goes_on(&would)
+    }
+
     fn finish(&mut self, n: u64, reason: &str) -> Result<String, String> {
         self.run(n, reason)
     }
@@ -1518,6 +1579,9 @@ impl crate::auto_finish::Hands for FinishHands<'_, '_> {
     }
 
     fn keep(&mut self, r: &tehas_core::end_fault::EndFault) -> bool {
+        if self.dry {
+            return true;
+        }
         match tehas_core::end_fault::write(Path::new(&self.home), r) {
             Ok(()) => true,
             Err(why) => {
@@ -1528,6 +1592,9 @@ impl crate::auto_finish::Hands for FinishHands<'_, '_> {
     }
 
     fn drop(&mut self, n: u64) {
+        if self.dry {
+            return;
+        }
         if let Err(why) = tehas_core::end_fault::remove(Path::new(&self.home), n) {
             say(&format!(
                 "WARN: the failed end of #{n} could not be removed: {why}"
@@ -1537,8 +1604,21 @@ impl crate::auto_finish::Hands for FinishHands<'_, '_> {
 }
 
 impl FinishHands<'_, '_> {
+    /// Whether these hands do what comes next: those of a dry poll say `would`
+    /// in its place.
+    fn goes_on(&self, would: &str) -> bool {
+        if self.dry {
+            say(would);
+        }
+        !self.dry
+    }
+
     /// `tehas-cycle finish` for `n`.
     fn run(&mut self, n: u64, reason: &str) -> Result<String, String> {
+        // The step asks `goes` first. This is the wall behind it.
+        if self.dry {
+            return Err("a dry poll finishes nothing".into());
+        }
         let args: Vec<String> = [
             "finish",
             &n.to_string(),
@@ -1575,6 +1655,10 @@ impl FinishHands<'_, '_> {
             say: reply.text,
             markers: reply.markers,
         };
+        if self.dry {
+            post.would().iter().for_each(|line| say(line));
+            return;
+        }
         let done = self.w.apply(&[Value::from(&post)]);
         for l in &done.log {
             say(l);
@@ -1592,6 +1676,7 @@ fn finish_step(
     w: &mut Writer,
     snap: &Value,
     d: &crate::Decision,
+    dry: bool,
 ) -> Vec<Held> {
     use crate::finish::{by_person, counted, step, turns, Ask};
     use tehas_core::events::Events;
@@ -1657,7 +1742,7 @@ fn finish_step(
         });
     }
     let credits = root.credits.clone();
-    let mut hands = finish_hands(home, root, w);
+    let mut hands = finish_hands(home, root, w, dry);
     step(settings, &credits, &asks, &mut hands);
     hands.held
 }
@@ -1666,8 +1751,10 @@ fn finish_hands<'a, 's>(
     home: &Path,
     root: RootCheck<'a, 's>,
     w: &'a mut Writer,
+    dry: bool,
 ) -> FinishHands<'a, 's> {
     FinishHands {
+        dry,
         cmd: std::env::var("TEHAS_FINISH_CMD")
             .ok()
             .filter(|c| !c.is_empty())
@@ -1697,6 +1784,7 @@ fn auto_finish_step(
     w: &mut Writer,
     snap: &Value,
     d: &crate::Decision,
+    dry: bool,
 ) {
     use crate::auto_finish::{order, step, wants, Case, PER_POLL};
     let records = tehas_core::end_fault::all(home);
@@ -1751,7 +1839,7 @@ fn auto_finish_step(
         };
     }
     cases.extend(rest);
-    let mut hands = finish_hands(home, root, w);
+    let mut hands = finish_hands(home, root, w, dry);
     step(cases, now, &mut hands, settings);
 }
 
@@ -2497,6 +2585,7 @@ mod tests {
             said: Vec::new(),
             credit: None,
             faults: Vec::new(),
+            titles_read: None,
         };
         let pins = tehas_core::credit::PinState::of(&Ok(tehas_core::label_pins::Record::Absent));
         let approvers = crate::read::credit::approvers(&home, &settings);
@@ -2510,7 +2599,7 @@ mod tests {
             src: &mut src,
             identity: |_| Err(tehas_ports::Outcome::NotFound),
         };
-        super::auto_finish_step(&home, root, &mut w, &snap, &d);
+        super::auto_finish_step(&home, root, &mut w, &snap, &d, false);
         // No port answered, so nothing was decided of the record: it stands
         // for the next poll, which reads the issue on the ports or waits
         // again. Nothing ran, and the step's own line says why.

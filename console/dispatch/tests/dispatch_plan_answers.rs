@@ -329,7 +329,7 @@ fn tehas_ready_on_an_issue_with_an_open_planning_session_starts_no_cycle() {
     );
     let world = site.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(ready)
             .mark(Mark::State(State::Question))
             .note(

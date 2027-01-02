@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 5,
+  "buildCommit": "f0ec0dcbdb29bc4268296681c92bf6b0cce13bbb",
+  "buildVersion": "2.0.5",
+  "exitCode": 0,
+  "issues": [
+    {
+      "issue": 7,
+      "driver": "lean",
+      "exitCode": 0,
+      "state": "continued-pr",
+      "resumable": false,
+      "status": "handoff",
+      "branch": "lean/issue-7",
+      "prUrl": "https://github.com/acme/widget/pull/41",
+      "prState": "ready",
+      "continuedPr": {
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "verifyVerdict": "green"
+      },
+      "summary": "work-lean #7: continued PR https://github.com/acme/widget/pull/41 at aaaaaaaaaaaa (green on its own gate)"
+    }
+  ]
+}

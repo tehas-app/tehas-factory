@@ -5,11 +5,12 @@
 
 mod common;
 
-use common::{built, has, root, Run, Stand, World, SYSTEMCTL_BIN};
+use common::{built, has, root, Run, Stand, World, DOCKER_BIN, SYSTEMCTL_BIN};
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
+use tehas_core::home::Home;
 use tehas_core::testing::{copy_exe, write_exe};
 
 /// The tehas-cycle of this build (T_CYCLE).
@@ -78,6 +79,86 @@ fn nothing_ran(w: &World, s: &Stand) {
         s.asked()
     );
     assert!(s.writes().is_empty(), "the run wrote: {:?}", s.writes());
+}
+
+/// The workspace of #7 as a clone of the project that ignores `target`, on record with
+/// the commit it started from: only then is `target` build output.
+fn ignored_target(w: &World, workspace: &Path) {
+    let git = |words: &[&str]| {
+        let mut git = tehas_core::testing::git();
+        git.env("EMAIL", tehas_core::testing::EMAIL);
+        let out = git.arg("-C").arg(workspace).args(words).output().unwrap();
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    fs::write(workspace.join(".gitignore"), "target/\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", ".gitignore"]);
+    git(&["-c", "user.name=t", "commit", "-qm", "one"]);
+    let checkout = w.home.join("repos/widget");
+    if !checkout.exists() {
+        git(&["clone", "-q", ".", &checkout.display().to_string()]);
+    }
+    let start = git(&["rev-parse", "HEAD"]);
+    fs::create_dir_all(Home::new(&w.home).cycles_dir()).unwrap();
+    let work = workspace.display().to_string();
+    let work = work.strip_suffix("-7").unwrap();
+    let folders = tehas_core::issue_folders::Folders::of(work, "", 7);
+    tehas_core::started_from::keep(&w.home, &folders, workspace, &[start.trim()]).unwrap();
+}
+
+/// The whole end of a cycle through the real programs: the report, and the real
+/// console that cleans after it. A container of the issue may be at work in all of
+/// this, so none of it goes until docker says that the container is gone. The start
+/// was refused, or the cycle ended with a pull request: it is the same.
+#[test]
+fn all_that_an_issue_left_stays_at_the_end_until_docker_says_that_its_container_is_gone() {
+    for (docker, stays) in [
+        ("exit 1", true),
+        ("[ \"$1\" != ps ] || echo tehas-work-7", true),
+        ("[ \"$1\" != ps ] || echo tehas-work-71", false),
+    ] {
+        for work in ["exit 78", "exit 10"] {
+            let (w, _s) = host("end-container");
+            let scratch = w.home.join("scratch");
+            w.minimal(&[&format!("TEHAS_SCRATCH_DIR={}", scratch.display())]);
+            w.env("TEHAS_CONSOLE_CMD", &w.console().display().to_string());
+            w.stub(DOCKER_BIN, docker);
+            w.stub("fake-work", work);
+            let works = w.home.join("work");
+            fs::create_dir_all(&works).unwrap();
+            fs::write(works.join(".tehas-workspaces"), "").unwrap();
+            let left = [
+                "widget-7/target/built",
+                "widget-7.state/session",
+                "widget-7.images/1.png",
+                "../scratch/widget-7/in-use",
+            ];
+            for file in left {
+                let file = works.join(file);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "x").unwrap();
+            }
+            ignored_target(&w, &works.join("widget-7"));
+            // A tree that a start set aside goes by its age and by no end.
+            let aside = works.join("widget-7.before-retry.5/only-copy");
+            fs::create_dir_all(aside.parent().unwrap()).unwrap();
+            fs::write(&aside, "x").unwrap();
+            let r = front(&w);
+            assert_eq!(w.calls("fake-work"), "7\n", "{}", r.out);
+            assert!(aside.exists(), "{}", r.out);
+            for file in left {
+                assert_eq!(
+                    works.join(file).exists(),
+                    stays,
+                    "{docker}, {work}, {file}:\n{}",
+                    r.out
+                );
+            }
+            let said = "so all that #7 left on this host stays for the poll's sweep";
+            assert_eq!(r.out.contains(said), stays, "{}", r.out);
+        }
+    }
 }
 
 #[test]

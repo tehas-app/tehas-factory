@@ -15,7 +15,7 @@ fn an_open_record_heard_from_just_now_is_left_alone() {
         .named("acme/widget")
         .ticket(8, |t| {
             t.title("Eight")
-                .text("Words.")
+                .text(common::WORDS)
                 .mark(Mark::State(State::Running))
         });
     let (w, served) = served_world(&world, "lost-heard", 1);

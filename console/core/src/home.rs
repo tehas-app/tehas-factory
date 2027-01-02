@@ -1,5 +1,5 @@
 //! The layout of a tehas home, `$TEHAS_HOME`: what is under `state/`,
-//! `live/` and `run/`. This is the one place that writes it. Home only hands
+//! `live/` and `run/`, and the two folders of the read interface. This is the one place that writes it. Home only hands
 //! out paths: it reads no file, makes none and locks none.
 
 use std::ffi::OsString;
@@ -26,7 +26,7 @@ pub enum State {
     AnalyticsLock,
     /// The events the analytics program has not written yet, a file each.
     AnalyticsSpool,
-    /// What says an issue's comment-approval reply was told, `<issue>.said`
+    /// What says an issue was told what it wants to start, `<issue>.said`
     /// each.
     Approval,
     /// The store's backups.
@@ -39,6 +39,8 @@ pub enum State {
     BranchRed,
     /// The last result of `tehas check-product`.
     CheckProduct,
+    /// What the cleaner said last of the folders that it kept, `clean-kept.json`.
+    CleanKept,
     /// Held while `tehas clean` runs.
     CleanLock,
     /// The factory's code index, `index/`.
@@ -51,6 +53,10 @@ pub enum State {
     CodeIndexRc,
     /// The commit and indexer image the code index was made from.
     CodeIndexState,
+    /// When an update to a release in which a comment approves no start last
+    /// found that one could before (Unix seconds), or `none` where the load
+    /// said that none could (console/ops/src/update/carry.rs).
+    CommentsEnded,
     /// The ask a poll is started on.
     DispatchAgain,
     /// Held while a poll reads.
@@ -83,6 +89,8 @@ pub enum State {
     Ledger,
     /// Held while the ledger is written.
     LedgerLock,
+    /// The containers that the last poll could not end (`left_containers`).
+    LeftContainers,
     /// The limit `tehas limit` sets.
     Limit,
     /// Held while the MCP server's checkout is fetched.
@@ -103,6 +111,8 @@ pub enum State {
     PluginDayLock,
     /// The files of the plugins' tickets, kept for the cycles given them.
     PluginFiles,
+    /// The removed plugins whose kept files the operator has not deleted yet.
+    PluginForget,
     /// Why the containers' `gh` is not tehas-forge, by the last start.
     ContainerGh,
     /// The writes dev sessions sent on a person's own token.
@@ -122,6 +132,11 @@ pub enum State {
     /// The exit status of the last push probe the poll started, until a poll
     /// has said it.
     PushProbeRc,
+    /// What the keeper of the read interface's access log last said of it.
+    ReadKeeper,
+    /// The files that the read server's mask was made from, each with the time of
+    /// its last change then.
+    ReadMasked,
     /// The local records of starts a read-only host made.
     ReadOnly,
     /// The writes a read-only host did not make.
@@ -142,8 +157,12 @@ pub enum State {
     Starts,
     /// The state store.
     StoreDb,
+    /// Up to where the dispatcher has read the titles of the changed issues.
+    TitlesRead,
     /// The hold that stops an update.
     UpdateHold,
+    /// How long each tree of an issue has stood (`tree_ages`), written by the poll.
+    TreeAges,
     /// Held while `tehas update` runs.
     UpdateLock,
     /// The follow-ups of an update not yet done.
@@ -181,12 +200,14 @@ impl State {
             State::BranchCheck => "state/branch-check",
             State::BranchRed => "state/branch-red.json",
             State::CheckProduct => "state/check-product.json",
+            State::CleanKept => "state/clean-kept.json",
             State::CleanLock => "state/clean.lock",
             State::CodeIndex => "state/index",
             State::CodeIndexFailed => "state/index.failed",
             State::CodeIndexLock => "state/index.lock",
             State::CodeIndexRc => "state/index.rc",
             State::CodeIndexState => "state/index.json",
+            State::CommentsEnded => "state/approval-comments",
             State::DispatchAgain => "state/dispatch.again",
             State::DispatchLock => "state/dispatch.lock",
             State::ByHandLock => "state/by-hand.lock",
@@ -202,6 +223,7 @@ impl State {
             State::LabelPins => "state/labels",
             State::Ledger => "state/ledger.json",
             State::LedgerLock => "state/ledger.lock",
+            State::LeftContainers => "state/left-containers.json",
             State::Limit => "state/limit.json",
             State::McpFetchLock => "state/mcp-fetch.lock",
             State::Pause => "state/pause.json",
@@ -210,6 +232,7 @@ impl State {
             State::PluginDay => "state/plugin-day.json",
             State::PluginDayLock => "state/plugin-day.lock",
             State::PluginFiles => "state/plugin-files",
+            State::PluginForget => "state/plugin-forget",
             State::ContainerGh => "state/container-gh.json",
             State::PersonWrites => "state/person-writes.log",
             State::PlatformFetch => "state/platform-fetch",
@@ -219,6 +242,8 @@ impl State {
             State::PushProbe => "state/push-probe",
             State::PushProbeLock => "state/push-probe.lock",
             State::PushProbeRc => "state/push-probe.rc",
+            State::ReadKeeper => "state/read-keeper.json",
+            State::ReadMasked => "state/read-masked.json",
             State::ReadOnly => "state/read-only",
             State::ReadOnlyLog => "state/read-only.log",
             State::Refined => "state/refined.jsonl",
@@ -229,7 +254,9 @@ impl State {
             State::RukasTarget => "state/rukas-target",
             State::Starts => "state/starts.json",
             State::StoreDb => "state/tehas.db",
+            State::TitlesRead => "state/titles-read",
             State::UpdateHold => "state/update-hold",
+            State::TreeAges => "state/tree-ages.json",
             State::UpdateLock => "state/update.lock",
             State::UpdatePending => "state/update-pending",
             State::Upkeep => "state/upkeep.json",
@@ -362,12 +389,16 @@ pub enum Socket {
     /// Where `tehas-mcp-fetch.socket` listens: a connection asks for a fetch
     /// of the MCP server's checkout.
     McpFetch,
+    /// Where `tehas-read front` listens for the read server's connections
+    /// (`crate::read_front`). It holds that socket alone.
+    ReadFront,
 }
 
 impl Socket {
     const fn relative(self) -> &'static str {
         match self {
             Socket::McpFetch => "run/mcp-fetch",
+            Socket::ReadFront => "run/read-front",
         }
     }
 }
@@ -386,6 +417,13 @@ impl Home {
     /// TEHAS_HOME as `var_os` reads it; None when unset or empty.
     pub fn from_env() -> Option<Home> {
         from_var(std::env::var_os("TEHAS_HOME"))
+    }
+
+    /// The home of a command that loads no settings: TEHAS_HOME, else `tehas`
+    /// under HOME, as a login that never sourced the host's environment has
+    /// it. None when neither is set.
+    pub fn of_host() -> Option<Home> {
+        of_vars(std::env::var_os("TEHAS_HOME"), std::env::var_os("HOME"))
     }
 
     /// The home itself, for what is not part of this layout.
@@ -448,10 +486,16 @@ impl Home {
         self.state(State::Refreshes).join(format!("{issue}.said"))
     }
 
-    /// `state/approval/<issue>.said`: the key of the comment-approval
-    /// reply that stands told on the issue.
+    /// `state/approval/<issue>.said`: the key of what the issue was told it
+    /// wants to start.
     pub fn approval_said(&self, issue: u64) -> PathBuf {
         self.state(State::Approval).join(format!("{issue}.said"))
+    }
+
+    /// `state/approval/<issue>.refine`: there once the issue was told what
+    /// `tehas:refine` does.
+    pub fn refine_said(&self, issue: u64) -> PathBuf {
+        self.state(State::Approval).join(format!("{issue}.refine"))
     }
 
     /// `state/dev/<name>.lock`, what `tehas dev` holds for a clone's session.
@@ -495,11 +539,27 @@ impl Home {
         self.root.join(s.relative())
     }
 
+    /// `read/`, the keys and the certificate of the read interface. Its
+    /// files are `crate::read_folder`'s.
+    pub fn read_dir(&self) -> PathBuf {
+        self.root.join("read")
+    }
+
+    /// `read-log/`, the kept log of the read interface, which no container
+    /// is given.
+    pub fn read_log_dir(&self) -> PathBuf {
+        self.root.join("read-log")
+    }
+
     /// `run/`, where the cycles' copies of the code are made today, as
     /// `<kind>-<issue>-<pid>`.
     pub fn code_copies(&self) -> PathBuf {
         self.root.join("run")
     }
+}
+
+fn of_vars(tehas: Option<OsString>, user: Option<OsString>) -> Option<Home> {
+    from_var(tehas).or_else(|| from_var(user).map(|h| Home::new(h.root().join("tehas"))))
 }
 
 fn from_var(v: Option<OsString>) -> Option<Home> {
@@ -524,6 +584,8 @@ mod tests {
         assert_eq!(at(h().state_dir()), "/h/state");
         assert_eq!(at(Home::new("").state_dir()), "state");
         assert_eq!(at(h().live_dir()), "/h/live");
+        assert_eq!(at(h().read_dir()), "/h/read");
+        assert_eq!(at(h().read_log_dir()), "/h/read-log");
     }
 
     #[test]
@@ -552,6 +614,17 @@ mod tests {
     }
 
     #[test]
+    fn a_host_with_no_tehas_home_has_it_under_the_users() {
+        let some = |v: &str| Some(OsString::from(v));
+        assert_eq!(of_vars(some("/h"), some("/u")), Some(h()));
+        for unset in [None, some("")] {
+            let of = of_vars(unset.clone(), some("/u"));
+            assert_eq!(of, Some(Home::new("/u/tehas")));
+            assert_eq!(of_vars(unset, some("")), None);
+        }
+    }
+
+    #[test]
     fn each_state_name_is_its_file() {
         let cases = [
             (State::AccountIds, "/h/state/account-ids"),
@@ -564,12 +637,14 @@ mod tests {
             (State::BranchCheck, "/h/state/branch-check"),
             (State::BranchRed, "/h/state/branch-red.json"),
             (State::CheckProduct, "/h/state/check-product.json"),
+            (State::CleanKept, "/h/state/clean-kept.json"),
             (State::CleanLock, "/h/state/clean.lock"),
             (State::CodeIndex, "/h/state/index"),
             (State::CodeIndexFailed, "/h/state/index.failed"),
             (State::CodeIndexLock, "/h/state/index.lock"),
             (State::CodeIndexRc, "/h/state/index.rc"),
             (State::CodeIndexState, "/h/state/index.json"),
+            (State::CommentsEnded, "/h/state/approval-comments"),
             (State::DispatchAgain, "/h/state/dispatch.again"),
             (State::DispatchLock, "/h/state/dispatch.lock"),
             (State::ByHandLock, "/h/state/by-hand.lock"),
@@ -585,12 +660,14 @@ mod tests {
             (State::LabelPins, "/h/state/labels"),
             (State::Ledger, "/h/state/ledger.json"),
             (State::LedgerLock, "/h/state/ledger.lock"),
+            (State::LeftContainers, "/h/state/left-containers.json"),
             (State::Limit, "/h/state/limit.json"),
             (State::McpFetchLock, "/h/state/mcp-fetch.lock"),
             (State::Pause, "/h/state/pause.json"),
             (State::PluginDay, "/h/state/plugin-day.json"),
             (State::PluginDayLock, "/h/state/plugin-day.lock"),
             (State::PluginFiles, "/h/state/plugin-files"),
+            (State::PluginForget, "/h/state/plugin-forget"),
             (State::ContainerGh, "/h/state/container-gh.json"),
             (State::PersonWrites, "/h/state/person-writes.log"),
             (State::PlatformFetch, "/h/state/platform-fetch"),
@@ -601,6 +678,8 @@ mod tests {
             (State::PushProbeLock, "/h/state/push-probe.lock"),
             (State::PushProbeRc, "/h/state/push-probe.rc"),
             (State::ReadOnly, "/h/state/read-only"),
+            (State::ReadKeeper, "/h/state/read-keeper.json"),
+            (State::ReadMasked, "/h/state/read-masked.json"),
             (State::ReadOnlyLog, "/h/state/read-only.log"),
             (State::Refined, "/h/state/refined.jsonl"),
             (State::RefreshHeld, "/h/state/refresh/.held"),
@@ -610,7 +689,9 @@ mod tests {
             (State::RukasTarget, "/h/state/rukas-target"),
             (State::Starts, "/h/state/starts.json"),
             (State::StoreDb, "/h/state/tehas.db"),
+            (State::TitlesRead, "/h/state/titles-read"),
             (State::UpdateHold, "/h/state/update-hold"),
+            (State::TreeAges, "/h/state/tree-ages.json"),
             (State::UpdateLock, "/h/state/update.lock"),
             (State::UpdatePending, "/h/state/update-pending"),
             (State::Upkeep, "/h/state/upkeep.json"),
@@ -654,6 +735,7 @@ mod tests {
         assert_eq!(at(h().refresh_request(7)), "/h/state/refresh/7.json");
         assert_eq!(at(h().refresh_said(7)), "/h/state/refresh/7.said");
         assert_eq!(at(h().approval_said(7)), "/h/state/approval/7.said");
+        assert_eq!(at(h().refine_said(7)), "/h/state/approval/7.refine");
     }
 
     #[test]
@@ -691,6 +773,7 @@ mod tests {
     #[test]
     fn each_socket_has_its_directory() {
         assert_eq!(at(h().socket_dir(Socket::McpFetch)), "/h/run/mcp-fetch");
+        assert_eq!(at(h().socket_dir(Socket::ReadFront)), "/h/run/read-front");
         assert_eq!(at(h().code_copies()), "/h/run");
     }
 

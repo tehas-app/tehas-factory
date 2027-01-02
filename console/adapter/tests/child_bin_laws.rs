@@ -110,6 +110,34 @@ fn a_child_of_no_component_says_nothing_and_stops_78() {
     let _ = fs::remove_dir_all(&ran.base);
 }
 
+/// The status of a child does not hang on its reason being written: its
+/// caller reads the status, and here nothing can be written to stderr.
+#[test]
+fn a_child_whose_reason_nobody_can_take_keeps_its_status() {
+    let base = std::env::temp_dir().join(format!(
+        "cbl-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&base).expect("a base");
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the device that takes nothing");
+    let ended = Command::new(env!("CARGO_BIN_EXE_tehas-adapter"))
+        .env_clear()
+        .args(["--child", "--socket", "console", "--for", "a/b"])
+        .env("PATH", std::env::var_os("PATH").expect("a path"))
+        .env("TMPDIR", &base)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(full)
+        .status()
+        .expect("the program runs");
+    let _ = fs::remove_dir_all(&base);
+    assert_eq!(ended.code(), Some(78), "the status of a child that is held");
+}
+
 /// The lender of the law's credential client: the child's desk lends
 /// nothing, the caller signs.
 struct NoKeys;
@@ -146,8 +174,8 @@ fn staged_program() -> (PathBuf, PathBuf) {
     let bin = base.join("bin");
     fs::create_dir_all(&bin).expect("a base");
     let program = bin.join("tehas-adapter");
-    fs::copy(env!("CARGO_BIN_EXE_tehas-adapter"), &program).expect("the program copies");
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the program runs");
+    tehas_core::testing::copy_exe(env!("CARGO_BIN_EXE_tehas-adapter"), &program)
+        .expect("the program copies");
     copy_tree(Path::new(&stage), &bin.join("adapter"));
     (program, base)
 }

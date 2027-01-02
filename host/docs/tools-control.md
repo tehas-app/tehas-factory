@@ -162,9 +162,11 @@ tehas drain [--wait SECONDS] [--json]
 
 Sets the limit `--cycles 0 --plan off --reason draining`, which does not
 expire, then with `--wait` waits up to that long for the running cycles to
-end. Exit 0 when none is running, 3 when some still are or a poll held its
-lock for the whole wait (`not drained:`, `drained: false` with `--json`). Each
-exit 0 or 3 prints the answer. A drain that wrote its limit, not one over a
+end. Exit 0 when none is running, 3 when some still are, when a poll held its
+lock for the whole wait, when the state store has a cycle without an end whose
+lock nobody holds, or when which cycles run could not be read
+(`not drained:`, `drained: false` with `--json`; `running` is empty then and
+does not mean that none runs). Each exit 0 or 3 prints the answer. A drain that wrote its limit, not one over a
 drain, then asks for a poll as `tehas wake` does, so `tehas status` says the
 drain at once. `tehas limit clear` ends it.
 
@@ -323,10 +325,33 @@ Then it removes what says a cycle runs, owes something, or is parked:
 `.refused`, `.plugin-files-changed`, `.refresh-conflict`, `.comments`, `.progress.json`, `.result.json`, `.freeze`,
 `.frozen` and `.heads`, a `.nostart.new`, `.runner_exit.new` or `.status.new` whose
 write never finished, `~/tehas/live/console-12.txt`, `~/.pi/agent/ensemble-runs/issue-12`, and the
-workspace `~/tehas/work/<name>-12` with its `.state`, `.before-retry` and
-`.images` beside it. `--keep-workspace` keeps the workspace for you to read.
+workspace `~/tehas/work/<name>-12` with its `.state` and
+`.images` beside it, its scratch, and what a killed finish of it left. The trees that
+retries set aside stay and go by their age; the command names those of the project's
+name of today, and `tehas status` those of a former name too. The
+workspace itself goes only where it is on record as the one of the last start. A retry
+that ended or is stopped before its container ran has not touched it, so it is the work
+of the cycle before: it is set aside as well, however often you run the command, and the
+command says where it is and the first day on which it can go. `--keep-workspace` keeps the workspace for you to read.
 
-Before it asks the unit to stop, it writes `state/cycles/12.stopped`: the time
+A [finish](/tools-tehasbot#tehasbot-cycle) of the issue that is at work holds the
+same lock and has no unit. Then the command stops and removes nothing, names the
+finish's process and exits 1: wait until it has ended, or end it with `kill` and
+that number, and run the command again.
+
+A cycle that a person began with `tehas work 12` has no unit. Where the lock is
+held and systemd says that the unit is inactive or failed, the command finds the
+process that holds the lock, sends it the TERM that a stop of the unit sends,
+waits up to 40 seconds for it, and says `stopped the cycle of #12, process
+<pid>`. One that has not ended by then is named and left whole, exit 1: the end
+of its container can take some minutes, so wait until it has ended and run the
+command again. Any other process that holds the lock gets no signal: it is
+named, nothing is removed, and the command exits 1. Where a cycle was killed, its
+container `tehas-work-12` works on and holds the lock. The command names it: end
+that container with `docker rm -f tehas-work-12` and run the command again. That
+run removes the workspace too, unless you give it `--keep-workspace`.
+
+Before it asks the unit or the process to stop, it writes `state/cycles/12.stopped`: the time
 and the account that ran it. The cycle's record then says "A person stopped it
 with `tehas stop` (<account>, at <UTC time>)", and its status stays
 `interrupted`. When the file cannot be written, the stop goes through and says
@@ -355,6 +380,22 @@ It keeps the cycle's record and every log: its record, history, park and
 approval in the state store, `state/cycles/12.json`, `.manifest.json`, `.runner_exit` and
 `.status`, and everything under `~/tehas/logs/`. A cycle stopped by hand did not
 end well, and nothing here records its pi-rukas as proven.
+
+First it asks systemd and docker what is at work. When one of them does not
+answer, it says which, stops and removes nothing, and exits 1. When docker hangs
+and the cycle has to end now, stop its unit yourself with `systemctl --user stop
+tehas-cycle@12`, or send a TERM to a `tehas work 12` that you began. That ends
+the cycle, which stops its container as far as docker lets it, and removes
+nothing here. Run `tehas stop 12` when docker answers again.
+
+Just before the removals, under the issue's lock, it asks docker again. Until
+docker says that the containers of issue 12 are gone, `tehas-work-12`, that of
+a killed finish and those of a start's checks, one may still be at work in the workspace. Then nothing of the
+issue is removed, and the command leaves `tehas:running` on, says what is still
+there or that docker did not answer, and exits 1. End that container with `docker rm -f <name>`, or see that
+docker answers, and run the command again. A container that docker does not show to be
+this factory's is not ended, and the command names its folder instead: run it again when
+that container is gone. With a broken docker the leftovers stay.
 
 It prints one line for each thing it stopped or removed, and
 `nothing to stop for #12` when there is nothing to do, so running it twice is
@@ -393,7 +434,7 @@ as `#12 is not an issue; tehas stops only issues`, exit 1, and nothing is
 taken off: no read failed, so no warning about the labels is said.
 
 Exit 0 when the leftovers are gone or there was nothing to do, 1 when the cycle
-still holds its lock after the stop, something could not be removed,
+still holds its lock after the stop, a process that is no cycle of the issue holds it, a finish of the issue is at work, systemd or docker did not answer, docker did not say that the issue's containers are gone, something could not be removed,
 `tehas:running` could not be read or taken off the issue,
 `needs-human-attention` could not be put on it, or a cycle of that
 issue took its lock again before the label was read, the number is not an
@@ -420,7 +461,10 @@ tehas plugin test <dir> [--filter <text>] [--json]
 The plugins of this factory, as its settings set them: each one's pin, with
 the commit beside [a version](/plugins#pin-a-version), what
 is granted at the pin, its state: `unbuilt`, `ready` (with the parts that do not work yet, or `on, but not working` where nothing does) or `refused` with why, as the last `tehas update` left it, or `off` with the reason its enablement record keeps for a plugin named on `TEHAS_PLUGINS_OFF`, and its last run and the
-model tokens its runs used today, from the state store. With the feature on,
+model tokens its runs used today, from the state store.
+Where a plugin that is off was also refused, the line says both:
+`off: <reason> (refused: <why>)`; `--json` gives the off reason alone.
+With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
 checks its manifest, skills and `dist/`, then prunes the repository to the
 pin's commit. A copy there that git cannot open is fetched anew; where that
@@ -432,7 +476,9 @@ plugin taken out of `TEHAS_PLUGINS` loses its directory.
 `enable` writes `instance.env` after one yes and turns a plugin on from the
 address of its repository ([Turn one on](/plugins#turn-one-on)). `disable` and
 `remove` write it after one yes and turn the plugin
-off at once ([Turn one off](/plugins#turn-one-off)). `update` writes it after
+off at once ([Turn one off](/plugins#turn-one-off)). `remove` also deletes the
+data the plugin keeps for itself on this host, and says so before it asks.
+`update` writes it after
 one yes and moves a plugin to another version ([Move one to another
 version](/plugins#move-one-to-another-version)). [Their
 statuses](/contract#tehas-plugin).
@@ -700,17 +746,221 @@ page. Only an account that can see the adapter's app can sign in: the app
 that owns it, an outside collaborator among them, gets GitHub's 404 page.
 See [the view and the sign-in](/plugins#the-view-and-the-sign-in).
 
-`tehas update` lists each view in the plugins menu: a ready plugin granted
-`menu`, or the bare v1 word `view`, is listed, and a `view:<id>` enters
-the menu only when `menu` is granted. Granted without `menu` it is still
-served behind the sign-in but is not listed. v1's `view`: for each plugin that is
-ready at its pin, has `view` granted and a `view` in its manifest, it
-lists the view `view` in `live/plugins.json` with the manifest's
-`view.label` and the URL
+`tehas update` lists a ready plugin granted `menu` or the bare v1 word
+`view` in the plugins menu when it has a view the menu may list. A
+`view:<id>` enters the menu only when `menu` is granted; granted without
+`menu` it is still served behind the sign-in but is not listed. For v1,
+a plugin that is ready at its pin, has `view` granted and a `view` in
+its manifest gets the view `view` listed in `live/plugins.json`, with
+the manifest's `view.label` as its label and the URL
 `https://plugin-<name>.<domain>/` (`plugin-<name>-<sub>.<domain>` with
 `TEHAS_EDGE_ONE_LEVEL=on`), opening in the dock
-([The plugins menu](/plugins#the-plugins-menu)). A plugin that goes or is
-refused leaves the menu, and so does every plugin while the feature is off.
+([The plugins menu](/plugins#the-plugins-menu)). A plugin with no view
+the menu may list has no entry: `menu` with no granted view, or bare
+`view` with no v1 panel and no other listed view. A plugin that goes or
+is refused leaves the menu, and so does every plugin while the feature
+is off.
+
+## tehas read-key
+
+```
+tehas read-key make --name <name> --rights <right,...> [--days N] [--json]
+tehas read-key list [--json]
+tehas read-key remove <id> [--json]
+tehas read-key remove --all [--json]
+```
+
+The keys of [the read interface](/read-interface), which answers programs that read this
+factory with plain JSON. The two lists of keys of
+[the MCP server](/mcp-server) are other keys and are not touched.
+
+A key names what its reader may read and stops working on its end date, so a
+lost key is worth little and not for long. The command needs no settings, and
+it does not ask whether the interface is on.
+
+- **`make`** prints the key once. Only the SHA-256 of its secret is kept.
+  `--rights` is one or more of `status`, `events`, `runs` and `logs`, with
+  commas between. None includes another. [What each right
+  shows](#what-each-right-shows) stands below, and `make` says it on standard error when it
+  gives `events`, `runs` or `logs`. `--days` is 1 to 365, 90 when left out. When the answer
+  cannot be written, the new key is taken out again and the command does not end 0.
+- **A name belongs to one reader.** It is 1 to 64 lower-case letters, digits,
+  dots, dashes and underscores. The reader may have two keys of its name while
+  it changes over, and `make` says how many the name had already.
+- **`list`** never shows a key or its hash. A key is `good`, `ended`,
+  `unknown`: one with a field or a right that this release does not know, which
+  is refused and never read as if the field were not there, `removed`: one that
+  was taken out before and stood in the list again, or `closed`, see below.
+- **`remove <id>`** takes a key out. It is refused at the next request. An id
+  that is not there is no error: the answer names the home that was looked in,
+  and says whether the key was taken out before or `keys.log` has none of that id.
+  Without `TEHAS_HOME` that is the home of this account.
+- **`remove --all`** takes out every key, also an unknown one, and works on a
+  list that cannot be read. Use it after a restore of the home or the machine,
+  on a copy of a machine, and when a list cannot be trusted. It ends the keys of
+  all readers, so each needs a new one. Where an industry runs the factory, a
+  person has it renew its keys on the industry's host.
+
+Never give a key as an argument: others on the host can see the arguments of a
+program. The commands take an id, which is no secret.
+
+**A key that was taken out never works again.** `keys.log` decides that. Each
+command and the health run hold the list against it, so an old `keys.json` that is
+put back alone brings no key back whose removal ended with 0. If `keys.log` is missing, damaged, cut or cannot be
+read, **no key is good**: `list` shows the keys as `closed`, and `list` and the
+health run say why. Then run `tehas read-key remove --all` and make new keys. A file that
+cannot be read, or what else stands in its place, is kept beside it as
+`keys.log.aside-<time>-<number>`. Put neither that file nor another copy of `keys.log`
+back: a key that was taken out since could open again. Only where the file itself is whole
+and has a wrong mode, `chmod 600` is enough.
+
+**A key that `keys.log` alone has** was made and never taken out, and `keys.json` does
+not hold it. It opens nothing, but an older `keys.json` that is put back would open it.
+It is left when `remove --all` or `make` was cut off, or when `keys.json` was lost or came
+back from an older day. `list` and the health run say it until the key is out:
+
+- When there is no `keys.json`, run `tehas read-key remove --all` and make new keys. Do not
+  put a copy of `keys.json` back: where a removal ended with 1, `keys.log` may not have its
+  line, and the copy would open that key again.
+- When there is one, run `tehas read-key remove <id>` for each id that they name. The keys
+  that `list` shows go on working. If it came back from an older day and a removal had ended
+  with 1, run `remove --all` instead.
+
+They look again when no other command is at work, so a key that is just being made is not
+named.
+
+No id that `keys.log` or `keys.json` knows is used again. A name is free again at once.
+
+**On a full disk** a removal may fail. The command then ends with 1 and says that
+the key still opens: make room and run it again. For a stolen key run
+`tehas read-key remove --all`: it shuts every key even then, by taking the list
+away, whatever became of `keys.log` and its folder. It does so too when another command
+holds the lock and does not end: it waits ten seconds, ends with 75 and says that
+every key is shut. End that command then, and run it again. Only where nothing can be
+changed in `~/tehas/read` itself does a key go on opening, and the command says
+so. While there is no room and `keys.log` cannot be written or still has a key
+that was not taken out, it ends with 1 each time and says that every key is
+shut. Run it once more when there is room, or an old list that is put back could open its keys. With
+`keys.json` gone and no room for a new one, `remove <id>` says the same, and how many
+other keys an old list could still open: it takes out its own key alone.
+
+There can be 64 keys. `make` takes out those that ended more than 30 days ago.
+A key that a command or the health run finds ended is written down as ended and
+stays so when the clock is set back, but only while the system says that its
+clock is synchronised and the time in `~/tehas/read/alive` fits it, so a clock
+that is far ahead ends no key for good.
+
+What tells of a key is kept while the key is in the list and 90 days after it was taken
+out, and the counts of strangers for 90 days. The journal of `tehas-read.service` has
+lines of the same each minute, at most 60 and one for the rest of each key.
+
+| File | What it holds |
+| --- | --- |
+| `~/tehas/read/keys.json` | The id, the name, the rights, the dates and the hash of each key. A folder of mode 0700 and a file of 0600; the command refuses the folder when others can open it |
+| `~/tehas/read/alive` | The time: written with the first key or certificate, then once a minute by the server while it runs, and by `tehas read confirm` |
+| `~/tehas/read-log/keys.log` | A line of JSON for each key made, and one more when it was taken out: id, name, rights, `made`, `ends`, `removed`. So a loss that is noticed late can still be traced. Each line is written before the list changes. Do not shorten the file: without the line of a removal the keys are closed |
+| `~/tehas/read-log/access-<day>.log` | Who read what on that day, written by `tehasbot read serve`: a line of JSON for each key, run and file of a log, with the first and last time and the count, and counts of the other routes, of the refusals and of requests without a good key. The first read of a log is in it before the log is sent. When it cannot be written, no log is given. One with lines that do not read is kept as `access-<day>.log.aside-<time>-<number>` and the rest goes on: it counts in the 512 MiB and is never shortened, so take it away once you have looked at it. Docker keeps the same words of the server, ids of keys and runs among them, in the log of the container `tehas-read`, 20 MB at most, until that container ends |
+| `~/tehas/read-log/access-key-<id>.log` | The reads of older days of that key, one line for each run. The files are shortened to it when all of the folder nears 512 MiB |
+
+With `--json` each prints one object: `api/read-key-make.schema.json` has
+`id`, `name`, `rights`, `made`, `ends`, `key` and `sameName`, the number of keys
+the name had already; `api/read-key-list.schema.json` has `keys`, each with its
+`state`, `closed` while no key is good, and `unlisted` while `keys.log` alone has a key:
+its `word` is `list-lost`, there is no `keys.json`, or `list-short`, it lacks the key,
+and with that word `ids` has up to 8 of them for `remove <id>`;
+and `api/read-key-remove.schema.json` has `removed`, and `unreadable`
+when `--all` met a list that it could not read. A person's words go to standard
+error. `list` ends 0 with either of the two, and 1 when a key still opens that should
+not. The exit statuses are in
+[the contract](/contract#tehas-read-and-tehas-read-cert-and-tehas-read-key).
+
+### What each right shows
+
+What `events` and `logs` give goes through the mask, and so do the lines from a log that `runs` gives.
+
+| Right | What its reader sees |
+| --- | --- |
+| `status` | The state of the factory and its queue: titles of issues, why the factory holds, in the dispatcher's words, and how the last cycles ended and what failed |
+| `events` | Lines of the dispatcher's log, as it wrote them |
+| `runs` | The runs of the last 30 days: how each ended, the provider and the model of each role **as they were set**, also a wrong word, and for a run that stopped the reason, with lines from its result log |
+| `logs` | Whole logs of a run: what the models, their tools, git, docker and Pi wrote |
+
+**The mask does not know every password.** It knows the values of settings that are made for a
+secret, and known forms of tokens. A password that stands in another setting, such as one pasted
+into the wrong line, is not known to it and can stand in what `events`, `runs` and `logs` show. So
+look over `instance.env` and `~/.config/tehas/env` before you make a key with one of these, and
+give it only to people who may read the repository, and who may know how the factory is set.
+
+## tehas read-cert
+
+```
+tehas read-cert show [--json]
+tehas read-cert make [--days N] [--replace] [--json]
+tehas read-cert switch --to <pin> [--json]
+tehas read confirm
+```
+
+The certificate of [the read interface](/read-interface). The commands work also
+while the interface is off.
+
+- **`show`** gives the pin and the dates of the certificate that is served and of
+  the one that waits, and never a private key.
+- **`make`** makes the first certificate, or one that waits beside it. The server
+  makes the first one itself when it starts and there is none. A waiting
+  one is given again. `--replace` makes a new one in its place; if none is served,
+  the new one is served and none is left waiting.
+- **`switch --to <pin>`** puts the waiting one in the place of the served one.
+- **`tehas read confirm`** says that this machine was only switched off. The server
+  writes the time to `~/tehas/read/alive` once a minute, and keeps its port shut when
+  that is more than an hour old, more than five minutes ahead or gone while there are
+  keys or a certificate. `confirm` prints what it confirms, with the last time, the
+  number of keys and the certificate, also that this one has ended and one that waits
+  for its switch. Then it writes the time anew and nothing else.
+  It writes only into the folder that it looked at: when another one stands at
+  `~/tehas/read` by then, or a file in it has changed, it writes nothing and ends with 1.
+  From then on the port can open, so start the server only when it was so. It cannot
+  see that a home was restored. It refuses, with 1, where the files show that a step
+  below is not done, and while the system does not call its clock synchronised
+  (`timedatectl`).
+
+A renewal: `make`, let each reader learn the new pin, then `switch`.
+
+After a restore of the home or the machine, on a copy, and on a return from 2.3,
+keys that were taken out since would work again. Run these, and then give each
+reader the new pin and a new key:
+
+```
+systemctl --user disable --now tehas-read.service
+tehas read-key remove --all
+tehas read-cert make --replace
+tehas read-cert switch --to <the pin that make gave>
+tehas read confirm
+systemctl --user enable --now tehas-read.service
+```
+
+**When somebody may have got into the server's container**, or may know a private key,
+take the same steps but `confirm`, in this order:
+
+```
+systemctl --user disable --now tehas-read.service
+tehas read-key remove --all
+tehas read-cert make --replace
+tehas read-cert switch --to <the pin that make gave>
+systemctl --user enable --now tehas-read.service
+```
+
+The stop ends the container, and the start makes a new one. The keys go first: a
+reader that still trusts the old pin would hand its key to whoever has the old
+private key, and that key is then worth nothing. `make --replace` also throws away a
+certificate that waited, whose private key the container could read. If the server
+was off for more than an hour, its port stays shut until `tehas read confirm`.
+
+It worked when `tehas read-key list` says `no keys`, and `tehas read-cert show` gives the
+new pin as the one that is served and none that waits. Then a person has each reader drop
+every old pin and learn the new one, and only after that make it a new key.
+
+The container could also read `~/tehas/logs` as they lie on the disk, without the mask.
+Change each secret that may stand in them.
 
 ## tehas remote
 

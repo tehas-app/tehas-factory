@@ -17,6 +17,8 @@
 //! install.sh asks for the check of the keys with the rest of its findings
 //! (`console update findings`), from the console it builds first.
 
+pub mod plain;
+
 use crate::jq::J;
 use crate::kept;
 use serde_json::Value;
@@ -24,6 +26,10 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use tehas_ports::{ModelEndpoint, ModelServer, NoModels};
+
+mod server;
+pub use server::CurlModels;
 
 /// The models the agents use: (provider, model), the subagent's first, each pair once.
 pub fn used() -> Vec<(String, String)> {
@@ -51,6 +57,28 @@ pub fn used_from(env: impl Fn(&str) -> String) -> Vec<(String, String)> {
     used
 }
 
+/// A model or a provider that cannot be used, as a line names it: a short word as it is,
+/// and else by the setting it comes of. A key of a model can stand there by mistake.
+pub fn said(kind: Kind, value: &str, env: impl Fn(&str) -> String) -> String {
+    let (word, of) = match kind {
+        Kind::Model => ("MODEL", "the model of"),
+        Kind::Provider => ("PROVIDER", "the provider of"),
+    };
+    let roles = crate::settings::rules::ROLES.iter();
+    let setting = std::iter::once(format!("PI_ENSEMBLE_SUBAGENT_{word}"))
+        .chain(roles.map(|r| format!("PI_ENSEMBLE_{word}_{r}")))
+        .find(|name| env(name) == value)
+        .unwrap_or_else(|| "the settings".to_string());
+    crate::settings::failed_word(value, &format!("{of} {setting}"))
+}
+
+/// What [`said`] names.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Model,
+    Provider,
+}
+
 /// curl with these arguments and the text on its standard input, as a caller
 /// runs it: what it printed, or how it failed.
 pub type Curl<'a> = &'a dyn Fn(&[String], &str) -> Result<String, NoAnswer>;
@@ -66,26 +94,29 @@ pub enum NoAnswer {
 
 /// Ok when the endpoint answers and offers every model, else the words the
 /// hold says.
-pub fn ask(url: &str, key: &str, models: &[String], curl: Curl) -> Result<(), String> {
-    let args = ["-fsS", "-K", "-", "-m", "10", &format!("{url}/models")].map(String::from);
-    let out = curl(&args, &auth(key)).map_err(|e| why(&e))?;
-    let list: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
-    let Some(data) = list
-        .get("data")
-        .and_then(Value::as_array)
-        .filter(|d| !d.is_empty())
-    else {
-        return Err("offers no models".into());
-    };
-    for m in models {
-        if !data
-            .iter()
-            .any(|x| x.get("id").and_then(Value::as_str) == Some(m))
-        {
-            return Err(format!("does not offer {m}"));
+pub fn ask(server: &dyn ModelServer, at: &ModelEndpoint, models: &[String]) -> Result<(), String> {
+    let offered = server.offered(at).map_err(why)?;
+    match models.iter().find(|m| !offered.contains(m)) {
+        Some(m) => {
+            let env = |k: &str| std::env::var(k).unwrap_or_default();
+            Err(format!("does not offer {}", said(Kind::Model, m, env)))
         }
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// The hold's words for an endpoint that gave no list.
+fn why(e: NoModels) -> String {
+    match e {
+        NoModels::NotAsked => "could not be asked: curl could not be run".into(),
+        NoModels::Refused(Some(code)) | NoModels::KeyRefused(code) | NoModels::NotThere(code) => {
+            format!("refused the request with HTTP {code:03}")
+        }
+        NoModels::Refused(None) => "refused the request".into(),
+        NoModels::Empty | NoModels::NoList => "offers no models".into(),
+        // A reason of a later port reads as the widest one.
+        _ => "does not answer".into(),
+    }
 }
 
 /// A run of curl as [`Curl`] gives it, from its exit status (None when it was
@@ -99,36 +130,16 @@ pub fn answered(status: Option<i32>, out: String, err: String) -> Result<String,
     }
 }
 
-/// The hold's words for a failed ask: a curl that could not be started, an
-/// HTTP error (curl's exit 22 under -f) with its code, or no answer in time
-/// or at all. Only the code is taken from curl's words.
-fn why(e: &NoAnswer) -> String {
-    match e {
-        NoAnswer::NotRun => "could not be asked: curl could not be run".into(),
-        NoAnswer::Failed(Some(22), err) => {
-            let code: String = err
-                .split_once("returned error: ")
-                .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect())
-                .unwrap_or_default();
-            match code.len() {
-                3 => format!("refused the request with HTTP {code}"),
-                _ => "refused the request".into(),
-            }
-        }
-        NoAnswer::Failed(..) => "does not answer".into(),
-    }
-}
-
 /// "main" when it offers the provider's models, else
 /// "backup" when that does, else "main". No call without a backupBaseUrl.
 pub fn pick(
     file: &ModelFile,
     provider: &str,
     used: &[(String, String)],
-    curl: Curl,
+    server: &dyn ModelServer,
 ) -> &'static str {
-    let backup = file.url(provider, "backup");
-    if backup.is_empty() {
+    let backup = file.endpoint(provider, "backup");
+    if backup.url.is_empty() {
         return "main";
     }
     let models: Vec<String> = used
@@ -136,13 +147,8 @@ pub fn pick(
         .filter(|(p, _)| p == provider)
         .map(|(_, m)| m.clone())
         .collect();
-    let main_ok = ask(
-        &file.url(provider, "main"),
-        &file.key(provider, "main"),
-        &models,
-        curl,
-    );
-    if main_ok.is_err() && ask(&backup, &file.key(provider, "backup"), &models, curl).is_ok() {
+    let main = file.endpoint(provider, "main");
+    if ask(server, &main, &models).is_err() && ask(server, &backup, &models).is_ok() {
         "backup"
     } else {
         "main"
@@ -354,7 +360,11 @@ fn strip(provider: &mut J) -> Option<()> {
 /// and without the backup keys, and the providers moved to their backup, in
 /// the file's order. Key order and number text stay as the file has them.
 /// None for what no provider list can be read in.
-pub fn resolved(text: &str, used: &[(String, String)], curl: Curl) -> Option<(J, Vec<String>)> {
+pub fn resolved(
+    text: &str,
+    used: &[(String, String)],
+    server: &dyn ModelServer,
+) -> Option<(J, Vec<String>)> {
     let mut doc = J::parse(text)?;
     if !matches!(doc, J::Obj(_) | J::Null) {
         return None;
@@ -371,7 +381,7 @@ pub fn resolved(text: &str, used: &[(String, String)], curl: Curl) -> Option<(J,
         Some(J::Obj(list)) => {
             for (name, p) in list {
                 strip(p)?;
-                if pick(&file, name, used, curl) != "backup" {
+                if pick(&file, name, used, server) != "backup" {
                     continue;
                 }
                 set(p, "baseUrl", J::str(file.url(name, "backup")));
@@ -410,7 +420,9 @@ pub fn write(out: &Path) -> Option<Written> {
         eprintln!("tehas: {why}");
         return None;
     }
-    let (done, moved) = resolved(&text, &used(), &curl)?;
+    // curl ends itself by its own `-m`; nothing here cuts it short.
+    let server = CurlModels::new(|args: &[String], input: &str, _| curl(args, input));
+    let (done, moved) = resolved(&text, &used(), &server)?;
     let new = out.with_extension("json.new");
     fs::write(&new, format!("{}\n", done.pretty())).ok()?;
     fs::rename(&new, out).ok()?;
@@ -506,6 +518,11 @@ impl ModelFile {
         found
     }
 
+    /// A provider's main or backup endpoint, its url empty when it has none.
+    pub fn endpoint(&self, provider: &str, end: &str) -> ModelEndpoint {
+        ModelEndpoint::new(self.url(provider, end), self.key(provider, end))
+    }
+
     /// The url of a provider's main or backup endpoint, empty when it has none.
     pub fn url(&self, provider: &str, end: &str) -> String {
         let k = if end == "main" {
@@ -552,18 +569,24 @@ pub(crate) fn auth_from(key: &str, value: impl Fn(&str) -> String) -> String {
         return String::new();
     }
     let v = value(name);
-    // A line end would start a line of curl's config of its own.
-    if v.is_empty() || v.chars().any(char::is_control) {
-        String::new()
-    } else {
-        let v = v.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("header = \"Authorization: Bearer {v}\"\n")
+    if v.is_empty() {
+        return String::new();
     }
+    config_line("header", &format!("Authorization: Bearer {v}")).unwrap_or_default()
+}
+
+/// A line of curl's config that gives the option `name` this value, quoted.
+/// None for a value with a control character in it: a line end would start a
+/// line of its own.
+fn config_line(name: &str, value: &str) -> Option<String> {
+    let quoted = value.replace('\\', "\\\\").replace('"', "\\\"");
+    (!value.chars().any(char::is_control)).then(|| format!("{name} = \"{quoted}\"\n"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tehas_ports::fake::FakeModels;
 
     fn of(json: Value) -> ModelFile {
         ModelFile { json }
@@ -581,38 +604,61 @@ mod tests {
         failed(Some(7), "curl: (7) Failed to connect to u port 80")
     }
 
+    /// An endpoint `u` asked for the model `a`, over this answer of curl.
+    fn asked(out: Result<String, NoAnswer>) -> Result<(), String> {
+        let out = std::cell::RefCell::new(Some(out));
+        let server = CurlModels::new(|_: &[String], _: &str, _| out.take().expect("one request"));
+        ask(&server, &ModelEndpoint::new("u", "w"), &["a".to_string()])
+    }
+
+    /// A key can be typed for a model: a long one is named by its setting.
+    #[test]
+    fn a_long_model_is_named_by_its_setting() {
+        let env = |k: &str| match k {
+            "PI_ENSEMBLE_SUBAGENT_MODEL" => "hunter2hunter".to_string(),
+            "PI_ENSEMBLE_PROVIDER_OPS" => "hunter3hunter".to_string(),
+            _ => String::new(),
+        };
+        assert_eq!(
+            said(Kind::Model, "hunter2hunter", env),
+            "the model of PI_ENSEMBLE_SUBAGENT_MODEL"
+        );
+        assert_eq!(
+            said(Kind::Provider, "hunter3hunter", env),
+            "the provider of PI_ENSEMBLE_PROVIDER_OPS"
+        );
+        let server =
+            CurlModels::new(|_: &[String], _: &str, _| printed(r#"{"data":[{"id":"b"}]}"#));
+        let long = ["hunter2hunter".to_string()];
+        assert_eq!(
+            ask(&server, &ModelEndpoint::new("u", "w"), &long).unwrap_err(),
+            "does not offer the model of the settings"
+        );
+    }
+
     #[test]
     fn an_endpoint_is_asked_for_every_model() {
-        let offers = |out: &'static str| move |_: &[String], _: &str| printed(out);
-        let m = ["a".to_string()];
-        assert_eq!(
-            ask("u", "w", &m, &|_, _| down()).unwrap_err(),
-            "does not answer"
-        );
-        assert_eq!(
-            ask("u", "w", &m, &offers("{}")).unwrap_err(),
-            "offers no models"
-        );
-        assert_eq!(
-            ask("u", "w", &m, &offers(r#"{"data":[{"id":"b"}]}"#)).unwrap_err(),
-            "does not offer a"
-        );
-        assert!(ask("u", "w", &m, &offers(r#"{"data":[{"id":"a"}]}"#)).is_ok());
+        let said = |out: &str| asked(printed(out));
+        assert_eq!(asked(down()).unwrap_err(), "does not answer");
+        for none in ["{}", "not json", r#"{"data":[]}"#] {
+            assert_eq!(said(none).unwrap_err(), "offers no models", "{none}");
+        }
+        for other in [r#"{"data":[{"id":"b"}]}"#, r#"{"data":[{"name":"a"}]}"#] {
+            assert_eq!(said(other).unwrap_err(), "does not offer a", "{other}");
+        }
+        assert_eq!(said(r#"{"data":[{"id":"b"},{"id":"a"}]}"#), Ok(()));
     }
 
     #[test]
     fn a_failed_ask_says_which_way_it_failed() {
-        let m = ["a".to_string()];
-        let said = |status: Option<i32>, err: &'static str| {
-            ask("u", "w", &m, &move |_, _| failed(status, err)).unwrap_err()
-        };
+        let said = |status, err: &str| asked(failed(status, err)).unwrap_err();
         let refused = "curl: (22) The requested URL returned error: 401\n";
         assert_eq!(said(Some(22), refused), "refused the request with HTTP 401");
         let busy = "curl: (22) The requested URL returned error: 429 Too Many Requests";
         assert_eq!(said(Some(22), busy), "refused the request with HTTP 429");
         assert_eq!(said(Some(22), ""), "refused the request");
         assert_eq!(
-            ask("u", "w", &m, &|_, _| Err(NoAnswer::NotRun)).unwrap_err(),
+            asked(Err(NoAnswer::NotRun)).unwrap_err(),
             "could not be asked: curl could not be run"
         );
         // Killed at the bound, or out of time under -m.
@@ -646,19 +692,14 @@ mod tests {
             ("p".to_string(), "a".to_string()),
             ("q".to_string(), "z".to_string()),
         ];
-        let good = r#"{"data":[{"id":"a"}]}"#.to_string();
-        let up = |host: &'static str| {
-            let good = good.clone();
-            move |args: &[String], _: &str| match args[5].starts_with(host) {
-                true => printed(&good),
-                false => down(),
-            }
-        };
-        assert_eq!(pick(&f, "p", &used, &up("m/")), "main");
-        assert_eq!(pick(&f, "p", &used, &up("b/")), "backup");
-        assert_eq!(pick(&f, "p", &used, &up("x/")), "main");
+        let up = |host: &str| FakeModels::default().offers(host, &["a"]);
+        assert_eq!(pick(&f, "p", &used, &up("m")), "main");
+        assert_eq!(pick(&f, "p", &used, &up("b")), "backup");
+        assert_eq!(pick(&f, "p", &used, &up("x")), "main");
         let none = of(serde_json::json!({"providers": {"p": {"baseUrl": "m"}}}));
-        assert_eq!(pick(&none, "p", &used, &|_, _| panic!("asked")), "main");
+        let server = up("m");
+        assert_eq!(pick(&none, "p", &used, &server), "main");
+        assert_eq!(server.asked(), []);
     }
     use serde_json::json;
 
@@ -708,11 +749,8 @@ mod tests {
     }
 
     // An endpoint that offers the model when its url starts `host`.
-    fn only(host: &'static str) -> impl Fn(&[String], &str) -> Result<String, NoAnswer> {
-        move |args, _| match args[5].starts_with(host) {
-            true => printed(r#"{"data":[{"id":"big"}]}"#),
-            false => down(),
-        }
+    fn only(url: &str) -> FakeModels {
+        FakeModels::default().offers(url, &["big"])
     }
 
     #[test]
@@ -813,7 +851,7 @@ mod tests {
 
     #[test]
     fn main_answers_and_the_backup_keys_go() {
-        let (done, moved) = resolved(TWO, &two_used(), &only("http://m/")).unwrap();
+        let (done, moved) = resolved(TWO, &two_used(), &only("http://m/v1")).unwrap();
         assert_eq!(
             done.dump(),
             r#"{"providers":{"main":{"baseUrl":"http://m/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN","models":[{"id":"big","cost":0.10}]},"word":{"baseUrl":"http://w/v1","apiKey":"unused"}},"z":1}"#
@@ -823,7 +861,7 @@ mod tests {
 
     #[test]
     fn main_is_down_and_the_backup_takes_its_place() {
-        let (done, moved) = resolved(TWO, &two_used(), &only("http://b/")).unwrap();
+        let (done, moved) = resolved(TWO, &two_used(), &only("http://b/v1")).unwrap();
         assert_eq!(
             done.dump(),
             r#"{"providers":{"main":{"baseUrl":"http://b/v1","apiKey":"${TEHAS_MODEL_KEY_FLEET}","models":[{"id":"big","cost":0.10}]},"word":{"baseUrl":"http://w/v1","apiKey":"unused"}},"z":1}"#
@@ -840,13 +878,13 @@ mod tests {
             ("a".to_string(), "big".to_string()),
             ("z".to_string(), "big".to_string()),
         ];
-        let (_, moved) = resolved(text, &used, &only("http://b/")).unwrap();
+        let (_, moved) = resolved(text, &used, &only("http://b/v1")).unwrap();
         assert_eq!(moved, ["z", "a"]);
     }
 
     #[test]
     fn both_down_stays_on_main() {
-        let (done, moved) = resolved(TWO, &two_used(), &only("x/")).unwrap();
+        let (done, moved) = resolved(TWO, &two_used(), &only("x")).unwrap();
         assert!(done.dump().contains(r#""baseUrl":"http://m/v1""#));
         assert!(moved.is_empty());
     }
@@ -854,13 +892,15 @@ mod tests {
     #[test]
     fn no_call_is_made_without_a_backup() {
         let text = r#"{"providers":{"word":{"baseUrl":"http://w/v1","apiKey":"unused"}}}"#;
-        let (done, _) = resolved(text, &two_used(), &|_, _| panic!("no call")).unwrap();
+        let server = only("http://w/v1");
+        let (done, _) = resolved(text, &two_used(), &server).unwrap();
         assert_eq!(done.dump(), text);
+        assert_eq!(server.asked(), []);
     }
 
     #[test]
     fn what_no_provider_list_can_be_read_in_is_refused() {
-        let no = |_: &[String], _: &str| down();
+        let no = FakeModels::default();
         assert!(resolved("[]", &[], &no).is_none());
         assert!(resolved(r#"{"providers":{"a":7}}"#, &[], &no).is_none());
         assert!(resolved(r#"{"providers":[7]}"#, &[], &no).is_none());
@@ -870,7 +910,9 @@ mod tests {
     #[test]
     fn a_list_of_providers_loses_its_backup_keys_and_moves_nothing() {
         let text = r#"{"providers":[{"baseUrl":"m","backupBaseUrl":"b"}]}"#;
-        let (done, moved) = resolved(text, &[], &|_, _| panic!("no call")).unwrap();
+        let server = only("m");
+        let (done, moved) = resolved(text, &[], &server).unwrap();
+        assert_eq!(server.asked(), []);
         assert_eq!(done.dump(), r#"{"providers":[{"baseUrl":"m"}]}"#);
         assert!(moved.is_empty());
     }

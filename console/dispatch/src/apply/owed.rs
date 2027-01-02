@@ -55,6 +55,33 @@ impl Writer {
         }
     }
 
+    /// What a dry poll says of the notes that cycles left owed. A cycle that runs
+    /// drops them itself.
+    pub(crate) fn would_send_owed(&mut self) -> Vec<String> {
+        let home = PathBuf::from(&self.home);
+        let free = |n: &u64| {
+            let lock = Home::new(&home).cycle_note(*n, Note::Lock);
+            !matches!(probe(&lock), Probe::Held | Probe::Unknown(_))
+        };
+        let line = |n: u64| {
+            match owed::read(&home, n) {
+            Ok(notes) if notes.is_empty() => None,
+            Ok(notes) => Some(format!(
+                "would send on #{n} each note that its last cycle left owed, where it still counts ({})",
+                notes.len()
+            )),
+            Err(_) => Some(format!(
+                "would drop the notes that the last cycle of #{n} left owed, for they do not read"
+            )),
+        }
+        };
+        owed::issues(&home)
+            .into_iter()
+            .filter(free)
+            .filter_map(line)
+            .collect()
+    }
+
     /// Keeps `left` as the notes owed on `n`, in place of those of `attempt`.
     /// False, and said, when they could not be kept, or when a newer cycle
     /// left its own since they were read.

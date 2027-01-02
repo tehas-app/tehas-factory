@@ -18,6 +18,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
+use tehas_core::git_call;
 use tehas_core::home::{Home, State};
 use tehas_core::lock::Held;
 use tehas_core::{call, mask, time};
@@ -73,24 +74,10 @@ fn last(report: &Path) -> Option<i64> {
 /// The fetch and the move, with the checkout's hooks and its file system
 /// monitor off for both.
 fn steps(dir: &Path) -> Done {
-    let git = |args: &[&str]| {
-        let mut all = vec![
-            "-C".to_string(),
-            dir.display().to_string(),
-            "-c".to_string(),
-            "core.hooksPath=/dev/null".to_string(),
-            "-c".to_string(),
-            "core.fsmonitor=false".to_string(),
-        ];
-        all.extend(args.iter().map(|a| a.to_string()));
-        call::run("git", &all, BOUND)
-    };
+    let git = |args: &[&str]| git_call::run(dir, args, BOUND);
     let fail = |what: &str, ran: &call::Ran| {
         let said = ran.err.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        let line: String = mask::mask(&format!("{what}: {said}"))
-            .chars()
-            .take(ERROR_MAX)
-            .collect();
+        let line = mask::mask_cut(&format!("{what}: {said}"), ERROR_MAX);
         Done::Failed(line.trim_end_matches([':', ' ']).to_string())
     };
     let ran = git(&["fetch", "--quiet", "--prune", "origin"]);
@@ -108,6 +95,35 @@ fn steps(dir: &Path) -> Done {
     Done::Fetched(ran.out.trim().to_string())
 }
 
+/// Why `checkout` is not taken as the shared clone when it lies in the home's
+/// `work` or `dev`, which belong to the cycles and the sessions. Links are
+/// followed on both sides. A `.git` that is no folder leads to a repository
+/// elsewhere, which the server is not given, so that is refused wherever it leads.
+pub(crate) fn of_a_container(home: &str, checkout: &str) -> Option<String> {
+    let shown = tehas_core::settings::folder("TEHAS_MCP_CHECKOUT", checkout);
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let at = real(Path::new(checkout));
+    // git takes the first one from the folder up.
+    let git = at
+        .ancestors()
+        .find_map(|dir| fs::symlink_metadata(dir.join(".git")).ok());
+    if git.is_some_and(|m| !m.is_dir()) {
+        return Some(format!(
+            "{shown} has its repository in another folder: name a clone of its own"
+        ));
+    }
+    ["work", "dev"]
+        .map(|name| Path::new(home).join(name))
+        .into_iter()
+        .find(|of| at.starts_with(real(of)))
+        .map(|of| {
+            format!(
+                "{shown} is in {}, which belongs to the cycles or the sessions: name a clone of its own",
+                of.display()
+            )
+        })
+}
+
 /// `tehasbot mcp fetch`.
 pub fn main(home: &str, checkout: &str) -> u8 {
     if checkout.is_empty() {
@@ -115,6 +131,10 @@ pub fn main(home: &str, checkout: &str) -> u8 {
     }
     if !tehas_core::settings::rules::check("TEHAS_MCP_CHECKOUT", checkout).is_ok() {
         eprintln!("tehasbot mcp fetch: TEHAS_MCP_CHECKOUT is not an absolute path");
+        return 78;
+    }
+    if let Some(why) = of_a_container(home, checkout) {
+        eprintln!("tehasbot mcp fetch: {why}");
         return 78;
     }
     match fetch(Path::new(home), &PathBuf::from(checkout), time::now()) {
@@ -129,18 +149,15 @@ pub fn main(home: &str, checkout: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
     use tehas_core::testdir::TestDir;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         // The product's git runs in this process: it takes git's mail
         // address from here and never asks the machine for the host's name.
         std::env::set_var("EMAIL", tehas_core::testing::EMAIL);
-        let out = Command::new("git")
+        let out = tehas_core::testing::git()
             .args(args)
             .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_AUTHOR_NAME", "Ada")
             .env("GIT_AUTHOR_EMAIL", "ada@example.org")
             .env("GIT_COMMITTER_NAME", "Ada")
@@ -264,6 +281,52 @@ mod tests {
         let new = commit(&t.join("up"), "two");
         assert_eq!(fetch(&home, &clone, 1000), Done::Fetched(new));
         assert!(!marker.exists(), "the checkout's monitor ran");
+    }
+
+    #[test]
+    fn a_folder_of_the_cycles_or_sessions_is_not_taken() {
+        let (t, home, clone) = setup("ops-checkout-container");
+        let h = home.to_str().unwrap();
+        for name in ["work", "dev"] {
+            let inside = home.join(name).join("widget-7");
+            fs::create_dir_all(home.join(name)).unwrap();
+            git(&t, &["clone", "-q", "up", inside.to_str().unwrap()]);
+            let link = t.join(format!("link-{name}"));
+            std::os::unix::fs::symlink(&inside, &link).unwrap();
+            // Outside, with the repository of the clone inside.
+            let (tree, file, git_link) = (
+                t.join(format!("tree-{name}")),
+                t.join(format!("file-{name}")),
+                t.join(format!("git-link-{name}")),
+            );
+            git(&inside, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+            for dir in [&file, &git_link] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            let of = inside.join(".git");
+            fs::write(file.join(".git"), format!("gitdir: {}\n", of.display())).unwrap();
+            std::os::unix::fs::symlink(&of, git_link.join(".git")).unwrap();
+            let below = tree.join("below");
+            fs::create_dir_all(&below).unwrap();
+            for dir in [
+                &inside,
+                &link,
+                &home.join(name),
+                &tree,
+                &below,
+                &file,
+                &git_link,
+            ] {
+                assert_eq!(main(h, dir.to_str().unwrap()), 78, "{}", dir.display());
+            }
+        }
+        assert!(!home.join(REPORT).exists(), "a fetch ran");
+        // A clone beside them is taken, also by a name that only begins so.
+        let near = home.join("workshop");
+        git(&t, &["clone", "-q", "up", near.to_str().unwrap()]);
+        for dir in [&clone, &near] {
+            assert_eq!(of_a_container(h, dir.to_str().unwrap()), None);
+        }
     }
 
     #[test]

@@ -33,9 +33,10 @@ uid=$(id -u)
 # The base this build makes for the commit in $fx/head.
 base=tehas/pi-rukas-base:sha-aaaaaaaaaaaa-uid$uid
 
-# Every case's smoke run starts a step, so the uid tag moves; smoke_crash and
-# smoke_silence below write the two refusals over it.
-cp "$T_ROOT/test/fixtures/smoke-started.json" "$fx/smoke"
+# Every case's smoke run is a lean turn that reached its own end with a result
+# document, so the uid tag moves; smoke_crash and smoke_silence below write the
+# two refusals over it.
+cp "$T_ROOT/test/fixtures/smoke-lean.json" "$fx/smoke"
 
 # git lists the newest release tag at the commit in $fx/head, and an older one,
 # and nothing when the file is missing; asked for a branch it answers the same
@@ -49,7 +50,7 @@ cp "$T_ROOT/test/fixtures/smoke-started.json" "$fx/smoke"
 # build given the file named in $fx/build-fails fails. fx_ids answers the
 # inspects of an instance layer's check.
 t_stub git 'if [ "$1" = -C ]; then
-  case "$3" in
+  shift 2; while [ "$1" = -c ]; do shift 2; done; case "$1" in
     cat-file) [ ! -e "$T/fx/no-commit" ] ;;
     fetch) case "$*" in
         *--tags*) [ ! -e "$T/fx/fetch-brings" ] || rm -f "$T/fx/no-commit" ;;
@@ -61,7 +62,7 @@ t_stub git 'if [ "$1" = -C ]; then
 fi
 [ -e "$T/fx/head" ] || exit 2
 case "$*" in
-  *--tags*) printf "%s\trefs/tags/v1.0.9\n%s\trefs/tags/v1.0.80\n" "$(printf "c%.0s" {1..40})" "$(cat "$T/fx/head")" ;;
+  *--tags*) printf "%s\trefs/tags/v3.4.9\n%s\trefs/tags/v3.4.80\n" "$(printf "c%.0s" {1..40})" "$(cat "$T/fx/head")" ;;
   *) printf "%s\trefs/heads/main\n" "$(cat "$T/fx/head")" ;;
 esac'
 t_stub docker 'case "$1" in
@@ -113,8 +114,8 @@ t_stub docker 'case "$1" in
       exit 0
     fi
     # A smoke run asked of bash: the layer above the image answers from a file of
-    # its own, so one case can let the image start a step and refuse the layer.
-    if [[ $* == "run --pull=never --rm --init --network none "*" --entrypoint bash "*"pi-rukas-headless work-classic 1 --json"* ]]; then
+    # its own, so one case can let the image answer and refuse the layer.
+    if [[ $* == "run --pull=never --rm --init --network none "*" --entrypoint bash "*"pi-rukas-headless work-lean 1 --json"* ]]; then
       answer=$T/fx/smoke
       if [[ $* == *"-product "* && -e $T/fx/smoke-product ]]; then
         answer=$T/fx/smoke-product
@@ -139,7 +140,7 @@ t_stub docker 'case "$1" in
     # "docker inspect", which asks what those containers were made from.
     [ ! -e "$T/fx/no-containers" ] || exit 0 ;;
 esac'
-caps=$T_ROOT/test/fixtures/headless-1.0.0/capabilities.json
+caps=$T_ROOT/test/fixtures/headless-2.2.0/capabilities.json
 reset() {
   rm -f "$T"/calls/* "${fx:?}"/*
   echo "$head" >"$fx/head"
@@ -149,11 +150,11 @@ reset() {
   sed -i 's#^PI_RUKAS_REPO=.*#PI_RUKAS_REPO=https://github.com/Up-Owner/pi-rukas.git#' "$home/versions.env"
   rm -f "$T/instance/instance.env" "$T/instance/sandbox.Dockerfile"
   # The default smoke run again, which the rm above took.
-  cp "$T_ROOT/test/fixtures/smoke-started.json" "$fx/smoke"
+  cp "$T_ROOT/test/fixtures/smoke-lean.json" "$fx/smoke"
 }
 
-# The line a runner that died before its first step prints, and the same turn
-# giving no answer at all: the two refusals of a smoke run.
+# The result document of a runner that died, and the same turn giving no
+# answer at all: the two refusals of a smoke run.
 smoke_crash() { printf '%s\n' '{"schemaVersion":5,"issues":[],"error":{"code":"crash","message":"the runner process exited 0 without a result"}}' >"$fx/smoke"; }
 smoke_silence() { rm -f "$fx/smoke"; }
 # The docker builds of the sandbox image and the instance's layer, not the base.

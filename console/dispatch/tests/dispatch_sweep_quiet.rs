@@ -12,7 +12,7 @@ use quiet::*;
 fn a_cycle_heard_from_lately_or_one_that_took_its_lock_lately_is_left_alone() {
     // #9, the quiet cycle's issue, is open on the site as its own read
     // gives it. The poll reads the host and leaves the cycle alone.
-    let world = default_world().ticket(9, |t| t.title("Nine").text("Words."));
+    let world = default_world().ticket(9, |t| t.title("Nine").text(common::WORDS));
     let w = World::new("quiet-lately");
     let s = w.serve(world);
     stop_stub(&w, "");

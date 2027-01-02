@@ -73,7 +73,7 @@ use tehas_core::settings::renamed;
 use tehas_core::settings::rules::{self, Setting, When, TABLE};
 use tehas_core::settings::INSTANCE_SETTINGS;
 
-/// fd 3 keeps the pipe from everything the file starts. `set -a` is off for the
+/// fd 3 keeps the list from everything the file starts. `set -a` is off for the
 /// list, so its own two names stay out of it. The list is made with builtins:
 /// the file's PATH may hold nothing. Standard input is the file that keeps what
 /// the shell says while it reads "$0" ([`complaint`]); it moves to fd 4, and
@@ -90,6 +90,9 @@ struct Real {
     bash: String,
     /// Where warnings go instead of standard error, when a caller keeps them.
     warned: Option<Vec<String>>,
+    /// The shell said something while it read a file: what it left unset may be
+    /// a line it could not run.
+    complained: bool,
 }
 
 impl Host for Real {
@@ -104,30 +107,42 @@ impl Host for Real {
             .iter()
             .filter(|(name, _)| *name != b"BASH_ENV")
             .map(|(k, v)| (OsStr::from_bytes(k), OsStr::from_bytes(v)));
-        // In memory, not a pipe: what the file leaves running may hold it open.
-        let done = memfd_create("tehas-said", MemfdFlags::CLOEXEC)
-            .map_err(io::Error::from)
-            .and_then(|fd| {
-                let said = File::from(fd);
-                let done = Command::new(&self.bash)
-                    .args(["-c", SOURCE, file])
-                    .env_clear()
-                    .envs(env)
-                    .stdin(said.try_clone()?)
-                    .stderr(Stdio::inherit())
-                    .output()?;
-                Ok((done, said))
-            });
+        // Both in memory, not a pipe: what the file leaves running may hold them open. A
+        // background subshell of it has the list's too, whatever SOURCE closes: bash
+        // keeps a copy of fd 3 for itself while it reads the file.
+        let in_memory = |name: &str| {
+            memfd_create(name, MemfdFlags::CLOEXEC)
+                .map(File::from)
+                .map_err(io::Error::from)
+        };
+        let whole = |file: &mut File| {
+            let mut all = Vec::new();
+            file.rewind().and_then(|()| file.read_to_end(&mut all))?;
+            io::Result::Ok(all)
+        };
+        let done = in_memory("tehas-said").and_then(|said| {
+            let mut list = in_memory("tehas-settings")?;
+            let status = Command::new(&self.bash)
+                .args(["-c", SOURCE, file])
+                .env_clear()
+                .envs(env)
+                .stdin(said.try_clone()?)
+                .stdout(list.try_clone()?)
+                .stderr(Stdio::inherit())
+                .status()?;
+            Ok((status, whole(&mut list)?, said))
+        });
         match done {
-            Ok((done, mut said)) => {
-                let mut words = Vec::new();
-                let read = said.rewind().and_then(|()| said.read_to_end(&mut words));
+            Ok((status, list, mut said)) => {
+                let read = whole(&mut said);
+                let words = read.as_deref().unwrap_or_default();
                 if read.is_err() || !words.is_empty() {
-                    eprintln!("tehas: {}", complaint(file, &words));
+                    self.complained = true;
+                    eprintln!("tehas: {}", complaint(file, words));
                 }
                 Sourced {
-                    vars: pairs(&done.stdout),
-                    ok: done.status.success() && !done.stdout.is_empty(),
+                    vars: pairs(&list),
+                    ok: status.success() && !list.is_empty(),
                 }
             }
             Err(_) => Sourced {
@@ -204,6 +219,7 @@ pub(crate) fn instance_dir(vars: &Vars) -> Folder {
     let host = Real {
         bash: String::new(),
         warned: None,
+        complained: false,
     };
     load::instance_dir(vars, &host)
 }
@@ -247,6 +263,7 @@ fn sourced_instance(instance: &str, loaded: &Vars, bash: &str) -> Vars {
     let mut host = Real {
         bash: bash.to_string(),
         warned: None,
+        complained: false,
     };
     // A file the load could not read sets nothing, and bash would print its
     // own error for it before the refusal.
@@ -263,6 +280,7 @@ pub(crate) fn source_of(file: &str, vars: &Vars, bash: &str) -> Result<Vars, Str
     let mut host = Real {
         bash: bash.to_string(),
         warned: None,
+        complained: false,
     };
     let sourced = host.source(file, vars);
     if !sourced.ok {
@@ -337,8 +355,36 @@ pub(crate) fn load_into(vars: &mut Vars, uid: &str, bash: &str) -> Result<(), St
     let mut host = Real {
         bash: bash.to_string(),
         warned: None,
+        complained: false,
     };
     load::load(vars, &mut host, uid)
+}
+
+/// What the load of this process's instance gives a switch it drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Switch {
+    On,
+    /// Off, or not set.
+    Off,
+    /// The words say why it is neither for certain.
+    Unsure(&'static str),
+}
+
+/// What instance.env, run as the load runs it, gives the switch `name`, which
+/// the load warns of and drops. No value is shown.
+pub(crate) fn dropped_switch(name: &str) -> Result<Switch, String> {
+    let mut host = Real {
+        bash: "bash".to_string(),
+        warned: None,
+        complained: false,
+    };
+    let given = load::given_by_instance(&mut this_environment(), &mut host, name)?;
+    Ok(match given.map(|value| rules::switch(&value)) {
+        Some(Some(true)) => Switch::On,
+        Some(None) => Switch::Unsure("it holds neither on nor off"),
+        _ if host.complained => Switch::Unsure("the shell complained while it read instance.env"),
+        Some(Some(false)) | None => Switch::Off,
+    })
 }
 
 /// The host a load runs on, its warnings kept and not written: for a load
@@ -347,6 +393,7 @@ pub(crate) fn quiet_host(bash: &str) -> impl Host {
     Real {
         bash: bash.to_string(),
         warned: Some(Vec::new()),
+        complained: false,
     }
 }
 
@@ -361,6 +408,7 @@ pub(crate) fn load_keeping_warnings(
     let mut host = Real {
         bash: bash.to_string(),
         warned: Some(Vec::new()),
+        complained: false,
     };
     let got = load::load(vars, &mut host, uid);
     warned.extend(host.warned.unwrap_or_default());
@@ -399,7 +447,7 @@ fn run_require(uid: &str, bash: &str) -> u8 {
         say_refused(&start, &vars, &line, bash);
         return exit::SETTINGS;
     }
-    match instance_refusal(&vars) {
+    match instance_refusal(&vars).or_else(|| crate::rukas::too_old(&vars)) {
         Some(line) => {
             eprintln!("{line}");
             exit::SETTINGS
@@ -423,8 +471,8 @@ pub(crate) fn instance_refusal(vars: &Vars) -> Option<String> {
 /// by the release it would switch to.
 fn follow_refusal(vars: &Vars) -> Option<String> {
     let follow = vars.text("PI_RUKAS_FOLLOW");
-    let (major, minor) = rukas::FOLLOW_FLOOR;
-    let (why, set) = match rukas::reach(&follow) {
+    let (major, minor) = rukas::LINES.floor;
+    let (why, set) = match rukas::reach(&follow, &rukas::LINES) {
         Reach::Taken => return None,
         Reach::Below => (
             format!("a line whose newest release is older than the v{major}.{minor} the sandbox image of this release runs"),
@@ -432,13 +480,13 @@ fn follow_refusal(vars: &Vars) -> Option<String> {
         ),
         Reach::Past => (
             "pi-rukas releases this version cannot build its sandbox image on".to_string(),
-            rukas::FOLLOW_LINE.to_string(),
+            rukas::LINES.follow.to_string(),
         ),
     };
     let dir = vars.text("TEHAS_INSTANCE_DIR");
-    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    let file = tehas_core::settings::instance_file(&dir);
     Some(format!(
-        "tehas: PI_RUKAS_FOLLOW={follow} follows {why}; set PI_RUKAS_FOLLOW={set}, or drop the line to follow the pin this release carries (see {file})"
+        "tehas: PI_RUKAS_FOLLOW={follow} follows {why}; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW={set} (see {file})"
     ))
 }
 
@@ -447,13 +495,16 @@ fn follow_refusal(vars: &Vars) -> Option<String> {
 pub(crate) fn refusal(names: &[&str], vars: &Vars) -> Option<String> {
     let bad = load::bad(vars);
     let dir = vars.text("TEHAS_INSTANCE_DIR");
-    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    let file = tehas_core::settings::instance_file(&dir);
     names.iter().find_map(|name| {
         if vars.text(name).trim_matches(' ').is_empty() {
             return Some(format!("tehas: {name} is not set (see {file})"));
         }
         let (_, reason) = bad.iter().find(|(bad, _)| bad == name)?;
-        Some(format!("tehas: {name} is not valid: {reason} (see {file})"))
+        Some(format!(
+            "tehas: {} (see {file})",
+            tehas_core::settings::invalid(name, reason)
+        ))
     })
 }
 
@@ -637,7 +688,7 @@ fn host_env(file: &str) -> Result<HostEnv, (String, String)> {
             Entry::Redacted => None,
         };
         if let Some(Err(why)) = value.as_ref().map(|v| rules::check(&name, v)) {
-            return refuse(&name, format!("{name} is not valid: {why}"));
+            return refuse(&name, tehas_core::settings::invalid(&name, &why));
         }
         if name == "TEHAS_HOME" || name == "TEHAS_INSTANCE_DIR" {
             continue;
@@ -668,6 +719,10 @@ fn managed(name: &str, why: &str) -> &'static str {
 /// sets, else its first word that is a setting's name, else the file it is
 /// about: models.json when it names that file, else instance.env.
 fn named(why: &str, names: &[String]) -> String {
+    // A model that the list has not is the list's fault, though the line names a setting.
+    if why.starts_with("models.json does not list ") {
+        return "models.json".to_string();
+    }
     let words: Vec<&str> = why
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| !w.is_empty())
@@ -693,8 +748,10 @@ fn named(why: &str, names: &[String]) -> String {
         )
 }
 
+/// Why `value` is no value of the setting, through the mask: others show this answer.
 fn why(name: &str, value: &str) -> Option<String> {
-    rules::check(name, value).err()
+    let why = rules::check(name, value).err()?;
+    Some(tehas_core::text::masked_seen(&why))
 }
 
 fn valid_stream() -> u8 {
@@ -850,23 +907,24 @@ mod tests {
                 (b"PI_RUKAS_FOLLOW".to_vec(), follow.as_bytes().to_vec()),
             ])
         };
-        let line = follow_refusal(&vars("release:0.16")).unwrap();
+        let line = follow_refusal(&vars("release:1.0")).unwrap();
         assert!(
-            line.starts_with("tehas: PI_RUKAS_FOLLOW=release:0.16 "),
+            line.starts_with("tehas: PI_RUKAS_FOLLOW=release:1.0 "),
             "{line}"
         );
-        assert!(line.contains("set PI_RUKAS_FOLLOW=release:0.17,"), "{line}");
+        assert!(line.contains("; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 ("), "{line}");
         assert!(line.ends_with("(see /srv/inst/instance.env)"), "{line}");
-        for past in ["release", "release:1", "release:1.1", "release:2.0"] {
+        for past in ["release", "release:4", "release:4.1"] {
             assert_eq!(
                 follow_refusal(&vars(past)).unwrap(),
-                format!("tehas: PI_RUKAS_FOLLOW={past} follows pi-rukas releases this version cannot build its sandbox image on; set PI_RUKAS_FOLLOW=release:1.0, or drop the line to follow the pin this release carries (see /srv/inst/instance.env)")
+                format!("tehas: PI_RUKAS_FOLLOW={past} follows pi-rukas releases this version cannot build its sandbox image on; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:3.4 (see /srv/inst/instance.env)")
             );
         }
         for stands in [
-            "release:0.17",
-            "release:1.0",
-            "release:0",
+            "release:2",
+            "release:2.2",
+            "release:3.0",
+            "release:3.4",
             "branch:x",
             "commit:abc",
         ] {
@@ -1126,6 +1184,28 @@ mod tests {
             !found.iter().any(|l| l.contains("TEHAS_BOT_LOGIN")),
             "the file names an upstream, so the line the load reads is not listed: {found:?}"
         );
+    }
+
+    /// The harm: a poll and an update stood still for as long as something that the
+    /// settings file had put in the background went on.
+    #[test]
+    fn what_a_settings_file_leaves_running_is_not_waited_for() {
+        let d = tehas_core::testdir::TestDir::new("settings-left");
+        let file = d.join("settings.env");
+        let path = std::env::var("PATH").unwrap();
+        let begun = std::time::Instant::now();
+        for left in [
+            "sleep 60 &",
+            "( sleep 60; : ) &",
+            "for i in 1 2; do sleep 30; done &",
+            "f() { sleep 60; :; }; f &",
+        ] {
+            fs::write(&file, format!("{left}\nTEHAS_REPO=acme/widget\n")).unwrap();
+            let vars = Vars::new([(b"PATH".to_vec(), path.clone().into_bytes())]);
+            let got = source_of(&file.to_string_lossy(), &vars, "bash").unwrap();
+            assert_eq!(got.text("TEHAS_REPO"), "acme/widget", "{left}");
+        }
+        assert!(begun.elapsed().as_secs() < 25, "{:?}", begun.elapsed());
     }
 
     /// Every line the list names is decided from the values the load's

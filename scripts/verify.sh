@@ -4,10 +4,11 @@
 #   scripts/verify.sh          the lint for the names of particular
 #                              installations and private addresses, the
 #                              ceilings on bash lines and on the shell
-#                              of test/, the workspace's format (rustfmt),
+#                              of test/, the architecture test of the
+#                              standard, the workspace's format (rustfmt),
 #                              the fuzz workspace's lock against its
 #                              manifests (metadata only), the lints (clippy),
-#                              the build of tehas-core without the mask
+#                              the build of tehas-core without the parsers
 #                              feature, then shellcheck, every shell test
 #                              and the tests of the cargo workspace
 #                              and, where node is installed,
@@ -21,7 +22,7 @@
 #                              the branch the work targets can affect,
 #                              uncommitted and untracked
 #                              files included: the name lint, the ceilings,
-#                              format and lints, then the checks
+#                              the architecture test, format and lints, then the checks
 #                              scripts/select-tests.sh names, the tests of
 #                              only the crates the change can affect among
 #                              them. It stops at the first step that fails.
@@ -37,10 +38,32 @@
 # step, so that one run names every fault. TEHAS_VERIFY_STOP=1 makes any mode
 # stop at the first failure, TEHAS_VERIFY_STOP=0 makes none.
 #
-# The branch the work targets is TEHAS_VERIFY_BASE when it is set. Otherwise
-# it is the one of origin/main, origin/refactor/* and origin/release/* whose
-# merge base with HEAD is the newest, the current branch's own remote branch
-# left out, and origin/main when none is newer. It reads only local refs.
+# The branch the work targets is what scripts/target-ref.sh says:
+# TEHAS_VERIFY_BASE when it is set, else one of the local refs of origin.
+# A file that moved is the change in both places. When nothing differs from
+# the merge base with that branch and nothing is untracked, --changed chooses
+# no test, says so on a skip line, and runs the other steps. With
+# TEHAS_VERIFY_REFUSE_EMPTY=1 it refuses such a run, and fails: the work is in
+# the base already, as when the base is HEAD, holds HEAD, or took a pull
+# request's head by a fast forward, so a pass would check nothing. CI sets it
+# for a pull request (.github/workflows/verify.yml), and a person may. Lean
+# must not: it runs the fast gate again at its base, where nothing differs,
+# and takes a red there for a red the head did not make, whatever failed
+# (trail-openers/pi-rukas#3263). A change not yet committed is the change.
+# Every mode runs the architecture test (scripts/architecture.py) with --base
+# the merge base with that branch, on the files git would commit now, untracked
+# ones included. No merge base fails that step, and so does a standard the
+# script can neither fetch nor find in its cache: a check that could not look
+# is never a pass. Nor does a fetch that hangs pass: the step ends at
+# TEHAS_VERIFY_STANDARD_SECONDS (120 when unset) and fails, and a limit that is
+# no whole number from 1 to 99999 in ASCII digits, empty included, fails the
+# step before it runs. A pass wants the script's own heading, `## Architecture
+# test`, as a whole line: an emptied script, or one that prints nothing, fails.
+# A tree that names no standard it enforces is a skip line, and a failure in CI
+# and with --full. A run at the cache's last resolution, the standard unreachable, passes with the script's
+# warning on a note line under the step, and such a pass is not kept. A kept
+# pass is replayed only once the architecture test passed again: the standard
+# can move while the tree stands still.
 #
 # Needs bash, git, jq, ps, shellcheck and cargo; --full also needs node. Without
 # cargo the gate fails, fast or full: the dispatcher's rules are Rust tests. A
@@ -52,7 +75,8 @@
 # check it did not run. The line of the name lint says what it did not check
 # by its own name, `the names in platform files`. No
 # network, no sandbox image, no product checkout: except that cargo fetches the
-# workspace's crates the first time it builds it. The workspace's tests run at
+# workspace's crates the first time it builds it, and the architecture test
+# fetches the public standard's line once per run (python3 runs it). The workspace's tests run at
 # the same time as the shell tests, and before them under 4 usable
 # processors; each step's output is printed in the order below. They run
 # with cargo nextest, every test of every program in one pool,
@@ -73,6 +97,9 @@
 # whose words console/.config/nextest.toml lets through, has a "skip" line of
 # its own after it. TEHAS_USER_UNITS_REQUIRED=1 makes the laws that need this
 # user's service manager fail there instead.
+# The last step holds that git sees the same changed and untracked files in the
+# checkout as when the run began, and names each that is new or gone. It cannot
+# know who made one: a person at work in the same checkout reads the same there.
 #
 # Every run keeps the whole output of its steps in a log of its own,
 # $TEHAS_VERIFY_LOGS/<mode>-<UTC time>-<pid>.log (default
@@ -85,7 +112,8 @@
 # It needs bash 5.1 or newer: the side by side steps are waited for with
 # wait -n -p. The runners and the hosts have 5.2 or 5.3.
 #
-# Exit: 0 everything passed, 1 a step failed.
+# Exit: 0 everything passed, 1 a step failed, 64 a word it does not take; no
+# step has run then.
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -94,11 +122,19 @@ failed=0
 full=0
 changed=0
 stop=0
-case "${1:-}" in
-  --full) full=1 ;;
-  --changed) changed=1 stop=1 ;;
+case "$#:${1:-}" in
+  0: | 1:) ;;
+  1:--full) full=1 ;;
+  1:--changed) changed=1 stop=1 ;;
+  *)
+    echo "verify.sh: takes one of --full and --changed, or no word, not: $*" >&2
+    exit 64
+    ;;
 esac
 stop=${TEHAS_VERIFY_STOP:-$stop}
+# The strict modes, CI and --full, fail what the others skip.
+strict=$full
+[ -n "${CI:-}" ] && strict=1
 [[ $stop == [01] ]] || {
   echo "verify.sh: TEHAS_VERIFY_STOP is 0 or 1, not $stop" >&2
   exit 1
@@ -227,29 +263,23 @@ mode=${1:-}
 mode=${mode#--}
 mode=${mode:-plain}
 
-target_ref() {
-  local r own best=origin/main best_mb mb
-  if [ -n "${TEHAS_VERIFY_BASE:-}" ]; then
-    echo "$TEHAS_VERIFY_BASE"
-    return
+base_ref=$(scripts/target-ref.sh)
+# --changed: the paths the change touched, before a kept pass can answer for
+# them. -z, for git quotes a name that is not ASCII; --no-renames, for a moved
+# file changed the place it left too.
+touched=()
+base=$(git merge-base HEAD "$base_ref" 2>/dev/null)
+if [ "$changed" = 1 ] && [ -n "$base" ]; then
+  mapfile -t -d '' touched < <({ git diff --name-only --no-renames -z "$base" && git ls-files -z --others --exclude-standard; } | sort -zu)
+  if [ "${#touched[@]}" = 0 ] && [ "${TEHAS_VERIFY_REFUSE_EMPTY:-}" = 1 ]; then
+    echo "FAIL  the change: the work is already in $base_ref: nothing differs from the merge base with it, so there is nothing to compare"
+    exit 1
   fi
-  own=origin/$(git symbolic-ref -q --short HEAD)
-  best_mb=$(git merge-base HEAD origin/main 2>/dev/null)
-  while read -r r; do
-    [ "$r" = "$own" ] && continue
-    mb=$(git merge-base HEAD "$r" 2>/dev/null) || continue
-    # Newer: the merge base so far is an ancestor of this one.
-    if [ -z "$best_mb" ] || { [ "$mb" != "$best_mb" ] && git merge-base --is-ancestor "$best_mb" "$mb"; }; then
-      best=$r best_mb=$mb
-    fi
-  done < <(git for-each-ref --format='%(refname:short)' refs/remotes/origin/refactor/ refs/remotes/origin/release/ 2>/dev/null)
-  echo "$best"
-}
-base_ref=
-[ "$changed" = 0 ] || base_ref=$(target_ref)
+fi
 
 # A tree that passed is not checked again: the same files, tracked or not, in
-# the same mode, from the same merge base for --changed, with the same tools.
+# the same mode, from the same merge base, with the same tools; all but the
+# architecture test, which runs again before a kept pass is replayed.
 # git add -A does not see the names list, which .gitignore keeps out of the
 # tree, nor CI, so both are hashed here: a pass made without the list is not
 # replayed once it is there, nor a plain one under CI or where
@@ -258,16 +288,27 @@ base_ref=
 # made on a toolchain without them says nothing about a run that needs them.
 # The pass is kept in the repository's git directory, so its worktrees share
 # it and hosts do not. A failure is never kept, nor a pass of a tree that
-# changed during the run. TEHAS_VERIFY_FRESH=1 runs every step.
+# changed during the run, nor a pass at a cached standard. The standard's
+# head is no file, so the key cannot hold it and a kept pass says nothing of
+# the standard now: the architecture test runs at every replay, and one that
+# fails or runs at a cached standard runs the whole gate. TEHAS_VERIFY_FRESH=1
+# runs every step.
+# A copy of the index at <file>, every change and untracked file added to it:
+# the files git would commit now, the checkout's own index untouched.
+index_now() { # file
+  # -p: git rechecks a file not older than the index, so the copy keeps its time.
+  cp -p "$(git rev-parse --git-path index 2>/dev/null)" "$1" 2>/dev/null || return 1
+  GIT_INDEX_FILE=$1 git add -A 2>/dev/null
+}
+# The warning of a run at the cache's last resolution, the standard unreachable.
+stale='Warning: .* could not be reached; the checks ran at the last resolution'
 tree_key() {
   local idx=$tmp/index t
-  # -p: git rechecks a file not older than the index, so the copy keeps its time.
-  cp -p "$(git rev-parse --git-path index 2>/dev/null)" "$idx" 2>/dev/null || return 1
-  GIT_INDEX_FILE=$idx git add -A 2>/dev/null || return 1
+  index_now "$idx" || return 1
   {
     echo "${1:-plain}"
     GIT_INDEX_FILE=$idx git write-tree
-    [ "$changed" = 0 ] || { echo "base $base_ref" && git merge-base HEAD "$base_ref" 2>/dev/null; }
+    echo "base $base_ref" && git merge-base HEAD "$base_ref" 2>/dev/null
     # The list itself, which git add -A cannot see, and CI, which is no file.
     # A file and its contents cannot print the same line: a list whose first
     # line is '42' hashes to an object id, which is no 'names 42'.
@@ -282,26 +323,101 @@ tree_key() {
     ! command -v cargo-nextest >/dev/null || cargo-nextest nextest --version 2>&1 | head -n 1
   } | git hash-object --stdin
 }
+# The architecture test: the standard's checks over the files git would commit
+# now, read through a copy of the index, so an untracked file counts and the
+# checkout is untouched. The script fetches the standard with no timeout of its
+# own, and it is the standard's, the same in every repository, so the bound is
+# here: TEHAS_VERIFY_STANDARD_SECONDS, a whole number from 1 to 99999 in ASCII
+# digits (120 when unset; set and empty is no number), or the step fails before
+# it runs: in a UTF-8 locale [0-9] also takes digits of other scripts, which
+# timeout refuses. A fetch that hangs ends there, a failure. timeout signals
+# the whole group, git's children too. A pass wants the script's own heading,
+# `## Architecture test`, a whole line, which it prints on every run that
+# checked or skipped: an emptied script, one that prints nothing, or a word
+# timeout takes as its own (--help) ends 0 without it, and fails. A tree that
+# names no standard it enforces is a skip line, and fails in CI and with --full.
+architecture() {
+  local idx=$tmp/architecture-index secs=${TEHAS_VERIFY_STANDARD_SECONDS-120} rc=0
+  [[ $secs =~ ^[123456789][0123456789]{0,4}$ ]] || {
+    echo "TEHAS_VERIFY_STANDARD_SECONDS is a whole number of seconds from 1 to 99999, not '$secs': a test with no bound is never run"
+    return 1
+  }
+  [ -n "$base" ] || {
+    echo "no merge base of HEAD with $base_ref here: fetch it, or name a base that is here in TEHAS_VERIFY_BASE"
+    return 1
+  }
+  index_now "$idx" || {
+    echo "git could not copy the index and add the changes to it, so there is nothing to check"
+    return 1
+  }
+  GIT_INDEX_FILE=$idx timeout -k 5 "$secs" python3 -I scripts/architecture.py --base "$base" >"$tmp/architecture" 2>&1 || rc=$?
+  cat "$tmp/architecture"
+  case $rc in
+    0)
+      if ! grep -qx '## Architecture test' "$tmp/architecture"; then
+        echo "scripts/architecture.py ended 0 without its heading, '## Architecture test': it is not the standard's script, or it did not run; a check that could not look is never a pass"
+        rc=1
+      elif [ "$strict" = 1 ] && grep -q '^Skipped: ' "$tmp/architecture"; then
+        echo "the repository names no standard it enforces: in CI and with --full that fails, for a check that looked at nothing is never a pass"
+        rc=1
+      fi
+      ;;
+    124 | 137) echo "the architecture test did not end within $secs s: the fetch of the standard hangs, or the script does; a check that could not look is never a pass" ;;
+  esac
+  return "$rc"
+}
 if [ -z "${TEHAS_VERIFY_FRESH:-}" ] && key=$(tree_key "${1:-}") && [ -n "$key" ] &&
   common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
   kept=$common/tehas-verify
-  if [ -f "$kept/$key" ]; then
-    echo "note  this tree passed already; the lines of that run:"
+  if [ -f "$kept/$key" ] && architecture >"$tmp/out" 2>&1 && ! grep -q "^$stale" "$tmp/out"; then
+    echo "note  this tree passed already; the lines of that run, the architecture test passed again now:"
     cat "$kept/$key"
     exit 0
   fi
   TEHAS_VERIFY_FRESH=1 "$root/scripts/verify.sh" "$@" | tee "$tmp/lines"
   rc=${PIPESTATUS[0]}
-  if [ "$rc" = 0 ] && [ "$(tree_key "${1:-}")" = "$key" ] && mkdir -p "$kept"; then
+  if [ "$rc" = 0 ] && ! grep -q "^note  $stale" "$tmp/lines" &&
+    [ "$(tree_key "${1:-}")" = "$key" ] && mkdir -p "$kept"; then
     find "$kept" -type f -mtime +7 -delete 2>/dev/null
     cp "$tmp/lines" "$kept/.$key" && mv "$kept/.$key" "$kept/$key"
   fi
   exit "$rc"
 fi
 
+# What git would call changed or untracked here. Outside a repository there
+# is nothing to compare, and the step at the end says so. Where a .git stands,
+# here or in a folder above, a git that cannot answer fails that step: a broken
+# checkout is no reason to pass over it. A worktree's .git is a file.
+tree_state() { git --no-optional-locks status --porcelain --untracked-files=all; }
+has_git() {
+  local d=$root
+  until [ -e "$d/.git" ] || [ -L "$d/.git" ]; do
+    [ -n "$d" ] || return 1
+    d=${d%/*}
+    # Git does not look in these either.
+    case ":${GIT_CEILING_DIRECTORIES:-}:" in *":${d:-/}:"*) return 1 ;; esac
+  done
+}
+compared=1
+tree_state >"$tmp/tree" 2>"$tmp/tree.err" || { rm -f "$tmp/tree" && has_git; } || compared=0
+same_tree() {
+  if [ ! -e "$tmp/tree" ]; then
+    cat "$tmp/tree.err"
+    echo "git could not read this checkout when the run began, so there is nothing to compare it with."
+    return 1
+  fi
+  tree_state >"$tmp/tree.now" || return 1
+  ! cmp -s "$tmp/tree" "$tmp/tree.now" || return 0
+  LC_ALL=C comm -13 <(LC_ALL=C sort "$tmp/tree") <(LC_ALL=C sort "$tmp/tree.now") | sed 's/^/new   /'
+  LC_ALL=C comm -23 <(LC_ALL=C sort "$tmp/tree") <(LC_ALL=C sort "$tmp/tree.now") | sed 's/^/gone  /'
+  echo "git sees other changed or untracked files than when this run began. A step or somebody else may have done it: this does not say who."
+  return 1
+}
+
 # Why a step that ended 0 did not check everything it names, or empty when it
-# checked it all. Only the three steps that can under-check ask: the name
-# lint, which checks addresses alone without its list, and the shell step and
+# checked it all. Only the steps that can under-check ask: the name
+# lint, which checks addresses alone without its list, the architecture test
+# where no standard is enforced, and the shell step and
 # the browser step, whose runners say SKIPPED: <reason> in column 1 for a
 # check they did not run. The
 # step's own words stay in the log; the line gives the short reason.
@@ -309,6 +425,9 @@ report_skip() { # kind output-file
   case $1 in
     names)
       grep -q '^check-generic: no names list' "$2" && echo "no names list"
+      ;;
+    architecture)
+      grep -q '^Skipped: ' "$2" && echo "the repository names no standard it enforces"
       ;;
     shell)
       local reasons
@@ -361,16 +480,21 @@ runs() { # name
 }
 
 step() { # name command...
-  local name=$1 rc=0 why
+  local name=$1 rc=0 why note=
   shift
   runs "$name" || return 0
   "$@" >"$tmp/out" 2>&1 || rc=$?
   case $name in
     "the names in platform files") why=$(report_skip names "$tmp/out") ;;
+    "the architecture test"*)
+      why=$(report_skip architecture "$tmp/out")
+      note=$(grep -m 1 "^$stale" "$tmp/out")
+      ;;
     "shellcheck"* | "a plugin's view in a browser") why=$(report_skip shell "$tmp/out") ;;
     *) why= ;;
   esac
   report "$name" "$rc" "$tmp/out" "$why"
+  [ "$rc" != 0 ] || [ -z "$note" ] || echo "note  $note"
 }
 has() { command -v "$1" >/dev/null 2>&1; }
 
@@ -379,10 +503,9 @@ has() { command -v "$1" >/dev/null 2>&1; }
 cargo_wanted=1 tests=() nodes=() paths=() omitted=() crates=()
 if [ "$changed" = 1 ]; then
   sel=
-  if ! base=$(git merge-base HEAD "$base_ref" 2>/dev/null); then
+  if [ -z "$base" ]; then
     sel="full there is no merge base with $base_ref"
   else
-    mapfile -t touched < <({ git diff --name-only "$base" && git ls-files --others --exclude-standard; } | sort -u)
     for p in "${touched[@]}"; do
       [ -e "$p" ] && paths+=("$p")
     done
@@ -408,6 +531,7 @@ if [ "$changed" = 1 ]; then
     [ "${#crates[@]}" = 0 ] || what=", the crates ${crates[*]}"
     echo "note  ${#touched[@]} changed paths since ${base:0:12} on $base_ref: ${#tests[@]} test files, ${#nodes[@]} front page files$what"
     [ "${#omitted[@]}" = 0 ] || echo "note  left to the full gate: ${omitted[*]}"
+    [ "${#touched[@]}" != 0 ] || echo "skip  the tests of the change (nothing differs from the merge base with $base_ref; TEHAS_VERIFY_REFUSE_EMPTY=1 refuses such a run)"
   fi
 fi
 
@@ -423,12 +547,18 @@ fi
 step "the names in platform files" scripts/check-generic.sh
 step "the bash under its ceiling (scripts/bash-lines.max)" scripts/check-bash-lines.sh
 step "the shell of test/ under its ceiling (scripts/test-lines.max)" scripts/check-test-lines.sh
+# The fuzz workspace is its own workspace and nothing else builds it, so its
+# lock is checked against its manifests here, metadata only and no build, and
+# a lock left stale by a merge fails the gate instead of a campaign.
+# shellcheck disable=SC2329  # step below runs the name it is handed: that call is the use
+fuzz_lock() {
+  cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+}
+step "the architecture test (scripts/architecture.py)" architecture
 # Format and lints run on every gate, not only --full: tehas setup's product
 # check runs --full, so a change that passed a shorter gate stopped setup on
 # every factory that builds tehas (#1468, #1473, and again on 2026-11-04). In CI or
-# with --full a missing rustfmt or clippy fails rather than skips.
-strict=$full
-[ -n "${CI:-}" ] && strict=1
+# with --full a missing rustfmt or clippy fails rather than skips (strict, above).
 if has cargo && cargo fmt --version >/dev/null 2>&1; then
   step "the workspace's format" cargo fmt --check --manifest-path console/Cargo.toml --all
 elif [ "$strict" = 1 ]; then
@@ -437,13 +567,6 @@ elif [ "$strict" = 1 ]; then
 else
   echo "skip  the workspace's format (rustfmt is not installed)"
 fi
-# The fuzz workspace is its own workspace and nothing else builds it: its
-# lock is checked against its manifests here, metadata only and no build,
-# so a lock left stale by a merge fails the gate instead of a campaign.
-# shellcheck disable=SC2329  # step below runs the name it is handed: that call is the use
-fuzz_lock() {
-  cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
-}
 if has cargo; then
   step "the fuzz workspace lock is current" fuzz_lock
 elif [ "$strict" = 1 ]; then
@@ -461,13 +584,13 @@ else
   echo "skip  the workspace's lints (clippy is not installed)"
 fi
 if has cargo; then
-  step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+  step "the build of tehas-core without the parsers" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
   step "the build of the adapter's caller half alone" cargo check --locked --quiet -p tehas-adapter-api --no-default-features --lib --manifest-path console/Cargo.toml
 elif [ "$strict" = 1 ]; then
-  echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
+  echo "FAIL  the build of tehas-core without the parsers (cargo is not installed)"
   failed=1
 else
-  echo "skip  the build of tehas-core without the mask (cargo is not installed)"
+  echo "skip  the build of tehas-core without the parsers (cargo is not installed)"
 fi
 # The pinned nextest, or cargo test. Only CI refuses the second: a host's
 # product check runs this gate too, and no host installs nextest.
@@ -519,18 +642,21 @@ nextest_run() {
   return "$rc"
 }
 # Each long step writes its status to a file when it ends, so a step ended
-# from outside is one without the file.
+# from outside is one without the file. It is moved there whole: a step ended
+# while it writes leaves none either.
+status() { echo "$2" >"$tmp/$1.new" && mv "$tmp/$1.new" "$tmp/$1.rc"; }
 tests_job() {
   local rc=0
   watch_gate
   export TMPDIR=$cargo_tmp
+  [ -z "$cargo_most" ] || export NEXTEST_TEST_THREADS=$cargo_most RUST_TEST_THREADS=$cargo_most
   if [ "$nextest" = 0 ]; then
     cargo test --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/cargo" 2>&1 || rc=$?
-    echo "$rc" >"$tmp/cargo.rc"
+    status cargo "$rc"
     return "$rc"
   fi
   nextest_run || rc=$?
-  echo "$rc" >"$tmp/cargo.rc"
+  status cargo "$rc"
   [ "$rc" = 0 ] || [ "$stop" = 0 ] || return "$rc"
   local doc=0
   cargo test --doc --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/doc" 2>&1 || doc=$?
@@ -539,7 +665,7 @@ tests_job() {
     doc=0
     touch "$tmp/doc.none"
   fi
-  echo "$doc" >"$tmp/doc.rc"
+  status doc "$doc"
   [ "$rc" = 0 ] && [ "$doc" = 0 ]
 }
 # The shell tests' scratch in memory, where the machine has the room: they
@@ -580,12 +706,13 @@ shell_job() {
   local rc=0
   watch_gate
   export TMPDIR=$shell_tmp
+  [ -z "$shell_most" ] || export TEHAS_TEST_JOBS=$shell_most
   if [ "$changed" = 0 ]; then
     scripts/test.sh >"$tmp/shell" 2>&1 || rc=$?
   else
     scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/shell" 2>&1 || rc=$?
   fi
-  echo "$rc" >"$tmp/shell.rc"
+  status shell "$rc"
   # 3 of a change: its paths hold no test file and nothing to lint.
   [ "$rc" = 0 ] || { [ "$changed" = 1 ] && [ "$rc" = 3 ]; }
 }
@@ -645,9 +772,41 @@ usable_cpus() {
 # The workspace's tests run with a TMPDIR of their own, which must be empty
 # after them.
 cargo_pid="" shell_pid="" cargo_ended="" cargo_tmp=$work/cargo-tmp
+cargo_runs=0 shell_runs=0
+! has cargo || [ "$cargo_wanted" = 0 ] || [ "$no_runner" = 1 ] || ! runs "$cargo_step" || cargo_runs=1
+[ "$changed" = 1 ] && [ "${#tests[@]}" = 0 ] && [ "${#paths[@]}" = 0 ] || ! runs "$shell_step" || shell_runs=1
+# No more tests at once than their scratch has room for. In a cycle's
+# container /tmp is in memory, half of the container's, and the two steps
+# filled it: a test that finds no room is red for no fault of the change
+# (tehas-app/tehas-factory#6151). Where both write to one file system each has
+# half of it. The figure of one test is in MiB, a part more than was measured
+# in memory with 4 at once: 1,292 of the workspace's tests, 1,552 of the shell's.
+unasked() { # [memory]: what a runner takes that is told no number: the CPUs of its cgroup, and of the shell tests two a GiB of its memory
+  local n quota period group=${TEHAS_VERIFY_CGROUP:-/sys/fs/cgroup} bytes # another folder for its test
+  n=$(nproc)
+  read -r quota period 2>/dev/null <"$group/cpu.max" && [[ $quota =~ ^[0-9]+$ ]] && quota=$(((quota + period - 1) / period)) && [ "$quota" -lt "$n" ] && n=$quota
+  [ -n "${1:-}" ] && read -r bytes 2>/dev/null <"$group/memory.max" && [[ $bytes =~ ^[0-9]+$ ]] && bytes=$((bytes / 536870912)) && [ "$bytes" -lt "$n" ] && n=$bytes
+  echo "$((n > 0 ? n : 1))"
+}
+asked() { # number [memory]
+  if [[ $1 =~ ^[1-9][0-9]*$ ]]; then echo "$1"; else unasked "${2:-}"; fi
+}
+most() { # MiB-of-one scratch asked: a lower number, or none where the room is enough
+  local asked=$3 free n
+  free=$(df --output=avail -k "$2" 2>/dev/null | tail -n 1)
+  [[ $free =~ ^[0-9]+$ ]] || return 0
+  n=$((free / 1024 / share / $1))
+  [ "$n" -ge "$asked" ] || echo "$((n > 0 ? n : 1))"
+}
+share=1 cargo_most="" shell_most=""
+[ "$cargo_runs$shell_runs" != 11 ] || [ "$(stat -c %d "$work")" != "$(stat -c %d "$shell_tmp")" ] || share=2
+[ "$cargo_runs" = 0 ] || cargo_most=$(most 350 "$work" "$(asked "${NEXTEST_TEST_THREADS:-${RUST_TEST_THREADS:-}}")")
+[ "$shell_runs" = 0 ] || shell_most=$(most 450 "$shell_tmp" "$(asked "${TEHAS_TEST_JOBS:-}" memory)")
+[ -z "$cargo_most" ] || echo "note  $work has room for the scratch of $cargo_most of the workspace's tests at once"
+[ -z "$shell_most" ] || echo "note  $shell_tmp has room for the scratch of $shell_most shell tests at once"
 # A process group for each job: bash's job control gives it one.
 set -m
-if has cargo && [ "$cargo_wanted" = 1 ] && [ "$no_runner" = 0 ] && runs "$cargo_step"; then
+if [ "$cargo_runs" = 1 ]; then
   mkdir -p "$cargo_tmp"
   tests_job </dev/null &
   cargo_pid=$!
@@ -660,13 +819,12 @@ if [ -n "$cargo_pid" ] && [ "$(usable_cpus)" -lt 4 ]; then
   wait "$cargo_pid" || cargo_ended=$?
   reaped "$cargo_pid"
   [ "$stop" = 0 ] || [ "$cargo_ended" = 0 ] || failed=1
+  [ "$shell_runs" = 0 ] || runs "$shell_step" || shell_runs=0
 fi
-if [ "$changed" = 0 ] || [ "${#tests[@]}" -gt 0 ] || [ "${#paths[@]}" -gt 0 ]; then
-  if runs "$shell_step"; then
-    shell_job </dev/null &
-    shell_pid=$!
-    groups+=("$shell_pid") roots+=("$shell_pid")
-  fi
+if [ "$shell_runs" = 1 ]; then
+  shell_job </dev/null &
+  shell_pid=$!
+  groups+=("$shell_pid") roots+=("$shell_pid")
 fi
 set +m
 if [ "$stop" = 1 ] && [ "${#groups[@]}" = 2 ]; then
@@ -824,6 +982,16 @@ elif has node; then
 else
   echo "skip  a plugin's view in a browser (node is not installed)"
 fi
+tree_step="the checkout is as it was when the run began"
+if [ "$compared" = 1 ]; then
+  if runs "$tree_step"; then
+    rc=0
+    same_tree >"$tmp/out" 2>&1 || rc=$?
+    report "$tree_step" "$rc" "$tmp/out"
+  fi
+else
+  echo "skip  $tree_step (git reads no checkout here)"
+fi
 if [ "${#left[@]}" -gt 0 ]; then
   # The documentation tests run after the Rust tests, in the same job: left
   # out with them, they did not run either.
@@ -841,6 +1009,9 @@ if [ "${#left[@]}" -gt 0 ]; then
   fi
   printf -v why '%s; ' "${left[@]}"
   echo "note  $stopped, not run: ${why%; }"
+fi
+if [ "$failed" = 1 ] && grep -qsF 'No space left on device' "$tmp/cargo" "$tmp/doc" "$tmp/shell"; then
+  echo "note  a test found no space left on the device, so a red above may be of that and not of the change: the tests' scratch is $work${memory:+ and $memory}"
 fi
 keep_log
 exit "$failed"

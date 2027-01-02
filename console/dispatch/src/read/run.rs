@@ -69,7 +69,7 @@ const BATCH_BOUND: u64 = tehas_core::file::READ_BOUND;
 /// A read the poll could not make: the line it leaves in the log. The queue
 /// read and the blocked candidates carry one when a read of the ports answers
 /// nothing, and the snapshot marks the field the failed read spoiled.
-pub struct GhFail {
+pub struct ReadFail {
     /// What the poll logs for the failed read.
     pub line: String,
 }

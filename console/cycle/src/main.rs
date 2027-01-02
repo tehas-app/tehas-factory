@@ -125,8 +125,9 @@
 //!                                     standard input, as every caps verb
 //!                                     takes it: what it does not support,
 //!                                     one line each (src/caps.rs). <flags>
-//!                                     are the arguments of the classic
-//!                                     driver's verb, <names> the
+//!                                     are the arguments of the lean driver's
+//!                                     verb, which this verb asks of
+//!                                     the image, <names> the
 //!                                     inputs, <features> the features, each
 //!                                     space separated. Exits 1 on an answer
 //!                                     that cannot be read
@@ -173,13 +174,15 @@
 //!   tehas-cycle sandbox retry <host>  the provider retry a container's Pi runs
 //!                                     with, as one line
 //!   tehas-cycle sandbox smoke-run <image> <uid>
-//!                                     one offline work turn in <image>, at
-//!                                     most 40 s, for `host/sandbox/build.sh`
-//!                                     before it moves the uid tag, then vipune
+//!                                     one offline lean work turn in <image>,
+//!                                     at most 40 s, for
+//!                                     `host/sandbox/build.sh` before it moves
+//!                                     the uid tag, then vipune
 //!                                     as <uid> on one CPU of a cpuset. Prints
-//!                                     `started`, `crashed`, `silent` or
-//!                                     `noisy`. Exit 0 only for a stable
-//!                                     `step-started` line and a vipune that
+//!                                     `answered`, `crashed`, `silent` or
+//!                                     `noisy`. Exit 0 only for a lean turn
+//!                                     that reached its own end with a result
+//!                                     document and a vipune that
 //!                                     wrote nothing to stderr; 64 for a uid
 //!                                     that is not a number
 //!   tehas-cycle sandbox verify <limit words>
@@ -379,6 +382,16 @@ fn main() {
             let start = start(issue(n, &args), &args, rest);
             if start.console.is_empty() || start.status_cmd.is_empty() {
                 wrong(&args);
+            }
+            // What the end removes wants the issue's lock. A report by itself takes it.
+            // Where it cannot, the end says so and leaves the folders: the report is
+            // owed all the same.
+            let path = Home::new(&home).cycle_note(start.issue, Note::Lock);
+            let own = !lock::held_here(&path);
+            let held = own.then(|| lock::take(&path, Duration::ZERO));
+            let held = held.and_then(|taken| taken.ok().flatten());
+            if let Some(f) = &held {
+                lock::hand_down(f).unwrap_or_else(|e| fail(e));
             }
             ports_start(&home);
             std::process::exit(apply::run(&home, &start, handles));
@@ -718,8 +731,8 @@ fn writes(
 /// wanted nowhere: the preflight's site answers the rest through the ports,
 /// and a call that names the tool is refused by the host itself. The push
 /// keeps the host's git credential.
-fn finish_host(path: &str) -> Result<finish::Live, String> {
-    finish::Live::on_path(path)
+fn finish_host(path: &str, reader: finish::sender::Sandbox) -> Result<finish::Live, String> {
+    finish::Live::on_path(path, reader)
 }
 
 /// What a finish asks of the code host, from the operator's site acting as
@@ -828,6 +841,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         console: String::new(),
         writes,
         handles: start_handles,
+        site: ports_site,
         served: false,
     };
     let mut it = rest.iter();
@@ -836,6 +850,14 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
             "--restart" => g.restart = true,
             "--driver" => {
                 let word = it.next().unwrap_or_else(|| wrong(args));
+                // The word stays in the usage as an inert name, and asking
+                // for it at the flag is what the operator sees.
+                if *word == tehas_core::driver::CLASSIC_WORD {
+                    eprintln!(
+                        "tehas work: --driver is classic and lean has been the only driver since 2.4: take --driver out or pass --driver lean"
+                    );
+                    std::process::exit(64)
+                }
                 g.driver = Some(Driver::named(word).unwrap_or_else(|| {
                     eprintln!("tehas work: --driver takes lean or classic, not {word}");
                     std::process::exit(64)
@@ -978,7 +1000,7 @@ fn caps_verb(rest: &[&str], args: &[String]) {
     match rest {
         ["unsupported", flags, names, features @ ..] if features.len() < 2 => {
             let features = features.first().copied().unwrap_or("");
-            match caps::unsupported(&text, Driver::Classic.verb(), flags, names, features) {
+            match caps::unsupported(&text, Driver::Lean.verb(), flags, names, features) {
                 Some(lines) => tehas_core::out!("{lines}"),
                 None => std::process::exit(1),
             }
@@ -1028,6 +1050,7 @@ fn outcome_verb(result: &str, n: &str) {
 /// under `--home` are the one source: the run's own count and the code host's
 /// list of pull requests both read them, never TEHAS_HOME's.
 fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let mut home = None;
     let mut repo = None;
     let mut default = None;
@@ -1083,11 +1106,42 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             std::process::exit(78);
         }
     };
+    // So is an image that is not named: the workspace is read in no other way.
+    let image = setting("PI_ENSEMBLE_IMAGE");
+    if image.is_empty() {
+        finish::say(n, "PI_ENSEMBLE_IMAGE names no sandbox image");
+        std::process::exit(78);
+    }
+    // A cycle of the issue writes the workspace, and one started by hand is
+    // held off by this. The lock goes with this process alone.
+    let held = Home::new(&plan.home).cycle_note(n, Note::Lock);
+    let _ = std::fs::create_dir_all(Home::new(&plan.home).cycles_dir());
+    let _held = match lock::take(&held, Duration::ZERO) {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            finish::say(n, "a cycle of the issue or another finish of it is running");
+            std::process::exit(1);
+        }
+        Err(e) => fail(e),
+    };
     ports_start(&plan.home);
-    let mut host = match finish_host(&std::env::var("PATH").unwrap_or_default()) {
+    let reader = finish::sender::Sandbox {
+        image,
+        user: tehas_core::sandbox::user(),
+        name: tehas_core::finish_folder::container(n, std::process::id()),
+        build: plan.home.join("sandbox/build.sh").display().to_string(),
+    };
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut host = match finish_host(&path, reader) {
         Ok(host) => host,
         Err(e) => fail(e),
     };
+    // A stop ends the git under way, and the run takes its folder with it.
+    for signal in [SIGTERM, SIGINT, SIGHUP] {
+        if signal_hook::flag::register(signal, finish::Host::stop(&host)).is_err() {
+            fail(format!("cannot listen for signal {signal}"));
+        }
+    }
     let mut ports = match finish_ports(&plan.home, accounts) {
         Ok(p) => p,
         Err(e) => fail(format!("the code host gives no handle: {}", e.line())),
@@ -1888,6 +1942,16 @@ mod tests {
         bin.display().to_string()
     }
 
+    /// A container that no case starts.
+    fn no_reader() -> super::finish::sender::Sandbox {
+        super::finish::sender::Sandbox {
+            image: "none".into(),
+            user: "1:1".into(),
+            name: "none".into(),
+            build: "none".into(),
+        }
+    }
+
     /// The finish's host and its ports follow the verb's preflight: served,
     /// the host is built with the tool not on the path and the ports give
     /// their handles; with no site kept the host still builds, the tool
@@ -1905,12 +1969,13 @@ mod tests {
         preflight(&lookup(&[NAMED, (name, sock.to_str().unwrap())]), &home)
             .expect("the operator answers");
         assert!(super::served());
-        super::finish_host(&path).expect("served, the finish builds its host without the tool");
+        super::finish_host(&path, no_reader())
+            .expect("served, the finish builds its host without the tool");
         super::finish_ports(&home, accounts()).expect("served, the finish gets its handles");
         // With no site kept the host still builds: the tool is wanted
         // nowhere. The ports are what stops the run, refused closed.
         clear();
-        super::finish_host(&path).expect("the host builds with no site kept");
+        super::finish_host(&path, no_reader()).expect("the host builds with no site kept");
         let Err(e) = super::finish_ports(&home, accounts()) else {
             panic!("a finish over no kept site opened a handle");
         };

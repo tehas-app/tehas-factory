@@ -18,7 +18,7 @@ use tehas_cycle::report::Given;
 use tehas_cycle::{after, progress, report, Facts};
 
 /// A secret of two lines, as the environment holds it.
-const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+const TWO_LINES: &str = "first-half-4q17\nsecond-half-9z26";
 /// One whose line end the environment holds as a backslash and an n.
 const WRITTEN_END: &str = r"left-part-5508\nright-part-6619";
 /// One of one line.
@@ -28,7 +28,7 @@ const DOCUMENT: &str =
     "{\n  \"password\": \"inner-value-1203\",\n  \"account\": \"robot-name-3345\"\n}";
 /// What of them no row may hold, whatever a filter or a cut left out.
 const PIECES: [&str; 12] = [
-    "first-h", "second-h", "left-p", "right-p", "plain-w", "word-77", "inner-v", "robot-n", "4417",
+    "first-h", "second-h", "left-p", "right-p", "plain-w", "word-77", "inner-v", "robot-n", "4q17",
     "Tr0ub", "zz9", "8871",
 ];
 /// One of one line with signs a word does not hold.
@@ -272,6 +272,19 @@ fn a_secret_is_not_in_a_cause() {
 }
 
 #[test]
+fn a_secret_that_is_parted_is_not_in_a_cause() {
+    for between in [" ", "\t", "\r\n", "' '", " / "] {
+        for secret in [ONE_LINE, SIGNS, LONG] {
+            let said = format!("{}{between}{}", &secret[..6], &secret[6..]);
+            let [history, raw] = causes("parted", &format!("login with {said} was refused"));
+            assert_eq!(history, "withheld", "{said:?}");
+            // Where the masks hide a part of it by its form, the rest is no value.
+            assert!(raw == "withheld" || raw.contains("***"), "{said:?}: {raw}");
+        }
+    }
+}
+
+#[test]
 fn a_document_printed_inside_a_json_text_is_not_in_a_cause() {
     let quoted = json!(DOCUMENT).to_string();
     let [history, raw] = causes("document", &format!("could not parse {quoted}"));
@@ -305,13 +318,8 @@ fn a_secret_is_not_in_a_gate_command() {
     let lines: Vec<String> = commands.iter().map(|c| gate(c, "develop")).collect();
     let (_dir, db) = recorded("gate", json!({}), &lines);
     let kept = all(&db, "SELECT command FROM run_gate_runs ORDER BY seq");
-    let want = [
-        "X.verify",
-        "X.verify",
-        "X.verify",
-        "DB_PASSWORD.verify",
-        "scriptsverify.sh--fast",
-    ];
+    let hidden = "withheld";
+    let want = [hidden, hidden, hidden, hidden, "scriptsverify.sh--fast"];
     assert_eq!(kept, want.map(|w| Some(w.to_string())));
 }
 
@@ -320,7 +328,7 @@ fn a_secret_across_the_bound_of_a_gate_command_leaves_no_half() {
     let line = gate(&format!("{} {ONE_LINE}", "a".repeat(190)), "develop");
     let (_dir, db) = recorded("cut-gate", json!({}), &[line]);
     let kept = one(&db, "SELECT command FROM run_gate_runs");
-    assert_eq!(kept, Some("a".repeat(190)));
+    assert_eq!(kept, Some("withheld".to_string()));
 }
 
 #[test]
@@ -333,7 +341,7 @@ fn a_secret_is_not_in_the_name_of_a_step() {
         gate("./verify", &format!("retry {ONE_LINE}")),
     ];
     let (_dir, db) = recorded("step", json!({}), &of_stream);
-    // A step whose whole name was hidden is still a step, with its own time.
+    // A step whose name is not given is still a step, with its own time.
     let mut q = db
         .prepare("SELECT step, seconds FROM run_steps ORDER BY started")
         .unwrap();
@@ -341,7 +349,7 @@ fn a_secret_is_not_in_the_name_of_a_step() {
     let kept: Vec<(String, i64)> = rows.map(Result::unwrap).collect();
     let want = [
         ("develop", 4),
-        ("retry", 2),
+        ("withheld", 2),
         ("withheld", 2),
         ("handoff", 51),
     ];
@@ -363,15 +371,14 @@ fn a_secret_is_in_no_other_word_of_a_run() {
         "usage": {"byRole": {"": usage, "ops": usage, ONE_LINE: usage}}});
     let recorded = recorded("words", &entry, &[]);
     let raw = recorded_raw("words", &entry, &[]);
-    // The cycle gives its words whole or not at all.
-    for ((_dir, db), cap) in [(recorded, "withheld"), (raw, "step-failed:")] {
+    // A word is given whole or not at all.
+    for (_dir, db) in [recorded, raw] {
         let kept = one(
             &db,
             "SELECT status || ' ' || cap || ' ' || park_reason || ' ' || failure_kind || ' ' ||
                rukas_version FROM runs",
         );
-        let want = format!("withheld {cap} withheld withheld v1.2.3");
-        assert_eq!(kept, Some(want));
+        assert_eq!(kept, Some(["withheld"; 5].join(" ")));
         // The hidden role is not taken for the driver's own row.
         let roles = all(&db, "SELECT role FROM run_roles ORDER BY role");
         let want = ["driver", "ops", "withheld"];
@@ -410,7 +417,7 @@ fn a_secret_is_not_in_a_model_a_provider_a_tier_or_how_a_run_started() {
         "SELECT model || ' ' || provider || ' ' || tier || ' ' || how
          FROM runs JOIN run_roles AS r ON r.run_id = id JOIN run_gate_runs AS g ON g.run_id = id",
     );
-    assert_eq!(kept, Some("model withheld full withheld".to_string()));
+    assert_eq!(kept, Some(["withheld"; 4].join(" ")));
 }
 
 #[test]
@@ -419,7 +426,7 @@ fn a_secret_is_not_in_the_kind_of_a_gate_s_target() {
         "event": {"command": "./verify", "target.kind": format!("quick {ONE_LINE}"), "ms": 1000}});
     let (_dir, db) = recorded("target", json!({}), &[format!("{line}\n")]);
     let kept = one(&db, "SELECT tier FROM run_gate_runs");
-    assert_eq!(kept, Some("quick".to_string()));
+    assert_eq!(kept, Some("withheld".to_string()));
 }
 
 #[test]
@@ -437,6 +444,79 @@ fn a_secret_is_not_in_a_step_of_the_driver_s_own_record() {
     let kept = all(&db, "SELECT step FROM run_steps ORDER BY rowid");
     let want = ["ready", "withheld", "build"];
     assert_eq!(kept, want.map(|w| Some(w.to_string())));
+}
+
+/// A word has no white space, so each is read without it too, from the result, the
+/// line of history, the stream, the settings and the approval. The signs of a value
+/// are dropped from a word, and it is known all the same.
+#[test]
+fn a_word_is_masked_as_the_database_holds_it() {
+    for (name, between) in [
+        ("tab", "\t"),
+        ("end", "\n"),
+        ("returns", "\r\n"),
+        ("blank", " "),
+    ] {
+        for (kind, said) in [
+            ("plain", ONE_LINE.replace('-', &format!("-{between}"))),
+            ("signs", SIGNS.replace('!', &format!("!{between}"))),
+            ("long", LONG.replace('/', &format!("/{between}"))),
+        ] {
+            let usage = json!({"turns": 1});
+            let of_result = json!({"status": said, "cap": said, "parkReason": said, "failedStep": said,
+            "failure": {"kind": said}, "steps": [{"step": said}],
+            "usage": {"byRole": {said.as_str(): usage}}});
+            let line = json!({"v": 1, "kind": "verify-completed", "issue": 7,
+            "event": {"step": said, "command": said, "tier": said, "ms": 1000,
+                      "at": (STARTED + 9) * 1000}});
+            let facts = json!({"approval": {"how": said}, "settings": {"container": {
+            "PI_ENSEMBLE_SUBAGENT_MODEL": said, "PI_ENSEMBLE_SUBAGENT_PROVIDER": said}}});
+            let of_history = json!({"at": tehas_core::time::iso(STARTED + 60), "started": STARTED,
+            "rc": 10, "status": said, "step": said, "cap": said, "park_reason": said,
+            "failure_kind": said, "how": said});
+            let runs = [
+                (of_result, bare(), facts),
+                (json!({}), of_history.to_string(), json!({})),
+            ];
+            for (n, (entry, history, facts)) in runs.into_iter().enumerate() {
+                let left = Left::new(
+                    &format!("read-{name}-{kind}-{n}"),
+                    entry,
+                    &[step(&said, 1), format!("{line}\n")],
+                );
+                let result = left.home().cycle_note(7, Note::Result);
+                let mut doc: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&result).unwrap()).unwrap();
+                doc["buildVersion"] = json!(said);
+                fs::write(&result, doc.to_string()).unwrap();
+                // Every text column of every table is read there too.
+                let (_dir, db) = left.recorded(&history, facts);
+                let columns = [
+                    "SELECT rukas_version FROM runs",
+                    "SELECT cap FROM runs",
+                    "SELECT park_reason FROM runs",
+                    "SELECT failure_kind FROM runs",
+                    "SELECT how FROM runs",
+                    "SELECT command FROM run_gate_runs",
+                    "SELECT tier FROM run_gate_runs",
+                    "SELECT step FROM run_gate_runs",
+                    "SELECT step FROM run_steps",
+                ];
+                for sql in columns {
+                    assert_eq!(
+                        one(&db, sql).as_deref(),
+                        Some("withheld"),
+                        "{name} {n}: {sql}"
+                    );
+                }
+                if n == 0 {
+                    let roles = "SELECT role || ' ' || model || ' ' || provider FROM run_roles
+                             WHERE role != 'driver'";
+                    assert_eq!(one(&db, roles), Some(["withheld"; 3].join(" ")), "{name}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

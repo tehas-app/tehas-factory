@@ -31,6 +31,9 @@ mod docker_args;
 
 use docker_args::*;
 
+#[path = "../cycle/tests/secret_settings/mod.rs"]
+mod secret_settings;
+
 /// The runner the container runs.
 const RUNNER: &str = plan_world::RUNNER;
 
@@ -542,31 +545,7 @@ fn a_drafted_plan_is_posted_with_its_title_and_spec_and_one_box() {
     eq(
         "the kept draft",
         read(p.t().join("keep/draft.json")).trim_end_matches('\n'),
-        r###"{"shown":{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"},"spec":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}"###,
-    );
-}
-
-#[test]
-fn a_refine_session_s_drafted_plan_also_offers_file_as_a_new_issue() {
-    let p = Plan::new("refine-offer");
-    p.shown();
-    let mut words = p.first_words();
-    words.extend(["--kind".into(), "refine".into()]);
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let o = out(&p);
-    // The shown plan says nothing of later parts, so the question carries
-    // the answer that files it and closes this issue. It stands after the
-    // end of the session, which keeps `3`.
-    has(
-        "the question",
-        o.question_said(),
-        "this issue's text, `2` (File as a new issue) to file it as its own issue, `4` (File as a new issue and close this one) to file it and close this issue, or reply in your own words to change it.",
-    );
-    eq(
-        "the options",
-        &o.option_labels(),
-        r#"["Update this issue","File as a new issue","File as a new issue and close this one"]"#,
+        r###"{"spec":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}"###,
     );
 }
 
@@ -645,245 +624,12 @@ fn a_plan_longer_than_a_comment_holds_is_cut_and_says_so() {
 }
 
 #[test]
-fn a_tick_on_file_as_a_new_issue_files_on_the_host_and_names_the_issue() {
-    let p = Plan::new("file-new");
-    p.shown();
-    p.runner_keeps("{\"turn\":2}");
-    // The site files the plan: the drained command asks the blueprints
-    // port, and the link of the filed issue is the site's. Issue 7 stands
-    // on the site as the drained host's issue does.
-    p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
-    let words = p.first_words();
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    p.clear_docker_calls();
-    let answer = answer_at(&p, "answer.md", "alice chose: File as a new issue");
-    let words = p.later_words(&answer);
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.containers(), 0, "{}", r.out);
-    // The number the site gave the blueprint is the one after its issue 7.
-    let link = "https://fake.test/acme/widget/b/8";
-    // The whole document, as the shell pinned it with jq -c.
-    let got: serde_json::Value = serde_json::from_str(&out_text(&p)).unwrap();
-    let want: serde_json::Value = serde_json::from_str(&format!(
-        r#"{{"session":"abc-123","text":"Filed {link}: Faster search.","question":null,"filed":["{link}"]}}"#
-    ))
-    .unwrap();
-    assert_eq!(got, want, "{}", out_text(&p));
-    // The one write the site took for it.
-    let opened =
-        p.w.site_world()
-            .wrote()
-            .into_iter()
-            .filter(|x| matches!(x.what, tehas_ports::Write::OpenBlueprint(_)))
-            .count();
-    assert_eq!(opened, 1);
-    assert!(!p.t().join("keep/filing").exists());
-    eq(
-        "the kept exit",
-        read(p.t().join("keep/exit")).trim_end_matches('\n'),
-        "12",
-    );
-}
-
-/// The tick that files and closes: the plan is filed the same way, and the
-/// document says the original is to be closed, so a later poll closing it
-/// reads that from the kept outcome and not from the answer.
-#[test]
-fn a_tick_on_file_and_close_files_on_the_host_and_says_the_close() {
-    let p = Plan::new("file-close");
-    p.shown();
-    p.runner_keeps("{\"turn\":2}");
-    p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
-    let r = p.plan(&p.first_words());
-    assert_eq!(r.rc, 0, "{}", r.out);
-    p.clear_docker_calls();
-    let answer = answer_at(
-        &p,
-        "answer.md",
-        "alice chose: File as a new issue and close this one",
-    );
-    let words = p.later_words(&answer);
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.containers(), 0, "{}", r.out);
-    let link = "https://fake.test/acme/widget/b/8";
-    let got: serde_json::Value = serde_json::from_str(&out_text(&p)).unwrap();
-    let want: serde_json::Value = serde_json::from_str(&format!(
-        r#"{{"session":"abc-123","text":"Filed {link}: Faster search.","question":null,"filed":["{link}"],"close":true}}"#
-    ))
-    .unwrap();
-    assert_eq!(got, want, "{}", out_text(&p));
-    let opened =
-        p.w.site_world()
-            .wrote()
-            .into_iter()
-            .filter(|x| matches!(x.what, tehas_ports::Write::OpenBlueprint(_)))
-            .count();
-    assert_eq!(opened, 1);
-    assert!(!p.t().join("keep/filing").exists());
-    eq(
-        "the kept exit",
-        read(p.t().join("keep/exit")).trim_end_matches('\n'),
-        "12",
-    );
-}
-
-/// The answer that files and closes, lost on the way: the site took the
-/// plan, but its answer never came back, and the keep holds the draft and
-/// the record of the session with its wish to close. The next turn of the
-/// session, whatever its answer, settles the record before anything else:
-/// it finds the plan by its title, ends filed with the close, and calls no
-/// docker and no runner. One issue stands under the title.
-#[test]
-fn the_next_turn_after_a_lost_filing_answer_ends_filed_and_closing() {
-    use tehas_ports::fake::{BlueprintsOp, Fault, Op};
-    use tehas_ports::{Actor, Caller, Scope, Site, Within};
-    for (n, next) in [
-        "alice chose: Update this issue",
-        "alice: Make it faster still.",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let p = Plan::new(&format!("lost-close-{n}"));
-        // The runner's spec names its session, the line the look finds the
-        // filed plan by.
-        p.turn_doc(
-            12,
-            &SHOWN.replace(
-                "- p95 under 100 ms",
-                "- p95 under 100 ms\\n\\n<!-- pi-rukas:provenance v1 plan-session=abc-123 -->",
-            ),
-        );
-        p.runner_keeps("{\"turn\":2}");
-        p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
-        let r = p.plan(&p.first_words());
-        assert_eq!(r.rc, 0, "{}", r.out);
-        // The first open of the plan lands on the site, and its answer is
-        // lost.
-        p.w.site_faults(|f| {
-            f.on(
-                Op::Blueprints(BlueprintsOp::Open),
-                Fault::TimeoutMaybe { applied: true },
-            )
-            .times(1)
-        });
-        let answer = answer_at(
-            &p,
-            "answer.md",
-            "alice chose: File as a new issue and close this one",
-        );
-        let r = p.plan(&p.later_words(&answer));
-        assert_ne!(r.rc, 0, "{}", r.out);
-        assert!(p.t().join("keep/draft.json").exists());
-        eq(
-            "the kept filing",
-            &read(p.t().join("keep/filing")),
-            "abc-123\nclose\n",
-        );
-        // The next turn, over the site as it now stands.
-        p.w.site_faults(|f| f);
-        p.clear_docker_calls();
-        let _ = fs::remove_file(p.t().join("out.json"));
-        let answer = answer_at(&p, "answer.md", next);
-        let r = p.plan(&p.later_words(&answer));
-        assert_eq!(r.rc, 0, "{next}: {}", r.out);
-        let link = "https://fake.test/acme/widget/b/8";
-        let got: serde_json::Value = serde_json::from_str(&out_text(&p)).unwrap();
-        let want: serde_json::Value = serde_json::from_str(&format!(
-            r#"{{"session":"abc-123","text":"Filed {link}: Faster search.","question":null,"filed":["{link}"],"close":true}}"#
-        ))
-        .unwrap();
-        assert_eq!(got, want, "{next}: {}", out_text(&p));
-        // Docker is asked of its cgroups, as every turn asks before it
-        // reads its answer, and of nothing else: no container, no runner.
-        let docker = p.w.calls(DOCKER_BIN);
-        assert!(
-            docker.lines().all(|l| l.starts_with("info ")),
-            "{next}: {docker}"
-        );
-        let started: Vec<String> = names(&p.t().join("calls"))
-            .into_iter()
-            .filter(|c| c.starts_with("docker."))
-            .collect();
-        assert!(started.is_empty(), "{next}: {started:?}");
-        assert!(plan_world::turn_args(&p.w).is_empty(), "{next}");
-        assert!(!p.t().join("keep/filing").exists(), "{next}");
-        let site = tehas_ports::fake::FakeSite::new(&p.w.site_world());
-        let mut b = site
-            .blueprints(&Actor::Ours(Scope::Full), Caller::new("law"))
-            .expect("the world answers the blueprints reads");
-        let first = std::num::NonZeroU32::new(20).unwrap();
-        let hits = b
-            .search("Faster search", Within::Titles, None, first)
-            .expect("the search answers");
-        assert_eq!(hits.items.len(), 1, "{next}: one issue under the title");
-    }
-}
-
-/// A planning turn runs from its own copy of the install: the filing
-/// carries the token the home keeps, and nothing is said of a missing one.
-#[test]
-fn a_filing_from_a_turns_copy_carries_the_token_its_home_keeps() {
-    static CYCLE: Once = Once::new();
-    let p = Plan::new("file-copied");
-    p.shown();
-    p.runner_keeps("{\"turn\":2}");
-    p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
-    let r = p.plan(&p.first_words());
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let answer = answer_at(&p, "answer.md", "alice chose: File as a new issue");
-    let copy = p.w.copied_install("plan", &built("tehas-cycle", &CYCLE));
-    let words: Vec<String> = p.later_words(&answer).iter().map(|w| quote(w)).collect();
-    let r = p.w.unnamed(&format!(
-        "{}/bin/tehas plan {}",
-        copy.display(),
-        words.join(" ")
-    ));
-    assert_eq!(r.rc, 0, "{}", r.out);
-    lacks("the token", &r.out, "carries no token");
-    let wrote = p.w.site_world().wrote();
-    let opened =
-        |w: &tehas_ports::fake::Wrote| matches!(w.what, tehas_ports::Write::OpenBlueprint(_));
-    assert_eq!(wrote.iter().filter(|w| opened(w)).count(), 1, "{}", r.out);
-}
-
-#[test]
-fn file_this_plan_files_after_the_line_of_what_the_session_filed() {
-    let p = Plan::new("file-again");
-    // The shell runs this on the keep of the filing case before it.
-    p.shown();
-    p.runner_keeps("{\"turn\":2}");
-    // The filing goes to the site, as the drained command takes it.
-    p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
-    let words = p.first_words();
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let answer = answer_at(
-        &p,
-        "answer.md",
-        "Already filed in this session: https://fake.test/acme/widget/t/40\n\nalice chose: File this plan",
-    );
-    write(p.t().join("keep/exit"), "12\n");
-    p.clear_docker_calls();
-    let words = p.later_words(&answer);
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.containers(), 0, "{}", r.out);
-    let o = out(&p);
-    eq(
-        "the filed list",
-        &serde_json::to_string(&o.filed).unwrap(),
-        r#"["https://fake.test/acme/widget/b/8"]"#,
-    );
-}
-
-#[test]
 fn any_other_answer_after_a_drafted_plan_changes_it() {
     for (last, answer) in [
         ("12", "alice replied on the issue: make it two issues"),
+        // The words of no choice of a drafted plan: nothing is filed.
+        ("12", "alice chose: File as a new issue"),
+        ("12", "alice chose: File this plan"),
         ("11", "alice chose: File this plan"),
         ("", "alice chose: File this plan"),
         ("11", "alice chose: Update this issue"),
@@ -1008,6 +754,23 @@ fn a_refused_or_failed_turn_is_exit_2_and_keeps_the_session() {
             has("the log line", &r.out, "the runner exited 30, see");
         }
     }
+}
+
+/// Harm: the poll puts the reason of a failed turn on the issue, and tehas's own part of it
+/// could hold the value of a setting. The runner's part is the runner's.
+#[test]
+fn a_turn_that_fails_gives_no_secret_that_a_rule_takes() {
+    let failed = |label: &str, line: &str| {
+        let p = Plan::new(label);
+        p.w.minimal(&[line]);
+        p.turn_doc(30, "");
+        let r = p.plan(&p.first_words());
+        assert!([2, 78].contains(&r.rc), "{line}: {}", r.out);
+        fs::read_to_string(p.t().join("out.json")).unwrap_or_default()
+    };
+    let name = "a_turn_that_fails_gives_no_secret_that_a_rule_takes";
+    secret_settings::over_all(name, failed);
+    assert!(failed("ssp-one", "").contains("the runner exited 30"));
 }
 
 #[test]

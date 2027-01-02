@@ -1119,7 +1119,6 @@ fn a_turn_refused_behind_another_one_says_so_at_every_poll_and_counts_nothing() 
 enum Road {
     First,
     Answer,
-    Refine,
     Behind,
     RefusedAgain,
     NotStarted,
@@ -1130,20 +1129,6 @@ fn waiting_site(road: Road) -> tehas_ports::fake::World {
     match road {
         Road::First => to_plan_site(),
         Road::Answer => question_site(1),
-        Road::Refine => tehas_ports::fake::World::new().ticket(7, |t| {
-            t.title("Faster search")
-                .text(PARKED_TEXT)
-                .seeded(common::approved_event())
-                .seeded(common::taken_event())
-                .mark(Mark::State(State::NeedsPerson))
-                .mark(Mark::State(State::Question))
-                .note(
-                    4001,
-                    "tehas-bot",
-                    At::new(tehas_core::time::now() - 60),
-                    &common::park_body(&[" ", " "]),
-                )
-        }),
         _ => tehas_ports::fake::World::new().ticket(7, |t| {
             t.title("Faster search")
                 .text("Make it fast.")
@@ -1152,25 +1137,11 @@ fn waiting_site(road: Road) -> tehas_ports::fake::World {
     }
 }
 
-const PARKED_TEXT: &str = "Make it good.";
-
 /// #7's turn as `road` leaves it on record.
 fn waiting_record(w: &World, road: Road) {
     match road {
         Road::First => {}
         Road::Answer => planning(w),
-        Road::Refine => {
-            use sha2::Digest as _;
-            let sum = format!("{:x}", sha2::Sha256::digest(PARKED_TEXT.as_bytes()));
-            w.t_approve(7, "alice", "approved", 1_700_000_001, &["--body-sha", &sum]);
-            w.t_started(7, None, &[]);
-            let ended = w.sh(
-                "flock -w 5 \"$T_CYCLES/7.lock\" \"$T/store-bin\" cycle-end 7 --attempt 1 --status parked \
-                 --cap intent-park --park-reason underspecified --parked",
-            );
-            assert_eq!(ended.rc, 0, "{}", ended.out);
-            w.t_park(7, "intent-park", "4001", &[]);
-        }
         _ => {
             w.t_plan(
                 7,
@@ -1197,7 +1168,6 @@ fn a_turn_that_waits_never_ends_the_poll_for_the_other_issues() {
     for road in [
         Road::First,
         Road::Answer,
-        Road::Refine,
         Road::Behind,
         Road::RefusedAgain,
         Road::NotStarted,
@@ -1209,7 +1179,10 @@ fn a_turn_that_waits_never_ends_the_poll_for_the_other_issues() {
         let ask_9 = common::credited_mark(&site, plan.clone(), "alice", at, PLAN_PIN);
         let site = site
             .ticket(8, |t| {
-                t.title("Another").text("Do it.").mark(ready).seeded(ask_8)
+                t.title("Another")
+                    .text(&common::with_spec("Do it."))
+                    .mark(ready)
+                    .seeded(ask_8)
             })
             .ticket(9, |t| {
                 t.title("A third").text("Plan it.").mark(plan).seeded(ask_9)
@@ -1224,9 +1197,7 @@ fn a_turn_that_waits_never_ends_the_poll_for_the_other_issues() {
         waiting_record(&w, road);
         let lock = File::create(beside(&w, ".lock")).unwrap();
         let line = match road {
-            Road::First | Road::Answer | Road::Refine => {
-                "planning #7 waits: a turn run by hand holds its lock"
-            }
+            Road::First | Road::Answer => "planning #7 waits: a turn run by hand holds its lock",
             Road::Behind | Road::RefusedAgain => {
                 "planning #7 waits: its own turn stands behind another planning turn of the issue"
             }
@@ -1263,10 +1234,7 @@ fn a_turn_that_waits_never_ends_the_poll_for_the_other_issues() {
         for poll in 1..=4 {
             let r = w.poll();
             assert_eq!(r.rc, 0, "{road:?}: {}", r.out);
-            // The rule of the refines comes after the one that plans #9, whose
-            // start ends the first poll.
-            let said = r.out.contains(line) || (road == Road::Refine && poll == 1);
-            assert!(said, "{road:?}, poll {poll}: {}", r.out);
+            assert!(r.out.contains(line), "{road:?}, poll {poll}: {}", r.out);
             out += &r.out;
         }
         assert_eq!(turns(9), 1, "{road:?}: {out}");

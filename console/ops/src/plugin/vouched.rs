@@ -18,6 +18,7 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use tehas_core::kept;
+use tehas_core::plugin::state::Refusal;
 use tehas_core::plugin::vetted::Blessing;
 
 /// The most bytes read; the blessing source refuses a set over its own
@@ -87,7 +88,8 @@ pub(super) fn held(
         (
             named.clone(),
             Some(format!(
-                "plugins: the vouched set is refused, so no plugin stands embedded: {why}"
+                "plugins: the vouched set is refused, so no plugin stands embedded: {}",
+                Refusal::of(why)
             )),
         )
     };

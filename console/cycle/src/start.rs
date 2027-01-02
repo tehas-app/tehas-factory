@@ -167,7 +167,12 @@ pub struct Recorded {
 }
 
 /// The `record` step, or the exit status. A driver `asked` for by hand wins
-/// over the approval's; with neither the driver is classic.
+/// over the approval's; with neither, or with a record that names no driver,
+/// the release's one driver answers: lean. A record that names no driver is
+/// an old row, from before every start wrote its driver: those, and no record
+/// at all, run lean. A record that names the old driver runs nothing: it is
+/// refused with the line of the only driver, the way the settings line, the flag and the
+/// label are.
 pub fn record(
     home: &Path,
     issue: u64,
@@ -176,9 +181,30 @@ pub fn record(
 ) -> Result<Recorded, i32> {
     let n = issue.to_string();
     let (file, why) = read_record(home, &n, attempt);
-    let bound = match file.as_deref().and_then(record_value) {
-        Some(r) => Driver::of_record(&r),
-        None => Some(Driver::Classic),
+    let of_env = || Driver::default_of(&std::env::var("TEHAS_DRIVER").unwrap_or_default());
+    let rec = file.as_deref().and_then(record_value);
+    let classic = tehas_core::driver::CLASSIC_WORD;
+    if rec
+        .as_ref()
+        .and_then(|r| r.get("driver"))
+        .and_then(Value::as_str)
+        == Some(classic)
+    {
+        if let Some(f) = &file {
+            let _ = fs::remove_file(f);
+        }
+        eprintln!(
+            "tehas work: the approval of #{n} names driver {classic} and lean has been the only driver since 2.4: raise the approval again, not starting a cycle"
+        );
+        return Err(78);
+    }
+    let bound = match &rec {
+        Some(r) => match r.get("driver") {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => Some(of_env()),
+            Some(Value::String(s)) if s.is_empty() => Some(of_env()),
+            _ => Driver::of_record(r),
+        },
+        None => Some(of_env()),
     };
     let Some(driver) = asked.or(bound) else {
         if let Some(f) = &file {
@@ -189,7 +215,7 @@ pub fn record(
         );
         return Err(78);
     };
-    // Lean while its feature is off is refused, never run as classic.
+    // Lean while its feature is off is refused: there is no other driver.
     if driver == Driver::Lean {
         let what = if asked.is_some() {
             "--driver lean".to_string()
@@ -471,6 +497,16 @@ mod tests {
             "{body}"
         );
         assert!(body.ends_with("To retry, apply `tehas:ready`."), "{body}");
+    }
+
+    #[test]
+    fn a_masked_reason_is_masked_as_the_comment_shows_it() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for (c, within) in tehas_core::testing::spread(&token) {
+            let why = tehas_core::text::masked(&format!("git said {within}"));
+            let body = no_cycle_body(&why);
+            assert!(!body.contains("QQQQ"), "{c:?}: {body}");
+        }
     }
 
     fn home(name: &str) -> TestDir {

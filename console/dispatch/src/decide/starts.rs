@@ -34,6 +34,13 @@ impl Poll<'_> {
         out
     }
 
+    /// The rules are asked of an issue from here on: what was said and dropped
+    /// before is no answer of theirs.
+    pub(super) fn asks_from_here(&mut self) {
+        self.cand_from = Some((self.d.log.len(), self.d.actions.len()));
+        self.refresh_dropped = None;
+    }
+
     /// The first line the rules logged of `n`, or the log of an action on it.
     fn line_of(&self, n: u64) -> Option<String> {
         let (line, action) = self.cand_from?;
@@ -93,7 +100,7 @@ impl Poll<'_> {
         let hold = self.hold_of(n);
         if hold.code == code::RUNNING {
             // A refresh asked for waits for the cycle, in its rule's words.
-            self.cand_from = Some((self.d.log.len(), self.d.actions.len()));
+            self.asks_from_here();
             return match self.by_refresh(n) {
                 Ok(Some(false)) if self.line_of(n).is_some() => Some(self.refusal(n)),
                 _ => Some(hold),
@@ -116,7 +123,7 @@ impl Poll<'_> {
     fn ways(&mut self, n: u64) -> Ways {
         let mut refused = None;
         for way in 0..3 {
-            self.cand_from = Some((self.d.log.len(), self.d.actions.len()));
+            self.asks_from_here();
             let asked = match way {
                 0 => self.by_retry(n),
                 1 => self.by_outage(n),
@@ -194,7 +201,7 @@ impl Poll<'_> {
         }
         let o = &self.s.order;
         let out = o.state == OrderState::Ok && o.only && !o.issues.contains(&n);
-        self.cand_from = Some((self.d.log.len(), self.d.actions.len()));
+        self.asks_from_here();
         let refused = if out && !self.running(n) {
             Reason::new(code::NOT_IN_ORDER, NOT_IN_ORDER)
         } else {
@@ -210,19 +217,18 @@ impl Poll<'_> {
         }
     }
 
-    /// The reason in the line the rule just asked logged of `n`.
+    /// The reason in the line the rule just asked logged of `n`, or the one with
+    /// which it dropped the refresh.
     fn refusal(&self, n: u64) -> Reason {
         if let Some(text) = self.line_of(n) {
             return Reason::new(code_of(&text), text);
         }
-        let dropped = format!("drop the refresh of #{n}: ");
-        let own = self.d.log.last().and_then(|l| l.strip_prefix(&dropped));
-        match own {
-            Some(why) => {
+        match &self.refresh_dropped {
+            Some((of, why)) if *of == n => {
                 let text = format!("its refresh was dropped: {why}");
                 Reason::new(code_of(&text), text)
             }
-            None => Reason::new(
+            _ => Reason::new(
                 code::OTHER,
                 "a check of its start holds it and logs no line",
             ),

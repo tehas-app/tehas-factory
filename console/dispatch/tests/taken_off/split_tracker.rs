@@ -50,7 +50,7 @@ fn laid(world: Fake, marks: &[Mark], text: &str) -> Fake {
         .collect();
     world
         .ticket(7, |t| {
-            let t = t.title("Seven").text("Words.").author("alice");
+            let t = t.title("Seven").text(WORDS).author("alice");
             let t = marks.iter().fold(t, |t, m| t.mark(m.clone()));
             let t = turns.into_iter().fold(t, |t, e| t.seeded(e));
             t.note(4002, "alice", At::new(now - 50), text)

@@ -5,6 +5,8 @@
 //! tehas-cycle in the home. Each test is a case of the shell file it
 //! replaced, by the same name.
 
+mod built;
+
 use regex::Regex;
 use std::cell::RefCell;
 use std::fs::{self, File, FileTimes};
@@ -694,6 +696,29 @@ fn without_a_host_address_it_binds_the_loopback_address() {
     has(&h.docker(), " -p 127.0.0.1:8082:8082 ");
 }
 
+/// A checkout that is not taken is refused before anything is asked or made.
+#[test]
+fn a_checkout_of_a_cycle_is_78_before_docker_is_asked() {
+    let h = Host::new("checkout-of-a-cycle");
+    let inside = h.th.join("work/widget-7");
+    for (dir, why) in [(inside, "cycles"), (h.th.join("none"), "is no directory")] {
+        h.reset();
+        fs::create_dir_all(h.th.join("work/widget-7/.git")).unwrap();
+        h.set_env(&[
+            "TEHAS_MCP=1",
+            &format!("TEHAS_MCP_KEYS={KEY1}"),
+            &format!("TEHAS_MCP_CHECKOUT={}", dir.display()),
+        ]);
+        let r = h.serve();
+        rc(&r, 78);
+        has(&r.out, why);
+        assert_eq!(h.docker(), "");
+        let socket =
+            tehas_core::home::Home::new(&h.th).socket_dir(tehas_core::home::Socket::McpFetch);
+        assert!(!socket.exists());
+    }
+}
+
 #[test]
 fn a_missing_binary_or_digest_is_1_and_runs_nothing() {
     let h = Host::new("missing");
@@ -841,6 +866,59 @@ fn the_manual_leaves_mcp_to_the_server_no_page_there_and_no_link_to_it() {
     assert_eq!(linking, Vec::<PathBuf>::new());
 }
 
+// Harm: a reader loses something in 3.0 that nobody announced. The names are those of
+// the frozen lists, and of the units that the release installs.
+#[test]
+fn the_notice_names_all_of_mcp_with_what_takes_its_place() {
+    let read = |name: &str| fs::read_to_string(root().join(name)).unwrap();
+    let page = read("host/docs/contract.md");
+    let notice = page
+        .split("## Deprecated: the MCP server\n")
+        .nth(1)
+        .unwrap();
+    let notice = notice.split("\n## ").next().unwrap();
+    let rows: Vec<Vec<&str>> = notice
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+        .collect();
+    let lists: String = ["2.0", "2.1", "2.2", "2.3", "2.4"]
+        .map(|line| read(&format!("api/surface-{line}.txt")))
+        .concat();
+    let mut names: Vec<String> = lists
+        .lines()
+        .filter_map(|line| match line.split(' ').collect::<Vec<_>>()[..] {
+            ["tool", name] => Some(name.to_string()),
+            ["setting", name] if name.starts_with("TEHAS_MCP") => Some(name.to_string()),
+            ["command", "mcp", ..] => Some(line.replacen("command", "tehas", 1)),
+            _ => None,
+        })
+        .collect();
+    let units = fs::read_dir(root().join("host/systemd")).unwrap();
+    let units = units.map(|unit| unit.unwrap().file_name().into_string().unwrap());
+    names.extend(units.filter(|unit| unit.starts_with("tehas-mcp")));
+    assert!(names.len() > 25, "{names:?}");
+    for name in names {
+        let named = |row: &&Vec<&str>| row[0].split(", ").any(|one| one == format!("`{name}`"));
+        let row = rows.iter().find(named);
+        let row = row.unwrap_or_else(|| panic!("the notice does not name {name}"));
+        assert!(row.len() == 2 && !row[1].is_empty(), "{row:?}");
+    }
+}
+
+#[test]
+fn a_server_that_starts_says_once_that_it_is_deprecated_and_one_that_is_off_says_nothing() {
+    let h = Host::new("deprecated");
+    h.set_env(&["TEHAS_MCP=1", &format!("TEHAS_MCP_KEYS={KEY1}")]);
+    let r = h.serve();
+    rc(&r, 0);
+    assert_eq!(r.out.matches("deprecated").count(), 1, "{}", r.out);
+    h.reset();
+    let r = h.serve();
+    rc(&r, 0);
+    lacks(&r.out, "deprecated");
+}
+
 // tehasbot mcp serve gives the binary no --io-timeout, so the only deadline a
 // host ever waits is the default the manual states.
 #[test]
@@ -863,4 +941,109 @@ fn the_flag_is_the_binarys_not_the_containers_the_run_line_does_not_hold_it() {
     let r = h.serve();
     rc(&r, 0);
     lacks(&h.docker(), "--io-timeout");
+}
+
+/// The harm: a secret below the home of the account, set after a cycle began, stands open
+/// in what the MCP server gives of the cycle's console. Each step by its real program: the
+/// console writes the file and does not know the secret, `tehasbot mcp serve` makes the
+/// sums that it gives the container, and the server answers with them.
+#[test]
+fn a_secret_set_after_a_cycle_began_is_hidden_in_the_console_that_the_server_gives() {
+    let h = Host::new("late");
+    let account = h.t.join("home").display().to_string();
+    let secret = format!("{account}/keys/Zt6nLp3QwV8y");
+    let live = Home::new(&h.th).live_dir();
+    // The writer.
+    let log = h.t.join("work-7.ndjson");
+    let line = serde_json::json!({"v": 1, "kind": "log", "message": format!("uses {secret} here")});
+    fs::write(&log, format!("{line}\n")).unwrap();
+    let out = live.join("console-7.txt");
+    let mut writes = Command::new(env!("CARGO_BIN_EXE_console"))
+        .args(["--progress", log.to_str().unwrap(), "--runs"])
+        .arg(h.t.join("runs"))
+        .arg("--out")
+        .arg(&out)
+        .args(["--since", "0"])
+        .env("HOME", &account)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let written = || fs::read_to_string(&out).unwrap_or_default();
+    let begun = std::time::Instant::now();
+    while !written().contains("here") && begun.elapsed().as_secs() < 20 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    writes.kill().unwrap();
+    writes.wait().unwrap();
+    let file = written();
+    assert!(file.contains("keys/Zt6nLp3QwV8y here"), "{file}");
+    assert!(!file.contains(&account), "{file}");
+    // The program on the host.
+    h.set_env(&[
+        "TEHAS_MCP=1",
+        &format!("TEHAS_MCP_KEYS={KEY1}"),
+        &format!("LATE_PASSWORD={secret}"),
+    ]);
+    let r = h.serve();
+    rc(&r, 0);
+    let sums = h.seen("mask.seen").trim().to_string();
+    lacks(&sums, "Zt6nLp3QwV8y");
+    // The server, as the container runs it: with the sums and with no home.
+    let running = serde_json::json!({"cycles": [{"issue": 7, "running": true, "console": "console-7.txt",
+        "attempt": 1, "status": "working", "step": "build"}], "last": null});
+    fs::write(live.join("running.json"), running.to_string()).unwrap();
+    for dir in ["mcp", "logs"] {
+        fs::create_dir_all(h.th.join(dir)).unwrap();
+    }
+    static BUILT: Once = Once::new();
+    let mut server = Command::new(built::built("tehas-mcp", &BUILT))
+        .arg("--live")
+        .arg(&live)
+        .arg("--sessions")
+        .arg(h.th.join("mcp"))
+        .arg("--logs")
+        .arg(h.th.join("logs"))
+        .args(["--listen", "127.0.0.1:0", "--server-version", "v1.2.3"])
+        .env_clear()
+        .env("TEHAS_MCP_KEYS", KEY1)
+        .env("TEHAS_MCP_MASK", &sums)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    let mut said = std::io::BufReader::new(server.stderr.take().unwrap());
+    std::io::BufRead::read_line(&mut said, &mut first).unwrap();
+    let at = first
+        .split(" listening on ")
+        .nth(1)
+        .and_then(|s| s.split(',').next());
+    let asks = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "factory_console", "arguments": {"issue": 7},
+        "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}});
+    let answer = Command::new("curl")
+        .args([
+            "-sS",
+            "--noproxy",
+            "*",
+            "--max-time",
+            "20",
+            "-H",
+            "Content-Type: application/json",
+        ])
+        .args(["-H", &format!("Authorization: Bearer {KEY1}")])
+        .args([
+            "-H",
+            "MCP-Protocol-Version: 2026-07-28",
+            "-H",
+            "Mcp-Method: tools/call",
+        ])
+        .args(["-H", "Mcp-Name: factory_console", "-d", &asks.to_string()])
+        .arg(format!("http://{}/mcp", at.unwrap_or("127.0.0.1:1").trim()))
+        .output();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let answer = answer.unwrap();
+    let answer = String::from_utf8_lossy(&[answer.stdout, answer.stderr].concat()).into_owned();
+    assert!(answer.contains("uses *** here"), "{first}{answer}");
+    assert!(!answer.contains("Zt6nLp3QwV8y"), "{answer}");
 }

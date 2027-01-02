@@ -25,24 +25,30 @@
 use crate::start::{self, is_record, record_value};
 use crate::{caps, conflict, host, ran_with};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
 use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
+use tehas_core::git_call;
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
+use tehas_core::issue_folders::{self, Folders, Right, Wait};
+use tehas_core::left_containers::{self, Whose};
 use tehas_core::models;
 use tehas_core::refresh::Request;
-use tehas_core::sandbox::{self, Identity, Kind, Paths, HANDOFF_SECONDS};
+use tehas_core::sandbox::{self, Identity, Kind, Paths, DOCKER, HANDOFF_SECONDS};
 use tehas_core::slice::{self, Load};
 use tehas_core::verb::{End, Verb};
-use tehas_core::{lock, time};
+use tehas_core::{call, lock, opened_changes, time};
+use tehas_forge_supervise::rules::{Merging, Why};
 
 /// What of the protocol a killed cycle leaves as its evidence.
 const EVIDENCE: [&str; 7] = ["cid", "oom", "forks", "stalled", "timed", "signal", "disk"];
@@ -87,9 +93,7 @@ fn printed(mut cmd: Command) -> String {
 }
 
 fn git_identity(field: &str) -> String {
-    let mut git = Command::new("git");
-    git.args(["config", "--global", field]);
-    printed(git)
+    git_call::global(field, Stdio::inherit())
 }
 
 /// The exit status of a start that was stopped: 128 plus TERM.
@@ -130,6 +134,14 @@ fn bounded(grace: u64, wait: u64, words: &[String]) -> Command {
     cmd
 }
 
+/// The same for a call whose words are read: it comes back at its bound, also when
+/// something that the program started still holds its output.
+fn read(grace: u64, wait: u64, words: &[String]) -> call::Ran {
+    let mut cmd = Command::new(&words[0]);
+    cmd.args(&words[1..]);
+    call::read_grace(cmd, Duration::from_secs(wait), Duration::from_secs(grace))
+}
+
 fn code(status: std::io::Result<std::process::ExitStatus>) -> i32 {
     status.ok().and_then(|s| s.code()).unwrap_or(127)
 }
@@ -164,20 +176,30 @@ fn list(state: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// pi-rukas ends a headless run after 6 hours by itself (its DEFAULT_WEDGE_MS), as
+/// `driver-wedged` and without the run's own result, and no setting of it moves that.
+const RUNNER_SECONDS: u64 = 21600;
+
 /// The deadline of a cycle, in seconds since the epoch: the time after which it
-/// starts no new step and parks. None when the limit leaves no room for the
-/// handoff before it.
+/// starts no new step and parks. It counts from `limit`, and from the runner's own
+/// end when that is sooner. None when the limit leaves no room for the handoff
+/// before it.
 pub fn deadline(now: i64, limit: u64) -> Option<i64> {
+    let limit = limit.min(RUNNER_SECONDS);
     (HANDOFF_SECONDS < limit).then(|| now + limit as i64 - HANDOFF_SECONDS as i64)
 }
 
 /// The flags of the runner. A refresh passes --continue-pr: the cycle checks out
 /// the issue's open pull request and pushes to the same branch. A restart passes
-/// --restart to classic only: work-lean takes no such flag and has no attention
-/// gate, and every cycle is a fresh clone, so a lean run never finds a state
-/// file to discard. The dispatcher takes needs-human-attention off a lean start
-/// itself; on classic the cycle takes it off before the runner starts.
-fn run_flags(limit: u64, restart: bool, refresh: bool, driver: Driver) -> Vec<String> {
+/// no --restart: every cycle is a fresh clone, so a lean run never finds the
+/// finished record the flag supersedes, and the runner refuses it together
+/// with --continue-pr. The dispatcher takes needs-human-attention off a lean
+/// start itself. The never-takes check stays as the guard of a flag tehas
+/// should never pass. `base` is the branch the cycle starts from, and its pull
+/// request goes into: told none, the runner takes the default branch that the
+/// code host names, which can be another. A refresh is told none: its pull
+/// request is open and has its base.
+fn run_flags(limit: u64, restart: bool, refresh: bool, driver: Driver, base: &str) -> Vec<String> {
     let mut flags = vec![
         "--timeout".to_string(),
         limit.div_ceil(60).to_string(),
@@ -188,6 +210,8 @@ fn run_flags(limit: u64, restart: bool, refresh: bool, driver: Driver) -> Vec<St
     }
     if refresh {
         flags.push("--continue-pr".to_string());
+    } else {
+        flags.extend(["--base".to_string(), base.to_string()]);
     }
     flags
 }
@@ -199,6 +223,8 @@ pub struct Check {
     pub record: String,
     pub restart: bool,
     pub driver: Driver,
+    /// The branch the cycle starts from, where its pull request goes.
+    pub base: String,
     /// state/cycles/<issue>.lean-refused: left when the image cannot run lean.
     pub lean_note: PathBuf,
     /// state/cycles/<issue>.refused: why the check refused the start, for the
@@ -208,11 +234,13 @@ pub struct Check {
     pub console: String,
     /// The limits and the security options of the slice.
     pub words: Vec<String>,
+    /// How long docker may take to end a container that outlived its cycle.
+    pub stop_wait: u64,
     pub stop: Stop,
 }
 
 /// The cycle's scratch made empty and mounted at /tmp. Err is the path that
-/// could not be made.
+/// could not be made, or that the folder of the workspaces has already.
 fn scratch(c: &Check, security: &mut Vec<String>) -> Result<(), String> {
     let dir = env("TEHAS_SCRATCH_DIR");
     if dir.is_empty() {
@@ -220,6 +248,13 @@ fn scratch(c: &Check, security: &mut Vec<String>) -> Result<(), String> {
     }
     let name = crate::scratch::name(&env("TEHAS_WORK_DIR"), c.issue);
     let unmade = || format!("{}/{name}", dir.trim_end_matches('/'));
+    if Folders::of(&env("TEHAS_WORK_DIR"), &dir, c.issue)
+        .scratch()
+        .is_none()
+    {
+        eprintln!("tehas work: the scratch {} is a workspace, or has them or the factory's home in it: give TEHAS_SCRATCH_DIR a folder of its own", unmade());
+        return Err(unmade());
+    }
     let out = Command::new(&c.console)
         .args(["clean", "scratch", &dir, &name])
         .stdin(Stdio::null())
@@ -297,6 +332,10 @@ fn scratch_path(p: &str) -> bool {
 /// cannot be read.
 pub const IDS_UNREADABLE: &str = "account-ids-unreadable";
 
+/// The note of a start that stopped because docker did not say that no container of
+/// the issue is left.
+const CONTAINER_LEFT: &str = "container-left";
+
 /// The words a park says of the note [`refuse`] left, or None when the text is
 /// not one. Only words the check wrote are said, each line checked again.
 pub fn refused_said(text: &str) -> Option<Refused> {
@@ -309,13 +348,18 @@ pub fn refused_said(text: &str) -> Option<Refused> {
             &format!("{file} cannot be read"),
         ));
     }
+    if first == CONTAINER_LEFT {
+        return Some(Refused::of("Docker on the host did not say that every container of this issue is gone. One may still be at work in the workspace, so tehas work touched nothing of the issue. The run log on the host names the container, or says that docker did not answer. Once docker answers and none is left, the issue can start again.".into(), "docker did not say that every container of the issue is gone"));
+    }
     if first == "tree-not-ours" {
         return Some(Refused::of("The directory that holds the workspaces exists and was not made by tehas, so tehas work did not touch it.".into(), "the directory of the workspaces is not tehas's"));
     }
     if let Some(path) = first.strip_prefix("scratch-unmade ") {
+        // The path stays on the host: the issue can be read by everybody, and a path that
+        // cannot be used can be an address or a secret that stands in the wrong setting.
         return scratch_path(path).then(|| {
             Refused::of(
-                format!("The cycle's scratch `{path}` could not be emptied and made, so no container was started. A `TEHAS_SCRATCH_DIR` that is not there, or something in the folder the factory's account cannot remove, such as a directory of another account, stops every start of this issue until it is put right on the host. The run log on the host has the line `tehas clean: {path} could not be made`."),
+                "The cycle's scratch below `TEHAS_SCRATCH_DIR` could not be emptied and made, so no container was started. A folder that is not there, or something in it that the factory's account cannot remove, such as a directory of another account, stops every start of this issue until it is put right on the host. The run log on the host names the folder, in the line `tehas clean: ... could not be made`.".into(),
                 "the cycle's scratch could not be made",
             )
         });
@@ -484,6 +528,19 @@ pub fn check(c: &Check) -> i32 {
             return 78;
         }
     };
+    // Before the first thing of the issue is touched: its scratch is the /tmp of a
+    // container that may still be there.
+    let works = Path::new(&work).parent().unwrap_or(Path::new(""));
+    if let Err(why) = end_outlived(DOCKER, c.issue, works, c.stop_wait) {
+        eprintln!(
+            "tehas work: {why}, so nothing of #{} was touched, not starting a cycle",
+            c.issue
+        );
+        return refuse(c, CONTAINER_LEFT);
+    }
+    if c.stop.came() {
+        return STOPPED;
+    }
     if let Err(path) = scratch(c, &mut security) {
         return refuse(c, &format!("scratch-unmade {path}\n"));
     }
@@ -496,26 +553,18 @@ pub fn check(c: &Check) -> i32 {
     let image = env("PI_ENSEMBLE_IMAGE");
     // What the image supports, asked before anything is moved or fetched, and
     // checked below, once everything the cycle is given is known.
-    let asked = bounded(10, c.caps_wait, &sandbox::capabilities(&image))
-        .stderr(Stdio::null())
-        .output();
-    let (answer, caps_rc) = match asked {
-        Ok(o) => (
-            String::from_utf8_lossy(&o.stdout).into_owned(),
-            o.status.code().unwrap_or(127),
-        ),
-        Err(_) => (String::new(), 127),
-    };
+    let asked = read(10, c.caps_wait, &sandbox::capabilities(&image));
+    let (caps_rc, answer) = (asked.code(), asked.out);
     // No step starts after the deadline: the cycle parks with a handoff instead.
-    // Lean names the same two features its own way.
-    let lean = c.driver == Driver::Lean;
-    let (channel, by_deadline) = if lean {
-        ("leanHandoffHost", " leanDeadline")
-    } else {
-        ("handoffChannel", " cycleDeadline")
-    };
+    // The one driver names its two features its own way.
+    let (channel, by_deadline) = ("leanHandoffHost", " leanDeadline");
     let mut features = channel.to_string();
     let last = deadline(time::now(), limit);
+    if limit > RUNNER_SECONDS {
+        say(&format!(
+            "tehas work: TEHAS_WORK_TIMEOUT is {limit}s, but pi-rukas ends a run after 6 hours by itself: the cycle's deadline counts from {RUNNER_SECONDS}s"
+        ));
+    }
     match last {
         Some(_) => features.push_str(by_deadline),
         None => say(&format!(
@@ -566,12 +615,9 @@ pub fn check(c: &Check) -> i32 {
             json!({"pr": of.get("pr"), "head": of.get("head_sha"), "base": of.get("base_sha")})
         })
         .unwrap_or(Value::Null);
-    // A lean refresh is refused below unless the image lists --continue-pr for
-    // work-lean. A lean restart passes no flag (run_flags).
-    let flags = run_flags(limit, c.restart, refresh, c.driver);
-    if c.restart && !lean {
-        features.push_str(" restartClearsAttention");
-    }
+    // A refresh is refused below unless the image lists --continue-pr for
+    // work-lean. A restart passes no flag (run_flags).
+    let flags = run_flags(limit, c.restart, refresh, c.driver, &c.base);
     let verb = c.driver.verb();
     let mut names = String::new();
     for word in vars.iter().filter(|w| w.starts_with("PI_ENSEMBLE_")) {
@@ -610,12 +656,9 @@ pub fn check(c: &Check) -> i32 {
         eprintln!(
             "tehas work: {image} does not support what this cycle is given, not starting a cycle:"
         );
-        if lean {
-            // tehasbot cycle parks a start that never ran, and classic does not
-            // run in its place.
-            let _ = fs::File::create(&c.lean_note);
-            eprintln!("    (driver lean, {verb}; it does not run classic in its place)");
-        }
+        // tehasbot cycle parks a start that never ran.
+        let _ = fs::File::create(&c.lean_note);
+        eprintln!("    (driver lean, {verb})");
         let lacking = mark_never_taken(&lacking, c.driver);
         for line in lacking.lines() {
             match line.strip_prefix(NEVER_TAKEN) {
@@ -671,10 +714,6 @@ pub struct Tree {
     pub notes: Option<crate::apply::HandlesOf>,
 }
 
-fn ran(cmd: &mut Command) -> bool {
-    cmd.status().is_ok_and(|s| s.success())
-}
-
 /// The file or directory of the protocol beside `path`, its name run on.
 fn on(path: &Path, end: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
@@ -682,153 +721,171 @@ fn on(path: &Path, end: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Replaces what a stopped cycle left beside the workspace with what is in it.
-/// Only a directory this command made is ever moved or removed.
-fn aside(tree: &str) -> bool {
-    if !Path::new(tree).exists() {
-        return true;
-    }
-    let (moved, lines) = match swap_aside(tree) {
-        Ok(lines) => (true, lines),
-        Err(lines) => (false, lines),
-    };
-    lines.iter().for_each(|l| say(l));
-    moved
+/// The words of a `docker run` with the name of a container that works in the clone of a
+/// start of `issue`.
+fn named(issue: u64, mut words: Vec<String>) -> Vec<String> {
+    let name = sandbox::helper_container(issue, std::process::id());
+    let after = words.iter().position(|w| w == "--rm").map_or(0, |i| i + 1);
+    words.splice(after..after, ["--name".to_string(), name]);
+    words
 }
 
-/// Moves `tree` to `<tree>.before-retry`. The tree already there is first
-/// renamed out of the way and removed only once `tree` is in its place; when
-/// that move fails it is put back. The lines say what was replaced or kept.
-fn swap_aside(tree: &str) -> Result<Vec<String>, Vec<String>> {
-    let kept = format!("{tree}.before-retry");
-    let old = format!("{kept}.old");
-    if !Path::new(&kept).exists() {
-        return fs::rename(tree, &kept).map(|()| Vec::new()).map_err(|e| {
-            vec![format!(
-                "tehas work: could not move {tree} aside to {kept}: {e}"
-            )]
-        });
-    }
-    let mut lines = Vec::new();
-    // Left only by a start killed between the two renames below.
-    if Path::new(&old).exists() {
-        if !ran(Command::new("rm").args(["-rf", &old])) {
-            lines.push(format!(
-                "tehas work: could not remove {old}, left by an earlier start"
-            ));
-            return Err(lines);
-        }
-        lines.push(format!(
-            "tehas work: removed {old}, left by an earlier start"
-        ));
-    }
-    if let Err(e) = fs::rename(&kept, &old) {
-        lines.push(format!(
-            "tehas work: could not move {kept} out of the way: {e}"
-        ));
-        return Err(lines);
-    }
-    if let Err(e) = fs::rename(tree, &kept) {
-        lines.push(format!(
-            "tehas work: could not move {tree} aside to {kept}: {e}"
-        ));
-        if let Err(e) = fs::rename(&old, &kept) {
-            lines.push(format!(
-                "tehas work: could not put {old} back at {kept}: {e}"
-            ));
-        }
-        return Err(lines);
-    }
-    if !ran(Command::new("rm").args(["-rf", &old])) {
-        // Both trees go back where they were and the start stops: a tree
-        // under a name no clean knows would be kept for good.
-        lines.push(format!("tehas work: could not remove {old}"));
-        let back = fs::rename(&kept, tree).and_then(|()| fs::rename(&old, &kept));
-        if let Err(e) = back {
-            lines.push(format!(
-                "tehas work: could not put the workspaces back at {tree} and {kept}: {e}"
-            ));
-        }
-        return Err(lines);
-    }
-    lines.push(format!(
-        "tehas work: replaced what the cycle before last left at {kept} with what the last cycle left"
-    ));
-    Ok(lines)
+/// How long docker may take to end a container that a start of this very process left.
+const HELPER_ENDED: u64 = 30;
+
+/// The clone of this start, under a name of its own until its container is about to
+/// run: the last workspace stays at its place until then, so a start that is refused
+/// or cut off has not touched it.
+pub struct Starting {
+    docker: String,
+    issue: u64,
+    folders: Folders,
+    lock: PathBuf,
+    clone: PathBuf,
+    aside: PathBuf,
 }
 
-/// The workspace of the cycle before, moved aside by this start. A start that
-/// ends before its container runs drops it, and the workspace is put back in
-/// place of this start's clone: the clone holds no commits, and the end of the
-/// cycle removes what is under the name beside.
-#[derive(Default)]
-pub struct Aside {
-    tree: Option<String>,
-}
-
-impl Aside {
-    /// aside(), what it moves held here.
-    fn take(&mut self, tree: &str) -> bool {
-        let before = Path::new(tree).exists();
-        if !aside(tree) {
-            return false;
-        }
-        if before {
-            self.tree = Some(tree.to_string());
-        }
-        true
-    }
-
-    /// The container runs: what was moved aside stays there.
-    pub fn started(mut self) {
-        self.tree = None;
-    }
-}
-
-impl Drop for Aside {
-    fn drop(&mut self) {
-        let Some(tree) = self.tree.take() else {
-            return;
-        };
-        if !put_back(&tree) {
-            say(&format!(
-                "tehas work: could not put the workspace of the last cycle back at {tree}, it is at {tree}.before-retry"
-            ));
+impl Starting {
+    pub fn new(home: &Path, issue: u64) -> Starting {
+        let folders = Folders::of(&env("TEHAS_WORK_DIR"), &env("TEHAS_SCRATCH_DIR"), issue);
+        let now = u64::try_from(time::now()).unwrap_or(1);
+        let (clone, aside) = folders.of_a_start(now);
+        Starting {
+            docker: DOCKER.to_string(),
+            issue,
+            folders,
+            lock: Home::new(home).cycle_note(issue, Note::Lock),
+            clone,
+            aside,
         }
     }
-}
 
-/// The kept workspace in place of the clone beside it.
-fn put_back(tree: &str) -> bool {
-    let kept = format!("{tree}.before-retry");
-    Path::new(&kept).is_dir()
-        && ran(Command::new("rm").args(["-rf", tree]))
-        && ran(Command::new("mv").args([&kept, tree]))
-}
-
-/// The workspace of this cycle, at the tip the product checkout last fetched for
-/// the branch. pi-rukas writes the three names into it, and a product needs no
-/// .gitignore lines for them.
-fn make_tree(tree: &str, state_dir: &str, branch: &str, depth: u32, set: &mut Aside) -> bool {
-    let works = Path::new(tree).parent().unwrap_or(Path::new(""));
-    let marked = fs::create_dir_all(works).is_ok()
-        && fs::File::create(works.join(".tehas-workspaces")).is_ok();
-    if !marked || !set.take(tree) {
-        return false;
+    fn right(&self) -> Result<Right, String> {
+        issue_folders::ask(&self.docker, &self.folders, &self.lock, Wait::USUAL)
+            .map_err(|why| why.to_string())
     }
-    let exclude = |tree: &str| {
+
+    /// Ends what a helper of a start left: a mount follows its folder through a rename, so
+    /// one would go on in the workspace. Err: why it is not known that none is left.
+    fn end_left(&self) -> Result<(), String> {
+        let works = self.folders.workspace().parent().unwrap_or(Path::new(""));
+        end_outlived(&self.docker, self.issue, works, HELPER_ENDED)
+    }
+
+    /// The clone at the tip the product checkout last fetched for the branch, and a
+    /// state folder that is not there yet. pi-rukas writes the names into the clone, and
+    /// a product needs no .gitignore lines for them.
+    fn make(&self, branch: &str, depth: u32) -> Result<(), String> {
+        let works = self.clone.parent().unwrap_or(Path::new(""));
+        fs::create_dir_all(works)
+            .and_then(|()| fs::File::create(works.join(".tehas-workspaces")))
+            .map_err(|e| format!("{}: {e}", works.display()))?;
+        // One that outlived its start may still write in its clone.
+        self.end_left()?;
+        self.folders
+            .drop_starting(None)
+            .map_err(|e| format!("the clone of an earlier start: {e}"))?;
+        let state = self.folders.state();
+        self.right()?
+            .remove(&state)
+            .map_err(|e| format!("{}: {e}", state.display()))?;
+        let tree = self.clone.display().to_string();
+        if !sandbox::clone(&env("TEHAS_WORK_REPO"), &tree, branch, depth) {
+            return Err(format!("no clone at {tree}"));
+        }
         OpenOptions::new()
             .append(true)
             .create(true)
-            .open(format!("{tree}/.git/info/exclude"))
+            .open(self.clone.join(".git/info/exclude"))
             .and_then(|mut f| {
                 f.write_all(b"/.pi/work-state/\n/.pi/lean-state/\n/.pi/permissions.json\n/.pi/decisions.json\n")
             })
-            .is_ok()
-    };
-    ran(Command::new("rm").args(["-rf", state_dir]))
-        && sandbox::clone(&env("TEHAS_WORK_REPO"), tree, branch, depth)
-        && exclude(tree)
+            .map_err(|e| format!("{tree}: {e}"))
+    }
+
+    /// The clone at the workspace's name, and what stood there set aside, right before
+    /// the container runs. No container may run after an Err, which says where the trees
+    /// of the issue are then.
+    pub fn take_place(&self) -> Result<(), String> {
+        self.taking_place(&mut |line| say(line))
+    }
+
+    /// [`Starting::take_place`], which tells a person through `tell` where the last
+    /// workspace goes, before it goes there.
+    fn taking_place(&self, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
+        self.placed(tell).map_err(|why| {
+            let ws = self.folders.workspace();
+            let stands = fs::symlink_metadata(ws).is_ok().then(|| ws.to_path_buf());
+            let aside = self.folders.aside().unwrap_or_default();
+            let all = stands.into_iter().chain(aside.into_iter().map(|a| a.path));
+            let all: Vec<String> = all.map(|p| p.display().to_string()).collect();
+            format!(
+                "{why}. What cycles of this issue left is at: {}",
+                all.join(", ")
+            )
+        })
+    }
+
+    fn placed(&self, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
+        let ws = self.folders.workspace();
+        self.end_left()?;
+        let right = self.right()?;
+        // Those of an older version have no time in their names; the one that it was
+        // about to replace is the older.
+        let mut undated = self.folders.aside().map_err(|e| e.to_string())?;
+        undated.retain(|a| a.at.is_none());
+        undated.sort_by_key(|a| std::cmp::Reverse(a.path.as_os_str().len()));
+        for old in undated {
+            let (_, dated) = self.folders.of_a_start(1);
+            right
+                .date(&old.path, &dated)
+                .map_err(|e| format!("could not move {}: {e}", old.path.display()))?;
+            crate::cut::here();
+        }
+        crate::cut::here();
+        if fs::symlink_metadata(ws).is_ok() {
+            tell(&format!(
+                "tehas work: what the last cycle left at {} goes to {}",
+                ws.display(),
+                self.aside.display()
+            ));
+            right
+                .set_aside(&self.aside)
+                .map_err(|e| format!("could not move {} aside: {e}", ws.display()))?;
+        }
+        crate::cut::here();
+        right
+            .bring(&self.clone)
+            .map_err(|e| format!("could not bring the clone to {}: {e}", ws.display()))?;
+        crate::cut::here();
+        right
+            .claim()
+            .map_err(|e| format!("could not put {} on record: {e}", ws.display()))?;
+        crate::cut::here();
+        Ok(())
+    }
+}
+
+/// The clone of a start that ended before its container. After [`Starting::take_place`]
+/// nothing has its name. While a helper of the start may still write in it, it stays,
+/// and the next start removes it.
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if fs::symlink_metadata(&self.clone).is_err() {
+            return;
+        }
+        let ended = self.end_left();
+        let gone = ended.and_then(|()| {
+            let gone = self.folders.drop_starting(Some(&self.clone));
+            gone.map_err(|e| e.to_string())
+        });
+        if let Err(why) = gone {
+            say(&format!(
+                "tehas work: could not remove the clone {}: {why}",
+                self.clone.display()
+            ));
+        }
+    }
 }
 
 /// The first line that is no comment and not empty: what a product names as its
@@ -856,12 +913,46 @@ fn has_gate(tree: &str, branch: &str) -> bool {
         .is_empty()
 }
 
+/// What the cycle of `issue` prepared in `file` may merge, by what [`tree`]
+/// settled there for the branch it starts from, and the pull requests that are
+/// its own: the one it continues and those its earlier attempts opened. A file
+/// that says nothing of it lets it merge none.
+pub fn merging(home: &Path, issue: u64, file: &Path, branch: &str) -> (Merging, BTreeSet<u64>) {
+    let state = read_state(file).unwrap_or_default();
+    let says = |who: &str| state["merging"][who] == json!(true);
+    let may = match tehas_ports::Branch::new(branch) {
+        Ok(base) => Merging::of(says("setting"), says("file"), base),
+        Err(_) => Merging::No(Why::MergeBoth),
+    };
+    let mut own = opened_changes::read(home, issue).unwrap_or_else(|why| {
+        eprintln!("tehas work: the pull requests of earlier attempts are not known: {why}");
+        BTreeSet::new()
+    });
+    own.extend(state["continues"]["pr"].as_u64());
+    (may, own)
+}
+
+/// Whether the repository asks that lean may merge ([`sandbox::asks_for_merges`]),
+/// at the base's commit the clone was made at. What the branch of a pull request
+/// says there never counts, also when the cycle goes on with that branch.
+fn asks_for_merges(tree: &str, branch: &str) -> bool {
+    let file = format!("origin/{branch}:{}", sandbox::WORK_FILE);
+    sandbox::asks_for_merges(&git_out(tree, &["show", &file]))
+}
+
+/// The container's -e options without the one that forbids lean to merge.
+fn may_merge(mut env: Vec<String>) -> Vec<String> {
+    if let Some(at) = env
+        .windows(2)
+        .position(|w| w[0] == "-e" && w[1] == sandbox::NO_MERGE)
+    {
+        env.drain(at..at + 2);
+    }
+    env
+}
+
 fn git_out(tree: &str, args: &[&str]) -> String {
-    let mut words = vec!["git".to_string(), "-C".to_string(), tree.to_string()];
-    words.extend(args.iter().map(|a| a.to_string()));
-    let out = bounded(10, 60, &words).stderr(Stdio::null()).output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    git_call::run(tree.as_ref(), args, Duration::from_secs(60)).out
 }
 
 /// The product's dependencies, installed in the workspace in the sandbox
@@ -869,29 +960,29 @@ fn git_out(tree: &str, args: &[&str]) -> String {
 /// its main checkout. None when they were; else the status to exit with.
 /// A failure leaves its cause in `note` for the park.
 fn install(
+    issue: u64,
     state: &Value,
     tree: &str,
     steps: &[Step],
     preflight: &Path,
     note: &Path,
 ) -> Option<i32> {
-    let words = sandbox::install_run(
-        &[list(state, "limits"), list(state, "security")].concat(),
-        &sandbox::user(),
-        &list(state, "hosts"),
-        &env("TEHAS_WORK_DIR"),
-        tree,
-        &env("PI_ENSEMBLE_IMAGE"),
-        &install::script(steps),
+    let words = named(
+        issue,
+        sandbox::install_run(
+            &[list(state, "limits"), list(state, "security")].concat(),
+            &sandbox::user(),
+            &list(state, "hosts"),
+            &env("TEHAS_WORK_DIR"),
+            tree,
+            &env("PI_ENSEMBLE_IMAGE"),
+            &install::script(steps),
+        ),
     );
     // What the install says is read back from where it starts, so a failure is
     // told by its own lines and not the push check's before it.
     let start = fs::metadata(preflight).map_or(0, |m| m.len());
-    let opened = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(preflight)
-        .and_then(|log| Ok((log.try_clone()?, log)));
+    let opened = open_log(preflight).and_then(|log| Ok((log.try_clone()?, log)));
     // A log that cannot be opened is said as that, with the fault of the
     // system on it: it is not the install's own failure, and the lines of the
     // step before it are not quoted as its output (#2227).
@@ -942,6 +1033,7 @@ fn install(
     say(&format!(
         "tehas work: the product's install failed (exit {rc}), not starting a cycle:"
     ));
+    let text = tehas_core::text::masked(&text);
     let lines: Vec<&str> = text.lines().collect();
     for line in &lines[lines.len().saturating_sub(5)..] {
         say(&format!("    {line}"));
@@ -953,16 +1045,6 @@ fn install(
 /// name. The poll holds starts on it and re-probes it; status and health say it.
 pub const PUSH_FAULT: &str = tehas_core::sandbox::PUSH_FAULT;
 
-/// Why the sandbox cannot push, as `git` said it: the first line of its log,
-/// which is masked whole before the line is taken. An empty log says nothing.
-fn fault_line(text: &[u8]) -> String {
-    tehas_core::text::masked(&String::from_utf8_lossy(text))
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_default()
-}
-
 /// The record put on the file, or taken off it. A check that passed removes the
 /// fault: the next start is judged on its own check, not on this one's.
 fn record_fault(home: &Path, line: &str, at: i64) {
@@ -972,9 +1054,15 @@ fn record_fault(home: &Path, line: &str, at: i64) {
 
 /// Can the sandbox push at all? The client passes the timeout's TERM on to git
 /// in the container. None only when the check ran and passed; else the status
-/// to exit with. A check the host could not run is not a fault of the sandbox:
-/// it records none.
-fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path) -> Option<i32> {
+/// to exit with, and why the push was refused ([`sandbox::push_refused`]). A check the
+/// host could not run is not a fault of the sandbox: it records none.
+fn push_check(
+    t: &Tree,
+    home: &Path,
+    state: &Value,
+    tree: &str,
+    preflight: &Path,
+) -> Option<(i32, String)> {
     let image = env("PI_ENSEMBLE_IMAGE");
     // Before the check can take an older image's silence for a refused
     // push: does the image carry the helper a container's git signs with?
@@ -995,24 +1083,27 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
             tehas_core::sandbox::CREDENTIAL_HELPER,
             home.join("sandbox/build.sh").display()
         );
-        return Some(78);
+        return Some((78, String::new()));
     }
     let credentials = Home::new(home)
         .token_dir(tehas_core::home::TokenDir::Cycle)
         .to_string_lossy()
         .into_owned();
     let wd = env("TEHAS_WORK_DIR");
-    let words = sandbox::push_check(
-        &list(state, "security"),
-        &sandbox::user(),
-        &list(state, "env"),
-        &list(state, "hosts"),
-        &sandbox::CheckMounts {
-            tree: &wd,
-            host: tree,
-            credentials: &credentials,
-        },
-        &image,
+    let words = named(
+        t.issue,
+        sandbox::push_check(
+            &list(state, "security"),
+            &sandbox::user(),
+            &list(state, "env"),
+            &list(state, "hosts"),
+            &sandbox::CheckMounts {
+                tree: &wd,
+                host: tree,
+                credentials: &credentials,
+            },
+            &image,
+        ),
     );
     // A name that cannot be opened for append is the host's fault, and no check
     // that wrote no words of its own records a push fault, so the line names the
@@ -1020,11 +1111,7 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
     // it is not told as one (#2227). The name is opened for append, and not
     // made new: the lines the product's install wrote stand in the log of the
     // start that wrote them, and a start that ran before wrote none.
-    let opened = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(preflight)
-        .and_then(|log| Ok((log.try_clone()?, log)));
+    let opened = open_log(preflight).and_then(|log| Ok((log.try_clone()?, log)));
     let (err, log) = match opened {
         Ok(logs) => logs,
         Err(e) => {
@@ -1033,7 +1120,7 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
                 preflight.display(),
                 tehas_core::mask::mask(&e.to_string())
             );
-            return Some(78);
+            return Some((78, String::new()));
         }
     };
     let rc = code(
@@ -1045,46 +1132,44 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
     if rc == 0 {
         return None;
     }
-    if let Some(rc) = could_not_run(rc, &preflight_line(preflight)) {
-        return Some(rc);
+    // A log that cannot be read says nothing of a refusal, and no fault is recorded.
+    let said = fs::read(preflight);
+    let text = said.as_deref().unwrap_or_default();
+    if let Some(rc) = could_not_run(rc, text) {
+        return Some((rc, String::new()));
     }
-    if matches!(rc, 124 | 137) {
-        let line = format!("the push check did not end within {}s", t.push_wait);
-        to_preflight(preflight, &line);
-    } else if preflight_line(preflight).is_empty() {
-        // A refusal with no word of its own is a refusal: the fault needs a line.
-        let line = format!("the push check ended with exit {rc} and said nothing");
-        to_preflight(preflight, &line);
+    let why = sandbox::push_refused(text, rc, Duration::from_secs(t.push_wait));
+    if matches!(rc, 124 | 137) || text.trim_ascii().is_empty() {
+        to_preflight(preflight, &why);
     }
     say("tehas work: the sandbox cannot push to origin, not starting a cycle:");
     for line in last_lines(preflight, 3, &format!("the push check (exit {rc})")) {
         say(&format!("    {line}"));
     }
-    Some(i32::from(NO_PUSH))
+    let why = if said.is_ok() { why } else { String::new() };
+    Some((i32::from(NO_PUSH), why))
 }
 
 /// 78 when the host could not run the push check at all: docker could not
 /// start its container, or `timeout` could not run docker. Those are the
 /// host's words, not git's refusal, so the start records no push fault, as the
 /// poll's probe does not ([`sandbox::host_words`]).
-fn could_not_run(rc: i32, line: &str) -> Option<i32> {
-    if !sandbox::host_words(line, rc) {
-        return None;
-    }
+fn could_not_run(rc: i32, text: &[u8]) -> Option<i32> {
+    let line = sandbox::host_refused(text, rc)?;
     eprintln!(
         "tehas work: the sandbox could not be asked whether it can push (exit {rc}), not starting a cycle: {line}"
     );
     Some(78)
 }
 
-/// The last `n` lines of the log, or a line that says it could not be read or
+/// The last `n` lines of the log, masked whole before they are taken, or a line that says it could not be read or
 /// that `what` wrote nothing into it.
 fn last_lines(log: &Path, n: usize, what: &str) -> Vec<String> {
     let text = match fs::read(log) {
         Ok(t) => t,
         Err(e) => return vec![format!("its log {} could not be read: {e}", log.display())],
     };
-    let text = String::from_utf8_lossy(&text);
+    let text = tehas_core::text::masked(&String::from_utf8_lossy(&text));
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
     if lines.is_empty() {
         return vec![format!("{what} wrote nothing into {}", log.display())];
@@ -1100,13 +1185,6 @@ fn to_preflight(preflight: &Path, line: &str) {
             preflight.display()
         );
     }
-}
-
-/// The first line of that log, which is what a fault names: git's own words,
-/// masked. Empty when the log wrote nothing, which is the caller's word that no
-/// check of the sandbox ran, as opposed to one that was refused.
-pub fn preflight_line(preflight: &Path) -> String {
-    fault_line(&fs::read(preflight).unwrap_or_default())
 }
 
 /// What a refresh continues, as its record names it.
@@ -1206,12 +1284,25 @@ fn is_attempt(s: &str) -> bool {
 }
 
 fn append(file: &Path, line: &str) -> bool {
-    let done = OpenOptions::new()
-        .create(true)
+    open_log(file)
+        .and_then(|mut f| writeln!(f, "{line}"))
+        .is_ok()
+}
+
+/// A log of a start, opened to be written on: it holds what other programs print as they
+/// print it, so the factory's account alone reads it. One that an earlier release made for
+/// others to read is closed to them here.
+pub(crate) fn open_log(log: &Path) -> std::io::Result<fs::File> {
+    let log = OpenOptions::new()
         .append(true)
-        .open(file)
-        .and_then(|mut f| writeln!(f, "{line}"));
-    done.is_ok()
+        .create(true)
+        .mode(0o600)
+        .open(log)?;
+    let mode = log.metadata()?.permissions().mode();
+    if mode & 0o077 != 0 {
+        log.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(log)
 }
 
 /// The mounts, with what they name made on the host, and the container's own
@@ -1354,14 +1445,70 @@ fn continued(state: &Value, tree: &str, branch: &str, depth: u32) -> Option<i32>
     Some(78)
 }
 
-/// The second step. Its exit status. What it moves aside is in `set`.
-pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
+/// Ends the containers of the issue that outlived the client that started them, a cycle's,
+/// a finish's and a helper's: this command holds the issue's lock, so no other owns one.
+/// Such a container would work on in the folders that the start moves or empties, and
+/// Docker would refuse a name that is taken. One that is not shown to be of this factory
+/// is left alone. Err: why it is not known that none is left.
+fn end_outlived(docker: &str, issue: u64, works: &Path, wait: u64) -> Result<(), String> {
+    let there = || {
+        sandbox::containers_of(docker, issue)
+            .ok_or_else(|| format!("{docker} did not say whether a container of #{issue} is left"))
+    };
+    let outlived = there()?;
+    if outlived.is_empty() {
+        return Ok(());
+    }
+    let mut whose = Vec::new();
+    for name in outlived {
+        let is = match left_containers::ours(docker, &name, issue, works) {
+            Ok(id) => {
+                let words = [docker, "rm", "-f", &id].map(String::from);
+                if let Some(line) = removed_said(&name, &read(10, wait, &words)) {
+                    eprintln!("{line}");
+                }
+                Whose::Ours
+            }
+            Err(whose) => whose,
+        };
+        whose.push((name, is));
+    }
+    let now = there()?;
+    let left = whose.iter().filter(|(name, _)| now.contains(name));
+    let left: Vec<String> = left.map(|(n, w)| left_containers::why(n, w)).collect();
+    match (left.is_empty(), now.is_empty()) {
+        (true, true) => Ok(()),
+        (true, false) => Err(format!("the container {} is there now", now.join(", "))),
+        _ => Err(left.join("; ")),
+    }
+}
+
+/// Writes down what the workspace starts from, before a container can write in it: the
+/// tip that was cloned, and the head of the pull request that a refresh goes on with.
+/// The cleaner asks it which files are the project's. Without it no build output of this
+/// workspace is removed, so a start does not stop for it.
+fn keep_start(home: &Path, set: &Starting, continues: Option<&str>) {
+    let (folders, tree) = (&set.folders, &set.clone);
+    let tip = git_out(
+        &tree.display().to_string(),
+        &["rev-parse", "-q", "--verify", "HEAD"],
+    );
+    let head = continues.filter(|h| is_commit(h));
+    let commits: Vec<&str> = head.into_iter().chain([tip.trim()]).collect();
+    if let Err(why) = tehas_core::started_from::keep(home, folders, tree, &commits) {
+        let issue = folders.issue();
+        eprintln!("tehas work: the start commit of #{issue} is not on record ({why}): the build output of this workspace stays until the workspace goes");
+    }
+}
+
+/// The second step. Its exit status. All of it is done in the clone of `set`.
+pub fn tree(home: &Path, t: &Tree, set: &Starting) -> i32 {
     let Some(mut state) = read_state(&t.file) else {
         eprintln!("tehas work: could not prepare the sandbox, not starting a cycle");
         return 78;
     };
-    let tree = tree_of(t.issue);
-    let state_dir = format!("{tree}.state");
+    let tree = set.clone.display().to_string();
+    let state_dir = set.folders.state().display().to_string();
     if t.stop.came() {
         return STOPPED;
     }
@@ -1372,8 +1519,8 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
             return 78;
         }
     };
-    if !make_tree(&tree, &state_dir, &t.branch, depth, set) {
-        eprintln!("tehas work: could not make the workspace {tree}, not starting a cycle");
+    if let Err(why) = set.make(&t.branch, depth) {
+        eprintln!("tehas work: could not make the workspace: {why}, not starting a cycle");
         return 78;
     }
     if !has_gate(&tree, &t.branch) {
@@ -1382,14 +1529,22 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
             env("TEHAS_REPO"),
             t.branch
         );
-        eprintln!(
-            "tehas work: {tree} holds what the last cycle left, or this start's clone when it left none, and {tree}.before-retry what the cycle before it left, if any"
-        );
         return 78;
+    }
+    // Settled here and kept in the host's own file: nothing a container writes
+    // is read for it, and a change during the run counts from the next start.
+    let (setting, file) = (
+        env(sandbox::CYCLE_MERGE) == "1",
+        asks_for_merges(&tree, &t.branch),
+    );
+    state["merging"] = json!({"setting": setting, "file": file});
+    if setting && file {
+        state["env"] = json!(may_merge(list(&state, "env")));
     }
     if let Some(rc) = continued(&state, &tree, &t.branch, depth) {
         return rc;
     }
+    keep_start(home, set, state["continues"]["head"].as_str());
     if let Some(rc) = refresh_conflict(home, t, &state, &tree) {
         return rc;
     }
@@ -1401,12 +1556,11 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
         eprintln!("tehas work: could not list the files of {tree}, not starting a cycle");
         return 78;
     };
-    if let Some(rc) = push_check(t, home, &state, &tree, &preflight) {
+    if let Some((rc, line)) = push_check(t, home, &state, &tree, &preflight) {
         // A check the sandbox refused is the host's fault, not the issue's. One
         // that could not be run at all is not: it wrote no words of its own, and
         // the filesystem fault that stopped it is no refusal of a push.
         if rc == i32::from(NO_PUSH) {
-            let line = preflight_line(&preflight);
             let again = asked_again(t.issue, serde_json::from_value(state["continues"].clone()))
                 .unwrap_or_else(|why| {
                     eprintln!("{why}");
@@ -1428,7 +1582,7 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
             say(&format!("tehas work: {line}"));
         }
         let note = Home::new(home).cycle_note(t.issue, Note::Refused);
-        if let Some(rc) = install(&state, &tree, &steps, &preflight, &note) {
+        if let Some(rc) = install(t.issue, &state, &tree, &steps, &preflight, &note) {
             return rc;
         }
     }
@@ -1450,7 +1604,7 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
         return STOPPED;
     }
     let runs = format!("{}/.pi/agent/ensemble-runs/issue-{}", env("HOME"), t.issue);
-    let Some(words) = mounts(&tree, &state_dir, &runs) else {
+    let Some(words) = mounts(&tree_of(t.issue), &state_dir, &runs) else {
         eprintln!("tehas work: could not prepare the sandbox, not starting a cycle");
         return 78;
     };
@@ -1514,11 +1668,7 @@ fn inspect(r: &Record) -> Option<(String, Option<String>)> {
     .iter()
     .map(|w| w.to_string())
     .collect();
-    let out = bounded(5, r.stop_wait, &words)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    image_of(&String::from_utf8_lossy(&out.stdout))
+    image_of(&read(5, r.stop_wait, &words).answer()?)
 }
 
 /// The id and the commit in the line `inspect` printed. None for anything that
@@ -1624,17 +1774,6 @@ pub fn record(home: &Path, r: &Record) -> Result<Vec<String>, i32> {
     // it goes.
     for line in wipe_protocol(&file, r.issue) {
         eprintln!("{line}");
-    }
-    // A container under this name outlived the client that started it: this
-    // command holds the issue's lock, so no cycle owns it. It would work on with
-    // the bot's token, and Docker would refuse the name.
-    let words = ["docker", "rm", "-f", &r.name].map(String::from);
-    let out = bounded(10, r.stop_wait, &words).output();
-    if let Some(line) = removed_said(&r.name, &out) {
-        eprintln!("{line}");
-    }
-    if r.stop.came() {
-        return Err(STOPPED);
     }
     // Inspected once: the id the record gets is the one the container runs.
     let seen = (!r.attempt.is_empty()).then(|| inspect(r)).flatten();
@@ -1742,33 +1881,27 @@ fn wipe_protocol(file: &dyn Fn(&str) -> PathBuf, issue: u64) -> Vec<String> {
 /// its cycle, or why it could not be removed. None when there was none: docker
 /// names on its output each container it removed, and may end with 0 for one
 /// that is not there.
-fn removed_said(name: &str, out: &std::io::Result<std::process::Output>) -> Option<String> {
-    let out = match out {
-        Ok(o) => o,
-        Err(e) => {
-            return Some(format!(
-                "tehas work: could not run docker rm -f {name}: {e}"
-            ))
-        }
-    };
-    let err = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() {
-        return (!out.stdout.trim_ascii().is_empty()).then(|| {
+fn removed_said(name: &str, ran: &call::Ran) -> Option<String> {
+    if ran.not_started() {
+        return Some(format!(
+            "tehas work: could not run docker rm -f {name}: {}",
+            ran.err
+        ));
+    }
+    if ran.ok() {
+        return (!ran.out.trim_ascii().is_empty()).then(|| {
             format!(
             "tehas work: removed the container {name}, which outlived the cycle that started it"
         )
         });
     }
-    if err.contains("No such container") {
+    if ran.err.contains("No such container") {
         return None;
     }
-    let why = err.lines().next().unwrap_or("").trim();
-    let rc = out
-        .status
-        .code()
-        .map_or("a signal".to_string(), |c| format!("exit {c}"));
+    let why = ran.err.lines().next().unwrap_or("").trim();
     Some(format!(
-        "tehas work: could not remove the container {name} ({rc}): {why}"
+        "tehas work: could not remove the container {name} (exit {}): {why}",
+        ran.code()
     ))
 }
 
@@ -1803,7 +1936,7 @@ fn run_words(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use tehas_core::issue_folders::{Ground, Went};
 
     /// The tests that call `push_fault` read and set the process's
     /// `TEHAS_CYCLE_ATTEMPT`, `TEHAS_FAULT_CALLS` and `TEHAS_REPO`: one at a time,
@@ -1832,18 +1965,6 @@ pub(crate) mod tests {
     /// the same law.
     pub(crate) fn bot_handle() -> &'static std::sync::Mutex<()> {
         env_mutex()
-    }
-
-    #[test]
-    fn a_failed_move_aside_keeps_the_tree_already_there() {
-        let d = tehas_core::testdir::TestDir::new("prepare-swap-fail");
-        fs::create_dir_all(d.join("w.before-retry")).unwrap();
-        fs::write(d.join("w.before-retry/old"), "x").unwrap();
-        let tree = d.join("w");
-        let lines = swap_aside(tree.to_str().unwrap()).unwrap_err();
-        assert!(d.join("w.before-retry/old").exists());
-        assert!(!d.join("w.before-retry.old").exists());
-        assert!(lines[0].contains("could not move"), "{lines:?}");
     }
 
     /// A refresh that ran nothing is asked again whole, or the log names the
@@ -1875,51 +1996,6 @@ pub(crate) mod tests {
                 "{key}: {why}"
             );
         }
-    }
-
-    #[test]
-    fn an_aside_that_cannot_be_removed_is_put_back_and_the_start_stops() {
-        let d = tehas_core::testdir::TestDir::new("prepare-swap-held");
-        fs::create_dir_all(d.join("w")).unwrap();
-        fs::write(d.join("w/new"), "x").unwrap();
-        fs::create_dir_all(d.join("w.before-retry/held")).unwrap();
-        let ro = |mode| {
-            fs::set_permissions(d.join("w.before-retry"), fs::Permissions::from_mode(mode)).unwrap()
-        };
-        ro(0o555);
-        let held = d.join("w.before-retry/probe");
-        if fs::write(&held, "").is_ok() {
-            // Root writes anyway: nothing to see.
-            ro(0o755);
-            return;
-        }
-        let lines = swap_aside(d.join("w").to_str().unwrap()).unwrap_err();
-        ro(0o755);
-        assert!(d.join("w/new").exists(), "{lines:?}");
-        assert!(d.join("w.before-retry/held").is_dir(), "{lines:?}");
-        assert!(!d.join("w.before-retry.old").exists(), "{lines:?}");
-        assert!(lines[0].contains("could not remove"), "{lines:?}");
-    }
-
-    #[test]
-    fn a_replaced_aside_is_said_and_a_stale_one_removed() {
-        let d = tehas_core::testdir::TestDir::new("prepare-swap-said");
-        fs::create_dir_all(d.join("w")).unwrap();
-        fs::write(d.join("w/new"), "x").unwrap();
-        fs::create_dir_all(d.join("w.before-retry")).unwrap();
-        fs::create_dir_all(d.join("w.before-retry.old")).unwrap();
-        let lines = swap_aside(d.join("w").to_str().unwrap()).unwrap();
-        assert!(d.join("w.before-retry/new").exists());
-        assert!(!d.join("w.before-retry.old").exists());
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].contains("removed") && lines[0].contains(".old"));
-        assert!(lines[1].contains("replaced what the cycle before last left"));
-        // Nothing beside: a plain move, nothing to say.
-        fs::create_dir_all(d.join("v")).unwrap();
-        assert!(swap_aside(d.join("v").to_str().unwrap())
-            .unwrap()
-            .is_empty());
-        assert!(d.join("v.before-retry").is_dir());
     }
 
     #[test]
@@ -1963,7 +2039,7 @@ pub(crate) mod tests {
 
     #[test]
     fn docker_rm_of_the_cycle_name_is_said_unless_there_was_none() {
-        let sh = |script: &str| Command::new("sh").args(["-c", script]).output();
+        let sh = |script: &str| read(1, 20, &["sh", "-c", script].map(String::from));
         assert!(removed_said("c", &sh("echo c"))
             .unwrap()
             .contains("removed the container c"));
@@ -1977,8 +2053,21 @@ pub(crate) mod tests {
             refused.ends_with("(exit 1): daemon not running"),
             "{refused}"
         );
-        let gone = Err(std::io::Error::other("no timeout"));
+        let gone = read(1, 20, &["/nonexistent/docker".to_string()]);
         assert!(removed_said("c", &gone).unwrap().contains("could not run"));
+        let late = read(1, 1, &["sleep", "60"].map(String::from));
+        let late = removed_said("c", &late).unwrap();
+        assert!(late.contains("(exit 124)"), "{late}");
+    }
+
+    #[test]
+    fn a_question_to_docker_does_not_wait_for_what_docker_left_running() {
+        let began = std::time::Instant::now();
+        let held = ["sh", "-c", "sleep 60 & echo '{}'"].map(String::from);
+        let ran = read(1, 1, &held);
+        assert!(began.elapsed() < Duration::from_secs(40));
+        assert_eq!(ran.code(), 124, "it was not read to its end");
+        assert_eq!(ran.answer(), None);
     }
 
     #[test]
@@ -2052,6 +2141,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             install(
+                7,
                 &json!({}),
                 "no-such-tree",
                 &[step],
@@ -2125,18 +2215,21 @@ pub(crate) mod tests {
         assert_eq!(r.short, "the cycle's scratch could not be made");
         assert!(
             r.said
-                .contains("`/mnt/scratch/widget-7` could not be emptied"),
+                .contains("below `TEHAS_SCRATCH_DIR` could not be emptied"),
             "{}",
             r.said
         );
+        // Harm: the comment of the park held the path, and so what stood in the setting.
+        let r = refused_said("scratch-unmade /services/T0A/hunter2hunter/widget-7\n").unwrap();
+        assert!(!format!("{} {}", r.said, r.short).contains("hunter2"));
         assert_eq!(
             said("caps-lacking\nthe flag --restart\nthe feature leanHandoffHost\n"),
             "The sandbox image does not support what this cycle is given: `the flag --restart`, `the feature leanHandoffHost`."
         );
         // The lean floor reaches the park.
         for l in [
-            "pi-rukas 0.15.13, older than 0.16.0",
-            "a pi-rukas version that cannot be read, not known to be 0.16.0 or later",
+            "pi-rukas 0.18.0, older than 2.2.0",
+            "a pi-rukas version that cannot be read, not known to be 2.2.0 or later",
         ] {
             assert!(
                 said(&format!("caps-lacking\n{l}\n")).contains(&format!("`{l}`")),
@@ -2178,11 +2271,6 @@ pub(crate) mod tests {
         assert_eq!(
             note,
             "never-taken the flag --restart\nthe flag --continue-pr\nthe input A\n"
-        );
-        // Classic takes a restart: a missing one is the image's.
-        assert_eq!(
-            mark_never_taken("the flag --restart\n", Driver::Classic),
-            "the flag --restart\n"
         );
         let r = refused_said(&format!("caps-lacking\n{note}")).unwrap();
         assert!(r.fault);
@@ -2231,7 +2319,7 @@ pub(crate) mod tests {
                 &[],
                 "cid",
                 &run_image(seen, tag),
-                Driver::Classic.verb(),
+                Driver::Lean.verb(),
             );
             let at = words.iter().position(|w| w == sandbox::RUNNER).unwrap();
             (words[at - 1].clone(), words)
@@ -2299,6 +2387,10 @@ pub(crate) mod tests {
     fn the_deadline_keeps_the_handoff_clear_of_the_limit() {
         for (limit, want) in [
             (21600, Some(1000 + 21600 - 480)),
+            // The runner ends a run after 6 hours by itself, whatever the limit.
+            (21601, Some(1000 + 21600 - 480)),
+            (25200, Some(1000 + 21600 - 480)),
+            (21599, Some(1000 + 21599 - 480)),
             (481, Some(1001)),
             (480, None),
             (479, None),
@@ -2312,33 +2404,37 @@ pub(crate) mod tests {
     #[test]
     fn the_runner_is_given_whole_minutes_at_least_one() {
         assert_eq!(
-            run_flags(21600, false, false, Driver::Classic),
-            ["--timeout", "360", "--json"]
+            run_flags(21600, false, false, Driver::Lean, "main"),
+            ["--timeout", "360", "--json", "--base", "main"]
         );
-        assert_eq!(run_flags(1, false, false, Driver::Classic)[1], "1");
-        assert_eq!(run_flags(61, false, false, Driver::Classic)[1], "2");
         assert_eq!(
-            run_flags(60, true, true, Driver::Classic),
-            ["--timeout", "1", "--json", "--restart", "--continue-pr"]
+            run_flags(21600, false, false, Driver::Lean, "v2"),
+            ["--timeout", "360", "--json", "--base", "v2"]
+        );
+        assert_eq!(
+            run_flags(60, false, true, Driver::Lean, "v2"),
+            ["--timeout", "1", "--json", "--continue-pr"]
+        );
+        assert_eq!(run_flags(1, false, false, Driver::Lean, "main")[1], "1");
+        assert_eq!(run_flags(61, false, false, Driver::Lean, "main")[1], "2");
+        assert_eq!(
+            run_flags(60, true, true, Driver::Lean, "main"),
+            ["--timeout", "1", "--json", "--continue-pr"]
         );
     }
 
     #[test]
-    fn a_lean_restart_passes_no_restart_flag() {
-        // work-lean takes no --restart, and every cycle is a fresh clone, so a
-        // lean run has no state file to discard.
+    fn a_restart_passes_no_restart_flag() {
+        // Every cycle is a fresh clone, so a lean run has no finished record
+        // for --restart to supersede.
         assert_eq!(
-            run_flags(21600, true, false, Driver::Lean),
-            ["--timeout", "360", "--json"]
+            run_flags(21600, true, false, Driver::Lean, "main"),
+            ["--timeout", "360", "--json", "--base", "main"]
         );
+        // A refresh still asks for --continue-pr, which the image's answer
+        // then takes or refuses.
         assert_eq!(
-            run_flags(21600, true, false, Driver::Classic),
-            ["--timeout", "360", "--json", "--restart"]
-        );
-        // A lean refresh still asks for --continue-pr, which the image's
-        // answer then takes or refuses.
-        assert_eq!(
-            run_flags(60, true, true, Driver::Lean),
+            run_flags(60, true, true, Driver::Lean, "main"),
             ["--timeout", "1", "--json", "--continue-pr"]
         );
     }
@@ -2374,6 +2470,7 @@ pub(crate) mod tests {
             console: String::new(),
             writes: |_, _, _| Err(tehas_ports::Outcome::NotFound),
             handles: crate::apply::world::handles,
+            site: || Err(tehas_ports::Outcome::NotFound),
             served: true,
         };
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
@@ -2449,16 +2546,14 @@ pub(crate) mod tests {
                 "/nonexistent",
                 nowhere
             ),
-            Some(78)
+            Some((78, String::new()))
         );
-        // The log of a check the host could not run wrote no words of its own,
-        // so it names no fault: a filesystem fault is no refusal of a push, and
-        // no file is left to make the host look unable to push.
-        assert_eq!(preflight_line(nowhere), "");
+        // It names no fault: a filesystem fault is no refusal of a push, and no file is left
+        // to make the host look unable to push.
         let d = tehas_core::testdir::TestDir::new("push-fault-unmade");
         fs::create_dir_all(Home::new(d.path()).state_dir()).unwrap();
         fs::write(d.join(PUSH_FAULT), "a fault of an earlier start\n").unwrap();
-        push_fault(d.path(), 7, &preflight_line(nowhere), None, None);
+        push_fault(d.path(), 7, "", None, None);
         assert_eq!(
             fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end(),
             "a fault of an earlier start"
@@ -2484,9 +2579,17 @@ pub(crate) mod tests {
                 1,
                 "Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
             ),
+            (
+                1,
+                "failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct",
+            ),
+            (
+                1,
+                "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock",
+            ),
             (124, "timeout: failed to run command 'docker'"),
         ] {
-            assert_eq!(could_not_run(rc, line), Some(78), "{rc} {line}");
+            assert_eq!(could_not_run(rc, line.as_bytes()), Some(78), "{rc} {line}");
         }
         for (rc, line) in [
             (128, "fatal: could not read from remote repository"),
@@ -2494,11 +2597,13 @@ pub(crate) mod tests {
                 1,
                 "remote: Permission to acme/widget denied to acme-app[bot].",
             ),
+            // git's own words of a refusal that names docker further on.
+            (1, "fatal: failed to connect to the docker API at h"),
             (124, ""),
             (137, ""),
             (3, ""),
         ] {
-            assert_eq!(could_not_run(rc, line), None, "{rc} {line}");
+            assert_eq!(could_not_run(rc, line.as_bytes()), None, "{rc} {line}");
         }
     }
 
@@ -2510,27 +2615,17 @@ pub(crate) mod tests {
         let _env = fault_env();
         use std::os::unix::fs::PermissionsExt;
         let d = tehas_core::testdir::TestDir::new("push-fault");
-        let preflight = d.join("logs/work-7.preflight");
-        fs::create_dir_all(d.join("logs")).unwrap();
         fs::create_dir_all(Home::new(d.path()).token_dir(tehas_core::home::TokenDir::App)).unwrap();
         fs::write(
             Home::new(d.path()).state(State::BotLogin),
             "acme-app[bot]\n",
         )
         .unwrap();
-        fs::write(
-            &preflight,
-            "\nremote: Permission to acme/widget denied to acme-app[bot].\n",
-        )
-        .unwrap();
-        push_fault(d.path(), 7, &preflight_line(&preflight), None, None);
+        push_fault(d.path(), 7, "denied to (rest hidden)", None, None);
         let file = d.join(PUSH_FAULT);
         let v: Value = serde_json::from_str(fs::read_to_string(&file).unwrap().trim_end()).unwrap();
         assert_eq!(v["login"], "acme-app[bot]");
-        assert_eq!(
-            v["line"],
-            "remote: Permission to acme/widget denied to acme-app[bot]."
-        );
+        assert_eq!(v["line"], "denied to (rest hidden)");
         let at = v["at"].as_str().unwrap();
         assert!(tehas_core::time::from_iso(at).is_some(), "{at}");
         assert_eq!(
@@ -2552,40 +2647,26 @@ pub(crate) mod tests {
         std::env::set_var("TEHAS_REPO", "acme/widget");
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
         let d = tehas_core::testdir::TestDir::new("push-fault-no-attempt");
-        let preflight = d.join("work-7.preflight");
-        fs::write(&preflight, "fatal: could not read from remote repository\n").unwrap();
-        push_fault(d.path(), 7, &preflight_line(&preflight), None, None);
+        push_fault(d.path(), 7, "denied to (rest hidden)", None, None);
         let v: Value =
             serde_json::from_str(fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end())
                 .unwrap();
-        assert_eq!(v["line"], "fatal: could not read from remote repository");
+        assert_eq!(v["line"], "denied to (rest hidden)");
         assert!(!Home::new(d.path()).cycles_dir().exists());
         std::env::remove_var("TEHAS_REPO");
     }
 
-    #[test]
-    fn the_fault_line_is_the_first_that_says_something_and_is_masked() {
-        assert_eq!(fault_line(b"\n\n  \n"), "");
-        assert_eq!(fault_line(b""), "");
-        assert_eq!(fault_line(b"one\ntwo\n"), "one");
-        // A token in git's words never reaches the host's file: its shape is
-        // hidden, as the mask of the host hides it.
-        assert_eq!(
-            fault_line(b"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"),
-            "ghp_***"
-        );
-    }
-
     /// A made-up secret of two lines is hidden before the first line is taken.
     #[test]
-    fn a_secret_of_two_lines_leaves_no_half_in_the_fault_line() {
-        let name = "prepare::tests::a_secret_of_two_lines_leaves_no_half_in_the_fault_line";
+    fn a_secret_of_two_lines_leaves_no_half_in_the_hosts_own_line() {
+        let name = "prepare::tests::a_secret_of_two_lines_leaves_no_half_in_the_hosts_own_line";
         let secret = "first-half-4417\nsecond-half-9026";
         if !crate::testenv::has_secret(name, secret) {
             return;
         }
-        let said = fault_line(format!("\nfatal: {secret} refused\nmore\n").as_bytes());
-        assert_eq!(said, "fatal: *** refused");
+        let said = format!("\ndocker: {secret} refused\nmore\n");
+        let line = sandbox::host_refused(said.as_bytes(), 1);
+        assert_eq!(line.as_deref(), Some("docker: *** refused"));
     }
 
     /// The two environment names the bot answer reads, held against the
@@ -2684,70 +2765,287 @@ pub(crate) mod tests {
         assert!(stop.came());
     }
 
-    #[test]
-    fn a_tree_moved_aside_replaces_the_one_before_it() {
-        let d = tehas_core::testdir::TestDir::new("prepare");
-        fs::create_dir_all(d.join("w")).unwrap();
-        fs::write(d.join("w/new"), "x").unwrap();
-        fs::create_dir_all(d.join("w.before-retry")).unwrap();
-        fs::write(d.join("w.before-retry/old"), "x").unwrap();
-        let tree = d.join("w");
-        assert!(aside(tree.to_str().unwrap()));
-        assert!(!tree.exists());
-        assert!(d.join("w.before-retry/new").exists());
-        assert!(!d.join("w.before-retry/old").exists());
-        assert!(aside(tree.to_str().unwrap()));
-        assert!(d.join("w.before-retry/new").exists());
+    /// A host whose issue 7 has these trees, each with a file of its name in it, and a
+    /// docker that names no container.
+    fn with_trees(name: &str, trees: &[&str]) -> tehas_core::testdir::TestDir {
+        let d = tehas_core::testdir::TestDir::new(name);
+        fs::create_dir_all(Home::new(d.path()).cycles_dir()).unwrap();
+        tehas_core::testing::write_exe(d.join(tehas_core::testing::DOCKER_BIN), "#!/bin/sh\n")
+            .unwrap();
+        fs::create_dir_all(d.join("work")).unwrap();
+        for tree in trees {
+            fs::create_dir_all(d.join("work").join(tree)).unwrap();
+            fs::write(d.join("work").join(tree).join(format!("{tree}.txt")), "x").unwrap();
+        }
+        d
     }
 
-    /// The workspace of a cycle that ran, then the start after it: whether
-    /// that start ran its container, and what is left under each name.
-    #[test]
-    fn a_start_that_never_ran_puts_back_the_workspace_it_moved_aside() {
-        for (ran, at_tree, beside) in [(false, "finished", None), (true, "clone", Some("finished"))]
-        {
-            let d = tehas_core::testdir::TestDir::new("prepare-aside");
-            let tree = d.join("w");
-            let tree = tree.to_str().unwrap();
-            fs::create_dir_all(d.join("w")).unwrap();
-            fs::write(d.join("w/finished"), "x").unwrap();
-            let mut set = Aside::default();
-            assert!(set.take(tree));
-            fs::create_dir_all(d.join("w")).unwrap();
-            fs::write(d.join("w/clone"), "x").unwrap();
-            if ran {
-                set.started();
-            } else {
-                drop(set);
-            }
-            assert!(d.join("w").join(at_tree).exists(), "{ran}");
-            let other = if at_tree == "clone" {
-                "finished"
-            } else {
-                "clone"
-            };
-            assert!(!d.join("w").join(other).exists(), "{ran}");
-            match beside {
-                Some(f) => assert!(d.join("w.before-retry").join(f).exists(), "{ran}"),
-                None => assert!(!d.join("w.before-retry").exists(), "{ran}"),
-            }
+    /// A start at `now` with its clone made.
+    fn starting(d: &tehas_core::testdir::TestDir, now: u64) -> Starting {
+        let work = d.join("work/w").display().to_string();
+        let folders = Folders::of(&work, "", 7);
+        let (clone, aside) = folders.of_a_start(now);
+        fs::create_dir_all(&clone).unwrap();
+        fs::write(clone.join(format!("clone-{now}")), "x").unwrap();
+        Starting {
+            docker: d
+                .join(tehas_core::testing::DOCKER_BIN)
+                .display()
+                .to_string(),
+            issue: 7,
+            folders,
+            lock: Home::new(d.path()).cycle_note(7, Note::Lock),
+            clone,
+            aside,
         }
     }
 
+    /// The files of the works that stand, wherever.
+    fn works(d: &tehas_core::testdir::TestDir) -> Vec<String> {
+        let trees = fs::read_dir(d.join("work")).unwrap().flatten();
+        let files = trees.flat_map(|t| fs::read_dir(t.path()).unwrap().flatten());
+        let names = files.map(|f| f.file_name().into_string().unwrap());
+        let mut all: Vec<String> = names.filter(|n| n.ends_with(".txt")).collect();
+        all.sort();
+        all
+    }
+
+    /// Cut off behind any of its steps, twice over, and then a start that gets through:
+    /// every tree still stands, and the older of an older version has the lower time.
     #[test]
-    fn a_start_that_moved_nothing_aside_keeps_its_clone() {
-        let d = tehas_core::testdir::TestDir::new("prepare-aside-none");
-        fs::create_dir_all(d.join("w")).unwrap();
-        fs::write(d.join("w/clone"), "x").unwrap();
-        let tree = d.join("nothing-yet");
-        let mut set = Aside::default();
-        assert!(set.take(tree.to_str().unwrap()));
-        fs::create_dir_all(&tree).unwrap();
+    fn a_start_that_is_cut_off_behind_any_step_loses_no_tree() {
+        let older = ["w-7.before-retry", "w-7.before-retry.old"];
+        for trees in [
+            vec!["w-7"],
+            vec!["w-7", older[0], older[1]],
+            vec![older[0], older[1]],
+            vec!["w-7", "w-7.before-retry.5"],
+            vec![],
+        ] {
+            let mut cuts = 0;
+            for first in 0.. {
+                let mut second = 0;
+                loop {
+                    let d = with_trees("prepare-cut", &trees);
+                    let lock = Home::new(d.path()).cycle_note(7, Note::Lock);
+                    let _held = lock::try_lock(&lock).unwrap().unwrap();
+                    let before = works(&d);
+                    // At first the workspace is on record as that of the last cycle.
+                    let ws = d.join("work/w-7");
+                    if ws.exists() {
+                        issue_folders::last_start_has(&lock, &ws);
+                    }
+                    let cut = |at, now| {
+                        issue_folders::begin(&lock).unwrap();
+                        let set = starting(&d, now);
+                        let was = crate::cut::tests::off_at(at, || set.take_place().unwrap());
+                        // A process that is killed drops nothing.
+                        std::mem::forget(set);
+                        assert_eq!(works(&d), before, "{trees:?}, cut at {at} of {now}");
+                        was
+                    };
+                    let one = cut(first, 100);
+                    let two = cut(second, 200);
+                    cuts += usize::from(one) + usize::from(two);
+                    // A person's stop right behind the cut finds whose the tree is.
+                    if second % 2 == 1 {
+                        let set = starting(&d, 250);
+                        let right = set.right().unwrap();
+                        let ws = set.folders.workspace();
+                        right.remove_tree(ws, Ground::Stopped).unwrap();
+                        assert!(!ws.exists());
+                        assert_eq!(works(&d), before, "{trees:?}: a stop behind {second}");
+                    }
+                    starting(&d, 300).take_place().unwrap();
+                    assert_eq!(works(&d), before, "{trees:?}");
+                    assert!(d.join("work/w-7/clone-300").exists());
+                    let all = Folders::of(&d.join("work/w").display().to_string(), "", 7);
+                    let aside = all.aside().unwrap();
+                    assert!(aside.iter().all(|a| a.at.is_some()), "{aside:?}");
+                    let at = |file: &str| {
+                        let held = aside.iter().find(|a| a.path.join(file).exists());
+                        held.and_then(|a| a.at)
+                    };
+                    if trees.contains(&older[1]) {
+                        let old = at("w-7.before-retry.old.txt").unwrap();
+                        assert!(old < at("w-7.before-retry.txt").unwrap());
+                    }
+                    if !two {
+                        break;
+                    }
+                    second += 1;
+                }
+                if !crate::cut::tests::off_at(first, || {
+                    let d = with_trees("prepare-steps", &trees);
+                    let _held = lock::try_lock(&Home::new(d.path()).cycle_note(7, Note::Lock));
+                    starting(&d, 100).take_place().unwrap();
+                }) {
+                    break;
+                }
+            }
+            assert!(cuts > 5, "{trees:?}: {cuts}");
+        }
+    }
+
+    /// A person who reads the line can still stop the start and copy the work: it is said
+    /// while the work stands where it was.
+    #[test]
+    fn a_start_says_where_the_last_workspace_goes_before_it_goes() {
+        let d = with_trees("prepare-tells", &["w-7"]);
+        let _held = lock::try_lock(&Home::new(d.path()).cycle_note(7, Note::Lock));
+        let (ws, aside) = (d.join("work/w-7"), d.join("work/w-7.before-retry.100"));
+        let mut told = Vec::new();
+        let set = starting(&d, 100);
+        set.taking_place(&mut |line| {
+            assert!(ws.join("w-7.txt").exists() && !aside.exists(), "{line}");
+            told.push(line.to_string());
+        })
+        .unwrap();
+        let (from, to) = (ws.display(), aside.display());
+        let line = format!("tehas work: what the last cycle left at {from} goes to {to}");
+        assert_eq!(told, [line]);
+        assert!(aside.join("w-7.txt").exists());
+    }
+
+    /// A move that fails: the words name where the work is then, and it is there.
+    #[test]
+    fn a_move_that_fails_says_where_the_work_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = with_trees("prepare-move-fails", &["w-7"]);
+        let _held = lock::try_lock(&Home::new(d.path()).cycle_note(7, Note::Lock));
+        let work = d.join("work");
+        let mode = |m| fs::set_permissions(&work, fs::Permissions::from_mode(m)).unwrap();
+        let set = starting(&d, 100);
+        mode(0o555);
+        let root = fs::write(work.join("probe"), "").is_ok();
+        if !root {
+            let why = set.take_place().unwrap_err();
+            assert!(
+                why.ends_with("is at: ") || why.ends_with("/work/w-7"),
+                "{why}"
+            );
+            assert!(work.join("w-7/w-7.txt").exists(), "{why}");
+        }
+        mode(0o755);
+        // The clone is gone, so the second move cannot be made.
+        fs::remove_dir_all(&set.clone).unwrap();
+        let why = set.take_place().unwrap_err();
+        assert!(why.ends_with("/work/w-7.before-retry.100"), "{why}");
+        assert!(work.join("w-7.before-retry.100/w-7.txt").exists());
+    }
+
+    /// No container runs in a workspace that could not be put on record: a stop would
+    /// take what it left for the work of a cycle before, and never the other way.
+    #[test]
+    fn a_workspace_that_cannot_be_put_on_record_is_an_error_and_is_kept() {
+        let d = with_trees("prepare-no-record", &["w-7"]);
+        let cycles = Home::new(d.path());
+        let _held = lock::try_lock(&cycles.cycle_note(7, Note::Lock));
+        fs::create_dir_all(cycles.cycle_note(7, Note::Tree).join("in")).unwrap();
+        let set = starting(&d, 100);
+        let why = set.take_place().unwrap_err();
+        assert!(why.contains("on record"), "{why}");
+        let went = set.right().unwrap();
+        let went = went.remove_tree(set.folders.workspace(), Ground::Stopped);
+        assert!(matches!(went, Ok(Went::Aside(_))), "{went:?}");
+        assert_eq!(works(&d), ["w-7.txt"]);
+    }
+
+    /// The push check or the install of a start may outlive it and still write in the
+    /// clone: it goes only when docker has no such container any more.
+    #[test]
+    fn a_clone_stays_while_a_helper_of_its_start_is_there() {
+        let d = with_trees("prepare-helper", &[]);
+        let docker = d.join(tehas_core::testing::DOCKER_BIN);
+        let lists = |names: &str| {
+            let shows = tehas_core::testing::docker_shows("$(dirname \"$0\")/work/w-7");
+            let body = format!("#!/bin/sh\n{shows}[ \"$1\" != ps ] || echo '{names}'\n");
+            tehas_core::testing::write_exe(&docker, body).unwrap();
+        };
+        lists("tehas-prepare-7-41");
+        let set = starting(&d, 100);
+        let clone = set.clone.clone();
         drop(set);
-        assert!(tree.exists());
-        assert!(d.join("w/clone").exists());
-        let tree = d.join("w");
-        assert!(!put_back(tree.to_str().unwrap()));
-        assert!(d.join("w/clone").exists());
+        assert!(clone.join("clone-100").exists());
+        // That of another issue holds nothing.
+        lists("tehas-prepare-71-41");
+        drop(starting(&d, 200));
+        assert!(!d.join("work/w-7.starting.200").exists());
+    }
+
+    /// A container of the push check or the install that outlived its start would go on
+    /// in the workspace, so nothing is moved while docker names one.
+    #[test]
+    fn nothing_moves_while_a_helper_of_a_start_is_left() {
+        let d = with_trees("prepare-helper", &["w-7"]);
+        let _held = lock::try_lock(&Home::new(d.path()).cycle_note(7, Note::Lock));
+        let set = starting(&d, 100);
+        for (folder, says) in [
+            (
+                "$(dirname \"$0\")/work/w-7",
+                "tehas-prepare-7-41 is still there",
+            ),
+            ("/other/work/w-7", "is not this factory's"),
+        ] {
+            let shows = tehas_core::testing::docker_shows(folder);
+            let body = format!("#!/bin/sh\n{shows}[ $1 != ps ] || echo tehas-prepare-7-41\necho $* >>\"$0.calls\"\n");
+            tehas_core::testing::write_exe(&set.docker, body).unwrap();
+            let why = set.take_place().unwrap_err();
+            assert!(why.contains(says), "{why}");
+        }
+        let calls = fs::read_to_string(format!("{}.calls", set.docker)).unwrap();
+        // That of another factory is not ended.
+        assert_eq!(calls.matches("rm -f").count(), 1, "{calls}");
+        assert!(d.join("work/w-7/w-7.txt").exists());
+        let says = "#!/bin/sh\n[ $1 != ps ] || echo tehas-prepare-71-41\n";
+        tehas_core::testing::write_exe(&set.docker, says).unwrap();
+        set.take_place().unwrap();
+        assert!(d.join("work/w-7/clone-100").exists());
+    }
+
+    /// What a cycle may merge is what its start settled, never what a file
+    /// that is missing or says something else would have it; and its own are
+    /// the pull request it continues and those its earlier attempts opened.
+    #[test]
+    fn what_a_cycle_may_merge_is_what_its_start_settled() {
+        let d = tehas_core::testdir::TestDir::new("prepare-merging");
+        fs::create_dir_all(Home::new(d.path()).cycles_dir()).unwrap();
+        let file = d.join("prepared");
+        let at = |text: &str| {
+            fs::write(&file, text).unwrap();
+            merging(d.path(), 7, &file, "main")
+        };
+        let into = Merging::Into(tehas_ports::Branch::new("main").unwrap());
+        let both = r#"{"merging": {"setting": true, "file": true}, "continues": {"pr": 40}}"#;
+        assert_eq!(at(both), (into.clone(), BTreeSet::from([40])));
+
+        opened_changes::add(d.path(), 7, 50).unwrap();
+        opened_changes::add(d.path(), 8, 51).unwrap();
+        assert_eq!(at(both), (into, BTreeSet::from([40, 50])));
+        for (text, why) in [
+            (
+                r#"{"merging": {"setting": false, "file": true}}"#,
+                Why::MergeSetting,
+            ),
+            (
+                r#"{"merging": {"setting": true, "file": false}}"#,
+                Why::MergeFile,
+            ),
+            (
+                r#"{"merging": {"setting": "1", "file": "true"}}"#,
+                Why::MergeBoth,
+            ),
+            ("{}", Why::MergeBoth),
+            ("not json", Why::MergeBoth),
+        ] {
+            let got = at(text);
+            assert_eq!(got, (Merging::No(why), BTreeSet::from([50])), "{text}");
+        }
+
+        fs::write(opened_changes::path(d.path(), 7), "[").unwrap();
+        assert_eq!(at(both).1, BTreeSet::from([40]));
+        fs::remove_file(&file).unwrap();
+        let none = merging(d.path(), 7, &file, "main");
+        assert_eq!(none, (Merging::No(Why::MergeBoth), BTreeSet::new()));
     }
 }

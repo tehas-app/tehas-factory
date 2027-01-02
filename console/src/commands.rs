@@ -10,7 +10,6 @@
 //!   console tehas preview [--json]
 //!   console tehas pause [--reason TEXT]
 //!   console tehas analytics copy --to <file> [--json]
-//!   console tehas top [--once | --json] [--every <seconds>]
 //!   console tehas api [--json]
 //!   console tehas labels
 //!   console tehas host-message [list] [--json] | set <id> ... | clear <id>
@@ -27,14 +26,18 @@
 //!   console tehas dev <arguments>
 //!   console tehas dev-login "Name <email>" [-- <pi arguments>]
 //!   console tehas plugin [--json]
+//!   console tehas read-key make|list|remove ...
+//!   console tehas read-cert show|make|switch ...
+//!   console tehas read confirm
 //!   console tehas remote offers|take|download|token|check-in|result|stopped ...
 //!   console tehas|tehasbot mcp serve|key
+//!   console tehasbot read serve
 //!   console tehasbot health
 //!   console tehasbot status
 //!   console tehasbot adapter-token [--cycle | --session | --lend | --read | --release] [--check]
 //!   console tehasbot git-credential get|store|erase
 //!
-//! status, disk, top and mcp key need no settings, and dev loads its own. The
+//! status, disk and mcp key need no settings, and dev loads its own. The
 //! rest run under `console run` (src/run.rs), which first asks [`check`] with the
 //! same words: an argument that cannot be right is 64 with the usage, whatever
 //! the settings hold, and only then are they loaded. [`required`] then names the
@@ -48,8 +51,8 @@
 
 use crate::{
     answer, api, blockers, clean, console, dev, disk, epics, export, freeze, github, health,
-    history, holds, host_message, labels, mcp, order, preview, question, queue, remote, start,
-    state, status, stop, top, wake,
+    history, holds, host_message, labels, mcp, order, preview, question, queue, read_cert, remote,
+    start, state, status, stop, wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -231,13 +234,15 @@ pub fn tehas(given: &[String]) -> u8 {
         "question" => question::main(rest),
         "pause" => flag(pause_words(rest)),
         "analytics" => analytics(rest),
-        "top" => top::view(rest),
         "console" => console::main(rest),
         "api" => api::main(rest),
         "labels" => labels::main(rest),
         // The verbs that need no settings; the others come by `run`.
         "plugin" => plugin(rest, "", "bash"),
         "host-message" => host_message::main(rest),
+        "read-cert" => read_cert::main(rest),
+        "read-key" => tehas_ops::read_key::main(rest),
+        "read" => read_cert::confirm::main(rest),
         "remote" => remote::main(rest),
         "resume" => holds::resume(rest),
         "drain" => holds::drain(rest),
@@ -255,6 +260,8 @@ pub fn tehas(given: &[String]) -> u8 {
         // The dead writes verb keeps its frozen answer under the old group:
         // the plain words, 1 (api/frozen-2.x.txt).
         "github" if rest.first().map(String::as_str) == Some("writes") => refuses_writes(),
+        // The dead screen keeps its name, whatever words follow it.
+        "top" => shows_nothing(),
         _ => {
             eprintln!("console tehas: no such command: {command}");
             64
@@ -274,11 +281,22 @@ fn refuses_writes() -> u8 {
     exit::FAILED
 }
 
+/// The line `tehas top` answers with, as the frozen list promises: the
+/// command draws nothing, and says what shows the same (api/frozen-2.x.txt,
+/// exit 0).
+const TOP_NOTICE: &str = "this command shows nothing any more, and its name goes in 3.0: tehas status shows the factory, its queue and its cycles, tehas console <issue> one cycle, and the system's own top the load of the host";
+
+pub fn shows_nothing() -> u8 {
+    eprintln!("tehas top: {TOP_NOTICE}");
+    exit::OK
+}
+
 pub fn tehasbot(given: &[String]) -> u8 {
     match given.first().map(String::as_str) {
         Some("health") => health::loaded(),
         Some("status") => queue::main(),
         Some("mcp") => mcp::main(&given[1..]),
+        Some("read") => tehas_ops::read_serve::main(&given[1..]),
         Some("adapter-token") => github::main(&given[1..]),
         Some("git-credential") => github::git_credential(&given[1..]),
         // The 2.1 word answers as the new verb does; the route said its notice (front.rs).
@@ -287,7 +305,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("github-writes") => refuses_writes(),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --lend | --read | --release] [--check] | git-credential get|store|erase"
+                "console tehasbot: usage: health | status | mcp | read | adapter-token [--cycle | --session | --lend | --read | --release] [--check] | git-credential get|store|erase"
             );
             64
         }
@@ -369,6 +387,7 @@ pub fn check(given: &[String]) -> u8 {
         ["tehas", "order"] => order::words(rest).map(|_| ()),
         ["tehas", "blockers"] => blockers::words(rest).map(|_| ()),
         ["tehas" | "tehasbot", "mcp"] => mcp::words(rest).map(|_| ()),
+        ["tehasbot", "read"] => tehas_ops::read_serve::words(rest),
         ["tehas", "start"] => start::words(rest).map(|_| ()),
         ["tehas", "answer"] => answer::words(rest).map(|_| ()),
         ["tehas", "question"] => question::words(rest).map(|_| ()),
@@ -515,6 +534,9 @@ pub fn text(command: &str) -> Option<&'static str> {
         "preview" => include_str!("usage/preview.txt"),
         // The dispatcher's own text, which `tehasbot refresh --help` prints.
         "refresh" => include_str!("../dispatch/src/usage/refresh.txt"),
+        "read" => include_str!("usage/read.txt"),
+        "read-cert" => include_str!("usage/read-cert.txt"),
+        "read-key" => include_str!("usage/read-key.txt"),
         "remote" => include_str!("usage/remote.txt"),
         "resume" => include_str!("usage/resume.txt"),
         "setup" => include_str!("usage/setup.txt"),
@@ -522,7 +544,6 @@ pub fn text(command: &str) -> Option<&'static str> {
         "status" => include_str!("usage/status.txt"),
         "stop" => stop::USAGE,
         "thaw" => freeze::THAW_USAGE,
-        "top" => include_str!("usage/top.txt"),
         "update" => include_str!("usage/update.txt"),
         "version" => include_str!("usage/version.txt"),
         "wake" => include_str!("usage/wake.txt"),
@@ -1152,6 +1173,52 @@ mod tests {
         assert_eq!(
             required(&words(&["tehas", "work", "7"])),
             required(&words(&["tehas", "plan"]))
+        );
+    }
+
+    /// The adapter examples in the plugin help name the release's pin.
+    #[test]
+    fn the_plugin_usage_adapter_examples_follow_the_release_pin() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the console crate has a repository parent");
+        let pin_text = std::fs::read_to_string(root.join(tehas_core::features::ADAPTER_PIN_FILE))
+            .expect("the release carries its adapter pin");
+        let pin =
+            tehas_core::features::AdapterPin::parse(&pin_text).expect("the adapter pin parses");
+        let usage = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/usage/plugin.txt"),
+        )
+        .expect("the plugin usage is readable");
+        assert_eq!(text("plugin"), Some(usage.as_str()));
+
+        let json = usage
+            .lines()
+            .find(|line| line.trim_start().starts_with("{\"api\":"))
+            .expect("the usage carries its JSON example");
+        let listed: serde_json::Value =
+            serde_json::from_str(json.trim()).expect("the JSON example parses");
+        let adapter = listed["plugins"]
+            .as_array()
+            .expect("the JSON example lists plugins")
+            .iter()
+            .find(|plugin| plugin["kind"] == "adapter")
+            .expect("the JSON example has an adapter row");
+        assert_eq!(adapter["tag"].as_str(), Some(pin.tag.as_str()));
+        assert_eq!(adapter["commit"].as_str(), Some(pin.commit.as_str()));
+        assert_eq!(adapter["asset_sha256"].as_str(), Some(pin.asset.as_str()));
+        assert_eq!(
+            adapter["component_sha256"].as_str(),
+            Some(pin.component.as_str())
+        );
+
+        let row = usage
+            .lines()
+            .find(|line| line.trim_start().starts_with("github") && line.contains(" adapter "))
+            .expect("the usage carries its adapter row");
+        assert!(
+            row.contains(&format!("adapter {}@{}", pin.tag, pin.commit)),
+            "the adapter row names another release: {row}"
         );
     }
 

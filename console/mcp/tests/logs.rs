@@ -5,7 +5,9 @@ use common::SESSIONS_SHAPE;
 
 use flate2::read::GzDecoder;
 use mcp::keys::{parse_keys, Setting};
-use mcp::logs::{acquire, base64, masked, search, MATCHES_MAX, PLAIN_MAX, SEARCH_BYTES_MAX};
+use mcp::logs::{
+    acquire, base64, masked, search, Searched, MATCHES_MAX, PLAIN_MAX, SEARCH_BYTES_MAX,
+};
 use mcp::rpc::{handle, Request};
 use mcp::tools::{call, Dirs, Output, ToolError};
 use serde_json::{json, Value};
@@ -18,7 +20,7 @@ use tehas_core::time::{iso, now};
 // The number of logs being sent is one for the process: the tests take turns.
 static TURN: Mutex<()> = Mutex::new(());
 
-fn turn() -> MutexGuard<'static, ()> {
+pub fn turn() -> MutexGuard<'static, ()> {
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -249,8 +251,8 @@ impl Search {
             .iter()
             .filter_map(|r| mcp::snapshot::Session::from_line(r.to_string().as_bytes()))
             .collect();
-        match search(&self.dirs, &rows, text, files, limit, byte_cap) {
-            Ok((found, next)) => {
+        match search(&self.dirs, &rows, text, files, limit, byte_cap).map_err(ToolError::from) {
+            Ok(Searched { found, next, whole }) => {
                 let found: Vec<Value> = found
                     .iter()
                     .map(|f| {
@@ -262,7 +264,7 @@ impl Search {
                         })
                     })
                     .collect();
-                let mut o = json!({"matches": found});
+                let mut o = json!({"matches": found, "whole": whole});
                 if let Some(n) = next {
                     o["next"] = json!({"id": n.id, "file": n.word, "offset": n.offset});
                 }
@@ -584,8 +586,7 @@ fn last_line_without_newline() {
         .unwrap()
         .to_string();
     assert!(!text.contains(&token()), "{text}");
-    assert!(text.starts_with("first\nlast ghp_"), "{text}");
-    assert!(!text.ends_with('\n'));
+    assert_eq!(text, "first\n***");
     let path = env.dirs.logs.join(transcript(7));
     assert_eq!(masked(&path).unwrap(), text);
 }
@@ -777,7 +778,7 @@ fn the_size_of_a_log_that_is_not_utf8_counts_what_is_sent() {
 #[test]
 fn the_size_counts_no_newline_the_log_does_not_end_with() {
     let _t = turn();
-    assert_eq!(size_of(&sized("sizelast", b"first\nlast")), 10);
+    assert_eq!(size_of(&sized("sizelast", b"first\nlast")), 9);
 }
 
 #[test]
@@ -991,6 +992,31 @@ fn arguments_are_checked() {
     let out = env.plain(json!({"file": "transcript", "offset": 11}));
     assert_eq!(out["text"], "");
     assert!(out.get("next").is_none());
+}
+
+/// A second log is masked while the first answer is still being sent.
+#[test]
+fn an_answer_that_is_being_sent_holds_no_turn() {
+    use mcp::tools::{answer, Call};
+    let _t = turn();
+    let env = Env::new("sent", "work", 7, &[("transcript", &transcript(7), b"t\n")]);
+    let asks = [
+        ("factory_log", json!({"id": env.id(), "file": "transcript"})),
+        ("factory_search", json!({"ids": [env.id()], "text": "none"})),
+    ];
+    let asks = asks.map(|(tool, args)| Call::read(tool, &args.into()).unwrap());
+    for first in &asks {
+        let (_, sending) = answer(&env.dirs, first).unwrap();
+        assert!(sending.is_some());
+        std::thread::scope(|all| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let (dirs, second) = (&env.dirs, &asks[0]);
+            all.spawn(move || tell.send(answer(dirs, second).is_ok()));
+            let got = told.recv_timeout(std::time::Duration::from_secs(20));
+            drop(sending);
+            assert_eq!(got, Ok(true));
+        });
+    }
 }
 
 #[test]
@@ -1525,6 +1551,188 @@ fn a_search_spans_the_sessions_it_is_given() {
     let on = env.rest(&r, "hit", &stopped["next"]);
     assert_eq!(on["matches"].as_array().unwrap().len(), 1, "{on}");
     assert_eq!(on["matches"][0]["id"], id_of(&b), "{on}");
+}
+
+// Harm: a search that ran out of bytes reads as one that found nothing.
+#[test]
+fn a_search_is_whole_only_when_it_read_all_the_logs() {
+    let _t = turn();
+    let (a, b) = (
+        record("work", 7, &[("transcript", &transcript(7))]),
+        record("work", 8, &[("transcript", &transcript(8))]),
+    );
+    let long = format!("{}\nneedle\n", "x ".repeat(150));
+    let env = Search::new(
+        "whole",
+        &[a, b],
+        &[
+            (&transcript(7), long.as_bytes()),
+            (&transcript(8), b"needle\nneedle\n"),
+        ],
+    );
+    let r = env.records();
+    let of = |issue: u64| {
+        let r = r.iter().filter(|r| r["issue"] == issue);
+        r.cloned().collect::<Vec<Value>>()
+    };
+    // How many matches, whether it is whole, and whether it can be read on.
+    let says = |out: &Value| {
+        let matches = out["matches"].as_array().unwrap().len();
+        (matches, out["whole"].clone(), out.get("next").is_some())
+    };
+    let most = SEARCH_BYTES_MAX;
+    let all = env.found(&r, "needle", None, MATCHES_MAX, most);
+    assert_eq!(says(&all), (3, json!(true), false), "{all}");
+    let none = env.found(&r, "absent", None, MATCHES_MAX, most);
+    assert_eq!(says(&none), (0, json!(true), false), "{none}");
+    let at_limit = env.found(&of(8), "needle", None, 1, most);
+    assert_eq!(says(&at_limit), (1, json!(false), true), "{at_limit}");
+    let spent = env.found(&of(8), "needle", None, MATCHES_MAX, 7);
+    assert_eq!(says(&spent), (1, json!(false), true), "{spent}");
+    // The cap pays for the line before the place that it reads on from.
+    let next = env.found(&of(7), "x x", None, 1, most)["next"].clone();
+    let nothing = env.rest_of(&of(7), "needle", &next, 100);
+    assert_eq!(says(&nothing), (0, json!(false), false), "{nothing}");
+}
+
+// Harm: the tool says that all was read though the search stopped, or though it
+// passed over a log that the record lists in a way nobody can read.
+#[test]
+fn the_answer_of_the_tool_is_whole_only_when_nothing_was_left() {
+    let _t = turn();
+    let runs = [
+        record("work", 7, &[("transcript", &transcript(7))]),
+        record("work", 8, &[("transcript", &transcript(8))]),
+    ];
+    // Over the 8 MiB of one call, and no line of it matches.
+    let long = format!("{}x\n", "x ".repeat(511)).repeat(9 << 10);
+    let env = Search::new(
+        "whole-served",
+        &runs,
+        &[
+            (&transcript(7), b"needle\nneedle\n"),
+            (&transcript(8), long.as_bytes()),
+        ],
+    );
+    for (ask, whole, next) in [
+        (json!({"issue": 7, "text": "needle"}), true, false),
+        (
+            json!({"issue": 7, "text": "needle", "limit": 1}),
+            false,
+            true,
+        ),
+        (json!({"issue": 8, "text": "needle"}), false, true),
+    ] {
+        let out = env.asked(ask.clone()).unwrap();
+        assert_eq!(out["whole"], whole, "{ask}: {out}");
+        assert_eq!(out.get("next").is_some(), next, "{ask}: {out}");
+    }
+
+    // The search goes line by line, so it would find no such text, though it is there.
+    for text in ["needle\nneedle", "needle\n"] {
+        let why = env.asked(json!({"issue": 7, "text": text})).unwrap_err();
+        assert!(why.to_string().contains("line break"), "{text:?}: {why}");
+    }
+
+    let listed = json!({"word": "transcript", "name": transcript(7), "bytes": 1});
+    for (name, logs, whole) in [
+        ("good", Some(json!([listed])), true),
+        // Its last line has no end yet, as while a cycle writes it.
+        (
+            "unfinished",
+            Some(json!([listed, {"word": "dispatch", "name": "dispatch-work-7.log"}])),
+            false,
+        ),
+        ("none", Some(json!([])), true),
+        ("missing", None, false),
+        ("no-list", Some(json!({"transcript": listed})), false),
+        ("no-object", Some(json!([listed, "err"])), false),
+        (
+            "no-word",
+            Some(json!([listed, {"name": "x", "bytes": 1}])),
+            false,
+        ),
+        (
+            "unknown",
+            Some(json!([listed, {"word": "extra", "name": "x"}])),
+            false,
+        ),
+        // A word of the other kind of session.
+        (
+            "progress",
+            Some(json!([listed, {"word": "progress", "name": "x"}])),
+            false,
+        ),
+    ] {
+        let mut run = record("work", 7, &[]);
+        match logs {
+            Some(logs) => run["logs"] = logs,
+            None => drop(run.as_object_mut().unwrap().remove("logs")),
+        }
+        let id = id_of(&run);
+        let env = Search::new(
+            &format!("whole-{name}"),
+            &[run],
+            &[
+                (&transcript(7), b"needle\n"),
+                ("dispatch-work-7.log", b"a cycle\nstar"),
+            ],
+        );
+        for ask in [
+            json!({"issue": 7, "text": "needle"}),
+            json!({"ids": [id], "text": "needle"}),
+        ] {
+            let out = env.asked(ask.clone()).unwrap();
+            assert_eq!(out["whole"], whole, "{name} {ask}: {out}");
+        }
+    }
+}
+
+// Harm: a run of the issue is passed over, for its record cannot be read, and the
+// answer says that all its logs were searched.
+#[test]
+fn a_search_is_not_whole_past_a_record_that_may_be_of_the_issue() {
+    let _t = turn();
+    let good = record("work", 7, &[("transcript", &transcript(7))]);
+    let odd = |issue: Value| {
+        let mut odd = record("work", 9, &[]);
+        odd.as_object_mut().unwrap().remove("started");
+        odd["issue"] = issue;
+        odd
+    };
+    let timed = |issue: Value| {
+        let mut odd = record("work", 9, &[]);
+        odd["issue"] = issue;
+        odd
+    };
+    for (name, more, whole) in [
+        ("whole-good", None, true),
+        ("whole-other", Some(odd(json!(9))), true),
+        ("whole-same", Some(odd(json!(7))), false),
+        ("whole-unknown", Some(odd(json!("seven"))), false),
+        ("whole-no-object", Some(json!("no record")), false),
+        // One with a time of its own says as little when its issue cannot be read.
+        ("whole-timed-other", Some(timed(json!(9))), true),
+        ("whole-timed-word", Some(timed(json!("7"))), false),
+        ("whole-timed-fraction", Some(timed(json!(7.0))), false),
+        ("whole-timed-null", Some(timed(Value::Null)), false),
+        ("whole-timed-list", Some(timed(json!([7]))), false),
+    ] {
+        let mut records = vec![good.clone()];
+        records.extend(more);
+        let env = Search::new(name, &records, &[(&transcript(7), b"needle\n")]);
+        let out = env.asked(json!({"issue": 7, "text": "needle"})).unwrap();
+        assert_eq!(out["matches"].as_array().unwrap().len(), 1, "{name}");
+        assert_eq!(out["whole"], whole, "{name}: {out}");
+        let id = out["matches"][0]["id"].clone();
+        let named = env.asked(json!({"ids": [id], "text": "needle"})).unwrap();
+        assert_eq!(named["whole"], true, "{name}: {named}");
+    }
+    // A record of another issue behind it takes nothing back.
+    let records = [good, odd(json!(7)), odd(json!(9)), timed(json!(9))];
+    let env = Search::new("whole-two", &records, &[(&transcript(7), b"needle\n")]);
+    let out = env.asked(json!({"issue": 7, "text": "needle"})).unwrap();
+    assert_eq!(out["whole"], false, "{out}");
 }
 
 #[test]
@@ -2089,6 +2297,20 @@ fn a_running_cycles_log_is_read_by_its_issue_or_its_id() {
         "console\n"
     );
     assert_eq!(read(json!({"issue": 9, "file": "dispatch"}))["text"], "d\n");
+    // A line without its end waits for it, and the answer says so.
+    let console = logs.join(format!("work-9-{stamp}.jsonl.console"));
+    let half = &token()[..10];
+    std::fs::write(&console, format!("console\n{half}")).unwrap();
+    let out = read(json!({"id": id, "file": "console"}));
+    assert_eq!(
+        (&out["text"], &out["size"], &out["unfinished"]),
+        (&json!("console\n"), &json!(8), &json!(true))
+    );
+    std::fs::write(&console, format!("console\n{}\n", token())).unwrap();
+    let out = read(json!({"id": id, "file": "console"}));
+    assert!(out.get("unfinished").is_none(), "{out}");
+    assert!(!out.to_string().contains(half), "{out}");
+    std::fs::write(&console, "console\n").unwrap();
     let e = fail(json!({"issue": 9, "file": "err"}));
     assert!(
         e.contains("no err log") && e.contains("transcript, console, dispatch"),
@@ -2135,4 +2357,187 @@ fn a_running_cycles_log_is_read_by_its_issue_or_its_id() {
             "{args}: {e}"
         );
     }
+}
+
+// The logs of one call share its cap by the bytes that are given of them.
+#[test]
+fn the_cap_of_a_search_counts_masked_bytes() {
+    let _t = turn();
+    let plain = |n: usize| format!("{}\n", "plain words of a log, ".repeat(4)).repeat(n);
+    let answer = |value: String| {
+        let first = format!("password={value}\n{}", plain(10));
+        let runs = [7, 8].map(|n| record("work", n, &[("transcript", &transcript(n))]));
+        let env = Search::new(
+            "cap-masked",
+            &runs,
+            &[
+                (&transcript(7), first.as_bytes()),
+                (&transcript(8), plain(100).as_bytes()),
+            ],
+        );
+        env.found(&env.records(), "none", None, MATCHES_MAX, 3000)
+    };
+    let short = answer("k".repeat(8));
+    assert!(short["next"]["offset"].is_u64(), "{short}");
+    assert_eq!(short, answer("k".repeat(900)));
+}
+
+// Harm: a run gives another size of a log than the log itself has.
+#[test]
+fn a_run_gives_the_masked_size_of_each_log() {
+    let _t = turn();
+    let long = format!("password={}\nlast\n", "k".repeat(900));
+    let short = format!("password={}\nlast\n", "k".repeat(8));
+    let (own, err) = (transcript(7), format!("work-7-{STAMP}.jsonl.err"));
+    let run = record(
+        "work",
+        7,
+        &[
+            ("transcript", &own),
+            ("err", &err),
+            ("dispatch", "dispatch-work-7.log"),
+            ("console", "somebody-elses.log"),
+            ("result", &format!("work-7-{STAMP}.jsonl.result.json")),
+        ],
+    );
+    let id = id_of(&run).to_string();
+    let env = Search::new(
+        "run-sizes",
+        &[run],
+        &[
+            (&own, long.as_bytes()),
+            (&err, b""),
+            ("dispatch-work-7.log", b"whole\nnot who"),
+            ("somebody-elses.log", b"of another run\n"),
+        ],
+    );
+    let run = || match call(&env.dirs, "factory_session", &json!({"id": id}).into()) {
+        Ok(Output::Json(v)) => common::conforms("factory_session", v)["session"].clone(),
+        other => panic!("no run: {other:?}"),
+    };
+    let listed = || run()["logs"].clone();
+    let left_out = || run().get("logsLeftOut").cloned();
+    let size = |word: &str| env.plain(&id, json!({"file": word}))["size"].clone();
+    let first = listed();
+    // The log of the console is another run's, and that of the result is gone.
+    let want = json!([
+        {"file": "transcript", "bytes": size("transcript")},
+        {"file": "err", "bytes": 0},
+        {"file": "dispatch", "bytes": 6},
+    ]);
+    assert_eq!(first, want);
+    assert_eq!(left_out(), Some(json!(2)));
+    assert!(first[0]["bytes"].as_u64().unwrap() < 100, "{first}");
+
+    let at = env.dirs.logs.join(&own);
+    std::fs::write(&at, short).unwrap();
+    assert_eq!(listed(), first, "not the size of the masked log");
+    std::fs::write(&at, "another log\n").unwrap();
+    assert_eq!(listed()[0]["bytes"], 12);
+    std::fs::File::create(&at)
+        .and_then(|f| f.set_len(mcp::logs::LOG_MAX + 1))
+        .unwrap();
+    assert_eq!(listed()[0]["file"], "err");
+    assert_eq!(left_out(), Some(json!(3)));
+
+    let mut odd = record("work", 8, &[]);
+    odd["logs"] = json!([{"word": "SECRET", "name": "a", "bytes": 1}]);
+    env.wrote(std::slice::from_ref(&odd));
+    match call(
+        &env.dirs,
+        "factory_session",
+        &json!({"id": id_of(&odd)}).into(),
+    ) {
+        Err(ToolError::File { why, .. }) => {
+            assert!(
+                why.contains("no known word") && !why.contains("SECRET"),
+                "{why}"
+            );
+        }
+        other => panic!("an odd word is passed over: {other:?}"),
+    }
+}
+
+// Harm: a search of many logs that the mask leaves little of goes on past every
+// bound, or it stops and does not say where.
+#[test]
+fn a_search_reads_a_fixed_number_of_logs() {
+    let _t = turn();
+    let most = mcp::logs::SEARCH_LOGS_MAX as i64;
+    let runs: Vec<Value> = (1..=most + 1)
+        .map(|n| record("work", n, &[("transcript", &transcript(n))]))
+        .collect();
+    let answer = |value: usize| {
+        let text = format!("a hit\npassword={}\n", "k".repeat(value));
+        let names: Vec<String> = (1..=most + 1).map(transcript).collect();
+        let logs: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), text.as_bytes()))
+            .collect();
+        let env = Search::new("many-logs", &runs, &logs);
+        let ids = |n: usize| runs[..n].iter().map(id_of).collect::<Vec<_>>();
+        let all = env.searched(json!({"ids": ids(runs.len()), "text": "a hit"}));
+        let fits = env.searched(json!({"ids": ids(runs.len() - 1), "text": "a hit"}));
+        assert_eq!(fits["whole"], true, "{fits}");
+        assert!(fits.get("next").is_none(), "{fits}");
+        assert_eq!(fits["matches"], all["matches"]);
+        all
+    };
+    let all = answer(8);
+    assert_eq!(all["matches"].as_array().unwrap().len() as i64, most);
+    assert_eq!(all["whole"], false);
+    let next = json!({"id": id_of(&runs[most as usize]), "file": "transcript", "offset": 0});
+    assert_eq!(all["next"], next);
+    assert_eq!(all, answer(900));
+}
+
+// Harm: a search whose bytes went on a log that it passed over names a later log as the
+// way on, and the caller never learns that the first one was not read.
+#[test]
+fn a_search_without_bytes_left_names_no_log_to_go_on_with() {
+    let _t = turn();
+    let last = mcp::logs::SEARCH_LOGS_MAX as i64 + 1;
+    let mut runs: Vec<Value> = (1..=last)
+        .map(|n| record("work", n, &[("transcript", &transcript(n))]))
+        .collect();
+    // It goes on behind the cap of the call.
+    runs[0]["searchResume"] = json!({"word": "transcript", "offset": 27});
+    let names: Vec<String> = (1..=last).map(transcript).collect();
+    let text: &[u8] = b"aaaa hit\nbbbb hit\ncccc hit\ndddd hit\n";
+    let logs: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), text)).collect();
+    let env = Search::new("no-bytes-left", &runs, &logs);
+    let out = env.found(&env.records(), "hit", None, MATCHES_MAX, 18);
+    assert_eq!(out["matches"], json!([]), "{out}");
+    assert_eq!(out["whole"], false, "{out}");
+    assert!(out.get("next").is_none_or(Value::is_null), "{out}");
+}
+
+// Harm: the run in trouble, whose one log is too large, looks like a run that left none.
+#[test]
+fn a_run_with_a_log_that_is_not_served_is_no_run_without_logs() {
+    let _t = turn();
+    let runs = [
+        record("work", 7, &[("transcript", &transcript(7))]),
+        record("work", 8, &[]),
+        record("work", 9, &[("transcript", &transcript(9))]),
+    ];
+    let env = Search::new("left-out", &runs, &[(&transcript(9), b"one\n")]);
+    std::fs::File::create(env.dirs.logs.join(transcript(7)))
+        .and_then(|f| f.set_len(mcp::logs::LOG_MAX + 1))
+        .unwrap();
+    let said = |run: &Value| match call(
+        &env.dirs,
+        "factory_session",
+        &json!({"id": id_of(run)}).into(),
+    ) {
+        Ok(Output::Json(v)) => {
+            let run = &common::conforms("factory_session", v)["session"];
+            (run["logs"].clone(), run.get("logsLeftOut").cloned())
+        }
+        other => panic!("no run: {other:?}"),
+    };
+    assert_eq!(said(&runs[0]), (json!([]), Some(json!(1))));
+    assert_eq!(said(&runs[1]), (json!([]), None));
+    let small = json!([{"file": "transcript", "bytes": 4}]);
+    assert_eq!(said(&runs[2]), (small, None));
 }

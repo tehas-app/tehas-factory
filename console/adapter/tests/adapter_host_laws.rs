@@ -718,6 +718,32 @@ fn an_upstream_setting_that_is_no_utf8_stops_78() {
     }
 }
 
+/// A socket directory that is set but empty, blank or no UTF-8 stops the
+/// host with 78 before it binds a socket, and names the setting: read as
+/// unset, it would be the directory of the host's own account.
+#[test]
+fn a_socket_directory_that_names_nothing_stops_78() {
+    use std::os::unix::ffi::OsStrExt;
+    let cases: [(&[u8], &str); 4] = [
+        (b"", "TEHAS_ADAPTER_SOCK_DIR is set but empty"),
+        (b" \t", "TEHAS_ADAPTER_SOCK_DIR is set but empty"),
+        (
+            b"\xff\xfe",
+            "TEHAS_ADAPTER_SOCK_DIR is not readable as text",
+        ),
+        (
+            b"/run/up\xffx",
+            "TEHAS_ADAPTER_SOCK_DIR is not readable as text",
+        ),
+    ];
+    for (value, want) in cases {
+        let (status, told, bound) = run_host(&[(SOCK_DIR, std::ffi::OsStr::from_bytes(value))]);
+        assert_eq!(status, Some(78), "{value:?}: {told}");
+        assert!(told.contains(want), "{value:?}: {told}");
+        assert!(bound.is_empty(), "{value:?}: no socket is bound: {bound:?}");
+    }
+}
+
 /// The credentials' directory is read on the upstream path alone: one
 /// that is no UTF-8 leaves a direct host to start and serve as before,
 /// and stops a host with an upstream with 78, naming it.

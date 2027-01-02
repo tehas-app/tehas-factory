@@ -918,22 +918,16 @@ impl Watch<'_> {
         if self.oom_id.is_empty() {
             return;
         }
-        let out = Command::new("timeout")
-            .args(["-k", "5", &self.g.stop_wait.to_string(), "journalctl"])
-            .args(["-k", "-q", "-o", "cat", "--no-pager"])
-            .args(["--since", &format!("@{started}")])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        if let Ok(o) = out {
-            let log = String::from_utf8_lossy(&o.stdout);
+        let mut cmd = Command::new("journalctl");
+        cmd.args(["-k", "-q", "-o", "cat", "--no-pager"])
+            .args(["--since", &format!("@{started}")]);
+        let wait = Duration::from_secs(self.g.stop_wait);
+        if let Some(log) = call::read_grace(cmd, wait, Duration::from_secs(5)).answer() {
             let n = kills_in(&log, &self.oom_id);
-            if o.status.success() && n > self.ooms {
+            if n > self.ooms {
                 self.ooms = n;
             }
-            if o.status.success() {
-                self.oom_names = killed_names(&log, &self.oom_id);
-            }
+            self.oom_names = killed_names(&log, &self.oom_id);
         }
     }
 
@@ -1031,7 +1025,10 @@ fn say_console(g: &Given, rc: i32) {
 /// The container, with its result and stream where they go. A command that
 /// cannot be run leaves a line in the stream, as a shell does.
 fn start_container(g: &Given, files: &Files) -> Running {
-    let (Ok(out), Ok(err)) = (File::create(&files.result), File::create(&g.log)) else {
+    // A file of its own for each run: a client of an earlier one may still write into
+    // the one that it was given, and what the result says can remove a workspace.
+    let _ = fs::remove_file(&files.result);
+    let (Ok(out), Ok(err)) = (File::create_new(&files.result), File::create(&g.log)) else {
         return Running::gone(1);
     };
     let Some((program, args)) = g.docker.split_first() else {
@@ -1070,6 +1067,8 @@ fn start_console(g: &Given, out: &Path, started: i64, console_now: &Path) -> Opt
         (started - 5).to_string(),
         "--now".into(),
         console_now.to_string_lossy().into_owned(),
+        "--parent".into(),
+        std::process::id().to_string(),
     ];
     for name in tehas_core::mask::host_names(&g.models, &g.email) {
         args.extend(["--private".to_string(), name]);
@@ -2443,7 +2442,7 @@ mod tests {
     #[test]
     fn a_secret_across_the_width_of_a_diag_line_leaves_no_half() {
         let name = "watch::tests::a_secret_across_the_width_of_a_diag_line_leaves_no_half";
-        let secret = "first-half-4417\nsecond-half-9026";
+        let secret = "first-half-4q17\nsecond-half-9z26";
         if !crate::testenv::has_secret(name, secret) {
             return;
         }
@@ -2453,7 +2452,7 @@ mod tests {
             let got = String::from_utf8(diag(line.as_bytes())).unwrap();
             assert!(got.starts_with("[pi-rukas] WARN eee"), "{got}");
             assert!(got.len() <= 1001);
-            for piece in ["first", "4417", "second", "9026"] {
+            for piece in ["first", "4q17", "second", "9z26"] {
                 assert!(!got.contains(piece), "{before}: {got}");
             }
         }

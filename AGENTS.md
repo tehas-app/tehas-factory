@@ -74,9 +74,15 @@ when a person pulls and runs `install.sh` there.
    around it; build it once per run in `test/lib.sh`, not once per case. The
    gate needs bash, git, jq, shellcheck, curl and cargo: no network, no sandbox
    image, no product checkout. Stub the outside world, with `t_stub` in shell.
-7. **Do not edit your own gates.** `.pi/`, `AGENTS.md`, `scripts/verify.sh` and
-   `scripts/check-generic.sh` are changed by people, not by a work cycle. If a
-   gate is wrong, say so in your handoff.
+   A test never reaches the docker, systemctl or incus of the machine it runs
+   on; it has a stand-in on its PATH.
+7. **Do not edit your own gates.** `.pi/`, `AGENTS.md`, `scripts/verify.sh`,
+   `scripts/check-generic.sh`, `scripts/target-ref.sh` and
+   `scripts/lean-roster.sh` are changed by people, not by a work cycle. If a
+   gate is wrong, say so in your handoff. Lean takes back any edit of the
+   protected files (`lean.protectedPaths` in `.pi/work.json`): if the issue
+   asks for a change of one, change nothing there and say in the reply that a
+   person makes that change.
 8. **Leave the real instances alone.** Every directory under `instances/`
    except `example/` is the settings of a running factory, and
    `instances/tehas-tehas/` is the one running you. Propose a change in the
@@ -176,6 +182,8 @@ request the CI job runs it with `--base` and the branch it goes into.
 The map of who knows what, the contract and the grades are in
 `docs/architecture.md`. Review every pull request against the questions
 in `docs/architecture-review.md`, and answer them in the pull request.
+The script counts known patterns only: a reviewer also holds the change
+against the standard's rules R1 to R16.
 
 ## Verify
 
@@ -187,14 +195,26 @@ scripts/verify.sh --full     # the same, and a missing node, rustfmt or clippy f
 
 Each prints one line per step and exits non-zero on failure. The workspace's
 tests run under the cargo-nextest of `host/versions.env`; without it they run
-under cargo test, more slowly, and in CI its absence fails the gate. In a work cycle,
-run `scripts/verify.sh --changed` before you say a change is done, and quote
-its output. While you work, run only the tests of what you are changing:
-`cargo test --locked -p <crate> --test <file> <name>` from `console/`, or
-one shell test file with `scripts/test.sh test/<file>`. In a cycle, run
-`scripts/verify.sh --changed` once, when the change is done, not after each
-edit. Do not run the whole gate yourself: the driver runs it on your
-work when you finish, and in a cycle's container it takes many minutes.
+under cargo test, more slowly, and in CI its absence fails the gate.
+
+In a work cycle, check your own change with these, and quote their output
+before you say a change is done:
+
+```
+cargo fmt --check --manifest-path console/Cargo.toml --all
+python3 -I scripts/architecture.py --base origin/HEAD   # the standard's checks, beside format, lints and tests; it reads tracked files, so git add new ones first
+cargo clippy --locked --quiet --all-targets --manifest-path console/Cargo.toml -p <crate> -p <crate> -- -D warnings   # -p before each crate you changed
+cargo test --locked --manifest-path console/Cargo.toml -p <crate> --lib <module>::   # the tests beside the source of each module you changed, one call for each; --bins for a crate with no library, as console
+scripts/lean-test.sh <file>   # one call for each test file you wrote or changed under a crate's tests/, as console/dispatch/tests/poll.rs
+scripts/test.sh <file> <file>   # the test/*_test.sh files you wrote or changed, all in one call
+```
+
+Do not run `scripts/verify.sh` in a cycle, in any form: the whole check is
+the driver's, which runs it on your work when you finish. A command of yours
+is cut after 15 minutes, and the gate takes longer than that in a cycle's
+container, so it would end with no result. A command that is cut can be run
+again: cargo keeps what it built.
+
 Working by hand, open the pull request with your targeted runs quoted: the CI
 run on it is the gate. Do not run `scripts/verify.sh` yourself before it.
 

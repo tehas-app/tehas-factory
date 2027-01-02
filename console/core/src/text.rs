@@ -60,17 +60,51 @@ pub fn disarm(text: &str) -> Cow<'_, str> {
 
 /// A text that an agent wrote, as it goes out under the factory's name: masked
 /// whole, before any cut. Its mentions stand as they came.
-#[cfg(feature = "mask")]
 pub fn masked(text: &str) -> String {
     crate::mask::text(text, usize::MAX)
 }
 
+/// A text that is kept, and masked once more by each of its readers: as it came where
+/// the mask hides nothing in it, and else nothing of it. A star in it would take from the
+/// next mask what that goes by. Its invisible characters stay, as a person is shown them
+/// by their code.
+pub fn masked_seen(text: &str) -> String {
+    let masked = masked(text);
+    let seen = text.chars().filter(|c| !crate::mask::is_format(*c));
+    if seen.eq(masked.chars()) {
+        return text.to_string();
+    }
+    "***".to_string()
+}
+
+/// What the callers of [`posted`] refuse a text for.
+fn is_refused(text: &str) -> bool {
+    has_marker(text) || crate::approval::used_mark_of(text.trim_start()).is_some()
+}
+
+/// Whether `text` was to be refused for what stands in it, and `posted`, what [`posted`]
+/// made of it, tells so no more: nothing of it was given.
+pub fn is_refused_unseen(text: &str, posted: &str) -> bool {
+    posted == "***" && is_refused(text)
+}
+
+/// The address of a git remote as a person is shown it: without the account and the
+/// password that can stand in it, and through the mask. The other form of a remote,
+/// `git@host:path`, has no place for a password.
+pub fn address(url: &str) -> String {
+    if url.contains("://") {
+        masked_seen(&tehas_ports::shown_address(url))
+    } else {
+        masked_seen(url)
+    }
+}
+
 /// A title or a body that an agent wrote, as the host posts it: [`masked`],
 /// and with every mention broken, so its text notifies nobody. What is looked
-/// for in a posted text, such as a marker, is looked for in what this gives.
-#[cfg(feature = "mask")]
+/// for in a posted text, such as a marker, is looked for in what this gives: where the
+/// mask leaves out a line of a text with a marker, nothing of the text is given.
 pub fn posted(text: &str) -> String {
-    let masked = masked(text);
+    let masked = crate::mask::text_whole(text, usize::MAX, &is_refused);
     let mut out = String::with_capacity(masked.len());
     let mut chars = masked.chars().peekable();
     while let Some(c) = chars.next() {
@@ -148,17 +182,6 @@ pub(crate) mod tables {
             .find(|(k, _)| *k == kind)
             .map(|(_, o)| o)
             .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
-    }
-
-    /// The close text of the row of `kind`, a block's.
-    pub(crate) fn close(kind: &str) -> &'static str {
-        TABLE
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.is_empty())
-            .find(|l| l.split('\t').next() == Some(kind))
-            .and_then(|l| l.split('\t').nth(2))
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| panic!("no block row {kind} in host/markers.tsv"))
     }
 
     /// The fields the row of `kind` marks optional: each clause of its
@@ -255,6 +278,20 @@ pub(crate) mod tables {
 mod tests {
     use super::tables::{kinds, marker, opener, word};
     use super::*;
+
+    /// Invisible characters stay where nothing is hidden, and keep no value
+    /// from the mask.
+    #[test]
+    fn a_masked_text_keeps_its_invisible_characters_where_nothing_is_hidden() {
+        let plain = "reach: a\u{1b}[2K\u{202e}\tb";
+        assert_eq!(masked_seen(plain), plain);
+        let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+        let (a, b) = token.split_at(9);
+        for value in [token.clone(), format!("{a}\u{200b}{b}")] {
+            let shown = masked_seen(&format!("\u{202e}no {value} here"));
+            assert_eq!(shown, "***");
+        }
+    }
 
     #[test]
     fn to_space_names_the_controls_and_separators() {

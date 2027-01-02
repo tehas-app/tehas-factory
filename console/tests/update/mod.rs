@@ -103,14 +103,14 @@ exit "$t_rc"
 
 /// docker of a host whose containers run. A sandbox build's capabilities
 /// question is answered with the image of pi-rukas main, its smoke run (told
-/// apart by --entrypoint) with a step that started, its vipune check (the run
-/// with --cpuset-cpus) quiet.
+/// apart by --entrypoint) with a lean turn that reached its own end with a
+/// result document, its vipune check (the run with --cpuset-cpus) quiet.
 const DOCKER_UP: &str = r#"if [ "$1" = ps ]; then printf "c1\n"; fi
 if [ "$1" = run ]; then
   for a in "$@"; do [ "$a" != --cpuset-cpus ] || { echo quiet; exit 0; }; done
   for a in "$@"; do [ "$a" != --entrypoint ] || {
-    cat "$T_ROOT/test/fixtures/smoke-started.json"; exit 0; }; done
-  cat "$T_ROOT/test/fixtures/headless-1.0.0/capabilities.json"; fi"#;
+    cat "$T_ROOT/test/fixtures/smoke-lean.json"; exit 0; }; done
+  cat "$T_ROOT/test/fixtures/headless-2.2.0/capabilities.json"; fi"#;
 
 /// cargo as install.sh runs it, from test/lib.sh's t_stub_cargo: a build
 /// writes a line of text where cargo leaves the program, a store build the
@@ -119,7 +119,7 @@ if [ "$1" = run ]; then
 /// nothing.
 const CARGO: &str = r##"pkg=console triple="" prev="" offline=""
 for a in "$@"; do
-  [ "$prev" != -p ] || pkg=$a
+  [[ $prev != -p && $prev != --bin ]] || pkg=$a
   [ "$prev" != --target ] || triple=$a/
   prev=$a
   [ "$a" != --offline ] || offline=1
@@ -240,7 +240,12 @@ impl Host {
     /// A host whose adapter program answers the user ids as a child host,
     /// and nothing else stubbed.
     pub fn new(name: &str) -> Host {
-        let t = TestDir::new(&format!("update-{name}"));
+        Host::on(TestDir::new(&format!("update-{name}")))
+    }
+
+    /// The same in the folder `t`: a short one (`TestDir::short`) for a law
+    /// that serves a socket below the home, whatever `$TMPDIR` is.
+    pub fn on(t: TestDir) -> Host {
         for d in ["bin", "calls", "home", "deny", "tmp"] {
             fs::create_dir_all(t.join(d)).unwrap();
         }
@@ -814,7 +819,7 @@ esac; fi"#
         git(d, &["config", "user.email", "test@example.com"]);
         fs::write(dir.join("README"), "pi-rukas\n").unwrap();
         git(d, &["add", "-A"]);
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(&dir)
             .args(["commit", "-q", "--no-gpg-sign", "-m"])
@@ -836,13 +841,15 @@ esac; fi"#
         self.stub(
             GIT_BIN,
             &format!(
-                r#"case "$1 $3" in
-  "-C cat-file" | "-C archive") case $2 in */repos/pi-rukas) exit 0 ;; esac ;;
+                r#"case " $* " in
+  *"/repos/pi-rukas "*" cat-file "* | *"/repos/pi-rukas "*" archive "*) exit 0 ;;
+  *"/repos/pi-rukas config "*) exit 1 ;;
+  *"/repos/pi-rukas --version "*) echo "git version 2.53.0"; exit 0 ;;
 esac
 if [ "$1" = ls-remote ]; then
   for a in "$@"; do
     case $a in *://*)
-      [ "$2" = --tags ] && {{ printf '%s\trefs/tags/v1.0.0\n' {RUKAS_RELEASE}; exit 0; }}
+      [ "$2" = --tags ] && {{ printf '%s\trefs/tags/v3.4.0\n' {RUKAS_RELEASE}; exit 0; }}
       echo "fatal: unable to access '$a': Could not resolve host" >&2; exit 128 ;;
     esac
   done
@@ -968,6 +975,7 @@ exec '{}' "$@""#,
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.home)
@@ -1481,7 +1489,7 @@ pub fn git(dir: Option<&Path>, args: &[&str]) -> String {
 /// git in `dir` with these words; its output, None when it fails. It is given
 /// an author: the account that runs the tests may have no name.
 pub fn git_try(dir: Option<&Path>, args: &[&str]) -> Option<String> {
-    let mut c = Command::new(GIT_BIN);
+    let mut c = tehas_core::testing::git();
     c.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
     if let Some(d) = dir {
         c.arg("-C").arg(d);
@@ -1524,6 +1532,56 @@ pub fn has(got: &str, want: &str) {
 #[track_caller]
 pub fn lacks(got: &str, want: &str) {
     assert!(!got.contains(want), "{want:?} should not be in:\n{got}");
+}
+
+/// Root's step from its first line on, as the console words it for what stands
+/// at root's place on this machine, which no test makes: nothing, a clone, or a
+/// folder that is none, as the work image of a cycle has one. Gives what
+/// follows the first line where commands are printed, and None where that line
+/// says why there are none. The whole words for each kind of copy are held in
+/// the tests of console/ops/src/update/root.rs.
+#[track_caller]
+pub fn step_here(step: &str) -> Option<&str> {
+    const NONE: &str = "  no command is printed: /opt/tehas";
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let place = fs::symlink_metadata("/opt/tehas");
+    let git = fs::symlink_metadata("/opt/tehas/.git");
+    // How the first line begins and how it ends. A clone's line ends with the
+    // place it makes; what stands there already is named before the verb.
+    let lines: &[(&str, &str)] = if place.as_ref().is_err_and(gone) {
+        &[("  sudo git ", " /opt/tehas")]
+    } else if git.as_ref().map_or_else(gone, |m| !m.is_dir()) {
+        &[(NONE, "")]
+    } else {
+        // Whose clone it is, and whether it is shut, is not judged twice.
+        &[
+            ("  sudo git ", " /opt/tehas fetch --tags origin"),
+            ("  sudo chmod -R go+rX ", "/opt/tehas"),
+            (NONE, ""),
+        ]
+    };
+    let (first, rest) = step.split_once('\n').unwrap_or((step, ""));
+    assert!(
+        lines
+            .iter()
+            .any(|(begins, ends)| first.starts_with(begins) && first.ends_with(ends)),
+        "none of {lines:?} is how root's step begins and ends its first line: {step}"
+    );
+    let commands = first.starts_with("  sudo git ");
+    if !commands {
+        lacks(step, "sudo /opt/tehas/bootstrap.sh");
+    }
+    commands.then_some(rest)
+}
+
+/// Root's step, with each of `words` in its commands where it has any here.
+#[track_caller]
+pub fn has_step(step: &str, words: &[&str]) {
+    if let Some(commands) = step_here(step) {
+        for word in words {
+            has(commands, word);
+        }
+    }
 }
 
 /// `text` added to the end of the file at `path`.

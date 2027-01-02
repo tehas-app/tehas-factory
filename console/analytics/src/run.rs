@@ -11,8 +11,9 @@
 //!   where tehas stopped it. The run is not recorded without it.
 //! - attempt: how many runs of the issue there have been, this one with them.
 //! - approval: {at, how, driver} of the approval the run started on, or null:
-//!   how, at, when tehas:ready was accepted (ISO 8601), and the driver it bound,
-//!   absent or null on a classic start.
+//!   how, at, when tehas:ready was accepted (ISO 8601), and the driver it
+//!   bound. Since 2.4 every start names its driver; absent or null is an
+//!   older start, kept in the rows of history.
 //! - settings: {container: {PI_ENSEMBLE_*: value}, host: {TEHAS_*: value},
 //!   concurrentCycles} as tehas-cycle work snapshot them for this run, values
 //!   already reduced to safe words, or null. The model and provider of each
@@ -73,8 +74,8 @@ use std::time::UNIX_EPOCH;
 use tehas_core::cycle_notes::Note;
 use tehas_core::grammar::is_hex;
 use tehas_core::home::{Home, State};
-use tehas_core::mask;
-use tehas_core::outcome::{end, Line};
+use tehas_core::mask::{self, MaskedLine};
+use tehas_core::outcome::{end, fault, Line};
 use tehas_core::time::days_from_civil;
 
 // A file bigger than this is not read: none that tehas writes comes near it.
@@ -91,8 +92,9 @@ pub(crate) const MAX_GATE_RUNS: usize = 500;
 // rather than trusted from the stream.
 pub(crate) const MAX_GATE_MS: i64 = 5_400_000;
 const CAUSE_CHARS: usize = 200;
-/// The words of `runs.driver`. A run with
-/// no driver on record is classic.
+/// The words of `runs.driver`, both kept in the CHECK for history. A row
+/// with no driver on record is a classic-era one and reads as classic; a
+/// start since 2.4 names its driver, as the store writes it.
 pub(crate) const DRIVERS: [&str; 2] = ["classic", "lean"];
 
 /// One row of `runs` with the rows under it. Its field names are also the keys
@@ -110,6 +112,10 @@ pub struct Run {
     pub seconds: Option<i64>,
     pub queue_wait: Option<i64>,
     pub outcome: Option<String>,
+    /// Whose fault the end was and whether a retry may help, None for an end
+    /// with no such word.
+    pub fault_class: Option<String>,
+    pub retry: Option<bool>,
     pub status: Option<String>,
     pub exit_code: Option<i64>,
     pub last_step: Option<String>,
@@ -190,6 +196,20 @@ pub struct Step {
     pub seconds: Option<i64>,
 }
 
+impl Step {
+    /// The step from its start and end in Unix milliseconds. One with no end
+    /// on record has no seconds.
+    fn timed(step: String, round: i64, from: Option<i64>, to: Option<i64>) -> Step {
+        Step {
+            step,
+            round,
+            started: from.map(|ms| ms / 1000),
+            ended: to.map(|ms| ms / 1000),
+            seconds: from.zip(to).map(|(a, b)| ((b - a) / 1000).max(0)),
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Role {
@@ -235,19 +255,27 @@ const MAX_LEAN_FILE: u64 = 256 << 10;
 
 /// The steps of the driver's record of a lean run, as the cycle kept it at
 /// state/cycles/<issue>.lean-state.json: {schema, issue, version, steps:
-/// [{state, ...}]}, read by the same rule as every other host file. The cycle
-/// writes the copy as the run ends and the next cycle of the issue removes it
-/// as it starts, so what is there when the run is recorded is this run's. None
-/// when there is no file, or one this reads no step from.
-pub fn lean_steps(home: &Path, issue: i64) -> Option<Vec<String>> {
+/// [{state, startedAt, endedAt, ...}]}, the times in Unix milliseconds and
+/// endedAt absent of a step that never ended, read by the same rule as every
+/// other host file. The cycle writes the copy as the run ends and the next
+/// cycle of the issue removes it as it starts, so what is there when the run
+/// is recorded is this run's. None when there is no file, or one this reads no
+/// step from.
+pub fn lean_steps(home: &Path, issue: i64) -> Option<Vec<Step>> {
     let p = Home::new(home).cycle_note(issue as u64, Note::LeanState);
     let state = read_json_of::<Loose<LeanState>>(&p, MAX_LEAN_FILE)?.0?;
-    let out: Vec<String> = state
+    let mut rounds: BTreeMap<String, i64> = BTreeMap::new();
+    let out: Vec<Step> = state
         .steps
         .items()
         .iter()
-        .filter_map(|s| word(&s.state, 40))
+        .filter_map(|s| Some((word(&s.state, 40)?, s)))
         .take(MAX_LEAN_STEPS)
+        .map(|(step, s)| {
+            let round = rounds.entry(step.clone()).or_insert(0);
+            *round += 1;
+            Step::timed(step, *round, s.started_at.whole(), s.ended_at.whole())
+        })
         .collect();
     (!out.is_empty()).then_some(out)
 }
@@ -388,9 +416,11 @@ struct LeanState {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct LeanStep {
     state: Loose<String>,
+    started_at: Loose<i64>,
+    ended_at: Loose<i64>,
 }
 
 /// One line of the cycle's progress stream.
@@ -561,21 +591,7 @@ pub fn read(home: &Path, issue: i64, given: &Given) -> Result<Run, String> {
     // a reader takes them by the run and never by the issue.
     if run.driver.as_deref() == Some("lean") {
         if let Some(kept) = lean_steps(home, issue) {
-            let mut rounds: BTreeMap<String, i64> = BTreeMap::new();
-            run.steps = kept
-                .into_iter()
-                .map(|step| {
-                    let round = rounds.entry(step.clone()).or_insert(0);
-                    *round += 1;
-                    Step {
-                        round: *round,
-                        step,
-                        started: None,
-                        ended: None,
-                        seconds: None,
-                    }
-                })
-                .collect();
+            run.steps = kept;
         }
     }
 
@@ -604,7 +620,13 @@ pub fn read(home: &Path, issue: i64, given: &Given) -> Result<Run, String> {
         }
     }
 
-    run.outcome = Some(end(&run.line(parked)).to_string());
+    let line = run.line(parked);
+    let outcome = end(&line).to_string();
+    let provider = run.provider_outage == Some(true);
+    let fault = fault(&line, run.cap.as_deref(), provider, None);
+    run.outcome = Some(outcome);
+    run.fault_class = fault.map(|f| f.class.as_str().to_string());
+    run.retry = fault.map(|f| f.retry);
     Ok(run)
 }
 
@@ -679,16 +701,13 @@ fn read_entry(run: &mut Run, e: &ResultIssue) {
         let round = seen.iter().filter(|n| **n == name).count() as i64;
         let from = text(&s.started_at).and_then(|t| iso_ms(&t));
         let to = text(&s.ended_at).and_then(|t| iso_ms(&t));
-        run.steps.push(Step {
-            step: name,
-            round,
-            started: from.map(|ms| ms / 1000),
-            ended: to.map(|ms| ms / 1000),
-            seconds: from.zip(to).map(|(a, b)| ((b - a) / 1000).max(0)),
-        });
+        run.steps.push(Step::timed(name, round, from, to));
     }
-    if let Some(last) = run.steps.last() {
-        run.last_step = Some(last.step.clone());
+    // The same step the cycle signed its park with.
+    let names: Vec<&str> = run.steps.iter().map(|s| s.step.as_str()).collect();
+    let last = tehas_core::outcome::stopped_at(&names).to_string();
+    if !last.is_empty() {
+        run.last_step = Some(last);
     }
 }
 
@@ -747,10 +766,10 @@ pub fn insert(tx: &Connection, run: &Run) -> rusqlite::Result<()> {
            tehas_commit, rukas_version, rukas_commit, image, input, output, cache_read,
            cache_write, turns, dispatches, oom_kills, forks_refused, concurrent,
            runner_ms, result_schema, gate_runs, gate_ms, driver, tool_calls, tool_errors,
-           result_driver)
+           result_driver, fault_class, retry)
          VALUES (?1, 'work', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
            ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
-           ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43)",
+           ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45)",
         params![
             run.id,
             run.issue,
@@ -795,6 +814,8 @@ pub fn insert(tx: &Connection, run: &Run) -> rusqlite::Result<()> {
             run.tool_calls,
             run.tool_errors,
             run.result_driver,
+            run.fault_class,
+            run.retry,
         ],
     )?;
     crate::db::image_built(tx, run.image.as_deref(), run.image_built)?;
@@ -1018,10 +1039,10 @@ fn word(v: &Loose<String>, max: usize) -> Option<String> {
     v.get().and_then(|s| masked(s, max))
 }
 
-/// A text of a run as a word: masked by the rule tehas-cycle uses too, then
-/// filtered to [A-Za-z0-9_.:-], then cut.
+/// A text of a run as a word of [A-Za-z0-9_.:-], whole or withheld, by the rule that
+/// tehas-cycle has for its record too.
 fn masked(s: &str, max: usize) -> Option<String> {
-    mask::word(s, in_word, max)
+    Some(mask::whole_word(s, in_word, max)).filter(|w| !w.is_empty())
 }
 
 fn in_word(c: char) -> bool {
@@ -1105,33 +1126,38 @@ fn is_ipv6(found: &str) -> bool {
 /// so a cut never leaves part of a secret the mask would have known whole.
 pub fn cause(c: &str) -> String {
     let line = mask::one_line_by(c, CAUSE_CHARS, &in_one_line);
+    if mask::holds_a_value(&line, |_| true) {
+        return mask::WITHHELD.to_string();
+    }
     line.chars().take(CAUSE_CHARS).collect()
 }
 
 /// The masks of a cause that is one line already.
-pub(crate) fn in_one_line(line: &str) -> String {
-    let s = PRIVATE_KEY.replace_all(line, "[private key]");
-    let s = API_KEY.replace_all(&s, "${1}${2}${3}${4}***");
-    let s = JWT.replace_all(&s, "[jwt]");
-    let s = mask::mask(&s);
-    let s = URL_HOST.replace_all(&s, "${1}[host]");
-    let s = USER_AT_HOST.replace_all(&s, "[address]");
-    let s = IPV4.replace_all(&s, "[address]");
-    let s = IPV6.replace_all(&s, |m: &regex::Captures| {
-        if is_ipv6(&m[0]) {
-            "[address]".to_string()
-        } else {
-            m[0].to_string()
+pub(crate) fn in_one_line(line: &mut MaskedLine) {
+    let all = |_: &str| true;
+    hide(line, &PRIVATE_KEY, "[private key]", all);
+    hide(line, &API_KEY, "***", all);
+    hide(line, &JWT, "[jwt]", all);
+    line.mask();
+    hide(line, &URL_HOST, "[host]", all);
+    hide(line, &USER_AT_HOST, "[address]", all);
+    hide(line, &IPV4, "[address]", all);
+    hide(line, &IPV6, "[address]", is_ipv6);
+    hide(line, &HOST_NAME, "[host]", is_host);
+}
+
+/// Hides behind `name` each match that `is` takes. What the groups of the
+/// pattern hold stands in front of the hidden part and is kept.
+fn hide(line: &mut MaskedLine, pattern: &Regex, name: &str, is: impl Fn(&str) -> bool) {
+    let mut places = Vec::new();
+    for found in pattern.captures_iter(line.text()) {
+        let whole = found.get_match();
+        if is(whole.as_str()) {
+            let kept = found.iter().skip(1).flatten().map(|group| group.end());
+            places.push((kept.max().unwrap_or(whole.start())..whole.end(), name));
         }
-    });
-    let s = HOST_NAME.replace_all(&s, |m: &regex::Captures| {
-        if is_host(&m[0]) {
-            "[host]".to_string()
-        } else {
-            m[0].to_string()
-        }
-    });
-    s.into_owned()
+    }
+    line.hide(&places);
 }
 
 /// The number of a pull request from its address, .../pull/<n>.

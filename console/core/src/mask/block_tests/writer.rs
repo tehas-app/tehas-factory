@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::mask::KeyState;
+use crate::testing::processor_time;
 
 /// A key made for the laws: its type words, the lines after its header
 /// that hold no secret, and its body.
@@ -627,14 +628,6 @@ fn no_byte_of_an_overlapping_chain_of_held_values_prints_on_a_sums_path() {
             );
         }
     }
-}
-
-/// The processor time this thread has used so far. A thread that waits for a
-/// processor uses none, so a busy machine adds nothing to what a law reads.
-fn processor_time() -> std::time::Duration {
-    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
-    let nanos = stat.split(' ').next().and_then(|n| n.parse().ok());
-    std::time::Duration::from_nanos(nanos.expect("a count of nanoseconds"))
 }
 
 /// Holds a write to its length: `entry(n)` writes an entry of `n` lines, and

@@ -82,8 +82,10 @@ fn keep(x: &mut dyn Exec, repo: &str, commit: &str) -> Result<(), String> {
         &["update-ref", &fetch::keep_ref(commit), commit],
     ));
     if !kept.ok {
-        let why = super::quoted(&kept.err);
-        return Err(format!("the commit {commit} could not be kept: {why}"));
+        return Err(format!(
+            "the commit {commit} could not be kept: {}",
+            kept.told()
+        ));
     }
     Ok(())
 }
@@ -92,9 +94,9 @@ fn keep(x: &mut dyn Exec, repo: &str, commit: &str) -> Result<(), String> {
 pub fn init(x: &mut dyn Exec, repo: &str) -> Result<(), String> {
     fs::create_dir_all(repo).map_err(|e| format!("cannot make {repo}: {e}"))?;
     let args = ["init", "--quiet", "--bare", repo].map(str::to_string);
-    let init = x.run(&Cmd::git(Git::Local, args.to_vec()));
+    let init = lasting(repo, x.run(&Cmd::git(Git::Local, args.to_vec())));
     if !init.ok {
-        return Err(format!("git init of {repo} failed: {}", init.err));
+        return Err(format!("git init of {repo} failed: {}", init.told()));
     }
     Ok(())
 }
@@ -112,6 +114,16 @@ pub(super) fn replace(made: &Path, repo: &Path) -> std::io::Result<()> {
 
 /// What the folder of a copy that is fetched anew is called by.
 pub(super) const ANEW: &str = "anew-";
+
+/// What was run on `repo`, with no command to run by hand where that is a folder of
+/// [`ANEW`], which is gone by then.
+fn lasting(repo: &str, done: Done) -> Done {
+    let name = Path::new(repo).file_name().unwrap_or_default();
+    if name.to_string_lossy().starts_with(ANEW) {
+        return done.without_command();
+    }
+    done
+}
 
 /// That folder, gone with this value.
 struct Anew(PathBuf);
@@ -198,11 +210,12 @@ fn brought(
     let left = time.left();
     let limit = left.unwrap_or(fetch::FETCH_LIMIT).min(fetch::FETCH_LIMIT);
     // `timeout` runs git, so the command is given git's environment.
-    let f = x.run(&Cmd {
+    let f = Cmd {
         git: Git::Fetch,
         asks: Some(pin.url.clone()),
         ..Cmd::new("timeout", fetch::fetch(repo, &pin.url, commit, limit))
-    });
+    };
+    let f = lasting(repo, x.run(&f));
     if f.exit == Some(TIMED_OUT) {
         return Err(if left == Some(limit) {
             Unread::StepLate
@@ -211,8 +224,10 @@ fn brought(
         });
     }
     if !f.ok {
-        let why = f.why.unwrap_or_else(|| super::quoted(&f.err));
-        return Err(Unread::No(format!("the fetch of {commit} failed: {why}")));
+        return Err(Unread::No(format!(
+            "the fetch of {commit} failed: {}",
+            f.told()
+        )));
     }
     if !has(x, repo, commit) {
         let why = format!("the fetch did not bring the commit {commit}");
@@ -226,6 +241,21 @@ const READ_TIME: Duration = Duration::from_secs(120);
 /// The time all plugins of one update have together. Once it is over no
 /// commit is read or fetched any more.
 const STEP_TIME: Duration = Duration::from_secs(300);
+
+/// The moment that the times below are counted by. A test moves it on
+/// ([`LATER`]), so that none waits for minutes or hangs on a busy machine.
+fn now() -> Instant {
+    #[cfg(test)]
+    return Instant::now() + LATER.get();
+    #[cfg(not(test))]
+    Instant::now()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How far the clock of this thread's test is ahead.
+    pub(super) static LATER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
 
 /// The time that reads of commits have.
 #[derive(Clone, Copy, Debug)]
@@ -248,18 +278,18 @@ impl Time {
     /// Of an update that begins now.
     pub fn of_step() -> Time {
         Time {
-            until: Some(Instant::now() + STEP_TIME),
+            until: Some(now() + STEP_TIME),
             ..Time::of_one()
         }
     }
 
     pub fn over(&self) -> bool {
-        self.until.is_some_and(|end| Instant::now() >= end)
+        self.until.is_some_and(|end| now() >= end)
     }
 
     /// The seconds left of all, one at least.
     fn left(&self) -> Option<u32> {
-        let left = self.until?.saturating_duration_since(Instant::now());
+        let left = self.until?.saturating_duration_since(now());
         Some(u32::try_from(left.as_secs()).unwrap_or(u32::MAX).max(1))
     }
 
@@ -279,7 +309,7 @@ impl Time {
 
     /// The end of a read that begins now, and what is over then.
     fn end(&self) -> (Instant, Unread) {
-        let own = Instant::now() + self.read;
+        let own = now() + self.read;
         match self.until {
             Some(end) if end < own => (end, Unread::StepLate),
             _ => (own, Unread::Late),
@@ -420,10 +450,7 @@ impl<'a> Commit<'a> {
         ];
         let listed = self.git(&args, ENTRY_MAX, &at)?;
         if !listed.ok {
-            return Err(format!(
-                "{at} could not be listed: {}",
-                super::quoted(&listed.err)
-            ));
+            return Err(format!("{at} could not be listed: {}", listed.told()));
         }
         let entry = listed.out.split(|b| *b == 0).find_map(|e| {
             let (meta, at) = std::str::from_utf8(e).ok()?.split_once('\t')?;
@@ -446,10 +473,7 @@ impl<'a> Commit<'a> {
         let most = usize::try_from(max).unwrap_or(usize::MAX);
         let got = self.git(&["cat-file", "blob", &spec], most, &at)?;
         if !got.ok {
-            return Err(format!(
-                "{at} could not be read: {}",
-                super::quoted(&got.err)
-            ));
+            return Err(format!("{at} could not be read: {}", got.told()));
         }
         Ok(Some(got.out))
     }
@@ -680,16 +704,13 @@ pub fn read_in(
 fn read_of(of: &mut Commit, name: &str) -> Result<Reading, Unread> {
     let commit = of.commit;
     let args = ["ls-tree", "-r", "-z", "--name-only", commit];
-    let listed =
-        of.git(&args, NAMES_MAX, "its files").and_then(
-            |d| {
-                if d.ok {
-                    Ok(d.out)
-                } else {
-                    Err(d.err)
-                }
-            },
-        );
+    let listed = of.git(&args, NAMES_MAX, "its files").and_then(|d| {
+        if d.ok {
+            Ok(d.out)
+        } else {
+            Err(d.told())
+        }
+    });
     if of.late {
         return Err(of.over.clone());
     }
@@ -1079,13 +1100,13 @@ pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin, limit: u32) -> Result<(),
         &["for-each-ref", "--format=%(refname)", "refs/tehas/"],
     ));
     if !listed.ok {
-        return Err(format!("the refs could not be listed: {}", listed.err));
+        return Err(format!("the refs could not be listed: {}", listed.told()));
     }
     let keep = fetch::keep_ref(&pin.commit);
     for r in listed.text().lines().filter(|r| *r != keep) {
         let d = x.run(&git_local(&repo, &["update-ref", "-d", r]));
         if !d.ok {
-            return Err(format!("{r} could not be removed: {}", d.err));
+            return Err(format!("an older ref could not be removed: {}", d.told()));
         }
     }
     let stays = "The plugin stays as it is, and the next update tries again";
@@ -1104,7 +1125,7 @@ pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin, limit: u32) -> Result<(),
         ));
     }
     if !gc.ok {
-        return Err(format!("git gc failed: {}", gc.err));
+        return Err(format!("git gc failed: {}", gc.told()));
     }
     Ok(())
 }
@@ -1365,7 +1386,7 @@ pub(super) mod tests {
         let s = prepare(&mut x, &home, &pin(C), None);
         assert_eq!(
             s.refusal.as_deref(),
-            Some(format!("the fetch of {C} failed: \"fatal: unable to access\"").as_str())
+            Some(format!("the fetch of {C} failed: its own words are not shown").as_str())
         );
         let fetch = x.ran.iter().find(|l| l.contains("fetch --quiet")).unwrap();
         assert!(fetch.starts_with("timeout 600 git --git-dir="), "{fetch}");
@@ -1492,8 +1513,8 @@ pub(super) mod tests {
             let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
             assert_eq!(s.state, Word::Refused);
             assert_eq!(
-                s.refusal,
-                Some(format!(
+                s.refusal.as_deref(),
+                Some(&*format!(
                     "\"{at}\": a .gitattributes file, which would change the files the build is given"
                 ))
             );
@@ -1504,7 +1525,7 @@ pub(super) mod tests {
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("product")));
         assert_eq!(
             s.refusal.as_deref(),
-            Some("the commit's files could not be listed: fatal: bad tree")
+            Some("the commit's files could not be listed: its own words are not shown")
         );
         assert_eq!(
             attributes_refusals(&["x.gitattributes", ".gitattributes.d/a", "a/b"]),
@@ -1688,11 +1709,6 @@ pub(super) mod tests {
             .iter()
             .filter_map(|w| super::super::unruly(w))
             .collect();
-        let (home, mut x) = good("plugin-long-fetch", &[]);
-        x.on("cat-file -e", fails("missing"));
-        x.on("fetch --quiet", fails(&long));
-        let s = prepare(&mut x, &home, &pin(C), None);
-        got.extend(super::super::unruly(s.refusal.as_deref().unwrap_or("")));
         let dist = format!("dist/driver/{long}.js");
         let m = manifest("");
         let (home, mut x) = good(
@@ -1927,8 +1943,8 @@ pub(super) mod tests {
 
     fn object(repo: &Path, kind: &str, bytes: &[u8]) -> String {
         use std::io::Write;
-        use std::process::{Command, Stdio};
-        let mut git = Command::new(tehas_core::testing::GIT_BIN)
+        use std::process::Stdio;
+        let mut git = tehas_core::testing::git()
             .arg("-C")
             .arg(repo)
             .args(["hash-object", "-w", "--literally", "--stdin", "-t", kind])

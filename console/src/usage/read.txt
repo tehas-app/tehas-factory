@@ -1,0 +1,27 @@
+tehas read: say that this machine was only switched off.
+
+The server of the read interface writes the time once a minute.
+Its port stays shut when that time is more than an hour old, still to come or
+gone, as after a restore. A machine that was only off looks the same. confirm
+says that it was: it writes the time anew and nothing else, and prints what it
+confirms: the last time, the number of keys and the certificate, also that it
+has ended and one that waits for its switch. Then start the server:
+
+  systemctl --user start tehas-read.service
+
+After a restore, a copy of the machine or a return from 2.3 the keys and the
+certificate are made anew first: tehas help read-cert has the steps. confirm
+cannot see whether a home was restored. It refuses where the files show that a
+step is not done: a certificate that waits for its switch while no key is left,
+one that cannot be used, or keys that the log cannot vouch for. It refuses too
+while the system does not call its clock synchronised.
+
+It loads no settings and works while the interface is off.
+
+Usage: tehas read confirm
+       tehas read -h|--help    print this text and exit 0
+
+Exit: 0 done, or there was nothing to confirm; 1 refused or not written, or
+written and its last words could not be printed, which it says; 64 a bad
+argument; 75 another command holds the folder, and the same command may pass
+later; 78 no home is named.

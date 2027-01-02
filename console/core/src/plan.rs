@@ -17,19 +17,6 @@ use serde_json::{json, Value};
 /// update` names it.
 pub const UPDATE: &str = "Update this issue";
 
-/// The option of a refine's drafted plan that files it as a new issue and
-/// closes the original: a person ticks it to say that the plan holds the
-/// whole of the issue, where the plan itself says nothing of later parts.
-pub const FILE_AND_CLOSE: &str = "File as a new issue and close this one";
-
-/// Whether this option stands after the end of the session: the answer that
-/// files and closes waits behind [`crate::question::BOX_END`], so the number
-/// a person knows as the end cannot file and close by it. The question lists
-/// it there, the store keeps it there, and every answer numbers it there.
-pub fn after_end(label: &str) -> bool {
-    label == FILE_AND_CLOSE
-}
-
 /// A GitHub comment holds 65,536 characters; the plan is cut well before.
 pub const CLIP: usize = 40_000;
 
@@ -59,12 +46,9 @@ pub fn clip(s: &str, what: &str) -> String {
     }
 }
 
-/// A planner's text, masked whole. A build without the mask has none of the
-/// writers of a plan: they are the console and the dispatcher, which need it.
+/// A planner's text, masked whole.
 fn masked(text: &str) -> String {
-    #[cfg(feature = "mask")]
-    let text = crate::mask::text(text, usize::MAX);
-    text.to_string()
+    crate::mask::text(text, usize::MAX)
 }
 
 /// A plan's text as [`clip`] cuts it, masked before: half a secret at the cut
@@ -74,7 +58,22 @@ pub fn clip_plan(spec: &str) -> String {
     if spec.chars().nth(CLIP).is_none() {
         return spec.to_string();
     }
-    clip(&masked(spec), "the plan")
+    // The question that shows it is cut once more, and that cut would not know of a line
+    // that is left out here: with one, nothing of the plan is given but the note.
+    if crate::mask::text_whole(spec, usize::MAX, &|_| true) == "***" {
+        return format!("***\n\n{NOTE}");
+    }
+    masked_to(spec, CLIP)
+}
+
+/// A plan masked, and cut at `most` characters with the note of it.
+fn masked_to(plan: &str, most: usize) -> String {
+    let (said, cut) = crate::mask::text_made(plan, most, &str::to_string);
+    if cut {
+        format!("{said}\n\n{NOTE}")
+    } else {
+        said
+    }
 }
 
 /// A value as jq's `(. // "") | tostring` gives it.
@@ -84,68 +83,6 @@ pub fn text_of(v: Option<&Value>) -> String {
         Some(Value::String(s)) => s.clone(),
         Some(v) => v.to_string(),
     }
-}
-
-/// What a plan says of its later parts, read from its body: None when it
-/// holds no `Later parts` section at all, `Some(false)` when the section
-/// holds nothing but None, and `Some(true)` when it names work left. The
-/// refine reads this of the plan it filed to decide whether the original
-/// can close, and the console reads it of a draft to decide whether to
-/// offer [`FILE_AND_CLOSE`]: tehas never closes an original on a guess.
-pub fn later_parts(body: &str) -> Option<bool> {
-    let none = |t: &str| {
-        let t: String = t
-            .to_lowercase()
-            .chars()
-            .filter(|c| !matches!(c, '-' | '*' | '_' | '.' | ':' | '(' | ')') && !c.is_whitespace())
-            .collect();
-        t.is_empty() || t == "none"
-    };
-    // A line that is a bold label and nothing else: `**Later parts**:`.
-    let bold = |t: &str| -> bool {
-        let t = t.trim_end();
-        let Some(rest) = t.strip_prefix("**") else {
-            return false;
-        };
-        let Some(end) = rest.find("**") else {
-            return false;
-        };
-        if end == 0 || rest[..end].contains('*') {
-            return false;
-        }
-        let tail = rest[end + 2..].trim();
-        tail.is_empty() || tail == ":"
-    };
-    let (mut seen, mut in_it, mut more) = (false, false, false);
-    for raw in body.replace('\r', "").split('\n') {
-        let line = raw.to_lowercase();
-        let head =
-            line.trim_start_matches(|c: char| matches!(c, '#' | '*' | '_') || c.is_whitespace());
-        if let Some(rest) = head.strip_prefix("later parts") {
-            seen = true;
-            in_it = true;
-            let rest =
-                rest.trim_start_matches(|c: char| matches!(c, '*' | '_') || c.is_whitespace());
-            let rest = match rest
-                .strip_prefix('(')
-                .and_then(|r| r.find(')').map(|i| &r[i + 1..]))
-            {
-                Some(after) => after,
-                None => rest,
-            };
-            if !none(rest) {
-                more = true;
-            }
-            continue;
-        }
-        if in_it && (line.starts_with('#') || bold(&line)) {
-            in_it = false;
-        }
-        if in_it && !none(raw) {
-            more = true;
-        }
-    }
-    seen.then_some(more)
 }
 
 /// The issue's new title and body, and the comment that ends the session.
@@ -394,6 +331,13 @@ pub fn spec_block(body: &str) -> Option<String> {
         .map(|_| format!("```{SPEC_INFO}\n{text}\n```"))
 }
 
+/// The JSON inside the block [`spec_block`] reads, without its fence.
+pub(crate) fn spec_text(body: &str) -> Option<String> {
+    let block = spec_block(body)?;
+    let lines: Vec<&str> = block.lines().collect();
+    Some(lines.get(1..lines.len().saturating_sub(1))?.join("\n"))
+}
+
 /// The heading pi-rukas reads as the operator's acceptance criteria in a
 /// planning turn's context (`plan-directives.ts`): its bullets become the
 /// draft's Acceptance criteria section as they are written.
@@ -423,10 +367,7 @@ pub fn criteria_directive(request: &str) -> Option<String> {
     if request.lines().any(criteria_heading) {
         return None;
     }
-    let block = spec_block(request)?;
-    let lines: Vec<&str> = block.lines().collect();
-    let inner = lines.get(1..lines.len().saturating_sub(1))?.join("\n");
-    let spec: Value = serde_json::from_str(&inner).ok()?;
+    let spec: Value = serde_json::from_str(&spec_text(request)?).ok()?;
     let one_line = |v: Option<&Value>| text_of(v).split_whitespace().collect::<Vec<_>>().join(" ");
     let items: Vec<String> = spec
         .get("criteria")?
@@ -524,15 +465,8 @@ fn keep_spec(plan: &str, was: &str) -> String {
     let new = plan.trim_end_matches(['\n', '\r']);
     // Masked first where it is cut, as in `clip_plan`.
     let new = match new.chars().nth(CLIP - overhead) {
-        Some(_) => clip(&masked(new), "the plan"),
+        Some(_) => masked_to(new, CLIP - overhead),
         None => new.to_string(),
-    };
-    let new = match new.char_indices().nth(CLIP - overhead) {
-        Some((at, _)) => format!(
-            "{}\n\n(cut: the plan is longer than a comment holds)",
-            &new[..at]
-        ),
-        None => new,
     };
     if new.is_empty() {
         return block;
@@ -575,8 +509,12 @@ pub fn text_over(draft: &Value, was: &Value) -> (String, String) {
 /// Whether `body` holds all of the drafted plan `spec`. Asked of the text that
 /// is written, so it sees a cut whatever made it: the plan's own length, or the
 /// block above it. Line ends at the end of either are no part of the plan, and
-/// a body whose plan was masked to be measured holds the masked plan.
+/// a body whose plan was masked to be measured holds the masked plan. No body holds a
+/// plan whole of which the mask leaves out a line: a person reads that one first.
 pub fn holds_whole(body: &str, spec: &str) -> bool {
+    if crate::mask::leaves_out(spec) {
+        return false;
+    }
     let ends = ['\n', '\r'];
     let body = body.trim_end_matches(ends);
     let holds = |plan: &str| body.ends_with(crate::text::disarm(plan).trim_end_matches(ends));
@@ -652,36 +590,6 @@ mod tests {
         assert!(spec_block("```markdown\n```pi-spec v1\n{\"a\":1}\n```\n```").is_none());
         // A rule alone is no JSON, and a block of nothing is no block.
         assert!(spec_block("```pi-spec v1\n---\n```").is_none());
-    }
-
-    /// The Later parts section is read by its head only: Some(false) when a
-    /// section holds nothing but None, Some(true) when it names more, None
-    /// when the body holds no such section. A line of prose that names the
-    /// words is no section.
-    #[test]
-    fn the_later_parts_section_says_none_or_names_more_or_is_absent() {
-        assert_eq!(
-            later_parts("## Plan\nx\n## Later parts\nNone.\n## Next\nmore"),
-            Some(false)
-        );
-        assert_eq!(later_parts("**Later parts:** none"), Some(false));
-        assert_eq!(later_parts("## Later parts\n- the rest"), Some(true));
-        assert_eq!(later_parts("no section at all"), None);
-        assert_eq!(later_parts("Later parts (if any): None"), Some(false));
-        for (body, none) in [
-            ("No later parts here.\n## Later parts\n\n- none\n", true),
-            ("## Later parts\nNone.\n## Evidence\nx - a:1\n", true),
-            ("## Spec\nLater parts: none\n", true),
-            ("### Later parts\n1. Next\n## Evidence\n", false),
-            ("## Later Parts\n- Cache it\n", false),
-            ("**Later parts**\n- Cache it\n", false),
-            ("## Later parts:\n- Cache it\n", false),
-            ("### Later parts (not this issue)\n- Cache it\n", false),
-            ("Later parts: cache it\n", false),
-            ("## Deliverables\n1. All of it\n", false),
-        ] {
-            assert_eq!(later_parts(body) == Some(false), none, "{body}");
-        }
     }
 
     /// The fence rules of CommonMark, which pi-rukas's `fencedBlocks` follows
@@ -786,22 +694,33 @@ mod tests {
 
     /// Half a secret is not left at the cut of a plan, with or without the
     /// block over it. A plan that is not cut stays as its draft has it.
-    #[cfg(feature = "mask")]
     #[test]
     fn a_plan_is_masked_before_it_is_cut() {
-        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
         // The mask reads the environment once for a process, so the case runs
         // in one of its own that has the secret.
         if std::env::var("MADEUP_SECRET").is_err() {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "plan::tests::a_plan_is_masked_before_it_is_cut"])
                 .env("MADEUP_SECRET", SECRET)
+                .env("MADEUP_WIDE_SECRET", "wide\u{1f600}part-2210")
                 .output()
                 .unwrap();
             let said = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && said.contains("1 passed"), "{said}");
             return;
         }
+        // With a line of the plan left out it is whole nowhere, as it came or masked.
+        let holed = "Do it.\n\nlogin wide\\ud83d\\ude00part-2210 at once.\n\nThen go.";
+        let shown = masked(holed);
+        assert!(
+            !shown.contains("2210") && shown.contains("Then go."),
+            "{shown}"
+        );
+        for body in [holed, &shown] {
+            assert!(!holds_whole(body, holed), "{body}");
+        }
+        assert!(holds_whole("Do it.\n\nThen go.", "Do it.\n\nThen go."));
         let was = json!({"title": "search", "body": spec_body("What the person wrote.")});
         let block = spec_block(was["body"].as_str().unwrap()).unwrap();
         let under = CLIP - (block.chars().count() + 3 + 2 * NOTE.len());
@@ -822,7 +741,7 @@ mod tests {
                 }
                 for body in cuts {
                     assert!(body.ends_with(NOTE), "{cut} {before}");
-                    for piece in ["first-h", "4417", "second-h", "9026"] {
+                    for piece in ["first-h", "4q17", "second-h", "9z26"] {
                         assert!(!body.contains(piece), "{piece} at {before} of {cut}");
                     }
                 }
@@ -833,6 +752,22 @@ mod tests {
                 made(&whole, &was, "Said.").unwrap().body,
                 format!("{block}\n\n{spec}")
             );
+        }
+    }
+
+    /// A plan that is cut is masked as it will stand, with the characters left
+    /// out that no plan holds.
+    #[test]
+    fn a_plan_that_is_cut_is_masked_as_it_will_stand() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for c in ['\u{2028}', '\u{2029}', '\0', '\u{1b}', '\u{ad}'] {
+            let within = crate::testing::spread_by(&token, c);
+            for before in [100, CLIP - 60, CLIP - 20] {
+                let spec = format!("{}{within}{}", "x ".repeat(before / 2), " y".repeat(CLIP));
+                let (_, body) = text_over(&json!({"title": "t", "spec": spec}), &json!({}));
+                assert!(body.ends_with(NOTE), "{c:?} at {before}");
+                assert!(!body.contains("QQQQ"), "{c:?} at {before}");
+            }
         }
     }
 
@@ -870,6 +805,14 @@ mod tests {
         assert_eq!(keep_spec(&fits, &was), format!("{block}\n\n{fits}"));
         let over = keep_spec(&format!("{}x", fits), &was);
         assert!(over.ends_with(NOTE));
+        // One that fits is not masked here either: it is masked where it is shown.
+        let named = format!(
+            "{}API_KEY={} at once.",
+            "Do it. ".repeat(900),
+            "Q".repeat(36)
+        );
+        assert_ne!(crate::mask::mask(&named), named);
+        assert_eq!(keep_spec(&named, &was), format!("{block}\n\n{named}"));
         // The pair no writer reaches today, checked rather than assumed: a
         // `new` that holds none of its own but would end up beside the kept
         // block twice is not a body, so the plan stands as it is.
@@ -905,7 +848,6 @@ mod tests {
 
     /// A plan that is short enough once its secret is masked is whole, with a
     /// block above it and without. One that is not is cut.
-    #[cfg(feature = "mask")]
     #[test]
     fn a_plan_that_fits_once_it_is_masked_is_whole() {
         const SECRET: &str = "ghp_abcdefghijklmnop1234";

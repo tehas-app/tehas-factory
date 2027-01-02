@@ -420,15 +420,17 @@ fn write_dist(base: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
     Ok(())
 }
 
-/// The command that reads one address with no credential: no run-commands
-/// file of the account, https only, no redirects, no timeout slack past a
-/// minute.
+/// The command that reads one address with no credential: `-q` as curl's
+/// first argument keeps the account's `~/.curlrc` out; `--config /dev/null`
+/// adds only an empty file. https only, no redirects, no timeout slack past
+/// a minute.
 fn curl(url: &str) -> Cmd {
     Cmd::new(
         "timeout",
         vec![
             "60".into(),
             "curl".into(),
+            "-q".into(),
             "--silent".into(),
             "--show-error".into(),
             "--fail".into(),
@@ -460,7 +462,7 @@ impl Fetch<'_> {
                 let url = manifest::upstream_url(u, file, tehas_core::plugin::hosts::shipped())?;
                 let d = self.x.run(&curl(&url));
                 if !d.ok {
-                    return Err(d.err);
+                    return Err(d.told());
                 }
                 Ok(d.out)
             }
@@ -476,7 +478,7 @@ impl Fetch<'_> {
                     None => {
                         let d = self.x.run(&curl(tarball));
                         if !d.ok {
-                            return Err(format!("{tarball}: {}", d.err));
+                            return Err(format!("{tarball}: {}", d.told()));
                         }
                         self.npm.insert(tarball.to_string(), d.out.clone());
                         d.out
@@ -499,7 +501,8 @@ impl Fetch<'_> {
                 ));
                 std::fs::remove_file(&to).ok();
                 if !t.ok {
-                    return Err(format!("{file} is not in the tarball: {}", t.err));
+                    let why = t.without_command().told();
+                    return Err(format!("{file} is not in the tarball: {why}"));
                 }
                 Ok(t.out)
             }
@@ -650,6 +653,14 @@ mod tests {
         ModelFile {
             json: json!({"providers": {"local": {"baseUrl": "http://127.0.0.1:8080/v1"}, "far": {"baseUrl": "https://llm.example/v1"}}}),
         }
+    }
+
+    #[test]
+    fn curl_keeps_the_account_settings_file_out() {
+        assert_eq!(
+            curl("https://example.test/library").line(),
+            "timeout 60 curl -q --silent --show-error --fail --proto =https --max-redirs 0 --config /dev/null https://example.test/library"
+        );
     }
 
     fn sample(name: &str) -> Value {
@@ -1135,7 +1146,7 @@ mod tests {
         assert!(x.ran_cmd("curl"), "the registry is read through curl");
         assert!(x.ran_cmd("tar"), "and the file is read out of the tarball");
         assert!(
-            x.ran.iter().any(|l| l.contains("--config /dev/null")),
+            x.ran.iter().any(|l| l.contains("curl -q ")),
             "no run-commands file of the account: {:?}",
             x.ran
         );
@@ -1435,7 +1446,10 @@ mod tests {
             vetted: None,
         };
         let why = review(&mut x, &g, &pin(C), C).unwrap_err();
-        assert_eq!(why, format!("the fetch of {C} failed: \"offline\""));
+        assert_eq!(
+            why,
+            format!("the fetch of {C} failed: its own words are not shown")
+        );
     }
 
     fn reviewed(name: &str, files: &[(&str, &str)]) -> Review {

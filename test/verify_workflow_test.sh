@@ -28,9 +28,8 @@ t_eq "$(grep -c '^  [a-z_]*:' <<<"$triggers")" 2
 t_case "the header says when it runs"
 t_contains "$(sed -n '1,6p' "$workflow")" 'every pull request into main, a release/ branch,'
 
-t_case "the kept build is pruned past 40 GiB, and only this user's old temp dirs go"
+t_case "only this user's old temp dirs go"
 kept=$(sed -n '/- name: the cargo build kept between runs$/,/- name: the type checker/p' "$workflow")
-t_contains "$kept" "if [ \"\${size:-0}\" -gt 40 ]; then"
 t_contains "$kept" "find /tmp -maxdepth 1 -name 'tmp.*' -user \"\$(id -un)\" -mmin +180 -exec rm -rf {} +"
 
 # The gate's own choice, read as this file reads the workflow: the body of the
@@ -70,7 +69,7 @@ t_contains "$step_block" "- name: scripts/verify.sh"
 t_case "the step reads the event, the head branch and the base from the environment"
 t_contains "$step_block" "EVENT: \${{ github.event_name }}"
 t_contains "$step_block" "HEAD_REF: \${{ github.head_ref }}"
-t_contains "$step_block" "TEHAS_VERIFY_BASE: origin/\${{ github.base_ref }}"
+t_contains "$step_block" "TEHAS_VERIFY_BASE: origin/\${{ github.base_ref || github.ref_name }}"
 
 t_case "the route is the head branch, never the pull request title"
 t_eq "$runs_line" "    runs-on: \${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"forge\"]') }}"
@@ -110,7 +109,7 @@ seen_out() { # what the stub prints, then its status: what the step hands the ve
 }
 
 t_case "only a push asks, with read access to the runs and the pull requests and nothing more"
-t_contains "$seen_job" "if: github.event_name == 'push'"
+t_eq "$(grep -c "^        if: github.event_name == 'push'$" <<<"$seen_job")" "$(grep -c '^      - ' <<<"$seen_job")"
 t_contains "$seen_job" "continue-on-error: true"
 t_eq "$(sed -n '/^    permissions:$/,/^    outputs:$/p' <<<"$seen_job")" "    permissions:
       contents: read

@@ -68,6 +68,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
+use tehas_core::call;
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State as HomeState};
 use tehas_core::lock;
 use tehas_core::sandbox::{self, CACHE_DIR};
@@ -127,8 +129,29 @@ fn written_since(file: &Path, started: i64) -> bool {
 
 // `mv -f <file> <dir>`, also from one file system to another.
 fn move_into(file: &Path, dir: &Path) -> bool {
-    let to = dir.join(name(file));
-    fs::rename(file, &to).is_ok() || (fs::copy(file, &to).is_ok() && fs::remove_file(file).is_ok())
+    fs::rename(file, dir.join(name(file))).is_ok()
+        || (copy_into(file, dir).is_ok() && fs::remove_file(file).is_ok())
+}
+
+// The copy of a move from one file system to another: of a plain file and of
+// nothing a link names, made beside its name in <dir> and renamed to it, so it
+// replaces what stands there and never writes through it.
+fn copy_into(file: &Path, dir: &Path) -> io::Result<()> {
+    let mut from = tehas_core::file::open_plain(file)?;
+    if !from.metadata()?.is_file() {
+        return Err(io::Error::other("it is no plain file"));
+    }
+    let new = dir.join(format!(".{}.{}.new", name(file), std::process::id()));
+    let mut to = OpenOptions::new().write(true).create_new(true).open(&new)?;
+    let done = from
+        .metadata()
+        .and_then(|m| to.set_permissions(m.permissions()))
+        .and_then(|()| io::copy(&mut from, &mut to))
+        .and_then(|_| fs::rename(&new, dir.join(name(file))));
+    if done.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    done
 }
 
 // Move what another sandbox image wrote out of <dir>, so this run finds nothing
@@ -303,8 +326,12 @@ fn cycles_idle(home: &Path, wait: &str) -> Result<(), u8> {
         }
     });
     if held.is_none() {
+        let all = tehas_core::settings::failed_word(
+            &format!("{wait}s"),
+            "the time of TEHAS_INDEX_LOCK_WAIT",
+        );
         warn(&format!(
-            "a poll held the dispatcher's lock for {wait}s, nothing was indexed; run it again in a moment"
+            "a poll held the dispatcher's lock for {all}, nothing was indexed; run it again in a moment"
         ));
         return Err(tehas_core::exit::NO);
     }
@@ -448,46 +475,38 @@ fn clean_up_on_signal(index: PathBuf, left: Arc<Mutex<Left>>) -> std::io::Result
 
 impl Run {
     fn clone_at_base(&self, tree: &Path) -> bool {
+        let ran = |mut cmd: Command| cmd.status().is_ok_and(|s| s.success());
         let git = |args: &[&str]| {
-            Command::new("git")
-                .args(args)
-                .status()
-                .is_ok_and(|s| s.success())
+            let mut cmd = git_call::git(At::Checkout(tree));
+            cmd.args(args);
+            cmd
         };
-        let tree = tree.display().to_string();
         let refspec = format!(
             "+refs/remotes/origin/{0}:refs/remotes/origin/{0}",
             self.branch
         );
         let cut = tehas_core::depth::words(self.depth);
         let fetch = |what: &str| {
-            let mut args = vec!["-C", &tree, "fetch", "-q", "--no-tags"];
+            let mut args = vec!["fetch", "-q", "--no-tags"];
             args.extend(cut.iter().map(String::as_str));
             args.extend([self.src.as_str(), what]);
-            git(&args)
+            ran(git(&args))
         };
         let held = |what: &str| {
-            Command::new("git")
-                .args(["-C", &tree, "cat-file", "-e", &format!("{what}^{{commit}}")])
+            git(&["cat-file", "-e", &format!("{what}^{{commit}}")])
                 .stderr(Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success())
         };
         // The base is the branch's tip as it was read: a branch that moved since
         // may hold it beyond the depth, so it is fetched too.
-        git(&["init", "-q", "-b", &self.branch, &tree])
+        let mut init = git_call::git(At::New);
+        init.args(["init", "-q", "-b", &self.branch]).arg(tree);
+        ran(init)
             && fetch(&refspec)
             && (held(&self.base)
                 || (tehas_core::grammar::commit_id(&self.base) && fetch(&self.base)))
-            && git(&[
-                "-C",
-                &tree,
-                "checkout",
-                "-q",
-                "-B",
-                &self.branch,
-                &self.base,
-            ])
+            && ran(git(&["checkout", "-q", "-B", &self.branch, &self.base]))
     }
 
     // What the container is given, in order. The exit status of the client, 127
@@ -552,11 +571,9 @@ impl Run {
 
         // One call answers both questions: is the image there, and which image
         // is it.
-        let inspect = Command::new("docker")
-            .args(["image", "inspect", &self.image, "-f", "{{.Id}}"])
-            .stderr(Stdio::null())
-            .output();
-        let Some(id) = inspect.ok().filter(|o| o.status.success()) else {
+        let mut inspect = Command::new("docker");
+        inspect.args(["image", "inspect", &self.image, "-f", "{{.Id}}"]);
+        let Some(id) = call::read(inspect, call::SITE_BOUND).answer() else {
             warn(&format!(
                 "no sandbox image {}, nothing was indexed; build it with {}/sandbox/build.sh",
                 self.image,
@@ -564,9 +581,7 @@ impl Run {
             ));
             return 1;
         };
-        let image_id = String::from_utf8_lossy(&id.stdout)
-            .trim_end_matches('\n')
-            .to_string();
+        let image_id = id.trim_end_matches('\n').to_string();
         // The image that built the index, as the run that wrote it recorded
         // one. Empty when none is recorded.
         let built = jq_raw(record_of(&self.marker).get("indexer_image"), "");
@@ -751,8 +766,8 @@ pub fn here(before_cycle: bool) -> u8 {
     };
     let repo = env::var("TEHAS_WORK_REPO").unwrap_or_default();
     let tip = format!("refs/remotes/origin/{branch}^{{commit}}");
-    let base = Command::new("git")
-        .args(["-C", &repo, "rev-parse", "-q", "--verify", &tip])
+    let base = git_call::git(At::Checkout(repo.as_ref()))
+        .args(["rev-parse", "-q", "--verify", &tip])
         .stderr(Stdio::null())
         .output()
         .ok()
@@ -930,6 +945,62 @@ mod tests {
         assert_eq!(d.names(), ["widget.db"]);
         assert!(!aside.exists());
         assert_eq!(stale, None);
+    }
+
+    /// The base was the branch's tip when it was read. One that lies beyond the
+    /// depth by now is fetched by its id, and what is no id is not asked for.
+    #[test]
+    fn a_base_that_the_branch_has_left_behind_is_fetched_by_its_id() {
+        let d = Dir::new("moved");
+        let src = d.0.join("src");
+        let git = |dir: &Path, args: &[&str]| {
+            let out = tehas_core::testing::git()
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        fs::create_dir_all(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        let commit = ["commit", "-q", "--allow-empty", "-m", "one"];
+        git(&src, &commit);
+        let base = git(&src, &["rev-parse", "HEAD"]);
+        for _ in 0..3 {
+            git(&src, &commit);
+        }
+        let tip = git(&src, &["rev-parse", "HEAD"]);
+        git(&src, &["update-ref", "refs/remotes/origin/main", &tip]);
+        let name = "HEAD~3".to_string();
+        for (n, (wanted, stands)) in [(&base, true), (&tip, true), (&name, false)]
+            .into_iter()
+            .enumerate()
+        {
+            let run = Run {
+                home: d.0.join("home"),
+                index: d.index(),
+                tmp: d.tmp(),
+                marker: d.0.join("index.json"),
+                failed: d.0.join("index.failed"),
+                log: d.0.join("log"),
+                src: src.display().to_string(),
+                repo: String::new(),
+                product: "widget".into(),
+                image: "img".into(),
+                branch: "main".into(),
+                base: wanted.clone(),
+                depth: 1,
+                left: Arc::default(),
+            };
+            let tree = d.0.join(format!("tree-{n}"));
+            assert_eq!(run.clone_at_base(&tree), stands, "{wanted}");
+            if stands {
+                assert_eq!(&git(&tree, &["rev-parse", "HEAD"]), wanted);
+            }
+        }
     }
 
     #[test]
@@ -1125,5 +1196,34 @@ mod tests {
         assert_eq!(cycles_idle(home, "0.2"), Err(tehas_core::exit::NO));
         drop(child.stdin.take().unwrap());
         child.wait().unwrap();
+    }
+
+    /// The copy that a move between two file systems makes. A link among the
+    /// index's files is not what the indexer writes: neither the file that one
+    /// names is taken, nor the one that another names is written.
+    #[test]
+    fn a_copy_into_a_folder_is_of_a_plain_file_and_through_no_link() {
+        use std::os::unix::fs::symlink;
+        let d = tehas_core::testdir::TestDir::new("index-copy");
+        for sub in ["from", "to", "beside"] {
+            fs::create_dir(d.join(sub)).unwrap();
+        }
+        let read = |p: &str| fs::read_to_string(d.join(p)).unwrap();
+        fs::write(d.join("beside/f"), "as it was").unwrap();
+        fs::write(d.join("from/a.db"), "index").unwrap();
+        fs::write(d.join("to/a.db"), "old").unwrap();
+        copy_into(&d.join("from/a.db"), &d.join("to")).unwrap();
+        assert_eq!(read("to/a.db"), "index");
+
+        // A link at the name in the folder is replaced.
+        fs::write(d.join("from/b.db"), "index").unwrap();
+        symlink(d.join("beside/f"), d.join("to/b.db")).unwrap();
+        copy_into(&d.join("from/b.db"), &d.join("to")).unwrap();
+        assert_eq!([read("to/b.db"), read("beside/f")], ["index", "as it was"]);
+
+        // A link among the files is not taken, and leaves nothing.
+        symlink(d.join("beside/f"), d.join("from/c.db")).unwrap();
+        assert!(copy_into(&d.join("from/c.db"), &d.join("to")).is_err());
+        assert_eq!(fs::read_dir(d.join("to")).unwrap().count(), 2);
     }
 }

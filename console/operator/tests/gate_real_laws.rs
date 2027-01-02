@@ -26,7 +26,7 @@ use tehas_core::plugin::exec::Done;
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_core::plugin::supervise;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::SYSTEMCTL_BIN;
+use tehas_core::testing::{copy_exe, tool_of_the_machine, SYSTEMCTL_BIN};
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
 use tehas_dispatch::gatestep::{poll_the_gate_with, GateHold, GateStep};
 use tehas_operator::service::{cred_of, Peer, Service};
@@ -183,9 +183,7 @@ fn a_fake(entry: &[u8]) -> Fake {
             exit: Some(0),
             signal: None,
             out: entry.to_vec(),
-            err: String::new(),
-            why: None,
-            over: None,
+            ..Done::default()
         },
     );
     x
@@ -482,8 +480,13 @@ fn the_dropped_lines_still_name_shipped_lines() {
     check_dropped_name_keys();
 }
 
+/// The program of this machine: these laws are about a real service manager.
+fn manager() -> PathBuf {
+    tool_of_the_machine(SYSTEMCTL_BIN).unwrap_or_else(|| SYSTEMCTL_BIN.into())
+}
+
 fn unit(words: &[&str]) -> bool {
-    Command::new(SYSTEMCTL_BIN)
+    Command::new(manager())
         .arg("--user")
         .args(words)
         .stdin(Stdio::null())
@@ -525,9 +528,8 @@ impl Units {
         // A copy, not a symlink: a program reached through a link out of
         // the folders the sandbox leaves in sight ends 203/EXEC.
         let program = libexec.join("tehas-operator");
-        fs::copy(env!("CARGO_BIN_EXE_tehas-operator"), &program)
+        copy_exe(env!("CARGO_BIN_EXE_tehas-operator"), &program)
             .expect("the program is in its place");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the copy runs");
         let dir = run.join("systemd/user");
         fs::create_dir_all(&dir).expect("the manager's runtime units");
         let cap = cap
@@ -658,7 +660,10 @@ fn a_crash_loop_on_a_service_manager_is_detected_and_holds_the_gate() {
     };
     let program = units.keep.path().join("home/tehas/libexec/tehas-operator");
     let ask = units.keep.path().join(SYSTEMCTL_BIN);
-    script(&ask, &format!("exec {SYSTEMCTL_BIN} --user \"$@\""));
+    script(
+        &ask,
+        &format!("exec '{}' --user \"$@\"", manager().display()),
+    );
     let looping = || {
         let report = supervise::unit_status(&ask, &units.service).expect("systemd reports");
         supervise::crash_loop_at(&report)
@@ -680,8 +685,7 @@ fn a_crash_loop_on_a_service_manager_is_detected_and_holds_the_gate() {
     }
 
     fs::remove_file(&program).expect("the broken program goes");
-    fs::copy(env!("CARGO_BIN_EXE_tehas-operator"), &program).expect("a good one");
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("it runs");
+    copy_exe(env!("CARGO_BIN_EXE_tehas-operator"), &program).expect("a good one");
     assert!(
         !unit(&["restart", &units.service]),
         "inside the unit's interval systemd starts it no more"
@@ -737,7 +741,10 @@ fn an_unreadable_component_cap_ends_the_door_failed_and_unrestarted() {
     };
     assert!(unit(&["start", &units.service]), "the door starts");
     let ask = units.keep.path().join(SYSTEMCTL_BIN);
-    script(&ask, &format!("exec {SYSTEMCTL_BIN} --user \"$@\""));
+    script(
+        &ask,
+        &format!("exec '{}' --user \"$@\"", manager().display()),
+    );
     let report = || supervise::unit_status(&ask, &units.service).expect("systemd reports");
     let until = Instant::now() + Duration::from_secs(20);
     while !report().failed {
@@ -752,7 +759,7 @@ fn an_unreadable_component_cap_ends_the_door_failed_and_unrestarted() {
         0,
         "78 prevents a restart, so none is named"
     );
-    let main = Command::new(SYSTEMCTL_BIN)
+    let main = Command::new(manager())
         .args(["--user", "show", &units.service, "-p", "ExecMainStatus"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

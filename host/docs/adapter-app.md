@@ -452,7 +452,7 @@ costs](/plugins#a-plugin-in-a-private-repository).
 ## Label pins
 
 The dispatcher keeps the node id of each label whose application
-grants work (`tehas:ready`, `tehas:plan`, `tehas:refine`, `tehas:finish`,
+grants work (`tehas:ready`, `tehas:plan`, `tehas:finish`,
 `tehas:blocked`, `tehas:lean` and `tehas:classic`) in `~/tehas/state/labels`,
 one `<name><tab><id>` line each. The queue read of each poll asks the
 tickets for the repository's `tehas:` labels with their ids, and the label
@@ -566,8 +566,9 @@ to the cycle:
 - an edit of an issue the cycle did not create during that cycle;
 - a body over 1 MiB, a link in place of a file, and any text containing
   `<!-- tehas:`, in any letter case and with any white space after `<!--`;
-- a title or body that reads as the factory's used-approval mark: only the
-  factory posts that mark, when a start has taken an approval comment;
+- a title or body that reads as the factory's used-approval mark, until 3.0:
+  a release before 2.4 posts that mark, when a start has taken an approval
+  comment;
 - a create without a title and a body, a comment without a body or with a
   title, and an edit with neither;
 - a second create of a title while an earlier create of it has an end that
@@ -614,7 +615,7 @@ as the factory's.
   (`skip #N: its question is not among the last 100 comments; tehas:question
   is set and no comment carries the question, so the issue waits until its
   open points are answered or the label is taken off`). Take `tehas:question`
-  off and apply `tehas:ready` or `tehas:refine` again to go on with such an
+  off and apply `tehas:ready` or `tehas:plan` again to go on with such an
   issue. A
   question on record that is there but was written by another account than
   the bot is said as `skip #N: its question was written by 'X', not the bot

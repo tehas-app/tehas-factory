@@ -1,7 +1,7 @@
 // The session tools over a snapshot written by the tests.
 
 use crate::common;
-use common::{key_paths, paths, schema_of, SESSIONS_SHAPE};
+use common::{key_paths, paths, schema_of, schema_paths, SESSIONS_SHAPE};
 
 use common::{fake_links, seen, seen_links};
 use mcp::sessions::{find, Linker};
@@ -387,7 +387,10 @@ fn bad_ids() {
     }
     let env = Env::new("badids", Some("a/b"), &[]);
     let snap = Snapshot::open(&env.dirs.sessions, now()).unwrap();
-    assert!(matches!(find(&snap, "../x"), Err(ToolError::BadArgs(_))));
+    assert!(matches!(
+        find(&snap, "../x").map_err(ToolError::from),
+        Err(ToolError::BadArgs(_))
+    ));
 }
 
 #[test]
@@ -451,28 +454,6 @@ fn links_are_the_code_hosts_and_none_without_a_repo_or_an_item() {
     }
 }
 
-// The paths an outputSchema names. An object with additionalProperties is a
-// map: its keys come out as `*`.
-fn schema_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
-    if let Some(props) = s["properties"].as_object() {
-        for (k, v) in props {
-            let p = if prefix.is_empty() {
-                k.clone()
-            } else {
-                format!("{prefix}.{k}")
-            };
-            out.insert(p.clone());
-            schema_paths(v, &p, out);
-        }
-    }
-    if s["additionalProperties"].is_object() {
-        out.insert(format!("{prefix}.*"));
-    }
-    if s["type"] == "array" {
-        schema_paths(&s["items"], &format!("{prefix}[]"), out);
-    }
-}
-
 // Output paths with the keys under a map replaced by `*`.
 fn normal(paths: BTreeSet<String>) -> BTreeSet<String> {
     paths
@@ -507,6 +488,8 @@ fn full_extra() -> Map<String, Value> {
         ("reviewHeld", json!(true)),
         ("failureKind", json!("model")),
         ("failureCause", json!("the model said no")),
+        ("faultClass", json!("model")),
+        ("retry", json!(false)),
         ("providerOutage", json!(false)),
         ("endpoint", json!("e")),
         ("change", json!(8)),
@@ -539,7 +522,7 @@ fn full_extra() -> Map<String, Value> {
         ),
         (
             "logs",
-            json!([{"word": "developer", "name": "cycle-1.log", "bytes": 99}]),
+            json!([{"word": "dispatch", "name": "cycle-1.log", "bytes": 99}]),
         ),
         (
             "filed",
@@ -554,6 +537,15 @@ fn full_extra() -> Map<String, Value> {
 
 fn full_session(kind: &str, issue: i64, ago: i64) -> Value {
     sess(kind, issue, ago, Value::Object(full_extra()))
+}
+
+// The name of the dispatcher's log of `run`, a kind and an issue, which is made with
+// `size` bytes and nothing to mask.
+fn dispatch_log(env: &Env, run: &str, size: usize) -> String {
+    let name = format!("dispatch-{run}.log");
+    std::fs::create_dir_all(&env.dirs.logs).unwrap();
+    std::fs::write(env.dirs.logs.join(&name), "\n".repeat(size)).unwrap();
+    name
 }
 
 // As `full_session`, with the start planted: the golden of one session
@@ -578,10 +570,8 @@ fn allowlist() {
             assert!(!p.ends_with(".secret") && !p.ends_with(".name"), "{p}");
         }
     }
-    assert_eq!(
-        one["session"]["logs"],
-        json!([{"file": "developer", "bytes": 99}])
-    );
+    // The size of the line is the file's, and there is no such log to take one of.
+    assert_eq!(one["session"]["logs"], json!([]));
     assert_eq!(one["session"]["filed"][0]["issue"], 20);
 }
 
@@ -608,12 +598,16 @@ fn a_summary_and_an_attempt_name_fields_of_the_contract() {
 
 #[test]
 fn schema_matches_output() {
-    let a = full_session("plan", 3, 60);
+    let mut a = full_session("plan", 3, 60);
     let b = full_session("work", 4, 120);
     // A line whose outcome is no outcome word: the list leaves it out and says
     // how many it left out. It is the first line, so a list of one reads it.
     let c = sess("work", 5, 30, json!({"outcome": "landed"}));
-    let env = Env::new("schema", Some("a/b"), &[c, a.clone(), b.clone()]);
+    let env = Env::new("schema", Some("a/b"), &[]);
+    let log = dispatch_log(&env, "plan-3", 9);
+    // And one that is gone.
+    a["logs"] = json!([{"word": "dispatch", "name": log}, {"word": "result", "name": ""}]);
+    golden_snapshot(&env, &[c, a.clone(), b]);
     let cases = [
         ("factory_sessions", json!({"limit": 1})),
         ("factory_session", json!({"id": a["id"]})),
@@ -1669,11 +1663,18 @@ fn a_session_that_does_not_match_its_schema_is_not_served() {
         sess("plan", 4, 40, json!({"how": "fixed"})),
         sess("work", 5, 50, json!({"seconds": 1.5})),
         sess("work", 6, 60, json!({"failureKind": 7})),
+        sess(
+            "work",
+            7,
+            70,
+            json!({"faultClass": "tooling", "retry": true}),
+        ),
+        sess("work", 8, 80, json!({"faultClass": "model", "retry": 1})),
     ];
     let env = Env::new("unmatched", Some("a/b"), &rows);
     let out = env.call("factory_sessions", json!({})).unwrap();
     assert_eq!(ids(&out), vec![good["id"].as_str().unwrap().to_string()]);
-    assert_eq!(out["leftOut"], 5, "{out}");
+    assert_eq!(out["leftOut"], 7, "{out}");
     let schema = schema_of("factory_sessions");
     let item = &schema["properties"]["sessions"]["items"]["properties"];
     assert_eq!(
@@ -1682,6 +1683,10 @@ fn a_session_that_does_not_match_its_schema_is_not_served() {
     );
     assert_eq!(item["kind"]["enum"], json!(mcp::sessions::KINDS));
     assert_eq!(item["how"]["enum"], json!(mcp::sessions::HOWS));
+    assert_eq!(
+        item["faultClass"]["enum"],
+        json!(tehas_ports::events::FaultClass::ALL)
+    );
 
     // A list with nothing left out says nothing of it.
     let clean = Env::new("matched", Some("a/b"), std::slice::from_ref(&good));
@@ -1694,6 +1699,8 @@ fn a_session_that_does_not_match_its_schema_is_not_served() {
         (&rows[3], "how"),
         (&rows[4], "seconds"),
         (&rows[5], "failureKind"),
+        (&rows[6], "faultClass"),
+        (&rows[7], "retry"),
     ] {
         match env.call("factory_session", json!({"id": row["id"]})) {
             Err(ToolError::File { file, why }) => {
@@ -1761,7 +1768,7 @@ fn a_sessions_file_of_the_old_shape_is_refused_by_name() {
         ),
     )
     .unwrap();
-    match Snapshot::open(&snap, now()).err() {
+    match Snapshot::open(&snap, now()).err().map(ToolError::from) {
         Some(ToolError::File { file, why }) => {
             assert_eq!(file, "sessions.jsonl");
             assert!(why.contains("another shape"), "{why}");
@@ -1811,8 +1818,10 @@ fn the_list_answer_is_the_golden() {
 
 #[test]
 fn the_one_session_answer_is_the_golden() {
-    let s = full_session_at("work", 7, GOLDEN_T0);
+    let mut s = full_session_at("work", 7, GOLDEN_T0);
     let env = Env::new("golden-one", Some("a/b"), &[]);
+    let log = dispatch_log(&env, "work-7", 99);
+    s["logs"] = json!([{"word": "dispatch", "name": log, "bytes": 1}]);
     golden_snapshot(&env, std::slice::from_ref(&s));
     let out = env.call("factory_session", json!({"id": s["id"]})).unwrap();
     common::pin("sessions-one", &out);

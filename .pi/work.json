@@ -3,41 +3,63 @@
   "verify": {
     "fast": "scripts/verify.sh --changed",
     "full": "scripts/verify.sh",
+    "tierMinutes": 300,
     "test": "scripts/lean-test.sh {file}",
     "format": "scripts/lean-format.sh {file}",
     "roster": "scripts/lean-roster.sh {dir} {report}",
     "testDirs": [
       "console/tests",
+      "console/adapter/tests",
+      "console/adapter-api/tests",
       "console/analytics/tests",
       "console/core/tests",
       "console/cycle/tests",
       "console/dispatch/tests",
+      "console/forge/tests",
       "console/front/tests",
+      "console/mcp/tests",
+      "console/operator/tests",
       "console/ops/tests",
-      "console/store/tests"
+      "console/plugin/tests",
+      "console/plugin-api/tests",
+      "console/plugin-manifest/tests",
+      "console/ports/tests",
+      "console/store/tests",
+      "console/xtask/tests"
     ],
     "testGlob": "*.rs"
   },
   "budgets": {
-    "specify": {
-      "turns": 800,
-      "tokens": 150000000,
-      "minutes": 45
-    },
     "build": {
       "turns": 800,
       "tokens": 150000000,
       "minutes": 90
     },
-    "challenge": {
-      "turns": 800,
-      "tokens": 150000000,
-      "minutes": 30
-    },
     "review": {
       "turns": 800,
       "tokens": 150000000,
       "minutes": 45
+    },
+    "ci": {
+      "minutes": 300
     }
+  },
+  "lean": {
+    "protectedPaths": [
+      ".pi/",
+      "AGENTS.md",
+      "scripts/verify.sh",
+      "scripts/check-generic.sh",
+      "scripts/target-ref.sh",
+      "scripts/lean-roster.sh",
+      "scripts/lean-test.sh",
+      "scripts/lean-format.sh",
+      "scripts/select-tests.sh",
+      "console/xtask/lean/",
+      "scripts/architecture.py",
+      "scripts/test-lines.max",
+      "scripts/bash-lines.max",
+      ".tehas/tehas.toml"
+    ]
   }
 }

@@ -58,12 +58,11 @@ t_contains "$full" '{{- if or (not (has $proto (list "http" "https"))) (not (reg
 
 t_case "the docs server renders llms-full.txt as text and keeps it out of the index"
 docs_caddy=$T_ROOT/host/edge/docs.Caddyfile
-t_contains "$(cat "$docs_caddy")" '@llms path /llms.txt /llms-full.txt /robots.txt /sitemap.xml'
+t_contains "$(cat "$docs_caddy")" '@llms path /llms.txt /llms-full.txt /robots.txt'
 t_contains "$(cat "$docs_caddy")" '@data path /live/* /health /healthz *.md /llms-full.txt'
 
-t_case "llms.txt, robots.txt and agents.md point to llms-full.txt"
+t_case "llms.txt and agents.md point to llms-full.txt"
 t_contains "$(cat "$T_ROOT/host/docs/llms.txt")" 'The whole manual in one text is at {{ $base }}/llms-full.txt.'
-t_contains "$(cat "$T_ROOT/host/docs/robots.txt")" '# The whole manual for agents, in one text: {{ $base }}/llms-full.txt'
 t_contains "$(cat "$T_ROOT/host/docs/agents.md")" '| `/llms-full.txt`'
 
 t_done

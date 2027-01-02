@@ -98,7 +98,6 @@ pub(crate) use tehas_plugin_manifest::shapes::{
 };
 pub use tehas_plugin_manifest::shapes::{TokenRest, TokenShape};
 
-#[cfg(feature = "mask")]
 pub mod embedded;
 pub mod pair;
 #[cfg(feature = "vetted-list")]
@@ -3697,21 +3696,14 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
     if row.issuer != SIGNER_ISSUER {
         return Err(format!("the issuer is not {SIGNER_ISSUER}: {}", row.issuer));
     }
-    // One https address of one host, ending with a slash, the same host
-    // rule as api/plugins-hosts: a plain domain whose last label begins
-    // with a letter, so 127.0.0.1 stands no signer
-    // (tehas-app/tehas-factory#5087).
+    // One https address of one host, ending with a slash, checked by the
+    // same rule as api/plugins-hosts (tehas-app/tehas-factory#5087).
     let host = row
         .address
         .strip_prefix("https:")
         .and_then(|a| a.strip_prefix("//"))
         .and_then(|a| a.strip_suffix('/'));
-    let last_label_begins_with_a_letter = host.is_some_and(|h| {
-        h.rsplit('.')
-            .next()
-            .is_some_and(|l| l.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()))
-    });
-    if !host.is_some_and(crate::settings::rules::is_domain) || !last_label_begins_with_a_letter {
+    if !host.is_some_and(tehas_plugin_manifest::hosts::is_domain) {
         return Err(format!(
             "the address is not one https address of one host ending with a slash: {}",
             row.address
@@ -3879,5 +3871,7 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
     Ok(())
 }
 
+#[cfg(test)]
+mod host_laws;
 #[cfg(test)]
 mod tests;

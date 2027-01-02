@@ -1,26 +1,21 @@
 Run one turn of a pi-rukas planning session headless, in the sandbox image.
 
 A planning session is a conversation with pi-rukas's planner that ends in a
-filed issue. It asks its operator questions on the way. Nobody is at a
+plan. It asks its operator questions on the way. Nobody is at a
 terminal here, so each turn is one run of pi-rukas's headless runner,
 `pi-rukas-headless plan`, which exits when it has something for the
 operator: questions, or a drafted plan to confirm. This command writes what
 the turn said and asked to a file and stops. The dispatcher posts it on the
 issue and, when an answer has come, runs the next turn in the same session.
 A tick on "Update this issue" makes a drafted plan the issue's text. One with
-no open points may need no tick. A refine also offers "File as a new issue"
-and, of a plan that says nothing of later parts, "File as a new issue and
-close this one", which files the plan and closes the issue: its document says
-"close": true beside the filed list. A filing whose answer the site lost
-keeps the wish in its record, so the next turn still closes the original once.
+no open points may need no tick.
 
 Usage:
-  tehas plan <issue-number> --out <file> --keep <dir> --brief <file> [--kind refine]
+  tehas plan <issue-number> --out <file> --keep <dir> --brief <file>
       First turn. <file> holds the approved title and body of the issue.
-  tehas plan <issue-number> --out <file> --keep <dir> --session <id> --answer <file> [--comment <id>] [--kind refine]
-      A later turn. --kind refine: the session is a tehas:refine one. <file>
-      holds the operator's answer. --comment names the reply it came from,
-      whose attachments the turn is given.
+  tehas plan <issue-number> --out <file> --keep <dir> --session <id> --answer <file> [--comment <id>]
+      A later turn. <file> holds the operator's answer. --comment names the
+      reply it came from, whose attachments the turn is given.
 
 <dir> is what the session carries from one turn to the next.
 console/src/plan/turn.rs says what it holds, what a turn runs and what the
@@ -39,10 +34,13 @@ Exit status: 0 the turn ended with something to say or ask, or it filed,
             64 a usage error, no bot token or no git identity; nothing ran,
             75 another planning turn of the issue is running, or after the
                wait for a token the factory was held or the issue could not
-               be read; nothing ran, and the same command may pass later,
+               be read, or docker did not say whether the container of the
+               turn before is gone; nothing ran, and the same command may pass later,
             78 the settings are invalid, the console is missing, tehas.slice
-               is not usable on this host, or the image runs no planning
-               turns (--capabilities has no features.planTurns); nothing ran.
+               is not usable on this host, the image runs no planning
+               turns (--capabilities has no features.planTurns), or a
+               container left under the turn's name could not be ended or
+               is not this factory's; nothing ran.
 
 Instance settings (lib/config.sh; defaults in brackets):
   TEHAS_PLAN_TIMEOUT  seconds before a turn is given up [7200, the ceiling

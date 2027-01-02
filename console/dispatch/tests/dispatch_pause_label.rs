@@ -26,7 +26,7 @@ fn a_pause_label_on_a_ready_issue_starts_it_and_pauses_nothing() {
     );
     let world = site.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(ready)
             .marked(pause_mark(), "alice")
             .seeded(asked)
@@ -44,7 +44,7 @@ fn a_pause_label_on_a_ready_issue_starts_it_and_pauses_nothing() {
 fn a_pause_label_on_its_own_holds_nothing_back() {
     let world = tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .marked(pause_mark(), "alice")
     });
     let (w, served) = served_world(&world, "pl-grants-nothing-alone", 1);

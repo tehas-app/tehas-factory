@@ -194,7 +194,7 @@ fn read_site(
     repo: Option<String>,
     open: impl FnOnce(&str, Duration) -> Result<Box<dyn Tickets>, String>,
 ) -> Result<(String, Box<dyn Tickets>), (u8, String)> {
-    let Some(repo) = repo else {
+    let Some(repo) = repo.filter(|r| tehas_core::settings::repo_shaped(r)) else {
         return Err((
             exit::FAILED,
             "TEHAS_REPO names no repository to read an issue from".to_string(),
@@ -939,19 +939,23 @@ mod tests {
         assert!(line.contains("no site serves the tickets port"), "{line}");
     }
 
-    /// No repository named is refused before the site is asked at all.
+    /// No repository named is refused before the site is asked at all, and a word that is
+    /// none is not said.
     #[test]
     fn no_repository_named_refuses_before_the_site_is_asked() {
-        let asked_site = std::cell::Cell::new(false);
-        let (rc, line) = read_site(None, |_repo, _bound| {
-            asked_site.set(true);
-            Err("the opener was asked without a repository".to_string())
-        })
-        .err()
-        .expect("no repository named answers no handle");
-        assert_eq!(rc, exit::FAILED);
-        assert!(line.contains("no repository"), "{line}");
-        assert!(!asked_site.get(), "the site was asked without a repository");
+        for named in [None, Some("hunter2hunter".to_string())] {
+            let asked_site = std::cell::Cell::new(false);
+            let (rc, line) = read_site(named, |_repo, _bound| {
+                asked_site.set(true);
+                Err("the opener was asked without a repository".to_string())
+            })
+            .err()
+            .expect("no repository named answers no handle");
+            assert_eq!(rc, exit::FAILED);
+            assert!(line.contains("no repository"), "{line}");
+            assert!(!line.contains("hunter2"), "{line}");
+            assert!(!asked_site.get(), "the site was asked without a repository");
+        }
     }
 
     /// The whole command on the ports' fake, with the first gh on the PATH

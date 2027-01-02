@@ -4,7 +4,17 @@
 use crate::snapshot::{CommentId, Given};
 use serde_json::{json, Map, Value};
 use tehas_core::approval::LastEdit;
-use tehas_core::driver::Driver;
+use tehas_core::driver::{Driver, BY_DEFAULT};
+
+use super::clean::{PLANNING, RUNNING};
+use super::plan::PLAN;
+use super::retry::ASKS;
+use super::{ATTENTION, READY};
+
+/// The mark of a question that waits for a person.
+const ASK: &str = ASKS[0];
+/// The mark of a pull request whose refresh runs.
+pub(crate) const REFRESHING: &str = "tehas:refreshing";
 
 /// A comment's databaseId as GitHub gave it, None when it gave none.
 pub type CommentRef = Option<CommentId>;
@@ -18,11 +28,16 @@ pub enum Action {
         key: String,
         say: String,
     },
-    /// The comment-approval reply, said once for the issue and the
-    /// refusal: state/approval/<n>.said holds the key last told.
+    /// What an issue wants to start, said once: state/approval/<n>.said
+    /// holds the key last told.
     ApprovalSaid {
         issue: u64,
         key: String,
+        say: String,
+    },
+    /// What `tehas:refine` does, told once on an issue that carries it.
+    RefineSaid {
+        issue: u64,
         say: String,
     },
     /// The park's hold, said once.
@@ -126,6 +141,10 @@ pub enum Action {
         issue: u64,
         log: String,
         why: super::known::Reason,
+        /// The workspace and what is no tree too, and not only old trees set aside.
+        whole: bool,
+        /// How long a tree is kept.
+        days: u64,
     },
     PlanCollect(u64),
     PlanPost(u64),
@@ -145,10 +164,8 @@ pub enum Action {
         issue: u64,
         turn: Turn,
     },
-    ParkRetry {
-        issue: u64,
-        how: Spend,
-    },
+    /// The retry of a park after a provider outage, spent.
+    ParkRetry(u64),
     PlanEnd {
         issue: u64,
         say: String,
@@ -176,6 +193,7 @@ impl Action {
             Action::Label(l) => Some(l.issue),
             Action::SayOnce { issue, .. }
             | Action::ApprovalSaid { issue, .. }
+            | Action::RefineSaid { issue, .. }
             | Action::ParkTold { issue, .. }
             | Action::Say { issue, .. }
             | Action::AnswerDrop { issue, .. }
@@ -188,11 +206,11 @@ impl Action {
             | Action::Lost { issue, .. }
             | Action::Sweep { issue, .. }
             | Action::PlanTurn { issue, .. }
-            | Action::ParkRetry { issue, .. }
             | Action::PlanEnd { issue, .. }
             | Action::PlanClose { issue, .. }
             | Action::Reap { lock: issue, .. } => Some(*issue),
             Action::RefreshDrop(n)
+            | Action::ParkRetry(n)
             | Action::PlanCollect(n)
             | Action::PlanPost(n)
             | Action::PlanStartDrop(n) => Some(*n),
@@ -202,6 +220,179 @@ impl Action {
             | Action::BranchNote(_)
             | Action::Units { .. }
             | Action::IndexGate { .. } => None,
+        }
+    }
+
+    /// What a dry poll says in place of the action: its own line, and each write at
+    /// the code host that this line does not name. Of an action whose outcome is read
+    /// only when it is carried out, a line with `may` says what it can write. Empty for
+    /// an action that only keeps a record on this host.
+    pub fn would(&self) -> Vec<String> {
+        let own = self.would_do().into_iter();
+        own.chain(self.would_write()).collect()
+    }
+
+    /// The same with the words of a rule in front, which give the reason. They stand
+    /// in place of the action's own line only where they begin with it.
+    pub fn would_as(&self, words: String) -> Vec<String> {
+        let own = (self.would_do()).filter(|own| !begins_with(&words, own));
+        let words = std::iter::once(words);
+        words.chain(own).chain(self.would_write()).collect()
+    }
+
+    /// The action's own line: the start, stop or removal on this host, or its first
+    /// write. The match names every action, as that of [`Action::would_write`] does,
+    /// so a new one has its words before it compiles.
+    fn would_do(&self) -> Option<String> {
+        match self {
+            Action::Label(l) => l.would(),
+            Action::AnswerDrop { issue, .. } => Some(format!(
+                "would take away the answer given to the question of #{issue}"
+            )),
+            Action::Reask { issue, .. } => Some(format!("would ask #{issue}'s question again")),
+            Action::ParkAsk { issue, .. } => Some(format!(
+                "would take {RUNNING} off #{issue} and put {ATTENTION} and {ASK} on it"
+            )),
+            Action::Adopt { issue, .. } => Some(format!(
+                "would adopt the sum of #{issue}'s question as its visible text's"
+            )),
+            Action::Unmark { pr, .. } => {
+                Some(format!("would take {REFRESHING} off pull request #{pr}"))
+            }
+            Action::Reap { name, why, .. } => Some(format!(
+                "would remove the container {name}, if one is left: {why}"
+            )),
+            Action::Quiet { issue, due, .. } => {
+                let unit = tehas_core::units::cycle(*issue);
+                match due {
+                    QuietDue::Wait => None,
+                    QuietDue::Stop { .. } => Some(format!("would stop {unit}")),
+                    QuietDue::Again { .. } => Some(format!("would ask {unit} to stop again")),
+                    QuietDue::Line { .. } => Some(format!(
+                        "would say that {unit} needs a person and ask no more"
+                    )),
+                }
+            }
+            Action::StopDone { issue, .. } => {
+                Some(format!("would stop {}", tehas_core::units::cycle(*issue)))
+            }
+            Action::Lost { issue, .. } => Some(format!("would end #{issue} as lost")),
+            Action::Sweep { issue, .. } => {
+                Some(format!("would remove what #{issue} left on this host"))
+            }
+            Action::PlanClose { issue, .. } => {
+                Some(format!("would close the planning session of #{issue}"))
+            }
+            Action::PlanEnd { issue, .. }
+            | Action::PlanTurn {
+                issue,
+                turn: Turn::Over { .. },
+            } => Some(format!("would end the planning session of #{issue}")),
+            Action::Start(st) => Some(format!("would run a cycle for #{}", st.issue)),
+            // A cycle that runs leaves both as they are.
+            Action::IndexGate { running } if !running.is_empty() => None,
+            Action::IndexGate { .. } => Some(
+                "would update the checkout, and refresh the code index first where that is due"
+                    .into(),
+            ),
+            Action::SayOnce { .. }
+            | Action::ApprovalSaid { .. }
+            | Action::RefineSaid { .. }
+            | Action::ParkTold { .. }
+            | Action::Say { .. }
+            | Action::PlanNote { .. }
+            | Action::PlanCollect(_)
+            | Action::PlanPost(_)
+            | Action::PlanTurn { .. }
+            | Action::RefreshDrop(_)
+            | Action::RefreshHeld(_)
+            | Action::BranchNote(_)
+            | Action::ParkRetry(_)
+            | Action::PlanStartDrop(_)
+            | Action::Units { .. } => None,
+        }
+    }
+
+    /// Each write of the action at the code host that its own line does not name: the
+    /// comment with its words, and the marks.
+    fn would_write(&self) -> Vec<String> {
+        let one = |line: String| vec![line];
+        match self {
+            Action::Label(LabelChange { issue, say, .. })
+            | Action::AnswerDrop { issue, say, .. } => {
+                say.iter().map(|say| would_say(*issue, say)).collect()
+            }
+            Action::SayOnce { issue, say, .. }
+            | Action::ApprovalSaid { issue, say, .. }
+            | Action::RefineSaid { issue, say }
+            | Action::ParkTold { issue, say }
+            | Action::Say { issue, say, .. }
+            | Action::PlanNote { issue, say, .. } => one(would_say(*issue, say)),
+            Action::Reask {
+                issue,
+                body,
+                unlabel,
+                ..
+            } => {
+                let asks = body.iter().map(|body| would_ask(*issue, body));
+                let off = unlabel.iter();
+                asks.chain(off.map(|label| format!("would take {label} off #{issue}")))
+                    .chain([format!(
+                        "would write below the old question of #{issue} that it is superseded"
+                    )])
+                    .collect()
+            }
+            Action::ParkAsk { issue, body, .. } => one(would_ask(*issue, body)),
+            // What a turn gave is read by the hands alone.
+            Action::PlanCollect(n) | Action::PlanPost(n) => one(format!(
+                "may write on #{n}, once its planning turn has ended: a comment, the issue's title and text, and its labels, with {READY} the one that starts a cycle"
+            )),
+            Action::PlanTurn { issue, turn } => {
+                let marks = format!("would put {PLANNING} on #{issue} and take {PLAN}, {ASK} and {ATTENTION} off it");
+                match turn {
+                    Turn::First { .. } => vec![
+                        marks,
+                        format!("would say on #{issue} that the planning session started"),
+                    ],
+                    Turn::Next { .. } => one(marks),
+                    Turn::Over { max, .. } => would_end(*issue, &super::limit_reached(*max)),
+                }
+            }
+            Action::PlanEnd { issue, say } => would_end(*issue, say),
+            Action::Start(st) => {
+                let n = st.issue;
+                let off = match st.remove.as_slice() {
+                    [] => String::new(),
+                    off => format!(", take {} off it", off.join(" and ")),
+                };
+                let on_change = (st.extra.refresh.as_ref())
+                    .map(|of| format!("would put {REFRESHING} on pull request #{}", of.pr));
+                let assign = match on_change {
+                    Some(_) => "",
+                    None => ", assign it where the settings name somebody",
+                };
+                let marks = format!(
+                    "would put {RUNNING} on #{n}{off}{assign} and say there that the cycle started"
+                );
+                let spends = (st.how == "answer")
+                    .then(|| format!("would take away the answer given to the question of #{n}"));
+                on_change.into_iter().chain([marks]).chain(spends).collect()
+            }
+            Action::Adopt { .. }
+            | Action::Unmark { .. }
+            | Action::Reap { .. }
+            | Action::Quiet { .. }
+            | Action::StopDone { .. }
+            | Action::Lost { .. }
+            | Action::Sweep { .. }
+            | Action::PlanClose { .. }
+            | Action::IndexGate { .. }
+            | Action::RefreshDrop(_)
+            | Action::RefreshHeld(_)
+            | Action::BranchNote(_)
+            | Action::ParkRetry(_)
+            | Action::PlanStartDrop(_)
+            | Action::Units { .. } => Vec::new(),
         }
     }
 
@@ -219,6 +410,33 @@ impl Action {
     }
 }
 
+/// Whether `words` begin with the whole of `line`, and not with the front of a longer
+/// word: `#7` is no part of `#70`.
+fn begins_with(words: &str, line: &str) -> bool {
+    let rest = words.strip_prefix(line).map(|rest| rest.chars().next());
+    rest.is_some_and(|next| next.is_none_or(|c| !c.is_alphanumeric()))
+}
+
+/// The comment `say` on issue `n`, as a dry poll says it.
+fn would_say(n: u64, say: &str) -> String {
+    let say = say.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("would say on #{n}: {say}")
+}
+
+/// What the end of the planning session of issue `n` writes, with its comment `say`.
+fn would_end(n: u64, say: &str) -> Vec<String> {
+    vec![
+        format!("would take {ASK}, {PLANNING}, {PLAN} and {ATTENTION} off #{n}"),
+        would_say(n, say),
+    ]
+}
+
+/// The same of a question, without the marker that stands below its text.
+fn would_ask(n: u64, body: &str) -> String {
+    let text = tehas_core::question::q_text(body, n);
+    would_say(n, text.as_deref().unwrap_or(body))
+}
+
 /// Labels come off and on an issue, and what is said of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LabelChange {
@@ -230,6 +448,9 @@ pub struct LabelChange {
     pub log: Option<String>,
     /// The label read again just before the change.
     pub reread: Option<String>,
+    /// A label, and how often it had gone on or off when the poll read it: read
+    /// again just before the change, which is not made where it went since.
+    pub as_read: Option<(String, usize)>,
     /// The line logged once that read says the change is still due.
     pub first: Option<String>,
     /// The question this change answers: its id and who answered.
@@ -237,6 +458,18 @@ pub struct LabelChange {
 }
 
 impl LabelChange {
+    /// What a dry poll says in place of the change.
+    fn would(&self) -> Option<String> {
+        let n = self.issue;
+        let (off, on) = (self.remove.join(" and "), self.add.join(" and "));
+        match (off.is_empty(), on.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(format!("would take {off} off #{n}")),
+            (true, false) => Some(format!("would put {on} on #{n}")),
+            (false, false) => Some(format!("would take {off} off #{n} and put {on} on it")),
+        }
+    }
+
     pub fn new(issue: u64, remove: &[&str], fail: impl Into<String>) -> Self {
         LabelChange {
             issue,
@@ -246,6 +479,7 @@ impl LabelChange {
             say: None,
             log: None,
             reread: None,
+            as_read: None,
             first: None,
             answered: None,
         }
@@ -263,6 +497,11 @@ impl LabelChange {
 
     pub fn log(mut self, log: impl Into<String>) -> Self {
         self.log = Some(log.into());
+        self
+    }
+
+    pub fn as_read(mut self, label: &str, turns: usize) -> Self {
+        self.as_read = Some((label.to_string(), turns));
         self
     }
 
@@ -299,22 +538,17 @@ pub enum QuietDue {
 /// A planning turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Turn {
-    /// A session starts, on `label` of `by`. `at` is the moment the label
+    /// A session starts, on the `tehas:plan` of `by`. `at` is the moment the label
     /// event says, carried so the start can record the act with its own
     /// time: none when no person's label stands behind the turn.
     First {
-        label: String,
         by: String,
-        refine: bool,
         title: Option<String>,
         body: Option<String>,
         log: String,
-        brief_extra: Option<String>,
         epic: Option<u64>,
         /// The label event the session rests on, and the issue it is on.
         rests: Option<(String, u64)>,
-        /// The park reason of a refine the poll started on its own.
-        auto: Option<String>,
         at: Option<String>,
     },
     /// The session goes on with an answer.
@@ -326,24 +560,10 @@ pub enum Turn {
         log: String,
         reply: Option<String>,
     },
-}
-
-/// Why a park's retry or refine is spent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Spend {
-    Outage,
-    Skipped,
-    Refine,
-}
-
-impl Spend {
-    pub fn word(self) -> &'static str {
-        match self {
-            Spend::Outage => "outage",
-            Spend::Skipped => "skipped",
-            Spend::Refine => "refine",
-        }
-    }
+    /// The same for a session that had its `max` turns. The hands look at that number
+    /// themselves, under the lock of the turn, and end the session: what they are given
+    /// is `next`.
+    Over { next: Box<Turn>, max: u64 },
 }
 
 /// The start of a cycle: what start_cycles records and changes.
@@ -370,8 +590,11 @@ pub struct CycleStart {
 /// What a start of its kind adds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StartExtra {
-    /// Only a lean start names its driver.
+    /// The driver the start runs, named in its record: since 2.4 every start
+    /// names one.
     pub driver: Option<Driver>,
+    /// A lean start the host's default chose, not a label.
+    pub driver_by_default: bool,
     pub approved_label: Option<String>,
     pub retry: Option<RetryTick>,
     pub refresh: Option<RefreshOf>,
@@ -386,6 +609,9 @@ pub struct StartExtra {
     /// writer binds the row it records to that cycle's own approval before
     /// it claims it, so a stale decision starts nothing.
     pub rests_attempt: Option<u64>,
+    /// What the lean driver cannot deliver of the issue's block
+    /// ([`tehas_core::lean_says::warning`]), for the comment of a new start.
+    pub warning: Option<String>,
 }
 
 /// Which credit a start rests on: the query and its issue, and the label
@@ -477,6 +703,9 @@ impl From<&Action> for Value {
                         put(k, json!(v));
                     }
                 }
+                if let Some((label, turns)) = &l.as_read {
+                    put("as_read", json!({"label": label, "turns": turns}));
+                }
                 if let Some((id, by)) = &l.answered {
                     put("answered", json!({"id": id, "by": by}));
                 }
@@ -489,6 +718,11 @@ impl From<&Action> for Value {
             Action::ApprovalSaid { issue, key, say } => {
                 put("issue", json!(issue));
                 put("approval_said", json!(key));
+                put("say", json!(say));
+            }
+            Action::RefineSaid { issue, say } => {
+                put("issue", json!(issue));
+                put("refine_said", json!(true));
                 put("say", json!(say));
             }
             Action::ParkTold { issue, say } => {
@@ -565,7 +799,7 @@ impl From<&Action> for Value {
             }
             Action::Unmark { pr, log } => {
                 put("pr", json!(pr));
-                put("remove", json!(["tehas:refreshing"]));
+                put("remove", json!([REFRESHING]));
                 put("log", json!(log));
             }
             Action::PlanNote {
@@ -621,7 +855,15 @@ impl From<&Action> for Value {
                     json!({"kind": why.word(), "issue": why.issue(), "url": why.url()}),
                 );
             }
-            Action::Sweep { issue, log, why } => {
+            Action::Sweep {
+                issue,
+                log,
+                why,
+                whole,
+                days,
+            } => {
+                put("whole", json!(whole));
+                put("keep_days", json!(days));
                 put("sweep", json!(issue));
                 put("log", json!(log));
                 put(
@@ -645,31 +887,22 @@ impl From<&Action> for Value {
                 put("plan_turn", json!(issue));
                 match turn {
                     Turn::First {
-                        label,
                         by,
-                        refine,
                         title,
                         body,
                         log,
-                        brief_extra,
                         epic,
                         rests,
-                        auto,
                         at,
                     } => {
                         put("kind", json!("first"));
-                        put("label", json!(label));
                         put("by", json!(by));
                         if let Some(t) = at {
                             put("at", json!(t));
                         }
-                        put("refine", json!(refine));
                         put("title", json!(title));
                         put("body", json!(body));
                         put("log", json!(log));
-                        if let Some(b) = brief_extra {
-                            put("brief_extra", json!(b));
-                        }
                         if let Some(e) = epic {
                             put(crate::text::EPIC, json!(e));
                         }
@@ -677,9 +910,13 @@ impl From<&Action> for Value {
                             put("rests_event", json!(event));
                             put("rests_on", json!(on));
                         }
-                        if let Some(r) = auto {
-                            put("auto", json!(r));
-                        }
+                    }
+                    Turn::Over { next, .. } => {
+                        let turn = (**next).clone();
+                        return Value::from(&Action::PlanTurn {
+                            issue: *issue,
+                            turn,
+                        });
                     }
                     Turn::Next {
                         answer,
@@ -701,10 +938,7 @@ impl From<&Action> for Value {
                     }
                 }
             }
-            Action::ParkRetry { issue, how } => {
-                put("park_retry", json!(issue));
-                put("how", json!(how.word()));
-            }
+            Action::ParkRetry(n) => put("park_retry", json!(n)),
             Action::PlanEnd { issue, say } => {
                 put("plan_end", json!(issue));
                 put("say", json!(say));
@@ -735,6 +969,9 @@ impl From<&CycleStart> for Value {
         if let Some(d) = x.driver {
             put("driver", json!(d.word()));
         }
+        if x.driver_by_default {
+            put("driver_by", json!(BY_DEFAULT));
+        }
         if let Some(l) = &x.approved_label {
             put("approved_label", json!(l));
         }
@@ -756,6 +993,9 @@ impl From<&CycleStart> for Value {
         }
         if let Some(t) = x.rests_attempt {
             put("rests_attempt", json!(t));
+        }
+        if let Some(w) = &x.warning {
+            put("warning", json!(w));
         }
         if let Some(r) = &x.refresh {
             put("refresh_pr", json!(r.pr));
@@ -791,6 +1031,7 @@ mod tests {
             last_edit: None,
             extra: StartExtra {
                 driver: Some(Driver::Lean),
+                driver_by_default: false,
                 approved_label: Some("tehas:plan".into()),
                 retry: Some(RetryTick {
                     comment: Some(Given::Number(5.into())),
@@ -807,6 +1048,7 @@ mod tests {
                 credit: None,
                 attention: false,
                 rests_attempt: None,
+                warning: Some("w".into()),
             },
         }
     }
@@ -815,8 +1057,32 @@ mod tests {
     fn a_start_s_extra_keys_override_none_of_its_own() {
         let v = Value::from(&Action::Start(Box::new(full())));
         let keys = v.as_object().unwrap().len();
-        // Its own keys, and the eight of the extra.
-        assert_eq!(keys, START_BASE.len() + 8, "{v}");
+        // Its own keys, and the nine of the extra.
+        assert_eq!(keys, START_BASE.len() + 9, "{v}");
+    }
+
+    /// The harm: a dry poll says the label and not the comment that goes with it.
+    #[test]
+    fn a_dry_poll_says_the_comment_beside_the_label_and_the_answer() {
+        let mut label = LabelChange::new(5, &["a-label"], "f");
+        label.say = Some("Two\n\nlines".into());
+        let answer = Action::AnswerDrop {
+            issue: 6,
+            id: 1,
+            fail: "f".into(),
+            say: Some("It is gone".into()),
+        };
+        assert_eq!(
+            Action::Label(label).would(),
+            ["would take a-label off #5", "would say on #5: Two lines"]
+        );
+        assert_eq!(
+            answer.would(),
+            [
+                "would take away the answer given to the question of #6",
+                "would say on #6: It is gone"
+            ]
+        );
     }
 
     #[test]
@@ -835,6 +1101,8 @@ mod tests {
             issue: 4,
             log: "removed".into(),
             why: crate::decide::known::Reason::Aged { read, days: 7 },
+            whole: true,
+            days: 7,
         };
         assert_eq!(sweep.issue_log(), None);
     }

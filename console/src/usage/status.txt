@@ -11,9 +11,6 @@ A stopped dispatcher cannot report itself: the file just stops changing. So
 a file older than ten minutes is not believed, whatever it says: the first
 line then reads "stale" and the exit status is 3.
 
-The lines are the console's (console/src/status.rs), which `tehas top` uses
-for its frame.
-
 Usage: tehas status [--json]
 
   factory   pass: Idle, taking work. (40 s ago)
@@ -43,6 +40,7 @@ With --json the same facts as one object on standard output, for a program
    "pushFault": {"at": "...", "login": "tehas-bot", "line": "..."},
    "limit": {"state": "none"},
    "running": [{"issue": 12, "since": "...", "progress": {"step": "review"}}],
+   "runningKnown": true,
    "planning": [{"issue": 7, "turn": 2, "since": "..."}],
    "demand": {"waiting": 2, "oldestWait": 5400},
    "hold": {"why": "count", "text": "holding: ..."},

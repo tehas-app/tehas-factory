@@ -14,22 +14,23 @@ tehas work <issue> [--restart] [--driver lean|classic]
 ```
 
 The container's command is pi-rukas's one-shot runner,
-`/opt/pi-rukas/bin/pi-rukas-headless work-classic <issue> --timeout <minutes> --json`,
-with `--restart` added for `--restart`. On driver lean the verb is `work-lean`
-in place of `work-classic`, with the same flags, mounts and variables. The driver is
-the one the start's approval binds (`tehas:lean`, see
-[Choosing the driver](/operating#choosing-the-driver)), else classic.
-`--driver` names it by hand and wins over the approval's; any other word is
-exit 64. The lean driver is a feature still being built: while it is off,
-`--driver lean` and an approval that names driver lean exit 78 and start no
-cycle, and classic does not run in their place. The runner is given
+`/opt/pi-rukas/bin/pi-rukas-headless work-lean <issue> --timeout <minutes> --json --base <branch>`.
+A restart passes the runner no extra flag: every cycle is a fresh clone, with
+no finished run for `--restart` to replace, and the dispatcher takes `needs-human-attention` off a
+restart itself. The flag keeps its name and marks the start as a restart.
+The driver is lean, the only driver since 2.4, the one every approval record
+binds (see [Choosing the driver](/operating#choosing-the-driver)).
+`--driver` keeps its name too: `--driver lean` is the word, a word of
+`classic` is refused with the line that the lean driver has been the only
+driver since 2.4, and any other word is exit 64. A line of
+`TEHAS_LEAN=off` stops every command with 78. The runner is given
 `TEHAS_WORK_TIMEOUT` in whole minutes and stops itself there; a runner that
 has not stopped `TEHAS_WORK_GRACE` seconds (300) later is stopped with
 `docker stop`. `tehas work` waits for the runner to exit and reads nothing
 from the workspace `~/tehas/work/<name>-<issue>`: the outcome is the runner's
 `--json` result, which goes to `~/tehas/state/cycles/<issue>.result.json`, and
 a copy beside the log. The contract is pi-rukas's `docs/headless.md`: exit
-codes v1, result schema 5, NDJSON progress with a stable subset. The last step
+codes v2, result schema 5, NDJSON progress with a stable subset. The last step
 of `tehas work` is the watch of `tehas-cycle work`, which the console execs
 with the settings loaded. It takes the issue's lock, or under `tehasbot cycle`
 finds it already held by the cycle, and hands it down to every program it
@@ -39,7 +40,7 @@ exits 5 and touches nothing.
 
 A lean start on an image that cannot run it as asked stops with exit 78, the
 note `state/cycles/<issue>.lean-refused` and the lines below, which end
-`(driver lean, work-lean; it does not run classic in its place)`. It starts no
+`(driver lean, work-lean)`. It starts no
 container and moves nothing. `tehasbot cycle` reads the note and parks the
 issue as a start that never ran: its approval goes with the report, so nothing
 starts it again on its own. Any other 78 is a stopped cycle. When the image
@@ -53,12 +54,12 @@ set `continuePrMergeVerify`, stops with 78 after the workspace is made and
 before the push check, with the note `state/cycles/<issue>.refresh-conflict`
 naming the files; `tehasbot cycle` parks it as a stopped refresh, reason
 `refresh-conflict` (see [Refreshes](/operating#refreshes)). A lean run is
-bounded by the same `TEHAS_WORK_TIMEOUT` and deadline as classic; its `ci`
+bounded by `TEHAS_WORK_TIMEOUT` and the cycle's deadline; its `ci`
 step waits on the pull request's checks inside that limit.
 
 Before anything is moved or fetched, it asks the image what it supports,
 `pi-rukas-headless --capabilities`. The cycle starts only when the image speaks
-exit codes 1, result schema 5 and stable NDJSON 1, the driver's verb takes the
+exit codes 2 or 3, result schema 5 and stable NDJSON 1, the driver's verb takes the
 flags passed, and every `PI_ENSEMBLE_*` variable the container would be given
 is an input the image lists for a host to set (scope `cycle` or `sandbox`; a
 family such as `PI_ENSEMBLE_MODEL_<ROLE>` covers the members the image lists
@@ -69,7 +70,7 @@ named in the image's `tehas.rukas.polyfills` label declares (see
 has a deadline and for `restartClearsAttention` with `--restart`. On driver
 lean the flags are checked against the `work-lean` verb, the features are
 `leanHandoffHost` and `leanDeadline`, `workLeanResultSchema` must be 5, and
-the answer's `version` must be pi-rukas 0.16.0 or later (a version that cannot
+the answer's `version` must be pi-rukas 2.2.0 or later (a version that cannot
 be read counts as older). A
 lean `--restart` or refresh (`--continue-pr`) is refused unless the image lists
 the flag for `work-lean`, which v0.14.47 to v0.14.53 do not. Anything else
@@ -90,7 +91,7 @@ tehas work: TEHAS_RUKAS_WORKAROUNDS names a workaround this image no longer need
     Remove the setting and its entry from /home/tehas/.config/tehas/instance.env.
 ```
 
-Five inputs are this command's, whatever the instance says:
+Seven inputs are this command's, whatever the instance says:
 
 | Input | Value | Why |
 | --- | --- | --- |
@@ -98,7 +99,9 @@ Five inputs are this command's, whatever the instance says:
 | `PI_ENSEMBLE_HANDOFF_TIMEOUT_MS` | `480000`, 8 minutes | The handoff allowance: the time the cycle's handoff may take. It is the one allowance tehas and pi-rukas share. The deadline's margin holds it, so the handoff is written before the container is stopped, not as it is stopped |
 | `PI_ENSEMBLE_CYCLE_DEADLINE` | the start plus `TEHAS_WORK_TIMEOUT` less the handoff allowance, in milliseconds since the epoch | After it the cycle starts no new step and parks with the cap `deadline`, with a handoff. The runner bounds every step by the deadline: with the default limit the deadline is 5 h 52 min in. A limit no longer than the handoff allowance gives no deadline, and the log says so |
 | `PI_ENSEMBLE_VERIFY_CONCURRENCY` | one for each two whole CPUs of the container's share and each 2 GiB of its memory ceiling, the lower, at least 1 | How many runs of the gate the cycle makes at once. pi-rukas's own rule for a host, applied to the container. On 16 CPUs with four cycles side by side that is 1 |
-| `PI_ENSEMBLE_SPAWN_TIMEOUT_MS` | `TEHAS_CHILD_TIMEOUT` times 1000, 7200000 by default | The bound on one child of the cycle: pi-rukas's backstop for a child nothing else ended. tehas gives it so a fixer still making progress is not stopped at pi-rukas's own two-hour default with hours of the cycle's budget left. An instance line for the name is dropped before tehas' own is added |
+| `PI_ENSEMBLE_SPAWN_TIMEOUT_MS` | `TEHAS_CHILD_TIMEOUT` times 1000, 7200000 by default | The bound on one child of the cycle: pi-rukas's backstop for a child nothing else ended. pi-rukas 2.2 and later have no such bound of their own. An instance line for the name is dropped before tehas' own is added |
+| `PI_ENSEMBLE_LEAN_DIRECT_LAND` | `1` | A run whose review and gate certify the head marks its pull request ready, so it waits in `tehas:awaiting-merge` for a person. Without it lean leaves every pull request a draft. It gives no leave to merge |
+| `PI_ENSEMBLE_LEAN_MERGE` | `never`, and not given when `TEHAS_CYCLE_MERGE` is on and the product's `.pi/work.json` says `"autoMerge": true` in the base branch's commit the workspace is cloned at | Lean may not merge. Without this input, and with no `autoMerge` in the file, lean asks a model whether the text of `AGENTS.md` or `CLAUDE.md` lets it. An instance line for the name is dropped |
 
 It holds the issue's lock, `~/tehas/state/cycles/<issue>.lock`, while it runs.
 Run by hand for an issue whose cycle is running, it refuses before it moves
@@ -167,15 +170,63 @@ under `state/cycles/<issue>.*`. A cycle's end clears these notes itself, so
 what is still there comes from a cycle that was killed before its end: the
 command names it on its error stream with the first line of each (the
 container id, the counts of out-of-memory kills and refused forks, the signal)
-before it removes it. A container under the cycle's name that outlived its
-client is removed with `docker rm -f`, and that is said too, as is a removal
-that failed for any reason but there being no such container.
+before it removes it.
 
-The workspace a stopped cycle left is moved to `<name>-<issue>.before-retry`.
-When one is already there, from the cycle before that, it is first renamed to
-`.before-retry.old` and removed only once the newer tree is in its place, and
-the command says that it replaced it. When the move fails, or the older tree
-cannot be removed, both trees are put back and the start stops.
+Before it touches anything of the issue, its scratch too, the command asks docker
+for the containers of the issue: the cycle's, that of a finish, and those in which a
+start makes its checks. One that
+outlived its client may still be at work in there. It is removed with `docker rm
+-f`, and that is said, as is a removal that failed. Until docker says that none is
+left, nothing is touched and the start stops with exit 78, saying what is still
+there or that docker did not answer. Each poll first ends the containers that
+outlived their cycle, each while it holds the lock of the issue. An issue whose
+container docker does not end is not started, its place goes to the next issue, and
+`tehas status` names the container. Where docker does not answer, the poll picks
+nothing to start, says so in its log, and the next poll looks again. A retry that waits
+keeps its answer and its approval.
+
+The name of a container says which issue it is of and not whose it is. So one is
+removed only when docker shows that a folder of the issue in this factory's folder of
+workspaces is mounted in it. Any other one is left alone by the poll, a start, `tehas
+stop` and the cleaner. While it is there its issue waits, and the lines say which folder
+it has. A factory should have [a docker of its own](/host#what-a-factory-machine-needs);
+where two share one, an issue waits while the other factory works on its number.
+
+At the end of a cycle docker is asked before anything goes, and again before the build
+output and the scratch go. What it does not call free of containers stays: the
+workspace, `.state`, `.images`, the scratch and the build output.
+The end says so, and the poll's sweep takes them later.
+
+### Where the work of earlier cycles is
+
+A start clones as `<name>-<issue>.starting.<time>` and makes its checks
+there: the push check, the install, the gate. The last workspace stays where it is
+until the container is about to run. Then it is set aside as
+`<name>-<issue>.before-retry.<time>`, the command says so first, and the clone gets
+the name `<name>-<issue>`. So a start that is refused or cut off before that leaves
+the last workspace in its place, and each retry keeps the source tree that every
+cycle before it left, under a name of its own. When a move fails the start stops with 78 and says
+where the trees are.
+
+A tree that was set aside goes by its age and by nothing else: not when a pull
+request is merged, not when the issue is closed, not by `tehas stop`. It goes after
+`TEHAS_WORKSPACE_KEEP_DAYS` days that the polls have seen go by. A host that was
+off, a timer that was stopped and a clock that was set ahead do not count, so it may
+stay longer. `state/tree-ages.json` holds the count. `tehas status` lists the trees
+of every issue, and the comment at the end of a cycle that ran names those that earlier
+cycles left under the project's name of today. To have the room
+sooner, remove the folder by hand while no cycle of the issue runs.
+
+Whose a workspace is stands in `state/cycles/<issue>.tree`: a start clears it first and
+writes it right before its container runs. A merge, a closed issue and `tehas stop`
+remove only the workspace that is on record there. Any other one is set aside, and so is
+one without a record, such as one of an older version, or on a file system that keeps no
+time of birth.
+
+The one thing that goes sooner is build output: a directory named in
+`TEHAS_CLEAN_DIRS` goes at the end of a cycle only when git ignores all that is in it and
+nothing of it was tracked when the cycle started
+([tehasbot clean](/tools-clean#tehasbot-clean)).
 
 What is bound here is the body and the title: the record carries the hash of
 each, and a start is refused when either is not the approved one. The
@@ -225,7 +276,7 @@ industry may be older than this version: upgrade the industry first, then apply
 | 4    | No cycle was started. On every start that finds the dispatcher's approval record, whatever the settings: the issue's body is not the body that record approved, its title is not the title it approved, the record cannot be read or is not of the shape tehas reads, the answer is a pull request or a closed issue, or the issue cannot be read for its text (within `TEHAS_TEXT_WAIT`); the issue is told which and that a fresh `tehas:ready` is needed. Under `tehasbot cycle` (`TEHAS_CYCLE_ATTEMPT`), also: no approval was used by this start and the store does not have it as a start by hand, the state store cannot be read, or the store refuses the image of the start (`cycle-image`: an attempt that is not the open one, a start that has ended, a lock not held, or a store that cannot be used), said as `its record on this host could not be updated as it started`. With `TEHAS_WORK_IMAGES=on`, also: an image the issue links could not be fetched, the issue could not be read for them, or a file is not the one first fetched for the approval |
 | 5    | A cycle for this issue is running already: its lock `~/tehas/state/cycles/<issue>.lock` is held. Nothing was moved and no container started |
 | 64   | The issue is not a number, or no bot token or no git identity; no cycle was started |
-| 78   | The instance settings are invalid, the state store is not installed (`~/tehas/libexec/store` or `~/tehas/state/tehas.db` is missing), `tehas.slice` is missing, has no memory limit, or cannot be used (the message names `sudo ./bootstrap.sh slice` or the reason), the image does not support what the cycle is given, a workaround in `TEHAS_RUKAS_WORKAROUNDS` has expired, or the product names no gate in `.pi/verify-cmd` and its commit holds neither `package.json` nor `Cargo.toml`; no cycle was started, nothing was pushed, and the clone made for the cycle is left in place. A refusal for the gate is said on the command's error stream only, which under the unit is `~/tehas/logs/dispatch-work-<issue>.log`: the issue gets no comment for it, because no cycle of that issue ever began |
+| 78   | The instance settings are invalid, the state store is not installed (`~/tehas/libexec/store` or `~/tehas/state/tehas.db` is missing), `tehas.slice` is missing, has no memory limit, or cannot be used (the message names `sudo ./bootstrap.sh slice` or the reason), the image does not support what the cycle is given, a workaround in `TEHAS_RUKAS_WORKAROUNDS` has expired, docker did not say that no container of the issue is left, or the product names no gate in `.pi/verify-cmd` and its commit holds neither `package.json` nor `Cargo.toml`; no cycle was started, nothing was pushed, the clone made for the cycle goes with the start, and what the last cycle left is kept. A refusal for the gate is said on the command's error stream only, which under the unit is `~/tehas/logs/dispatch-work-<issue>.log`: the issue gets no comment for it, because no cycle of that issue ever began |
 | 137  | The container was killed while the cycle was running, and the runner wrote no result: out of memory, or stopped from outside. The cycle is `killed` |
 | 143  | A `TERM`, `INT` or `HUP` came before the container started: the start ended after the command it was in, said as `stopped, not going on with the start`. No container started |
 
@@ -277,7 +328,9 @@ product's dependencies in the workspace, in a container of the sandbox image
 with the cycle's limits and security options, the workspace and no token (see
 [the contract](/new-project#what-the-product-repository-must-provide)). An
 install that fails, or a tool the image lacks, starts no cycle: exit 78, with
-the install's last lines, which are in the log's `.preflight` file too.
+the install's last lines, masked, in the run log. The `.preflight` file beside the
+cycle's log has all of them as they were printed. The factory's account alone can read
+the two (mode 600).
 The time limit is `TEHAS_WORK_TIMEOUT`. The push check, the install, the clone
 and every `docker stop` have bounds of their own, listed under
 [time limits](/host#time-limits). [The host](/host#limits-and-concurrency)

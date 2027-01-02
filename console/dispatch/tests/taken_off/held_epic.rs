@@ -7,7 +7,7 @@ use super::held::{manage, said_by};
 use super::*;
 use std::sync::Arc;
 use tehas_ports::fake::{BlueprintsOp, FakeSite, Faulty, Op};
-use tehas_ports::{AccountKind, Standing};
+use tehas_ports::{AccountKind, Choice, Standing};
 
 /// alice's hold comment on epic 5, `ago` seconds back.
 fn held(world: Fake, ago: i64) -> Fake {
@@ -46,6 +46,48 @@ fn a_hold_on_the_epic_keeps_a_part_from_its_first_start() {
         let (ran, out) = started(approved, turns, ago);
         let want = if starts { "7 " } else { "" };
         assert_eq!(ran, want, "{approved:?} {turns:?} {ago:?}: {out}");
+        let said = "a comment by alice holds its epic #5 since";
+        assert_eq!(out.contains(said), !starts, "{ago:?}: {out}");
+    }
+}
+
+/// The hold and the driver are asked of one start: a part with `tehas:lean`
+/// on it starts lean by its label under an epic nobody holds, and one whose
+/// epic is held starts nothing and records no driver.
+#[test]
+fn a_hold_on_the_epic_keeps_a_part_labelled_lean_from_a_lean_start() {
+    const LEAN_PIN: &str = "LA_choice_lean";
+    for (ago, starts) in [(None, true), (Some(700), true), (Some(400), false)] {
+        let world = site(From::Epic, &[600], &[(MILL, 100, true)]);
+        let lean = Mark::Choice(Choice::Lean);
+        world.board_id(&lean, LEAN_PIN);
+        let at = tehas_core::time::now() - 90;
+        let chosen = credited_mark(&world, lean.clone(), "alice", at, LEAN_PIN);
+        let world = world.ticket(7, |t| t.mark(lean).seeded(chosen));
+        let world = match ago {
+            Some(ago) => held(world, ago),
+            None => world,
+        };
+        let (w, _served) = host(&world, From::Epic);
+        pins_saved(
+            &w,
+            &[
+                (READY_MARK, READY_PIN),
+                (tehas_core::driver::Driver::Lean.label(), LEAN_PIN),
+            ],
+        );
+        w.env("TEHAS_MANAGER_NAME", "industry");
+        let out = w.poll().out;
+        let ran = (
+            w.started(),
+            w.approval("[.driver, .driver_by] | tostring", 7),
+        );
+        let want = if starts {
+            ("7 ", r#"["lean",null]"#)
+        } else {
+            ("", "none")
+        };
+        assert_eq!((ran.0.as_str(), ran.1.as_str()), want, "{ago:?}: {out}");
         let said = "a comment by alice holds its epic #5 since";
         assert_eq!(out.contains(said), !starts, "{ago:?}: {out}");
     }
@@ -118,7 +160,7 @@ fn two_parts(ago: Option<i64>) -> (String, u32, String) {
     // Written before the epic was approved.
     world.clock().set(At::new(now - 1000));
     let world = world.ticket(9, |t| {
-        let t = t.title("Nine").text("Words.").author("alice");
+        let t = t.title("Nine").text(WORDS).author("alice");
         t.mark(ready).seeded(on)
     });
     world.clock().set(At::new(now));
@@ -165,7 +207,7 @@ fn twenty_epics_that_cannot_be_read_keep_no_other_part_from_its_start() {
         let mut taken = on(FACTORY, 590);
         taken.what = Happened::Unmarked(ready.clone());
         world = world.ticket(n, |t| {
-            let t = t.title("Part").text("Words.").author("alice");
+            let t = t.title("Part").text(WORDS).author("alice");
             t.mark(ready.clone()).seeded(by_mill)
         });
         let part = world.key(n);
@@ -214,39 +256,36 @@ fn a_hold_on_the_epic_keeps_the_millwright_s_plan_label_from_a_session() {
 /// Issue 7 parked on the approval of epic 5 given 600 seconds back, in the
 /// world that `more` makes of it: whether what the park is owed went, how
 /// often it was spent, and what one poll of a managed host said.
-fn owed(park: (&str, &str), more: impl FnOnce(Fake) -> Fake) -> (bool, u64, String) {
-    let (w, _served, _) = parked_in(From::Epic, (READY, None), &[], park, &[], 0, more);
+fn owed(more: impl FnOnce(Fake) -> Fake) -> (bool, u64, String) {
+    let (w, _served, _) = parked_in(From::Epic, (READY, None), &[], OUTAGE, &[], 0, more);
     manage(&w);
     let out = w.poll().out;
-    let ran = w.started() == "7 " || w.plan_calls().contains('7');
+    let ran = w.started() == "7 ";
     (ran, spent(&w), out)
 }
 
-/// The retry after an outage and the refine of a park, the epic open or
-/// closed: a hold since the approval spends each, one that was not read
-/// leaves each owed.
+/// The retry after an outage, the epic open or closed: a hold since the
+/// approval spends it, one that was not read leaves it owed.
 #[test]
 fn a_hold_on_the_epic_keeps_what_a_park_is_owed() {
     for closed in [false, true] {
-        for park in [OUTAGE, VAGUE] {
-            for (ago, goes) in [(Some(700), true), (Some(300), false), (None, false)] {
-                let (ran, n, out) = owed(park, |w| {
-                    let w = if closed { close_epic(w) } else { w };
-                    match ago {
-                        Some(ago) => held(w, ago),
-                        None => {
-                            w.fail_comments(5);
-                            w
-                        }
+        for (ago, goes) in [(Some(700), true), (Some(300), false), (None, false)] {
+            let (ran, n, out) = owed(|w| {
+                let w = if closed { close_epic(w) } else { w };
+                match ago {
+                    Some(ago) => held(w, ago),
+                    None => {
+                        w.fail_comments(5);
+                        w
                     }
-                });
-                let case = format!("{closed} {} {ago:?}: {out}", park.1);
-                assert_eq!(ran, goes, "{case}");
-                assert_eq!(n, u64::from(ago.is_some()), "{case}");
-                let said = out.matches("a comment by 'alice' h").count();
-                assert_eq!(said, usize::from(ago == Some(300)), "{case}");
-                assert_eq!(out.contains("its epic #5"), !goes, "{case}");
-            }
+                }
+            });
+            let case = format!("{closed} {ago:?}: {out}");
+            assert_eq!(ran, goes, "{case}");
+            assert_eq!(n, u64::from(ago.is_some()), "{case}");
+            let said = out.matches("a comment by 'alice' h").count();
+            assert_eq!(said, usize::from(ago == Some(300)), "{case}");
+            assert_eq!(out.contains("its epic #5"), !goes, "{case}");
         }
     }
 }
@@ -257,20 +296,18 @@ fn a_hold_on_the_epic_keeps_what_a_park_is_owed() {
 fn an_epic_approved_again_after_a_hold_covers_a_part_as_it_stood_then() {
     for on in [5, 7] {
         for (changed, goes) in [(250, true), (100, false)] {
-            for park in [OUTAGE, VAGUE] {
-                let (ran, n, out) = owed(park, |w| {
-                    said_by(&w, on, credited(&w, "alice"), 300, &[HOLD]);
-                    let mut e = tehas_ports::TicketEvent::new(Happened::Reopened);
-                    e.by = Some(credited(&w, "alice"));
-                    e.at = Some(At::new(tehas_core::time::now() - changed));
-                    on_epic(w, &[("alice", 200, true)]).ticket(7, |t| t.seeded(e))
-                });
-                let case = format!("{on} {changed} {}: {out}", park.1);
-                assert_eq!(ran, goes, "{case}");
-                assert_eq!(n, 1, "{case}");
-                let said = "its epic #5 was approved again, but it was opened again";
-                assert_eq!(out.contains(said), !goes, "{case}");
-            }
+            let (ran, n, out) = owed(|w| {
+                said_by(&w, on, credited(&w, "alice"), 300, &[HOLD]);
+                let mut e = tehas_ports::TicketEvent::new(Happened::Reopened);
+                e.by = Some(credited(&w, "alice"));
+                e.at = Some(At::new(tehas_core::time::now() - changed));
+                on_epic(w, &[("alice", 200, true)]).ticket(7, |t| t.seeded(e))
+            });
+            let case = format!("{on} {changed} : {out}");
+            assert_eq!(ran, goes, "{case}");
+            assert_eq!(n, 1, "{case}");
+            let said = "its epic #5 was approved again, but it was opened again";
+            assert_eq!(out.contains(said), !goes, "{case}");
         }
     }
 }
@@ -284,19 +321,13 @@ fn a_hold_on_the_epic_ends_a_session_that_came_from_it() {
         for (on, ago, goes) in [
             (On::Label(MILL), 550, true),
             (On::Label(MILL), 300, false),
-            (On::ParkOfEpic, 300, false),
             (On::Label("alice"), 300, true),
-            (On::ParkOfOwn, 300, true),
         ] {
-            let own: &[Turn] = match on {
-                On::ParkOfOwn => &[("alice", 700, true)],
-                _ => &[],
-            };
             let with = With {
                 hold: Some((5, ago)),
                 ..With::default()
             };
-            let (ran, out) = session_in(road, on, &[], own, true, with);
+            let (ran, out) = session_in(road, on, &[], &[], true, with);
             assert_eq!(ran, goes, "{road:?} {on:?} {ago}: {out}");
         }
     }

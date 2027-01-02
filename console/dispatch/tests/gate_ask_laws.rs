@@ -34,7 +34,9 @@ use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::{grants_setting, MAX_DEFAULT};
 use tehas_core::testdir::TestDir;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
-use tehas_dispatch::gatestep::{book_report, keep, poll_the_gate_with, said, GateHold, GateStep};
+use tehas_dispatch::gatestep::{
+    book_report, keep, poll_the_gate_with, said, spend, GateHold, GateStep,
+};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PLUGIN: &str = "guard";
@@ -642,6 +644,74 @@ fn a_gate_refusal_refuses_the_start_per_policy() {
     );
 }
 
+/// A decision that ended on a retry the gate refused or held is taken again without it,
+/// and only then. What the gate said of the first stands beside the second, and stops no
+/// start of that one.
+#[test]
+fn a_stopped_retry_is_told_and_stops_no_start_of_the_next_decision() {
+    let refused = |i: usize| GateStep {
+        refused: vec![(i, "no".to_string())],
+        skipped: vec!["other: kept off".to_string()],
+        ..GateStep::default()
+    };
+    let held = GateStep {
+        held: vec![GateHold {
+            action: 0,
+            issue: 40,
+            plugin: PLUGIN.to_string(),
+            text: "no answer".to_string(),
+        }],
+        ..GateStep::default()
+    };
+    let ended_on = |n: Option<u64>| Decision {
+        actions: vec![start(40)],
+        ends_on: n,
+        ..Default::default()
+    };
+    for stops in [&refused(0), &held] {
+        assert_eq!(stops.stopped_retry(&ended_on(Some(40))), Some(40));
+        assert_eq!(stops.stopped_retry(&ended_on(None)), None);
+    }
+    let through = GateStep::default();
+    assert_eq!(through.stopped_retry(&ended_on(Some(40))), None);
+    let nothing = Decision {
+        ends_on: Some(40),
+        ..Default::default()
+    };
+    assert_eq!(refused(0).stopped_retry(&nothing), None);
+
+    let both = refused(1).behind(refused(0)).behind(held);
+    assert!(both.keeps(0) && !both.keeps(1));
+    let told = [
+        "held: no answer",
+        "refused: no",
+        "refused: no",
+        "skipped: other: kept off",
+    ];
+    assert_eq!(said(&both), told);
+}
+
+/// The harm: a person's lift is spent for a start that the gate let go without it. What a
+/// stopped decision had of lifts is none of the next one's, which has its own.
+#[test]
+fn a_stopped_retry_leaves_its_lift_to_no_start_of_the_next_decision() {
+    let stopped = || GateStep {
+        refused: vec![(0, "no".to_string())],
+        lifted: vec![40],
+        ..GateStep::default()
+    };
+    let next = |lifted: &[u64]| GateStep {
+        proceed: vec![0],
+        lifted: lifted.to_vec(),
+        ..GateStep::default()
+    };
+    for own in [&[][..], &[41]] {
+        let step = next(own).behind(stopped());
+        assert!(step.keeps(0), "{own:?}");
+        assert_eq!(step.lifted, own);
+    }
+}
+
 /// The switch off is the gate away entirely: no manifest is read of any
 /// pin, the door is connected no once, and every start stands where it
 /// stood before the gate.
@@ -796,16 +866,16 @@ fn the_persons_lift_lets_the_start_proceed_with_the_door_down() {
         "the lift spares the door the ask altogether"
     );
     let (_, entries) = gate::read_book_file(home.path());
+    assert_eq!(step.lifted, vec![7], "the start goes by on the lift");
     assert!(
-        entries.iter().all(|e| !(e.issue == 7 && e.lifted)),
-        "the lift is spent in the book by the very poll that let its start \
-         through, so no crash between the tick and the book can carry a \
-         second start on the same lift"
+        entries.iter().any(|e| e.issue == 7 && e.lifted),
+        "the gate spends no lift: the start does, once it has the issue"
     );
 }
 
-/// The lift is spent once it has carried a start: the next tick with the
-/// door still down asks again, and no answer books the hold anew.
+/// The lift carries every tick's start until one has claimed the issue and
+/// spent it: the next tick with the door still down asks again, and no
+/// answer books the hold anew.
 #[test]
 fn a_lift_carries_the_start_once_and_the_next_tick_holds_again() {
     let home = TestDir::new("gate-lift-spent");
@@ -824,6 +894,10 @@ fn a_lift_carries_the_start_once_and_the_next_tick_holds_again() {
     let step = the_gate_in(home.path(), vec![start(7)], &door, true, &mut x);
     assert_eq!(step.proceed, vec![0], "the lift carries the first start");
     keep(home.path(), &step);
+    let step = the_gate_in(home.path(), vec![start(7)], &door, true, &mut x);
+    assert_eq!(step.proceed, vec![0], "and the next, for that one stopped");
+    keep(home.path(), &step);
+    spend(home.path(), 7).expect("the book is written");
     let (_, entries) = gate::read_book_file(home.path());
     assert!(
         entries.iter().all(|e| e.issue != 7),
@@ -1148,7 +1222,9 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
     assert_eq!(step.held[0].plugin, PLUGIN);
     assert!(
         step.held[0].text.contains("could not be made")
-            && step.held[0].text.contains("cannot chdir"),
+            && step.held[0]
+                .text
+                .contains("No such file or directory (rest hidden)"),
         "the hold says the check's own reason: {}",
         step.held[0].text
     );
@@ -1275,13 +1351,18 @@ fn a_plugin_unbuilt_at_its_pin_holds_the_start() {
 /// state recorded, and no start of it goes.
 #[test]
 fn a_refused_plugin_names_its_refusal_in_the_hold() {
+    // The hold masks the refusal it carries.
+    let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
     let door = a_door("state-refused", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_timed(true, 30));
     let home = TestDir::new("state-refused");
     served(home.path(), PLUGIN);
     fs::write(
         home.path().join("plugins").join(PLUGIN).join("state.json"),
-        State::refused(COMMIT, "vetting refused the dist").json(),
+        // As a tehas that masked no refusal left it.
+        State::refused(COMMIT, "vetting refused the dist with WORD")
+            .json()
+            .replace("WORD", &token),
     )
     .expect("the refused state stands");
     let step = the_gate_env(
@@ -1296,10 +1377,15 @@ fn a_refused_plugin_names_its_refusal_in_the_hold() {
     assert!(step.proceed.is_empty(), "refused at the pin is no allow");
     assert_eq!(step.held.len(), 1, "the refused state holds");
     assert!(
+        !step.held[0].text.contains(&token[4..20]),
+        "{}",
+        step.held[0].text
+    );
+    assert!(
         step.held[0]
             .text
-            .contains("it is refused: vetting refused the dist"),
-        "the hold carries the refusal's own why: {}",
+            .contains("it is refused: ***; to end this hold"),
+        "the hold says that it is refused: {}",
         step.held[0].text
     );
     names_the_way_out(&step.held[0].text);
@@ -1516,9 +1602,9 @@ fn a_version_refused_before_its_fetch_holds_where_the_plugin_was_here() {
     }
 }
 
-/// A lift carries a start only while its spend stands in the kept book:
-/// the start that goes by with the door never asked stands on the lift
-/// alone, so a lift whose spend the book could not record is no lift. Its
+/// A lift carries a start only while the kept book can be written: the
+/// start that goes by with the door never asked stands on the lift alone,
+/// so a lift that could not be spent behind it is no lift. Its
 /// start falls through to the door as if never lifted, a silent door holds
 /// it, and the standing lift stays in the book for a later tick whose book
 /// can be written.
@@ -1559,7 +1645,7 @@ fn a_lift_whose_spend_cannot_be_written_holds_the_start() {
     let (_, entries) = gate::read_book_file(home.path());
     assert!(
         entries.iter().any(|e| e.issue == 7 && e.lifted),
-        "the unrecorded spend leaves the lift standing for a freer tick"
+        "the lift stands on for a freer tick"
     );
 }
 
@@ -2422,9 +2508,7 @@ fn a_gate_component_past_a_module_s_cap_is_asked_without_the_entry_in_its_module
             exit: Some(0),
             signal: None,
             out: big.clone(),
-            err: String::new(),
-            why: None,
-            over: None,
+            ..Done::default()
         },
     );
     x.on(
@@ -2775,6 +2859,23 @@ fn a_gated_hook_entry_of_no_known_shape_holds_the_start() {
     names_the_way_out(&step.held[0].text);
 }
 
+/// The words of a manifest are no refusal kept as a state, and the hold masks
+/// them all the same.
+#[test]
+fn a_hold_masks_what_the_manifest_says() {
+    let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+    let door = a_door("hook-masked", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(&format!("dist/hook/{token}.txt"), None));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(step.held.len(), 1);
+    let text = &step.held[0].text;
+    let held = "the gate hook of plugin guard: ***; to end this hold";
+    assert!(
+        text.contains(held) && !text.contains(&token[4..20]),
+        "{text}"
+    );
+}
+
 /// Listing the extension is not enough: a `.wasm` entry the manifest does
 /// not itself carry in its module list is no module the poll may send,
 /// and holds exactly as a script does.
@@ -2833,6 +2934,10 @@ fn the_gate_ask_carries_the_host_grants_and_not_the_manifests_asks() {
         asks[0].grants,
         vec![Grant::Product, Grant::Model { tokens: 5000 }],
         "the words that ride are the host's grants for the pin"
+    );
+    assert_eq!(
+        asks[0].repo, None,
+        "it keeps nothing, so it names no folder"
     );
 }
 
@@ -2958,7 +3063,7 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
     let words = at.into_iter().chain(args.iter().map(|a| a.to_string()));
     let cmd = Cmd::git(Git::Local, words.collect());
     let done = Host.run(&cmd);
-    assert!(done.ok, "{args:?}: {}", done.err);
+    assert!(done.ok, "{args:?}: {}", done.words_as_said());
     String::from_utf8_lossy(&done.out).trim().to_string()
 }
 
@@ -3353,13 +3458,13 @@ fn a_clean_absence_with_the_kept_ref_standing_is_fetched_not_the_window() {
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
 }
 
-/// A lift that stands is honoured, and spent, on every path that holds:
+/// A lift that stands is honoured on every path that holds:
 /// a start held because the poll cannot read its settings goes by on the
-/// person's lift as any other does, and the lift is spent there. Starts
+/// person's lift as any other does. Starts
 /// no lift stands for keep holding; a lift no start stands under is left
-/// standing; and a path that proceeds burns no lift at all.
+/// standing; and on a path that proceeds no start goes by on a lift.
 #[test]
-fn a_standing_lift_is_honoured_and_spent_on_a_path_that_holds_every_start() {
+fn a_standing_lift_is_honoured_on_a_path_that_holds_every_start() {
     let home = TestDir::new("lift-over-holds");
     let (mut held, mut entries) = gate::read_book_file(home.path());
     for issue in [7u64, 8, 11] {
@@ -3394,9 +3499,9 @@ fn a_standing_lift_is_honoured_and_spent_on_a_path_that_holds_every_start() {
         "the lifted start goes by on the lift, unreadable pins or not"
     );
     assert_eq!(
-        step.spent,
+        step.lifted,
         vec![7],
-        "the lift is spent where it carried the start"
+        "the start is told that it goes by on the lift"
     );
     assert_eq!(
         step.held.len(),
@@ -3410,15 +3515,13 @@ fn a_standing_lift_is_honoured_and_spent_on_a_path_that_holds_every_start() {
         "a holding poll asks the door nothing"
     );
     let (_, entries) = gate::read_book_file(home.path());
-    assert!(
-        entries.iter().all(|e| !(e.issue == 7 && e.lifted)),
-        "the lift that carried its start no longer stands"
-    );
-    assert!(
-        entries.iter().any(|e| e.issue == 11 && e.lifted),
-        "the lift no start stands under is left standing"
-    );
-    // A path that proceeds burns no lift: the pins read, the one plugin
+    let lifted: Vec<u64> = entries
+        .iter()
+        .filter(|e| e.lifted)
+        .map(|e| e.issue)
+        .collect();
+    assert_eq!(lifted, vec![7, 11], "the gate spends no lift");
+    // A path that proceeds needs no lift: the pins read, the one plugin
     // stands off, nothing is gated, and the standing lift keeps standing.
     let mut x = a_fake(&manifest_of(true));
     let step = the_gate_env(
@@ -3432,9 +3535,9 @@ fn a_standing_lift_is_honoured_and_spent_on_a_path_that_holds_every_start() {
     );
     assert_eq!(step.proceed, vec![0], "nothing gated: the start goes by");
     assert!(
-        step.spent.is_empty(),
-        "a start that needed no lift spent none: {:?}",
-        step.spent
+        step.lifted.is_empty(),
+        "a start that needed no lift goes by on none: {:?}",
+        step.lifted
     );
     let (_, entries) = gate::read_book_file(home.path());
     assert!(

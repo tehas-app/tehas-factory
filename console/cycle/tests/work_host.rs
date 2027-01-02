@@ -10,13 +10,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use tehas_core::home::Home;
-use tehas_core::testing::{DOCKER_BIN, GIT_BIN};
+use tehas_core::testing::DOCKER_BIN;
 use work::{git_out, has, lacks, root, slice_id, Run, World, RUNNER};
 
+/// The tree that a start set aside last.
 fn kept(w: &World) -> PathBuf {
-    let mut p = w.ws.clone().into_os_string();
-    p.push(".before-retry");
-    PathBuf::from(p)
+    let base = w.ws.display().to_string();
+    let base = base.strip_suffix("-7").unwrap();
+    let all = tehas_core::issue_folders::Folders::of(base, "", 7).aside();
+    let newest = all.unwrap().into_iter().next();
+    newest.map_or(w.ws.join("nothing-is-aside"), |a| a.path)
 }
 
 fn lockf(w: &World) -> PathBuf {
@@ -164,7 +167,7 @@ fn what_an_earlier_cycle_left_in_the_workspace_is_gone_and_the_host_runs_none_of
     }
     // The gate of the product is in the clone, as in the commit it was made at.
     assert_eq!(read(w.ws.join(".pi/verify-cmd")), "scripts/verify.sh");
-    let fsmonitor = Command::new(GIT_BIN)
+    let fsmonitor = tehas_core::testing::git()
         .arg("-C")
         .arg(&w.ws)
         .args(["config", "--get", "core.fsmonitor"])
@@ -202,51 +205,135 @@ fn retried(name: &str) -> World {
     w
 }
 
+/// Each start sets the last workspace aside under a name of its own, so none is
+/// replaced, and one that nobody can write stands in no start's way.
 #[test]
-fn a_second_retry_keeps_the_latest_stopped_workspace_only() {
+fn every_retry_keeps_what_each_cycle_before_it_left() {
     let w = retried("host-second");
-    let k = kept(&w);
-    assert_eq!(read(k.join("second.txt")), "second");
-    assert!(!k.join("left-over.txt").exists());
-    let mut names: Vec<String> = fs::read_dir(w.home.join("work"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("widget-7"))
-        .collect();
-    names.sort();
-    // The two, and <ws>.state.
-    assert_eq!(
-        names,
-        ["widget-7", "widget-7.before-retry", "widget-7.state"]
-    );
-    assert_eq!(ran(&w), 0);
-}
-
-#[test]
-fn a_kept_workspace_that_cannot_be_replaced_starts_no_cycle() {
-    let w = retried("host-kept-held");
     let k = kept(&w);
     let mode = fs::metadata(&k).unwrap().permissions().mode();
     fs::set_permissions(&k, fs::Permissions::from_mode(mode & !0o222)).unwrap();
-    let _ = fs::create_dir_all(k.join("held"));
+    fs::write(w.ws.join("third.txt"), "third\n").unwrap();
+    let r = w.work7();
+    assert_eq!(ran(&w), 0);
+    let to = format!("goes to {}.before-retry.", w.ws.display());
+    has(&r.out, &to);
+    fs::set_permissions(&k, fs::Permissions::from_mode(mode)).unwrap();
+    let names = fs::read_dir(w.home.join("work")).unwrap().flatten();
+    let aside: Vec<PathBuf> = names
+        .map(|e| e.path())
+        .filter(|p| p.display().to_string().contains(".before-retry."))
+        .collect();
+    let holds = |file: &str| aside.iter().filter(|p| p.join(file).exists()).count();
+    assert_eq!(aside.len(), 3, "{aside:?}");
+    for file in ["left-over.txt", "second.txt", "third.txt"] {
+        assert_eq!(holds(file), 1, "{file}");
+        assert!(!w.ws.join(file).exists(), "{file}");
+    }
+    assert!(!aside
+        .iter()
+        .any(|p| p.display().to_string().contains("starting")));
+}
+
+/// The result of a run can remove a workspace, so it is of that run alone: a client of
+/// an earlier one, which has the earlier file open still, writes into no later result.
+#[test]
+fn the_result_of_a_run_is_a_file_of_its_own() {
+    use std::io::Write as _;
+    let w = World::new("host-result-own");
+    let result = Home::new(&w.home).cycle_note(7, "result.json");
+    fs::create_dir_all(result.parent().unwrap()).unwrap();
+    fs::write(&result, "earlier\n").unwrap();
+    let mut earlier = fs::OpenOptions::new().append(true).open(&result).unwrap();
+    w.container("says blocked; exit 10");
+    let r = w.work7();
+    earlier.write_all(b"late\n").unwrap();
+    let said = read(&result);
+    assert!(said.contains("schemaVersion"), "{said}: {}", r.out);
+    assert!(
+        !said.contains("earlier") && !said.contains("late"),
+        "{said}"
+    );
+}
+
+/// Docker falls silent while a start checks its push, so it is not known that nothing
+/// of the issue is at work when the clone is to take the workspace's place: no container
+/// runs, and the last workspace stands where it was.
+#[test]
+fn a_start_that_cannot_take_the_place_runs_no_container() {
+    let w = retried("host-no-place");
+    fs::write(w.ws.join("third.txt"), "third\n").unwrap();
     clear_docker(&w);
-    let root_user = String::from_utf8_lossy(&Command::new("id").arg("-u").output().unwrap().stdout)
-        .trim()
-        == "0";
-    let full = fs::read_dir(&k).unwrap().next().is_some();
-    let r = (!root_user && full).then(|| w.work7());
-    fs::set_permissions(&k, fs::Permissions::from_mode(mode | 0o200)).unwrap();
-    if let Some(r) = r {
+    fs::write(w.path("push-slow"), "").unwrap();
+    let silent = w.sh_spawn(
+        "for _ in $(seq 300); do [ -e \"$T/slow-began\" ] && break; \"$(command -pv sleep)\" 0.1; done
+: >\"$T/docker-silent\"; : >\"$T/slow-goes-on\"",
+    );
+    let r = w.work7();
+    let _ = silent.wait_with_output();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        "docker did not say whether a container of #7 is left",
+    );
+    has(&r.out, &format!("left is at: {}", w.ws.display()));
+    lacks(&w.calls(DOCKER_BIN), "work-lean");
+    assert_eq!(read(w.ws.join("third.txt")), "third");
+}
+
+/// A container that outlived its cycle may still be at work in the workspace, so
+/// nothing of it is moved until docker says that none is left.
+#[test]
+fn a_retry_moves_nothing_until_the_containers_of_its_issue_are_gone() {
+    for (file, left, why) in [
+        (
+            "docker-silent",
+            "",
+            "docker did not say whether a container of #7 is left",
+        ),
+        (
+            "rm-fails",
+            "tehas-work-7",
+            "its container tehas-work-7 is still there",
+        ),
+        (
+            "rm-fails",
+            "tehas-finish-7-41",
+            "its container tehas-finish-7-41 is still there",
+        ),
+        (
+            "rm-fails",
+            "tehas-prepare-7-41",
+            "its container tehas-prepare-7-41 is still there",
+        ),
+    ] {
+        let w = retried("host-left-container");
+        fs::write(w.ws.join("third.txt"), "third\n").unwrap();
+        // The scratch of the issue is the /tmp of a container that is still there.
+        let scratch = w.path("scratch");
+        w.minimal(&[&format!("TEHAS_SCRATCH_DIR={}", scratch.display())]);
+        let in_use = scratch.join("widget-7/in-use");
+        fs::create_dir_all(in_use.parent().unwrap()).unwrap();
+        fs::write(&in_use, "x").unwrap();
+        clear_docker(&w);
+        fs::write(w.path(file), "").unwrap();
+        fs::write(w.path("containers"), format!("{left}\n")).unwrap();
+        let r = w.work7();
         assert_eq!(r.rc, 78, "{}", r.out);
-        has(
-            &r.out,
-            &format!(
-                "could not make the workspace {}, not starting a cycle",
-                w.ws.display()
-            ),
-        );
-        assert_eq!(docker_runs(&w), 0);
+        let left_so = format!("{why}, so nothing of #7 was touched, not starting a cycle");
+        has(&r.out, &left_so);
+        let note = Home::new(&w.home).cycle_note(7, "refused");
+        assert_eq!(read(note).trim_end(), "container-left");
+        assert_eq!(read(w.ws.join("third.txt")), "third");
+        assert_eq!(read(kept(&w).join("second.txt")), "second");
+        assert!(in_use.exists(), "{}", r.out);
+        lacks(&w.calls(DOCKER_BIN), "work-lean");
+        // Docker answers again: what was left is ended, and the cycle starts.
+        fs::remove_file(w.path(file)).unwrap();
+        w.work7();
+        assert_eq!(read(kept(&w).join("third.txt")), "third");
+        assert!(!in_use.exists());
+        has(&w.calls(DOCKER_BIN), "work-lean");
     }
 }
 
@@ -315,7 +402,7 @@ fn under_tehasbot_cycle_the_lock_it_holds_is_handed_down_as_fd_9_and_the_cycle_s
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
         &w.cycle_args().join(" "),
-        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-lean 7 --timeout 360 --json --base main"),
     );
 }
 
@@ -390,6 +477,7 @@ step 3 of the cycle
 NOTICE
 mv "$now.new" "$now""#,
     );
+    w.container_waits_for_step("develop");
     // The view is published from the cycle's heartbeats.
     w.under_cycle();
     w.work7();
@@ -666,7 +754,7 @@ fn the_images_id_and_the_pi_rukas_commit_of_its_label_are_on_record_read_before_
     let inspect = docker.lines().position(|l| l.starts_with("image inspect"));
     let run = docker
         .lines()
-        .position(|l| l.contains("pi-rukas-headless work-classic "));
+        .position(|l| l.contains("pi-rukas-headless work-lean "));
     assert!(
         matches!((inspect, run), (Some(a), Some(b)) if a < b),
         "{docker}"
@@ -694,6 +782,21 @@ fn an_answer_that_is_not_an_image_id_puts_none_on_record_nor_a_commit_that_is_no
     w.fs("image.inspect", format!("{} not-a-commit\n", image_id()));
     w.work7();
     assert_eq!(image_row(&w), format!("{} null", image_id()));
+}
+
+#[test]
+fn an_image_id_that_was_cut_off_is_none_and_the_cycle_runs_the_tag() {
+    let w = World::new("host-image-held");
+    w.fresh();
+    w.under_cycle();
+    w.env("TEHAS_STOP_WAIT", "2");
+    w.fs("image.inspect", format!("{} {COMMIT40}\n", image_id()));
+    w.fs("image-held", "");
+    w.work7();
+    assert!(w.row(&["cycle-show", "7"])["cycle"]["image"].is_null());
+    let run = w.cycle_args();
+    assert!(run.contains(&w.image), "{run:?}");
+    assert!(!run.contains(&image_id()), "{run:?}");
 }
 
 #[test]
@@ -730,6 +833,8 @@ fn what_the_container_is_given_of_the_settings_is_on_record_before_it_starts_wit
             "PI_ENSEMBLE_HANDOFF_CHANNEL",
             "PI_ENSEMBLE_HANDOFF_TIMEOUT_MS",
             "PI_ENSEMBLE_INTEGRATION_VERIFY_TIMEOUT_MS",
+            "PI_ENSEMBLE_LEAN_DIRECT_LAND",
+            "PI_ENSEMBLE_LEAN_MERGE",
             "PI_ENSEMBLE_MAX_WORKSTREAMS",
             "PI_ENSEMBLE_SANDBOX_MODE",
             "PI_ENSEMBLE_SPAWN_TIMEOUT_MS",
@@ -767,11 +872,11 @@ fn scope(w: &World, id: &str) -> PathBuf {
     w.path(&format!("cgroup/tehas.slice/docker-{id}.scope"))
 }
 
-/// A container that runs a second, then its scope goes with it, and half a
-/// second more.
-fn scope_goes(w: &World, tail: &str) {
+/// A container that runs until the watch has read its counts, then its scope
+/// goes with it, and it runs on until the watch has looked once more.
+fn scope_goes(w: &World) {
     w.container(&format!(
-        r#""$nap" 1; rm -rf '{}'{tail}"#,
+        "looked; looked; rm -rf '{}'; looked; looked",
         scope(w, &w.cid).display()
     ));
 }
@@ -789,7 +894,7 @@ fn the_containers_oom_kill_count_is_printed_and_written_to_the_state_directory_a
         "low 0\nhigh 0\nmax 9\noom 9\noom_kill 9\n",
     );
     // The scope goes with the container: the count is the last one seen.
-    scope_goes(&w, r#"; "$nap" 0.5"#);
+    scope_goes(&w);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
@@ -844,14 +949,14 @@ fn a_kernel_log_that_cannot_be_read_or_says_fewer_leaves_the_count_of_the_scope(
     w.slice_good();
     w.slice_child(&w.cid, 1000, 0, "max", 3);
     w.fs("kernel.log", kill_line(&w.cid));
-    scope_goes(&w, "");
+    scope_goes(&w);
     w.work7();
     assert_eq!(read(&w.oom_file), "3");
     w.rm("kernel.log");
     w.fresh();
     w.slice_good();
     w.slice_child(&w.cid, 1000, 0, "max", 3);
-    scope_goes(&w, "");
+    scope_goes(&w);
     w.work7();
     assert_eq!(read(&w.oom_file), "3");
 }
@@ -866,7 +971,7 @@ fn the_starts_the_pids_limit_refused_are_printed_and_written_to_the_state_direct
     w.slice_child(&b, 1000, 0, "max", 0);
     fs::write(scope(&w, &w.cid).join("pids.events"), "max 41\n").unwrap();
     fs::write(scope(&w, &b).join("pids.events"), "max 7\n").unwrap();
-    scope_goes(&w, r#"; "$nap" 0.5"#);
+    scope_goes(&w);
     let r = w.work7();
     has(
         &r.out,
@@ -950,7 +1055,7 @@ fn the_push_check_and_the_container_start_of_a_cycle_carry_not_the_hosts_token()
             .lines()
             .collect::<Vec<_>>()
             .join(" ");
-        if args.contains(" push --dry-run ") || args.contains("work-classic") {
+        if args.contains(" push --dry-run ") || args.contains("work-lean") {
             let env = fs::read_to_string(w.path(&format!("calls/docker.env.{pid}"))).unwrap();
             assert_eq!(
                 env.trim_end(),

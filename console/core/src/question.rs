@@ -123,39 +123,24 @@ pub struct Offered {
 /// The choices of a planning question whose turn offered `options`, in the
 /// order its comment lists them: each option up to [`MAX_OPTIONS`] (the
 /// planner's [`crate::plan::UPDATE`] as `update`), and the end of the session
-/// after them; a refine draft's answer that files and closes stands after the
-/// end, as `option:4`.
+/// after them.
 pub fn plan_choices(options: &[String]) -> Vec<Offered> {
-    let n = options.len().min(MAX_OPTIONS);
+    let options = options.iter().take(MAX_OPTIONS).enumerate();
     let mut out: Vec<Offered> = options
-        .iter()
-        .take(MAX_OPTIONS)
-        .enumerate()
-        .map(|(i, label)| {
-            // An end kept with the options is the question's own end line
-            // when an answer follows it: the answer that files and closes
-            // stands after it, and keeps the number the person was shown.
-            let ends = label == BOX_END && i + 1 < n;
-            Offered {
-                label: label.clone(),
-                choice: if ends {
-                    Choice::End
-                } else if label == crate::plan::UPDATE {
-                    Choice::Update
-                } else {
-                    Choice::Option
-                },
-                option: (!ends).then(|| i as u64 + 1),
-            }
+        .map(|(i, label)| Offered {
+            label: label.clone(),
+            choice: match label == crate::plan::UPDATE {
+                true => Choice::Update,
+                false => Choice::Option,
+            },
+            option: Some(i as u64 + 1),
         })
         .collect();
-    if !out.iter().any(|o| o.choice == Choice::End) {
-        out.push(Offered {
-            label: BOX_END.to_string(),
-            choice: Choice::End,
-            option: None,
-        });
-    }
+    out.push(Offered {
+        label: BOX_END.to_string(),
+        choice: Choice::End,
+        option: None,
+    });
     out
 }
 
@@ -281,8 +266,8 @@ pub fn retry_of(label: &str) -> Option<bool> {
     }
 }
 /// The reason on record of a park over a lean start tehas work refused: a
-/// retry of it waits while the issue carries `tehas:lean`, or under
-/// `TEHAS_DRIVER=lean` until it carries `tehas:classic`.
+/// retry of it starts nothing, as the same start would be refused again and
+/// lean has been the only driver since 2.4.
 pub const LEAN_REFUSED: &str = "lean-refused";
 
 /// The `sig` of a park marker: the hash of the park's fields as the state
@@ -301,10 +286,15 @@ pub const LEAN_REFUSED: &str = "lean-refused";
 /// `step` keeps ASCII alphanumerics, `_`, `.` and `-`; `cap` keeps those and
 /// `:`; `park_reason` and `kind` keep `a-z` and `-`; `cause` keeps the set of
 /// `cap`.
+///
+/// Each goes through the mask before that, for the marker is read by everybody and a hash
+/// answers whoever has a guess. The mask is first, as it knows no value that was cut: a
+/// record holds its fields cut, so a value that was cut there gives another hash than the
+/// marker has.
 pub fn park_sig(step: &str, cap: &str, park_reason: &str, kind: &str, cause: &str) -> String {
     /// The characters of `keep`, then the first `max` bytes of them.
     fn word(keep: fn(u8) -> bool, max: usize, given: &str) -> String {
-        let mut v: String = given
+        let mut v: String = crate::mask::mask(given)
             .chars()
             .filter(|c| c.is_ascii() && keep(*c as u8))
             .collect();
@@ -351,13 +341,20 @@ pub fn turn_text(text: &str) -> String {
 
 /// An agent's words as [`q_clean`] masks them, enough of them for `max`
 /// characters of a comment. A caller that joins the lines of a text masks it
-/// with this first: a secret of several lines is not found in the one line.
+/// with this first: a secret of several lines is not found in the one line. Where a
+/// line of it is left out nothing of the text is given: joined, the next line would
+/// stand without the name before it that tells its secret.
 pub fn masked(text: &str, max: usize) -> String {
+    crate::mask::text_whole(text, read_for(text, max), &|_| true)
+}
+
+/// How many characters of a text are asked for a comment of `max`.
+fn read_for(text: &str, max: usize) -> usize {
     // What a comment leaves out of the text does not count for its cut. And no
     // small `max` makes the mask read less than a turn's text.
     let out = |c: &char| matches!(c, '\r' | '\n') || crate::text::hidden(*c);
     let more = text.chars().filter(out).take(max).count();
-    crate::mask::text(text, max.max(TURN_TEXT_MAX) + more)
+    max.max(TURN_TEXT_MAX) + more
 }
 
 /// q_clean: an agent's words, safe to post on a public issue, cut at `max`
@@ -366,11 +363,25 @@ pub fn masked(text: &str, max: usize) -> String {
 /// here are a comment's own: a comment marker, a task box and a mention.
 /// Line by line, as sed reads them.
 pub fn q_clean(text: &str, max: usize) -> String {
-    disarmed(&masked(text, max), max)
+    let (masked, to_cut) = crate::mask::text_to_cut(text, read_for(text, max));
+    let said = disarmed(&masked, max);
+    if masked == to_cut {
+        return said;
+    }
+    crate::mask::within(&said, &disarmed(&to_cut, max))
+}
+
+/// The most characters of a question its comment shows ([`q_render`]).
+pub const QUESTION_MAX: usize = 4000;
+
+/// Whether the comment shows all of `question`: as [`q_clean`] leaves it, with
+/// what the mask and the broken marks add, it stays within [`QUESTION_MAX`].
+pub fn question_fits(question: &str) -> bool {
+    q_clean(question, TURN_TEXT_MAX).chars().count() <= QUESTION_MAX
 }
 
 /// A masked text by the rules of a comment, cut at `max` characters.
-fn disarmed(masked: &str, max: usize) -> String {
+fn disarmed(text: &str, max: usize) -> String {
     static BOX: OnceLock<Regex> = OnceLock::new();
     let boxed = BOX.get_or_init(|| {
         Regex::new(r"^([[:space:]>]*(?:(?:[-*+]|[0-9]+[.)])[[:space:]>]+)+)\[([ xX])\]").unwrap()
@@ -378,7 +389,7 @@ fn disarmed(masked: &str, max: usize) -> String {
     static AT: OnceLock<Regex> = OnceLock::new();
     let at = AT.get_or_init(|| Regex::new(r"@([A-Za-z0-9])").unwrap());
     // jq -r adds the line end the text is then read with.
-    let whole = format!("{}\n", crate::text::shown(masked)).replace('\r', "");
+    let whole = format!("{}\n", crate::text::shown(text)).replace('\r', "");
     let lines: Vec<String> = whole
         .split('\n')
         .map(|l| {
@@ -522,7 +533,10 @@ pub fn q_render(kind: Kind, issue: u64, turn: u64, out: &Value, line: &str) -> S
         b += &format!("{}\n\n", close_open_fence(&q_clean(s(out, "/text"), 40000)));
     }
     if out.get("question").is_some_and(|q| !q.is_null()) {
-        b += &format!("{}\n\n", q_clean(s(out, "/question/question"), 4000));
+        b += &format!(
+            "{}\n\n",
+            q_clean(s(out, "/question/question"), QUESTION_MAX)
+        );
     }
     if !line.is_empty() {
         b += &format!("{line}\n\n");
@@ -550,17 +564,6 @@ pub fn q_render(kind: Kind, issue: u64, turn: u64, out: &Value, line: &str) -> S
     let name = match kind {
         Kind::Plan => {
             b += &format!("{ASK_PLAN}\n\n");
-            // The answer that files and closes stands after the end of the
-            // session: a person who knows `3` as the end cannot file and
-            // close by it. The question lists it last, after the end line.
-            let split = options[..n]
-                .iter()
-                .position(|o| {
-                    o.get("label")
-                        .and_then(Value::as_str)
-                        .is_some_and(crate::plan::after_end)
-                })
-                .unwrap_or(n);
             let one_line_of = |k: usize, o: &Value| {
                 let mut label = q_clean(&one_line(o.get("label"), 300), 300);
                 // An agent's option never reads as the end of the session.
@@ -574,13 +577,10 @@ pub fn q_render(kind: Kind, issue: u64, turn: u64, out: &Value, line: &str) -> S
                     format!("{}. {label}: {desc}\n", k + 1)
                 }
             };
-            for (k, o) in options[..split].iter().enumerate() {
+            for (k, o) in options[..n].iter().enumerate() {
                 b += &one_line_of(k, o);
             }
-            b += &format!("{}. {BOX_END}: {LEADS_END}.\n\n", split + 1);
-            for (k, o) in options[split..n].iter().enumerate() {
-                b += &one_line_of(split + k + 1, o);
-            }
+            b += &format!("{}. {BOX_END}: {LEADS_END}.\n\n", n + 1);
             b += &format!("{ONLY_ALLOWED}\n");
             "plan"
         }
@@ -1038,7 +1038,31 @@ mod tests {
         assert_eq!(q_clean("a\tb", 100), "a\tb");
     }
 
-    const TWO: &str = "first-half-4417\nsecond-half-9026";
+    /// A comment is masked as it will be read, without the returns too, and so
+    /// is a text of which the lines are joined first.
+    #[test]
+    fn a_comment_is_masked_as_it_will_be_read() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        let mut all = crate::testing::spread(&token);
+        assert!(all.iter().any(|(c, _)| *c == '\u{2028}'));
+        all.push(('\r', crate::testing::spread_by(&token, '\r')));
+        for (c, within) in all {
+            let said = q_clean(&format!("see {within} there"), 300);
+            assert!(
+                !said.contains("QQQQ") && said.contains("***"),
+                "{c:?}: {said}"
+            );
+            let out = json!({"text": within, "question": {"question": within,
+                "options": [{"label": within, "description": within}, {"label": "B"}]}});
+            let plan = q_render(Kind::Plan, 7, 2, &out, "");
+            assert!(
+                !plan.contains("QQQQ") && plan.contains("1. "),
+                "{c:?}: {plan}"
+            );
+        }
+    }
+
+    const TWO: &str = "first-half-4q17\nsecond-half-9z26";
 
     /// One longer than the small bounds of a question, with no white space.
     fn long() -> String {
@@ -1056,6 +1080,7 @@ mod tests {
             .args(["--exact", &format!("question::tests::{name}")])
             .env("MADEUP_SECRET", TWO)
             .env("MADEUP_KEY", long())
+            .env("MADEUP_WIDE_TOKEN", "wide\u{1f600}part-2210")
             .env("HOME", "/nonexistent")
             .output()
             .unwrap();
@@ -1064,8 +1089,29 @@ mod tests {
         false
     }
 
+    /// The name at the end of a line that is left out tells the secret of the next.
+    #[test]
+    fn a_text_whose_lines_are_joined_is_given_whole_or_not_at_all() {
+        let name = "a_text_whose_lines_are_joined_is_given_whole_or_not_at_all";
+        if !has_secrets(name) {
+            return;
+        }
+        let token = "madeUp0123456789madeUp0123456789";
+        // Written by its numbers, which only the reading of every escape tells.
+        let shown = format!("wide\\ud83d\\ude00part-2210 Bearer \n{token}");
+        for text in [&shown, &format!("one\n{shown}\ntwo")] {
+            let joined = masked(text, 300).replace('\n', " ");
+            assert!(!joined.contains("madeUp"), "{joined}");
+            let joined = crate::mask::mask_to_join(text).replace('\n', " ");
+            assert!(!joined.contains("madeUp"), "{joined}");
+        }
+        // Where nothing is left out the text is given.
+        assert_eq!(masked("one\ntwo \\n three", 300), "one\ntwo \\n three");
+        assert_eq!(crate::mask::mask_to_join("one\ntwo"), "one\ntwo");
+    }
+
     fn holds_no_secret(said: &str) {
-        for piece in ["first", "4417", "second", "9026", "bolt"] {
+        for piece in ["first", "4q17", "second", "9z26", "bolt"] {
             assert!(!said.contains(piece), "{piece} is in {said}");
         }
     }
@@ -1117,7 +1163,8 @@ mod tests {
 
     /// A comment with no value of the environment in it is what the plain mask
     /// and the rules of a comment make of it, to the byte: code blocks, links,
-    /// markers, line ends, and where it is cut.
+    /// markers, line ends, and where it is cut. Only what stands together once a
+    /// lone return is left out can be hidden beside that.
     #[test]
     fn a_text_with_no_secret_value_comes_out_as_by_the_plain_mask() {
         let calls = Regex::new("@([A-Za-z0-9])").unwrap();
@@ -1135,19 +1182,26 @@ mod tests {
         ] {
             all.push(unit.repeat(150_000 / unit.len()));
         }
+        let mut more = 0;
         for text in all {
+            let lone = text.replace("\r\n", "").contains('\r');
             for max in [40, 300, 4000, 60_000] {
                 let plain = disarmed(&crate::mask::mask(&text), max);
-                assert_eq!(q_clean(&text, max), plain, "{max} of {:.200?}", text);
+                let said = q_clean(&text, max);
+                if !lone && said != plain {
+                    panic!("{max} of {text:.200?}\n{said}\n{plain}");
+                }
+                more += usize::from(said != plain);
             }
             // What an agent posts itself is not cut, and loses only its mentions.
             let whole = crate::mask::mask(&text);
             let plain = calls.replace_all(&whole, "@\u{200b}${1}");
-            assert_eq!(crate::text::posted(&text), plain);
+            assert!(lone || crate::text::posted(&text) == plain, "{text:.200?}");
             // A caller that joins lines masks twice, and the second finds nothing.
             let once = masked(&text, 60_000);
             assert_eq!(crate::mask::mask(&once), once);
         }
+        assert!((1..600).contains(&more), "{more} of 12,000 hide more");
     }
 
     #[test]
@@ -1164,7 +1218,7 @@ mod tests {
         for text in texts(&words, 3000) {
             let said = q_clean(&text, 60_000);
             holds_no_secret(&said);
-            let plain = disarmed(&crate::mask::mask(&text), 60_000);
+            let plain = disarmed(&crate::mask::mask_between(&text), 60_000);
             for word in said.split(|c: char| !c.is_alphanumeric()) {
                 assert!(plain.contains(word), "{word} of {text:?}\n{said}\n{plain}");
             }
@@ -1285,64 +1339,10 @@ mod tests {
         let out = json!({"text": "Which branch?", "question": null});
         assert!(q_render(Kind::Plan, 7, 1, &out, "").starts_with(ASK_PLAN));
     }
-
-    /// The answer that files and closes stands after the end, so `3` stays
-    /// the end for a person who knows it as such; a question without that
-    /// answer is rendered byte for byte as it always was.
-    #[test]
-    fn the_answer_that_files_and_closes_is_listed_after_the_end() {
-        let update = json!({"label": crate::plan::UPDATE,
-            "description": "make the plan above the text of this issue"});
-        let file = json!({"label": "File as a new issue",
-            "description": "file the plan above as one new issue"});
-        let close = json!({"label": crate::plan::FILE_AND_CLOSE,
-            "description": "file the plan above as one new issue and close this issue"});
-        let out = json!({"question": {"question": "Which?", "options": [update.clone(), file.clone(), close]}});
-        let body = q_render(Kind::Plan, 7, 2, &out, "");
-        let shown: Vec<&str> = body
-            .lines()
-            .skip_while(|l| *l != ASK_PLAN)
-            .skip(1)
-            .take_while(|l| *l != ONLY_ALLOWED)
-            .filter(|l| !l.is_empty())
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                "1. Update this issue: make the plan above the text of this issue",
-                "2. File as a new issue: file the plan above as one new issue",
-                "3. End this planning session: the session ends, and nothing more is planned.",
-                "4. File as a new issue and close this one: file the plan above as one new issue and close this issue",
-            ]
-        );
-        // The listed lines carry the end between the options, and `listed`
-        // reads them back in the order the person was shown them.
-        assert_eq!(
-            listed(&body).unwrap(),
-            [
-                crate::plan::UPDATE,
-                "File as a new issue",
-                BOX_END,
-                crate::plan::FILE_AND_CLOSE
-            ]
-        );
-        // Without the answer, the question is what it was before it existed.
-        let out = json!({"question": {"question": "Which?", "options": [update, file]}});
-        assert_eq!(
-            q_render(Kind::Plan, 7, 2, &out, ""),
-            format!(
-                "Which?\n\n{ASK_PLAN}\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n\n{ONLY_ALLOWED}\n\n{}",
-                question("plan", 7, 2)
-            )
-        );
-    }
-
     /// A planning question's choices, as `tehas answer` words them: the end
-    /// line kept with the options it was listed among is the end, and the
-    /// answer after it keeps its number. A session's options with no such
-    /// line end after them all, as they always did.
+    /// comes after every option, and an option named as the end is an option.
     #[test]
-    fn the_kept_end_line_ends_and_the_answer_after_it_keeps_its_number() {
+    fn a_planning_question_lists_its_options_and_then_its_end() {
         let words = |options: &[&str]| -> Vec<(String, String)> {
             plan_choices(&options.iter().map(|s| s.to_string()).collect::<Vec<_>>())
                 .into_iter()
@@ -1350,38 +1350,20 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            words(&[
-                crate::plan::UPDATE,
-                "File as a new issue",
-                BOX_END,
-                crate::plan::FILE_AND_CLOSE
-            ]),
+            words(&[crate::plan::UPDATE, "Change some"]),
             [
                 ("update".into(), crate::plan::UPDATE.to_string()),
-                ("option:2".into(), "File as a new issue".to_string()),
-                ("end".into(), BOX_END.to_string()),
-                ("option:4".into(), crate::plan::FILE_AND_CLOSE.to_string()),
-            ]
-        );
-        assert_eq!(
-            words(&["Adopt all", "Change some"]),
-            [
-                ("option:1".into(), "Adopt all".to_string()),
                 ("option:2".into(), "Change some".to_string()),
                 ("end".into(), BOX_END.to_string()),
             ]
         );
-        // An agent's option named as the end is still an option: it names
-        // the end of nothing, as q_render says of its line.
         assert_eq!(
-            words(&["Adopt all", BOX_END])
-                .last()
-                .map(|(w, _)| w.as_str()),
-            Some("end")
-        );
-        assert_eq!(
-            words(&["Adopt all", BOX_END])[1],
-            ("option:2".into(), BOX_END.to_string())
+            words(&["Adopt all", BOX_END]),
+            [
+                ("option:1".into(), "Adopt all".to_string()),
+                ("option:2".into(), BOX_END.to_string()),
+                ("end".into(), BOX_END.to_string()),
+            ]
         );
     }
     #[test]

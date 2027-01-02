@@ -382,7 +382,7 @@ fn database_of_2_1(h: &Host, program: &Path) {
         let r = asks(h, program, args);
         assert_eq!(r.rc, 0, "{}", r.out);
     }
-    // What schemas 36 to 38 added goes again.
+    // What schemas 36 to 39 added goes again.
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute_batch(
@@ -391,6 +391,8 @@ fn database_of_2_1(h: &Host, program: &Path) {
              ALTER TABLE planning DROP COLUMN event_id;
              ALTER TABLE planning DROP COLUMN epic_issue;
              ALTER TABLE planning_answers DROP COLUMN at;
+             ALTER TABLE cycle_history DROP COLUMN fault_class;
+             ALTER TABLE cycle_history DROP COLUMN retry;
              UPDATE meta SET value = '35' WHERE key = 'schema';
              PRAGMA user_version = 35;",
         )
@@ -413,11 +415,13 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
     let old = lines(&old().join("instance.env"));
     for (follow, rc) in [
         ("release", 78),
-        ("release:2", 78),
-        ("release:2.0", 78),
+        ("release:4", 78),
         ("release:1", 78),
-        ("release:1.1", 78),
-        ("release:1.0", 0),
+        ("release:1.0", 78),
+        ("release:2", 0),
+        ("release:2.1", 78),
+        ("release:3.0", 0),
+        ("release:3.4", 0),
         ("branch:main", 0),
         (commit.as_str(), 0),
     ] {
@@ -432,8 +436,13 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
         if rc == 0 {
             lacks(&holds.out, "PI_RUKAS_FOLLOW");
         } else {
-            has(&holds.out, &format!("{line} follows pi-rukas releases"));
-            has(&holds.out, "set PI_RUKAS_FOLLOW=release:1.0,");
+            has(&holds.out, &format!("{line} follows "));
+            let set = if follow.starts_with("release:1") || follow == "release:2.1" {
+                "release:2.2"
+            } else {
+                "release:3.4"
+            };
+            has(&holds.out, &format!("; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW={set} ("));
         }
     }
 }

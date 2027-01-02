@@ -37,7 +37,8 @@
 # libexec/tehas-mcp, libexec/store, libexec/attach, libexec/tehas-dispatch and
 # libexec/tehas-cycle; the MCP server is
 # built static (musl), because it runs in a container that has none of the
-# host's libraries. Beside each, <name>.stamp holds two checksums: of the
+# host's libraries. So is the read server, libexec/tehas-read, the second
+# program of console/mcp. Beside each, <name>.stamp holds two checksums: of the
 # source it was built from and of the program itself. A program is built
 # again only when its source has changed or it is not the one that was
 # installed, and the build that fetches the crates from the network is the
@@ -240,6 +241,7 @@ program_label() {
   case $1 in
     console) echo "the console" ;;
     tehas-mcp) echo "the MCP server" ;;
+    tehas-read) echo "the read server" ;;
     store) echo "the store" ;;
     attach) echo "the attachment checker" ;;
     tehas-dispatch) echo "the dispatcher" ;;
@@ -249,7 +251,10 @@ program_label() {
   esac
 }
 # program_triple <name>: the target a program is built for, empty for the host's.
-program_triple() { case $1 in tehas-mcp | tehas-forge) echo x86_64-unknown-linux-musl ;; esac; }
+program_triple() { case $1 in tehas-mcp | tehas-read | tehas-forge) echo x86_64-unknown-linux-musl ;; esac; }
+# program_package <name>: the package that has the program, its own but for the
+# read server, the second program of the MCP server's.
+program_package() { case $1 in tehas-read) echo tehas-mcp ;; *) echo "$1" ;; esac; }
 # The build asks cargo for --offline first, so a host that has fetched once needs
 # no network, and asks again without it when cargo says a crate is missing from
 # its cache. cargo_miss_words is the one list of what cargo prints for that: a
@@ -271,7 +276,8 @@ cargo_build() {
       return 2
       ;;
   esac
-  args+=(--quiet --manifest-path "$root/console/Cargo.toml" --target-dir "$target" ${triple:+--target "$triple"} -p "$1")
+  args+=(--quiet --manifest-path "$root/console/Cargo.toml" --target-dir "$target" ${triple:+--target "$triple"} -p "$(program_package "$1")")
+  [ "$1" != tehas-read ] || args+=(--bin "$1")
   build_cmd="cargo ${args[*]}"
   out=$(timeout "$build_timeout" env "${hidden[@]}" CARGO_ENCODED_RUSTFLAGS= CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false TEHAS_LAB_BUILD="$lab" \
     ${triple:+"CC_x86_64_unknown_linux_musl=$CC_x86_64_unknown_linux_musl"} cargo "${args[@]}" 2>&1) && rc=0 || rc=$?
@@ -529,7 +535,7 @@ export TEHAS_HOME
 # update read. 1b asks again for a home the instance names.
 refuse_home
 # tehas_load below writes the load's warnings again, so a run with no finding
-# shows them once, from there.
+# shows them once, from there; the one of a cycle's merges is not the load's.
 findings=$(instance_findings)
 if [ -n "$(printf '%s\n' "$findings" | grep -v '^tehas: warning: ' || true)" ]; then
   if [ "$check" = 1 ]; then
@@ -544,6 +550,7 @@ if [ -n "$(printf '%s\n' "$findings" | grep -v '^tehas: warning: ' || true)" ]; 
   fi
   exit 78
 fi
+printf '%s\n' "$findings" | grep '^tehas: warning: .*TEHAS_CYCLE_MERGE=1 in ' >&2 || true
 tehas_load
 [ -z "$built_console" ] || unset TEHAS_SETTINGS_CMD
 instance=$TEHAS_INSTANCE_DIR
@@ -711,8 +718,8 @@ units=$HOME/.config/systemd/user
 # session model is named once, by PI_ENSEMBLE_SUBAGENT_PROVIDER and
 # PI_ENSEMBLE_SUBAGENT_MODEL; a settings.json that names its own keeps it. A
 # model entry needs only its id; the keys Pi also wants get today's defaults,
-# and a key the instance gives is kept. A product's .pi/settings.json, when it
-# has one, still wins: Pi reads it over these.
+# and a key the instance gives is kept. Pi reads a product's .pi/settings.json
+# over these only in a project that a person has trusted, so not in a cycle.
 made=$(mktemp -d) || { echo "tehas: could not make a scratch directory" >&2; exit 1; }
 trap 'rm -rf "$made"' EXIT
 # --check hands the console the installed settings.json: kept as it is when it
@@ -738,7 +745,6 @@ files=(
   "env.sh|$TEHAS_HOME/env.sh|644"
   "lib/config.sh|$TEHAS_HOME/lib/config.sh|644"
   "lib/paths.sh|$TEHAS_HOME/lib/paths.sh|644"
-  "lib/refine-brief.md|$TEHAS_HOME/lib/refine-brief.md|644"
   "lib/issue-brief.md|$TEHAS_HOME/lib/issue-brief.md|644"
   "lib/adapter-app.sh|$TEHAS_HOME/lib/adapter-app.sh|644"
   # The key a release signature is checked with. It is here so the copy an
@@ -780,6 +786,7 @@ files=(
   "systemd/tehas-mcp.service|$units/tehas-mcp.service|644"
   "systemd/tehas-mcp-fetch.socket|$units/tehas-mcp-fetch.socket|644"
   "systemd/tehas-mcp-fetch@.service|$units/tehas-mcp-fetch@.service|644"
+  "systemd/tehas-read.service|$units/tehas-read.service|644"
   "systemd/tehas-preview.service|$units/tehas-preview.service|644"
   "systemd/tehas-preview.timer|$units/tehas-preview.timer|644"
   "systemd/tehas-preview-sweep.service|$units/tehas-preview-sweep.service|644"
@@ -961,7 +968,7 @@ login_fix=$(TEHAS_RELEASE_REPO=${TEHAS_RELEASE_REPO:-} "$loaded_console" update 
 program_puts=()
 program_stamps=()
 gate_store=$TEHAS_HOME/libexec/store
-compiled=(console analytics tehas-mcp store attach tehas-dispatch tehas-cycle tehas-forge)
+compiled=(console analytics tehas-mcp tehas-read store attach tehas-dispatch tehas-cycle tehas-forge)
 compiled+=(${featured_programs[@]+"${featured_programs[@]}"})
 # The compiled programs first, the console, analytics, the MCP server, the
 # store and the attachment checker, the members of the Cargo workspace in
@@ -1030,6 +1037,14 @@ for entry in "${due[@]}"; do
     triple=$(program_triple "$prog")
     from=$target/${triple:+$triple/}release/$prog
     [ "$prog" != store ] || gate_store=$from
+  fi
+  if [ "$prog" = tehas-mcp ] || [ "$prog" = tehas-read ]; then
+    # Before the console, which writes the line of sums both servers read at
+    # their start: a server reads the line of an older console, and one that
+    # starts between the two copies must not be the older of them.
+    program_puts=("$from|$TEHAS_HOME/libexec/$prog|755" ${program_puts[@]+"${program_puts[@]}"})
+    program_stamps=("$stamp" ${program_stamps[@]+"${program_stamps[@]}"})
+    continue
   fi
   program_puts+=("$from|$TEHAS_HOME/libexec/$prog|755")
   program_stamps+=("$stamp")
@@ -1163,7 +1178,7 @@ if [ "$check" != 1 ]; then
   carry_rc=0
   (export "${!TEHAS_@}"; exec "$loaded_console" update carry) || carry_rc=$?
   if [ "$carry_rc" != 0 ]; then
-    echo "tehas: the pause of the old control issue is not carried (status $carry_rc); nothing was installed, no unit is started; tehas update runs the carry again" >&2
+    echo "tehas: what the old settings left on this host is not carried (status $carry_rc); nothing was installed, no unit is started; tehas update runs the carry again" >&2
     exit "$carry_rc"
   fi
   for i in "${!program_puts[@]}"; do
@@ -1405,6 +1420,31 @@ fi
 TEHAS_RELEASE_REPO=${TEHAS_RELEASE_REPO:-} "$loaded_console" update notes "$root" "${slice[@]}" "${images[@]}" ||
   echo "note: the console at $loaded_console did not compare the slice file or read the sandbox image"
 
+# git in <checkout>, with no hook and no file system monitor. The words are those
+# of console/core/src/git_pins.rs, and console/xtask/tests/git_starts.rs holds
+# them and the one text of this function.
+pinned_git() { # <checkout> <word>...
+  local dir=$1 name pins=(-c core.hooksPath=/dev/null -c core.fsmonitor=false
+    -c fetch.recurseSubmodules=false -c submodule.recurse=false)
+  shift
+  for name in applypatch-msg pre-applypatch post-applypatch pre-commit \
+    pre-merge-commit prepare-commit-msg commit-msg post-commit pre-rebase \
+    post-checkout post-merge pre-push pre-receive update proc-receive \
+    post-receive post-update reference-transaction push-to-checkout pre-auto-gc \
+    post-rewrite sendemail-validate fsmonitor-watchman p4-changelist \
+    p4-prepare-changelist p4-post-changelist p4-pre-submit post-index-change; do
+    pins+=(-c "hook.$name.enabled=false")
+  done
+  while IFS= read -r -d '' name; do
+    name=${name#hook.}
+    case $name in *.*) name=${name%.*} ;; *) name= ;; esac
+    pins+=("--config-env=hook.$name.enabled=TEHAS_HOOK_OFF")
+  done < <(unset GIT_CONFIG && git -C "$dir" config --name-only -z --get-regexp '^hook\.')
+  # 1 says that the settings hold none.
+  wait "$!" || [ "$?" = 1 ] || return 128
+  TEHAS_HOOK_OFF=false git -C "$dir" "${pins[@]}" "$@"
+}
+
 # The one place the default branch is looked up over the network. With an
 # upstream named this git could reach github.com and follow a 401 to a
 # netrc, so it runs with HOME at the run's own directory under state, the
@@ -1468,8 +1508,12 @@ if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
     fi
   fi
   if [ "${own_home[0]:-}" != no ]; then
-    env "${own_home[@]}" git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
-      echo "$warn"
+    ( # The words are those of env: `-u <name>` and `<name>=<value>`.
+      for word in "${own_home[@]}"; do
+        case $word in -u) ;; *=*) export "${word?}" ;; *) unset "$word" ;; esac
+      done
+      pinned_git "$TEHAS_WORK_REPO" remote set-head origin -a
+    ) >/dev/null 2>&1 || echo "$warn"
   fi
 fi
 

@@ -20,6 +20,8 @@
 //! state/adapter-session and state/adapter-lend, the live tokens, are
 //! not packed either: the target mints its own, and unpack keeps the target's.
 //! Nor is state/adapter-logins, the tokens callers give their sessions.
+//! Nor are read/ and read-log/, the private key, the keys and the kept log of
+//! the read interface: another machine makes its own.
 //! Nor are state/outsource and state/memory/cycles, which only outsource
 //! wrote before 2.0 dropped it and the update removes.
 //!
@@ -928,7 +930,7 @@ fn left_in(why: Fail, stuck: &[&str], scratch: &Path) -> UnpackFail {
             format!(
                 "{}; could not put back {}, they are left in {}",
                 why.1,
-                stuck.join(" "),
+                stuck.join(", "),
                 scratch.display()
             ),
         ),
@@ -975,7 +977,7 @@ fn keep_tokens(home: &Path, new: &Path, scratch: &Path) -> Result<(), UnpackFail
 /// path of each token that stands stuck, where a person can find it.
 fn rollback_tokens_line(why: &str, stuck: &[PathBuf]) -> String {
     let names: Vec<String> = stuck.iter().map(|p| p.display().to_string()).collect();
-    format!("{why}; could not put back the tokens {}", names.join(" "))
+    format!("{why}; could not put back the tokens {}", names.join(", "))
 }
 
 /// The target's tokens go back where they were found: each one the staging
@@ -1151,7 +1153,26 @@ mod tests {
             u.why,
             (
                 1,
-                "could not keep this host's token: Permission denied; could not put back state/github state/adapter-cycle, they are left in /home/tehas/tehas-incoming-7".to_string()
+                "could not keep this host's token: Permission denied; could not put back state/github, state/adapter-cycle, they are left in /home/tehas/tehas-incoming-7".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn the_left_in_answer_with_one_path_is_unchanged() {
+        let u = left_in(
+            (
+                1,
+                "could not keep this host's token: Permission denied".to_string(),
+            ),
+            &[TokenDir::App.relative()],
+            Path::new("/home/tehas/tehas-incoming-7"),
+        );
+        assert_eq!(
+            u.why,
+            (
+                1,
+                "could not keep this host's token: Permission denied; could not put back state/github, they are left in /home/tehas/tehas-incoming-7".to_string()
             )
         );
     }
@@ -1213,6 +1234,21 @@ mod tests {
                 "could not place state; could not put back the tokens {}",
                 Home::new(&new).token_dir(TokenDir::Cycle).display()
             )
+        );
+    }
+
+    #[test]
+    fn rollback_tokens_line_separates_paths_when_the_home_has_a_space() {
+        let home = PathBuf::from("/home/tehas user");
+        let one = Home::new(&home).token_dir(TokenDir::App);
+        let two = Home::new(&home).token_dir(TokenDir::Cycle);
+        assert_eq!(
+            rollback_tokens_line("could not place state", std::slice::from_ref(&one)),
+            "could not place state; could not put back the tokens /home/tehas user/state/github"
+        );
+        assert_eq!(
+            rollback_tokens_line("could not place state", &[one, two]),
+            "could not place state; could not put back the tokens /home/tehas user/state/github, /home/tehas user/state/adapter-cycle"
         );
     }
 

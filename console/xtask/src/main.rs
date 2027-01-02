@@ -14,9 +14,6 @@
 //!   xtask test --root <dir> [path...]
 //!   xtask kani-shard <kani-list.json> <index> <count>
 //!   xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>...
-//!   xtask lean-test --root <dir> <file>
-//!   xtask lean-roster --root <dir> --report <file>
-//!   xtask lean-format <file>
 //!   xtask plugin-types --root <dir>
 //!   xtask plugin-shapes --root <dir>
 //!   xtask adapter-shapes --root <dir>
@@ -50,8 +47,7 @@
 //! is scripts/test.sh: src/run.rs. Each check of its pool runs as
 //! `xtask test-task`, a process of this program's own. kani-shard is
 //! the release gate's proofs job, and kani-ran holds what its runs wrote to
-//! its list: src/kani.rs. lean-test and lean-roster are the
-//! test commands of .pi/work.json: src/lean.rs. plugin-types writes
+//! its list: src/kani.rs. plugin-types writes
 //! api/tehas.d.ts from api/wit: src/plugin_types.rs. plugin-shapes writes
 //! api/wit/shapes-2.0.0.txt from api/wit, and adapter-shapes writes
 //! api/adapter/shapes-3.1.0.txt from api/adapter: src/shapes.rs. adapter-wit
@@ -95,12 +91,13 @@ mod engine;
 mod gen;
 mod gh_lines;
 mod kani;
-mod lean;
 mod notes;
 mod pack;
 mod pins;
 mod plugin_types;
 mod polyfills;
+mod relied;
+mod requires;
 mod resolver;
 mod run;
 mod select;
@@ -127,10 +124,7 @@ fn main() -> ExitCode {
         Some("test") => test(&args[1..]),
         Some("kani-shard") => kani_shard(&args[1..]),
         Some("kani-ran") => kani_ran(&args[1..]),
-        Some("lean-test") => lean_test(&args[1..]),
-        Some("lean-roster") => lean_roster(&args[1..]),
         Some("config-check") => config_check(&args[1..]),
-        Some("lean-format") => lean_format(&args[1..]),
         Some("plugin-types") => plugin_types(&args[1..]),
         Some("plugin-shapes") => shapes_task("plugin-shapes", &shapes::PLUGIN, &args[1..]),
         Some("adapter-shapes") => shapes_task("adapter-shapes", &shapes::ADAPTER, &args[1..]),
@@ -159,10 +153,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "       xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>..."
             );
-            eprintln!("       xtask lean-test --root <dir> <file>");
-            eprintln!("       xtask lean-roster --root <dir> --report <file>");
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
-            eprintln!("       xtask lean-format <file>");
             eprintln!("       xtask plugin-types --root <dir>");
             eprintln!("       xtask plugin-shapes --root <dir>");
             eprintln!("       xtask adapter-shapes --root <dir>");
@@ -183,19 +174,6 @@ fn main() -> ExitCode {
             ExitCode::from(64)
         }
     }
-}
-
-fn workspace(root: &std::path::Path) -> Option<Vec<lean::Target>> {
-    let all = select::test_targets(&select::cargo_metadata(root)?)?;
-    Some(
-        all.into_iter()
-            .map(|(package, target, file)| lean::Target {
-                package,
-                target,
-                file,
-            })
-            .collect(),
-    )
 }
 
 /// `config-check --settings <dir> [--env <file>]`: an instance's settings
@@ -325,77 +303,6 @@ fn adapter_wit(args: &[String]) -> ExitCode {
     }
 }
 
-fn lean_test(args: &[String]) -> ExitCode {
-    let [flag, root, file] = args else {
-        eprintln!("xtask: usage: xtask lean-test --root <dir> <file>");
-        return ExitCode::from(64);
-    };
-    if flag != "--root" {
-        eprintln!("xtask: usage: xtask lean-test --root <dir> <file>");
-        return ExitCode::from(64);
-    }
-    let root = PathBuf::from(root);
-    let Some(all) = workspace(&root) else {
-        eprintln!(
-            "xtask: lean-test: cargo metadata failed in {}",
-            root.display()
-        );
-        return ExitCode::from(1);
-    };
-    // Lean's probe too: it asks whether tests can run here at all.
-    if !select::fetched(&root) {
-        // Not the file's name: lean reads a status but 0 that names it as a red
-        // test, and any other as unclear.
-        eprintln!("xtask: lean-test: could not run: cargo fetch failed");
-        return ExitCode::from(2);
-    }
-    if let Err(e) = lean::clear(&root, &all) {
-        eprintln!("xtask: lean-test: could not run: {e}");
-        return ExitCode::from(2);
-    }
-    let prefix = format!("{}/", root.display());
-    let file = file.strip_prefix(&prefix).unwrap_or(file);
-    ExitCode::from(lean::run_test(&root, &all, file))
-}
-
-fn lean_format(args: &[String]) -> ExitCode {
-    let [file] = args else {
-        eprintln!("xtask: usage: xtask lean-format <file>");
-        return ExitCode::from(64);
-    };
-    ExitCode::from(lean::run_format(std::path::Path::new(file)))
-}
-
-fn lean_roster(args: &[String]) -> ExitCode {
-    let [f1, root, f2, report] = args else {
-        eprintln!("xtask: usage: xtask lean-roster --root <dir> --report <file>");
-        return ExitCode::from(64);
-    };
-    if f1 != "--root" || f2 != "--report" {
-        eprintln!("xtask: usage: xtask lean-roster --root <dir> --report <file>");
-        return ExitCode::from(64);
-    }
-    let root = PathBuf::from(root);
-    let Some(all) = workspace(&root) else {
-        eprintln!(
-            "xtask: lean-roster: cargo metadata failed in {}",
-            root.display()
-        );
-        return ExitCode::from(2);
-    };
-    // No report of a run before: without one lean reads that nothing ran.
-    let _ = std::fs::remove_file(report);
-    if !select::fetched(&root) {
-        eprintln!("xtask: lean-roster: could not run: cargo fetch failed");
-        return ExitCode::from(2);
-    }
-    if let Err(e) = lean::clear(&root, &all) {
-        eprintln!("xtask: lean-roster: could not run: {e}");
-        return ExitCode::from(2);
-    }
-    ExitCode::from(lean::run_roster(&root, &all, std::path::Path::new(report)))
-}
-
 fn select_tests(args: &[String]) -> ExitCode {
     let (root, paths) = match args {
         [flag, root, paths @ ..] if flag == "--root" => (PathBuf::from(root), paths),
@@ -408,7 +315,7 @@ fn select_tests(args: &[String]) -> ExitCode {
         eprintln!("usage: scripts/select-tests.sh <path>...");
         return ExitCode::from(64);
     }
-    let metadata = || select::cargo_metadata(&root);
+    let metadata = || tehas_lean::workspace::cargo_metadata(&root);
     for line in select::select(&root, paths, metadata) {
         tehas_core::outln!("{line}");
     }

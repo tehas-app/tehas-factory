@@ -13,6 +13,9 @@
 -- those that ended in an error, as the result's usage counts them, and
 -- result_driver is the driver the result says ran it; all three are NULL where
 -- the result has none, which is no count rather than none.
+-- fault_class is whose fault the run's end was and retry whether a retry may
+-- help; both are NULL on an end with no such word, on a planning turn and on
+-- every run from before the columns.
 CREATE TABLE runs (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN ('work', 'plan')),
@@ -57,7 +60,9 @@ CREATE TABLE runs (
   driver TEXT CHECK (driver IN ('classic', 'lean')),
   tool_calls INTEGER,
   tool_errors INTEGER,
-  result_driver TEXT CHECK (result_driver IN ('classic', 'lean'))
+  result_driver TEXT CHECK (result_driver IN ('classic', 'lean')),
+  fault_class TEXT CHECK (fault_class IN ('model', 'provider', 'limit', 'platform', 'unknown')),
+  retry INTEGER CHECK (retry IN (0, 1))
 );
 CREATE INDEX runs_ended ON runs (ended);
 CREATE INDEX runs_issue ON runs (issue, started);
@@ -154,6 +159,8 @@ CREATE TABLE samples (
 -- or merged, change_share (it was pr_share).
 -- schema 8: cost on runs and on run_roles goes, and the views v_lead,
 -- v_daily and v_versions go: the factory collects, the industry analyses.
+-- Within 8, 2.4 added fault_class and retry on runs: db::open adds them to a
+-- database of schema 8 that lacks them.
 -- db::open migrates a database of schema 4, 5, 6 or 7 in place, the only
 -- versions it migrates.
 

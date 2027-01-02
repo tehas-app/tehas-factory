@@ -103,10 +103,10 @@ Clone without a token in the address. `.git/config` keeps the address as it was
 given, and every account on the host can read a copy that stands open.
 
 A copy in `/opt/tehas` that is not root's, that another account or a group can
-write in any file or in a folder above it, or that was cloned from somewhere
-else than the releases come from, gets no command: the line says what is wrong
-with it. Put that right as root, or move the copy away and start with the clone,
-and ask again.
+write in any file or in a folder above it, that was cloned from somewhere else
+than the releases come from, or that is no clone at all, gets no command: the
+line says what is wrong with it. Put that right as root, or move the copy away and start with the clone,
+then ask again.
 
 On a fresh host run `tehas setup` first and this step after it. Setup runs
 `install.sh`, which puts the adapter host's program in place, and a unit of a
@@ -139,7 +139,16 @@ the systemd driver.
 Last, it runs step 2, `user`, as the tehas user, with `runuser -l`. That is a
 new login session, which reads the groups again, so it has the `docker` group
 and there is no logout in the middle. A shell of that user that was open before
-gets the group at its next login. The user must be able to read the directory
+gets the group at its next login. The services of that user keep their old
+groups too when its user manager ran before, as after an earlier login over ssh,
+and Docker refuses them. `root` then says so and names the command, `sudo
+systemctl restart user@<uid>.service`, and how to see that it worked. It does
+not run it for you, since it ends every service of that user, a running cycle
+too. Run it before the factory is started. Where a factory runs, `tehas drain
+--wait 3600` first. Go on only when it says `drained: no cycle is running` and
+`tehas status` shows no planning turn, which drain does not count. After it,
+`tehas limit clear` lets the factory start work again. A drain takes the place
+of a limit you had set, so set that one again. The user must be able to read the directory
 `bootstrap.sh` is in: root's copy in `/opt/tehas`, cloned with root's default
 umask, is. `--root-only` stops before step 2, for running it by hand later.
 
@@ -777,7 +786,7 @@ group. What a member can and cannot do is on [The host](/host).
 | Pi, `ctx7`, `parallel-cli`        | `~/tehas/tools/npm/<name>`, commands linked into `~/.local/bin` | npm tree, pinned by lockfile  |
 | Rust, then `vipune` and `oo`      | `~/.rustup`, `~/.cargo`                | rustup, then `cargo install`  |
 | `codebase-memory-mcp`             | `~/.local/bin`                         | Its installer, pinned release |
-| pi-rukas                          | `~/tehas/repos/pi-rukas`, the commit `PI_RUKAS_FOLLOW` names (the instance's in `instance.env`; else from a checkout the newest tag of the line in `versions.env`, from a release the commit it pinned) | Its repository, then its `install.sh` |
+| pi-rukas                          | `~/tehas/repos/pi-rukas`, the commit `PI_RUKAS_FOLLOW` names (the instance's in `instance.env`; else from a checkout the newest tag of the line in `versions.env`, from a release the commit it pinned) | Its repository, then the steps below |
 
 It installs no `gh`. The update leaves the `~/tehas/bin/gh` an older `user` put
 there, for a version before 2.2 that the update goes back to runs it, and
@@ -808,14 +817,31 @@ reinstalls it from `host/npm` on the next `./bootstrap.sh user` and drops the
 global copy. `check` reports such a tool as `DIFFERS`, with "not the pinned
 tree" after the version it finds on the `PATH`, since `user` would replace it.
 
-The last step runs pi-rukas's own installer, which links its
-extension and skills into `~/.pi/agent/`. It is run without
-`PI_ENSEMBLE_IMAGE`, so it never touches the tehas sandbox image, and with
-`DOCKER_HOST` naming no daemon, so it skips its own image step: it neither
-pulls upstream's `ghcr.io/trail-openers/pi-rukas:latest`, which tehas never
-runs, nor builds it when the pull fails. Its log says Docker's daemon is not
-running; that line is about this step only. An image of that name an earlier
-bootstrap left stays until it is removed by hand.
+The last step puts the pi-rukas clone on the commit followed and builds it
+there: its prompts, the packages of its extension and its bundles, with the log
+in `~/tehas/tmp/pi-rukas-install.log`. Then it links each skill into
+`~/.pi/agent/skills` and, last, the bundles as
+`~/.pi/agent/extensions/pi-rukas`. It takes that last link away before it moves
+the clone, so a `pi` you start by hand on the host in the meantime, or after a
+run that stopped, has no pi-rukas. A folder or a file of your own in the place
+of that link stops the step before the clone is touched.
+
+In `~/.pi/agent/skills` it takes away links to skills of the clone that the
+commit no longer has. A link there with the name of a pi-rukas skill is pointed
+at that skill, also when it is yours, and a file with such a name makes way for
+the link. A folder of your own with such a name stays, and the run says so; only
+the link to that skill which pi-rukas's own installer once put inside it goes.
+Your links under other names, to skills that are still there, stay.
+
+These are the steps the sandbox base takes, the same for pi-rukas 2.2.0 and for
+the later ones, which have no `install.sh`. The step writes no `mcp.json` and no
+`settings.json`: those are `install.sh`'s. It stops when the clone is not on that
+commit or holds changed files. `check` calls pi-rukas `MISSING` when Pi has no
+link to the bundles of the clone, when they are older than its files, or when a
+file of it is changed; the next `user` builds it again. Do not run `pi install`
+for pi-rukas on a tehas host: Pi
+would load it twice. An image `ghcr.io/trail-openers/pi-rukas:latest` that a
+bootstrap of long ago left stays until it is removed by hand.
 
 The commit it installs is named by the console, the one reading of
 `PI_RUKAS_FOLLOW` the sandbox build uses too. A release carries its console in
@@ -866,6 +892,10 @@ then the system tools, Docker's compose and buildx, Docker without sudo, and
 lingering. Exit 1 if anything is missing, at another version, or an npm tool
 not on its pinned tree. `./install.sh --check` runs it as its `Dependencies`
 line.
+
+A line that begins with `note:` says that git is newer than the newest one that
+tehas was tried with, or that its version could not be read. Everything goes on
+as before, and the exit status stays.
 
 The last three lines are the slice and the two files that keep its limit honest:
 `tehas.slice`, `96-tehas-memory-online.rules` and

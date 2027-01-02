@@ -10,10 +10,15 @@ use common::*;
 use tehas_core::home::{Home, State};
 use tehas_ports::{Act, At, Mark};
 
-/// The settings that change what a label or a comment may start.
-const SETTINGS: [&[&str]; 4] = [
+/// The text the bot writes over an issue's: one a start can read, so that only
+/// the approval decides.
+fn rewrite() -> String {
+    format!("The plan, as the text.\n\n{SPEC_BLOCK}")
+}
+
+/// The settings that change what a label may start.
+const SETTINGS: [&[&str]; 3] = [
     &[],
-    &["TEHAS_COMMENT_APPROVAL=on"],
     &["TEHAS_WORK_IMAGES=1", "TEHAS_SIZE_MAX_FILES=1"],
     &[
         "TEHAS_MILLWRIGHT_APP=mill[bot]",
@@ -38,7 +43,7 @@ fn polled(act: Act, word: &str, settings: &[&str], worked: bool) -> [String; 4] 
     );
     let world = site.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(WORDS)
             .mark(mark)
             .note(71, "alice", At::new(now - 120), &ask)
             .seeded(applied)
@@ -72,9 +77,10 @@ fn pin(act: Act) -> &'static str {
 fn word(act: Act) -> &'static str {
     let at = match act {
         Act::Approve => 0,
-        Act::Refine => 2,
-        Act::Finish => 3,
-        Act::Block => 4,
+        Act::Plan => 1,
+        Act::Finish => 2,
+        Act::Block => 3,
+        Act::Refine => return "tehas:refine",
         other => panic!("{other:?}"),
     };
     tehas_core::label_pins::GRANTING[at]
@@ -94,14 +100,16 @@ fn a_finish_starts_no_cycle_under_any_setting() {
     }
 }
 
+/// The label starts nothing, whether it is pinned or not.
 #[test]
-fn a_refine_starts_a_planning_turn_and_no_cycle_under_any_setting() {
+fn a_refine_starts_no_session_and_no_cycle_under_any_setting() {
     for settings in SETTINGS {
         for worked in [false, true] {
-            let [started, planned, _, out] =
+            let [started, planned, finished, out] =
                 polled(Act::Refine, word(Act::Refine), settings, worked);
             assert_eq!(started, "", "{settings:?} {worked}: {out}");
-            assert!(planned.contains('7'), "{settings:?} {worked}: {out}");
+            assert_eq!(planned, "", "{settings:?} {worked}: {out}");
+            assert_eq!(finished, "", "{settings:?} {worked}: {out}");
         }
     }
 }
@@ -116,12 +124,12 @@ fn the_approval_starts_one_on_the_same_poll() {
 }
 
 /// One poll over issue 7, that alice approved by `ready` or by `blocked` on
-/// an issue that is closed since. A refining session came after: its label
+/// an issue that is closed since. A planning session came after: its label
 /// by her account and gone again, its question, and the reply of one word
 /// that takes the plan as the issue's text. `rewritten` is whether the bot
 /// wrote that text, as `Update this issue` does. What started, and what the
 /// poll said.
-fn refined_after(blocked: bool, rewritten: bool, settings: &[&str]) -> [String; 2] {
+fn planned_after(blocked: bool, rewritten: bool, settings: &[&str]) -> [String; 2] {
     let site = default_world();
     let (act, pin) = if blocked {
         (Act::Block, "LA_act_block")
@@ -129,17 +137,17 @@ fn refined_after(blocked: bool, rewritten: bool, settings: &[&str]) -> [String; 
         (Act::Approve, READY_PIN)
     };
     let approval = Mark::Act(act);
-    let refine = Mark::Act(Act::Refine);
+    let plan = Mark::Act(Act::Plan);
     site.board_id(&approval, pin);
-    site.board_id(&refine, "LA_act_refine");
+    site.board_id(&plan, PLAN_PIN);
     let now = tehas_core::time::now();
     let approved = credited_mark(&site, approval.clone(), "alice", now - 600, pin);
-    let asked = credited_mark(&site, refine, "alice", now - 300, "LA_act_refine");
+    let asked = credited_mark(&site, plan, "alice", now - 300, PLAN_PIN);
     let blocker = format!("{}12 -->", tehas_core::label_pins::BLOCKED_BY);
     let question = tehas_core::question::question_marker("plan", 7, 1);
     let world = site
         .ticket(7, |t| {
-            let t = t.title("Seven").text("Words.").mark(approval);
+            let t = t.title("Seven").text(WORDS).mark(approval);
             let t = t.seeded(approved).seeded(asked);
             let t = if blocked {
                 t.note(70, "alice", At::new(now - 590), &blocker)
@@ -160,9 +168,9 @@ fn refined_after(blocked: bool, rewritten: bool, settings: &[&str]) -> [String; 
                 .closed(tehas_ports::CloseReason::Done)
         });
     if rewritten {
-        world.edit_elsewhere(&world.key(7), "The plan, as the text.", "tehas-bot");
+        world.edit_elsewhere(&world.key(7), &rewrite(), "tehas-bot");
     }
-    let (w, _served) = served_world(&world, "person-refined", 1);
+    let (w, _served) = served_world(&world, "person-planned", 1);
     let repo = format!("TEHAS_REPO={}", world.project().as_str());
     let tree = format!("TEHAS_WORK_REPO={}", w.checkout().display());
     let mut lines = vec![repo.as_str(), tree.as_str()];
@@ -172,7 +180,7 @@ fn refined_after(blocked: bool, rewritten: bool, settings: &[&str]) -> [String; 
         &w,
         &[
             (word(Act::Approve), READY_PIN),
-            (word(Act::Refine), "LA_act_refine"),
+            (word(Act::Plan), PLAN_PIN),
             (word(Act::Block), "LA_act_block"),
         ],
     );
@@ -180,16 +188,16 @@ fn refined_after(blocked: bool, rewritten: bool, settings: &[&str]) -> [String; 
     [w.started(), r.out]
 }
 
-/// A refining session on an issue the person approved, answered so that the
+/// A planning session on an issue the person approved, answered so that the
 /// bot makes the plan its text, starts nothing on that approval: the text
 /// is another's since. Without the rewrite the same poll starts it.
 #[test]
-fn a_text_a_refine_rewrote_after_the_approval_starts_nothing_under_any_setting() {
+fn a_text_a_plan_rewrote_after_the_approval_starts_nothing_under_any_setting() {
     for settings in SETTINGS {
         for blocked in [false, true] {
-            let [started, out] = refined_after(blocked, false, settings);
+            let [started, out] = planned_after(blocked, false, settings);
             assert_eq!(started, "7 ", "{settings:?} blocked={blocked}: {out}");
-            let [started, out] = refined_after(blocked, true, settings);
+            let [started, out] = planned_after(blocked, true, settings);
             assert_eq!(started, "", "{settings:?} blocked={blocked}: {out}");
             has(&out, "its text was changed by 'tehas-bot");
         }
@@ -200,9 +208,9 @@ fn a_text_a_refine_rewrote_after_the_approval_starts_nothing_under_any_setting()
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Since {
     Nothing,
-    /// A refine of the part was answered: the bot wrote its text.
+    /// A plan of the part was taken: the bot wrote its text.
     Rewritten,
-    /// A refine of the epic filed the part.
+    /// The factory filed the part.
     Filed,
     /// Her own account, as a session's is, changed the title.
     Renamed,
@@ -272,7 +280,7 @@ fn epic_part(since: Since, again: bool) -> (String, String, Vec<String>) {
         clock.set(At::new(now - 400));
     }
     let world = site.ticket(7, |t| {
-        let t = t.title("Seven").text("Words.").mark(ready.clone());
+        let t = t.title("Seven").text(WORDS).mark(ready.clone());
         let t = t.author(if filed { "tehas-bot" } else { "alice" });
         let t = if since == Since::Renamed {
             t.seeded(renamed)
@@ -304,7 +312,7 @@ fn epic_part(since: Since, again: bool) -> (String, String, Vec<String>) {
     });
     if since == Since::Rewritten {
         clock.set(At::new(now - 400));
-        world.edit_elsewhere(&part, "The plan, as the text.", "tehas-bot");
+        world.edit_elsewhere(&part, &rewrite(), "tehas-bot");
     }
     clock.set(At::new(now));
     let (w, _served) = served_world(&world, "person-epic", 1);
@@ -331,7 +339,7 @@ fn a_part_of_an_approved_epic_that_nobody_changed_since_starts() {
     assert_eq!(started, "7 ", "{out}");
 }
 
-/// A text a refine wrote, a part a refine filed and a title her own account
+/// A text the bot wrote, a part the factory filed and a title her own account
 /// changed after the approval are not what the person approved, and neither
 /// is a part that was closed then: nothing starts, and the part says once why
 /// and which label goes on.

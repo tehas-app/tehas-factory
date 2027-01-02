@@ -25,10 +25,11 @@
 //! Always exits 0 and prints one line:
 //!   <room> <committed> <max> <reserve> [<why> [<note>]]
 //! The three in the middle are bytes, and <reserve> is the reserve in bytes or,
-//! when TEHAS_CYCLE_RESERVE is no size, a word for it: `nosize` when the name
-//! is not set at all, else that setting's own word with the spaces and quotes
-//! of it as '_'. room is 0 for it either way, and the note says
-//! `TEHAS_CYCLE_RESERVE=<v> is not a size`. The fourth field is never empty, so
+//! when TEHAS_CYCLE_RESERVE is no size, a word for it: that setting's own word
+//! where it is shorter than eight characters and plain, such as `2gg`, and
+//! `nosize` for any other and when the name is not set at all. room is 0 for it
+//! either way, and the note says `TEHAS_CYCLE_RESERVE=<v> is not a size`, or the
+//! name alone for a word that is not told. The fourth field is never empty, so
 //! the line keeps its five places.
 //! <why> is absent when there is room, else
 //! room (promised to the full), full (as many containers as their ceilings
@@ -81,15 +82,14 @@ fn assignments(u: Option<&Usable>, why: &str) -> String {
 /// reserve that is no size. A `0` there was read as a reserve of nothing, and
 /// the line's own note then said only "the slice was not probed"; a reserve
 /// that is no size is named as one, so the fifth field says so and the fourth
-/// holds what the instance wrote. The word is never empty and holds no space
+/// holds what the instance wrote, where [`tehas_core::settings::failed_word`] says it. The word is never empty and holds no space
 /// or quote, so `read -r room committed max reserve why note` keeps its places
 /// whatever the setting said. Nothing else reads the fourth as bytes: `room` is
 /// 0 for it either way.
 fn reserve_said(written: &str) -> String {
     match slice::bytes(written) {
         Some(bytes) => bytes.to_string(),
-        None if written.is_empty() => "nosize".into(),
-        None => written.replace([' ', '\'', '"'], "_"),
+        None => tehas_core::settings::failed_word(written, "nosize"),
     }
 }
 
@@ -186,8 +186,8 @@ mod tests {
         assert_eq!(reserve_said("512m"), "536870912");
         assert_eq!(reserve_said("2gg"), "2gg");
         assert_eq!(reserve_said(""), "nosize");
-        assert_eq!(reserve_said("2 g"), "2_g");
-        assert_eq!(reserve_said("2g'; echo ran"), "2g_;_echo_ran");
+        assert_eq!(reserve_said("2 g"), "nosize");
+        assert_eq!(reserve_said("2g'; echo ran"), "nosize");
         let line = format!("0 0 0 {}", reserve_said(""));
         let fields: Vec<&str> = line.split(' ').collect();
         assert_eq!(fields.len(), 4, "{line}");

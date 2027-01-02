@@ -11,12 +11,40 @@ One poll of the issue queue. Deterministic, no model. The timer runs the same
 script as `tehasbot dispatch`.
 
 ```
-tehas dispatch --dry-run       # report the decision, change nothing
+tehas dispatch --dry-run       # say each write and start, make none
 tehas dispatch                 # start the cycles there is room for, then return
 tehas dispatch --once          # one poll, then exit: the named single pass
 tehas dispatch --soon          # ask for a poll, return at once
 tehas dispatch --help          # print the usage of the command, call nothing
 ```
+
+`--dry-run` reads what a poll reads and decides by the same rules. It writes
+nothing to the code host and starts, stops and removes nothing on this host. In
+the place of each act that the poll decides it prints a line with `would`: `would take
+tehas:ready off #12`, `would say on #12: ...` with the words of the comment,
+`would run a cycle for #12 (...)`. What a poll only keeps for itself on this host
+has no line. The tidy at its end has lines of its own, `tidy #12: would remove ...`. It shows the next poll as the factory stands: for a paused factory,
+the poll of a paused factory. The timer polls by itself, so a real poll may come
+before you have read the answer. A dry poll cannot know:
+
+- whether the code host takes a write. A label or a comment that it refuses is
+  found out by the poll that sends it, and what follows from that write with it.
+- what holds a start only when it is made: a plugin's gate, a sandbox image that
+  is not built yet or carries no credential helper, a unit that systemd cannot
+  load, or a code index that is refreshed first. Some of these keep the start back for
+  a later poll. Where the unit of a start does not come up, the issue gets
+  `needs-human-attention` and a comment that says why.
+- the outcome of an act that is read only when the act is done. The end of a
+  planning turn has a line with `may`: it can write a comment, the issue's title and
+  text, and its labels, with `tehas:ready` the one that starts a cycle. A finish can
+  open its pull request. Of the comment on a finish and of the notice of a start it
+  says that they come, and not their words.
+- which closed issues the status run labels `tehas:shipped`. A poll runs it when
+  the last one is old, which a dry poll says, and again at its end when it changed
+  something, which a dry poll does not say.
+- how a write ends that an earlier poll left open, or whether a note that a cycle
+  left owed still counts. It names the issue; the real poll reads again and may
+  find nothing left to do.
 
 `--soon` runs no poll in the caller's process. It writes
 `~/tehas/state/dispatch.again` and exits 0, or 1 when it cannot write the file.
@@ -88,7 +116,7 @@ Every rule that reads an issue's text reads it as the code host holds it, marker
 included. When the poll's read gave no such text, the issue waits, logged
 once a poll as `wait #N: its text could not be read`: nothing starts,
 nothing is taken off or written, and the issues behind it go on. A refresh
-request, a `tehas:ready`, a retry and an owed refine all stay for the next
+request, a `tehas:ready`, and a retry all stay for the next
 poll. The wait ends when a poll reads the text again, or when what asked for
 the start goes: the issue is closed, the label comes off, or the approval is
 withdrawn.
@@ -106,7 +134,7 @@ Every poll that gets past the bot's login ends by running `console tidy run`,
 however the poll ends; the poll's exit status stays its own. It takes tehas's
 state labels off closed issues: `tehas:running`, `tehas:awaiting-merge`,
 `tehas:question`, `tehas:planning`, `tehas:refreshing`, `tehas:blocked`,
-`tehas:ready`, `tehas:plan` and `tehas:refine`. Not `tehas:shipped`, not
+`tehas:ready` and `tehas:plan`. Not `tehas:shipped`, not
 `needs-human-attention`, and not the labels a person chooses (`tehas:lean`,
 `tehas:classic`). It is one console verb
 (`console/ops/src/tidy.rs`), with the settings of the poll's environment: the list,
@@ -253,12 +281,12 @@ starts no retry, and goes on to open a planning session and start the ready
 queue as it does when the list is empty. Everything else it reads still ends
 the poll when it fails: an entry of that list with no number, an issue's
 comments, and the state store.
-Only a new planning session needs the lists of issues labelled `tehas:plan`
-and `tehas:refine`. When either cannot be read, the poll logs `WARN: the
+Only a new planning session needs the list of issues labelled `tehas:plan`.
+When it cannot be read, the poll logs `WARN: the
 issues to plan could not be read, so no planning session starts this poll`
-once, starts no planning session, and goes on to the refine a park is owed
-and the ready queue as it does when both lists are empty. An entry of those
-lists with no number still ends the poll.
+once, starts no planning session, and goes on to
+the ready queue as it does when the list is empty. An entry of that
+list with no number still ends the poll.
 While the turn runs its unit holds `~/tehas/state/plan-<issue>.json.lock`, as a
 cycle holds `state/cycles/<issue>.lock`; a poll that finds it held starts no
 other turn. To count the running cycles the poll asks the state store once,
@@ -366,11 +394,8 @@ after a provider outage is not started; it waits for a person` and the retry
 is spent on record (`park-retry`). `tehas:ready` taken off the issue after the
 approval, by any account but the factory's own, spends it too, with who took it
 off in the log; while the poll cannot read whether it was, the retry stays owed
-and the log says that it waits. The refine a park is owed rests on the same
-root, and a row of another cycle waits with the log line `skip #N: its refine
-waits: its approval names a different cycle than its park`. `tehas:ready` taken
-off spends the refine, and a removal that could not be read leaves it owed, as
-for the retry.
+and the log says that it waits. A park for any other reason
+starts nothing by itself: it waits for a person over every later poll.
 A park the poll cannot read is logged, not skipped in silence. One with no
 time its cycle began says `skip #N: its retry after a provider outage is not
 started: its park record has no time its cycle began` and is spent the same
@@ -395,7 +420,8 @@ the line `skip #N: tehas:running is gone from it since the list was read`. If
 the label change fails nothing is said on the
 issue and the next poll tries again. A closed issue in that state only loses
 `tehas:running`. For either, a container `tehas-work-<issue>` that is still
-there is removed, with the line `removed the container tehas-work-N: no cycle
+there is removed where docker shows that it is this factory's
+([tehas work](/tools-work) says how), with the line `removed the container tehas-work-N: no cycle
 holds the lock of #N`: its client died, and it would work on with the bot's
 token and hold the name. The container of a planning turn that was cut off,
 `tehas-plan-<issue>`, is removed the same way before the turn is reported. A
@@ -546,27 +572,28 @@ off, the change was made and the cycle starts.
 Before it marks an issue, the poll records what the start rests on in the
 state store (`~/tehas/state/tehas.db`, through `libexec/store`
 `approval-record`): `at` and `by`, when and by whom it was approved, `how`
-(`approved` for a label an allowed account applied or an approval comment
-an allowed account wrote, `reply` for a retry a person's reply answered, `answer` for one
+(`approved` for a label an allowed account applied, `reply` for a retry a person's reply answered, `answer` for one
 `tehas answer` gave, `millwright`, `refresh`, `outage-retry` for the one start
 after a provider outage, or `host` for an approval of `tehas start`, whose `by`
 is `host` too), `body_sha256`, the sha256 of the body that approval
 was checked against with carriage returns dropped, `title_sha256`, the sha256
 of the issue's title held the same way (line ends dropped), and as the start's
 inputs `links`, the links to the code host's attachment storage in that body, and
-`driver` when the start [chose lean](/operating#choosing-the-driver). A record
-with no `driver` is classic. The record keeps a proof too: `event` for a
-start a label event credits, `comment` for a start an approval comment credits
-under `TEHAS_COMMENT_APPROVAL` (see [approving with a
-comment](/operating#approving-with-a-comment)), and `host` for `tehas start`,
-and with it the id of the label event or comment and of the label, and
+`driver` when the start [chose lean](/operating#choosing-the-driver), with
+`driver_by` `default` when the host's default chose it and no `tehas:lean` did.
+A record with no `driver` is read as lean, the only driver since 2.4; a
+record that names the old driver runs nothing and asks for the approval to be
+raised again. The record keeps a proof too: `event` for a
+start a label event credits, and `host` for `tehas start`,
+and with it the id of the label event and of the label, and
 `consumed_through`, how far the start used up the issue's label applications
-(only a start of a label event has one). An `outage-retry` row names in
+(only a start of a label event has one). A row a release before 2.4 wrote may
+hold the proof `comment`; it stays on record and [starts no
+cycle](/operating#a-comment-approves-no-start). An `outage-retry` row names in
 `rests_issue_at` the `at` of the row it rests on; the store copies that row's
 proof, event id and label id into the new row, never what a caller gives for
 it, and refuses to record a row whose root holds no proof. `at` is
-the time the adapter gave the label or the answer, or the time the approval comment
-was written; a refresh and the retry after an
+the time the adapter gave the label or the answer; a refresh and the retry after an
 outage rest on an approval that started a cycle already, and are on record at
 the time the poll decided them. The body, the title and the record of who last
 edited it come in the same call, so the record is the text the check passed.
@@ -605,8 +632,8 @@ Comments that cannot be read are logged as `ERROR: the comments of #N could
 not be read` and stop the start the same way. On a retry with the comments
 the poll lists the issue's comments and the bot's pull requests for the
 issue, and their comments. A pull request is the issue's when its branch is
-`feature/issue-N` or `feature/issue-N-...`, or `lean/issue-N` of a lean cycle,
-or when its branch names no issue
+`lean/issue-N`, `feature/issue-N` or `feature/issue-N-...`, or when its branch
+names no issue
 and its body closes this one: a pull request on the branch of another issue is
 not read, whatever its body closes. Of the comments the retry takes those an
 allowed account wrote between the park question and the answer and nobody

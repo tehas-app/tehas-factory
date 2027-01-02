@@ -24,6 +24,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
 use tehas_core::time;
 use tehas_ports::{Actor, CodeHost, Got, Release, Scope};
@@ -266,15 +267,18 @@ pub fn checkout_now(home: &Path) -> Option<Checkout> {
 /// when its own is broken, nor of one the environment names.
 fn git(co: &Path, args: &[&str]) -> Option<String> {
     let co = co.canonicalize().ok()?;
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(&co)
+    let above = co.parent()?;
+    let start = |git: &str| {
+        let mut cmd = Command::new(git);
+        cmd.env("GIT_CEILING_DIRECTORIES", above)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_INDEX_FILE");
+        cmd
+    };
+    let out = git_call::by(start, At::Checkout(&co))
         .args(args)
-        .env("GIT_CEILING_DIRECTORIES", co.parent()?)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -287,10 +291,12 @@ fn git(co: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn fetched_from_origin(co: &Path) -> bool {
-    Command::new("timeout")
-        .arg(FETCH_LIMIT.to_string())
-        .args(["git", "-C"])
-        .arg(co)
+    let timed = |git: &str| {
+        let mut cmd = Command::new("timeout");
+        cmd.args([&FETCH_LIMIT.to_string(), git]);
+        cmd
+    };
+    git_call::by(timed, At::Checkout(co))
         .args(["fetch", "-q", "origin"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -587,5 +593,35 @@ mod tests {
         r.draft = draft;
         r.prerelease = prerelease;
         r
+    }
+
+    #[test]
+    fn a_fetch_of_the_platform_starts_no_program_of_the_checkout() {
+        let d = tehas_core::testdir::TestDir::new("platform-programs");
+        std::env::set_var("EMAIL", tehas_core::testing::EMAIL);
+        let run = |at: &str, args: &[&str]| {
+            let done = tehas_core::testing::git()
+                .arg("-C")
+                .arg(d.join(at))
+                .args(["-c", "user.name=t"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(done.success(), "{args:?}");
+        };
+        fs::create_dir_all(d.join("up")).unwrap();
+        run("up", &["init", "-q", "-b", "main"]);
+        run("up", &["commit", "-q", "--allow-empty", "-m", "one"]);
+        run(".", &["clone", "-q", "up", "co"]);
+        run("up", &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let (co, marker) = (d.join("co"), d.join("ran"));
+        fs::write(co.join("a"), "a\n").unwrap();
+        run("co", &["add", "a"]);
+        tehas_core::testing::names_programs(&co, &marker).unwrap();
+        run("co", &["status", "--porcelain"]);
+        assert!(marker.exists(), "the fixture's programs do not run");
+        fs::remove_file(&marker).unwrap();
+        assert!(fetched_from_origin(&co));
+        assert!(!marker.exists(), "a program of the checkout ran");
     }
 }

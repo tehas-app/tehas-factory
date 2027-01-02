@@ -30,7 +30,8 @@ use tehas_core::events::{
     EditRecord, Event, Events, LabelState,
 };
 use tehas_core::hold::{Held, HELD_ACCOUNT};
-use tehas_core::text::{disarm, masked};
+use tehas_core::log_line;
+use tehas_core::text::disarm;
 use tehas_core::time::from_iso;
 use tehas_ports::{BlueprintNo, FinishMarker, FinishResult, Marker};
 
@@ -282,11 +283,13 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
     if reason.is_empty() {
         return Err("its comment gives no reason after the marker".into());
     }
-    Ok(masked(reason).chars().take(REASON_MAX).collect())
+    // The log joins its lines, so it is given whole or not at all.
+    let whole = tehas_core::mask::text_whole(reason, REASON_MAX, &|_| true);
+    Ok(whole)
 }
 
 /// How the `clear` of a doubt ends where the ask is over and its label off.
-const ASK_AGAIN: &str = "; once that is done, ask for the finish again";
+pub(crate) const ASK_AGAIN: &str = "; once that is done, ask for the finish again";
 /// The same where nothing makes the account count: a person's ask rests on no
 /// approval.
 const OWN_ASK: &str = "; a listed person's own ask for the finish runs it without that";
@@ -339,7 +342,7 @@ fn uncounted(a: &Ask) -> Vec<Held> {
 /// millwright's ask rests on by an account that does not count as the login it
 /// gives. The issue is told that its text was changed, and no more.
 fn uncounted_change(c: &Settings, a: &Ask) -> Option<Held> {
-    let base = record_base(a.approval.as_ref().ok()?.as_ref()?, c.comment_approval)?;
+    let base = record_base(a.approval.as_ref().ok()?.as_ref()?)?;
     let (since, approver) = (base["at"].as_str().unwrap_or(""), base_approver(&base));
     let allowed = |w: &str| c.allowed(w);
     let renamed = match &a.events {
@@ -374,7 +377,11 @@ fn approval_holds(c: &Settings, a: &Ask) -> Result<Option<String>, String> {
     let Some(record) = record else {
         return Ok(none());
     };
-    let Some(base) = record_base(record, c.comment_approval).filter(|b| base_stands(c, b)) else {
+    if Approval::of(record).by_comment() {
+        let why = "the approval its cycle rests on is a comment, which lets nothing new begin";
+        return Ok(Some(why.to_string()));
+    }
+    let Some(base) = record_base(record).filter(|b| base_stands(c, b)) else {
         return Ok(none());
     };
     let by = base["by"].as_str().unwrap_or("");
@@ -417,8 +424,9 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
     let ev: &[Event] = match &a.events {
         Events::Read(v) => v,
         _ => {
-            return Verdict::Wait(format!(
-                "wait #{n}: {LABEL} waits: its label events could not be read"
+            return Verdict::Wait(log_line::wait(
+                n,
+                format!("{LABEL} waits: its label events could not be read"),
             ))
         }
     };
@@ -436,18 +444,19 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
     let reason = match reason_of(a, &who, &at) {
         Ok(r) => r,
         Err(why) if why.is_empty() => {
-            return Verdict::Wait(format!(
-                "wait #{n}: {LABEL} waits: its comments could not be read"
+            return Verdict::Wait(log_line::wait(
+                n,
+                format!("{LABEL} waits: its comments could not be read"),
             ))
         }
         Err(why) if why == NO_EDITOR || why == NO_ID => {
-            return Verdict::Wait(format!("wait #{n}: {LABEL} waits: {why}"))
+            return Verdict::Wait(log_line::wait(n, format!("{LABEL} waits: {why}")))
         }
         Err(why) => return refuse(why),
     };
     if how == "millwright" {
         match approval_holds(c, a) {
-            Err(why) => return Verdict::Wait(format!("wait #{n}: {LABEL} waits: {why}")),
+            Err(why) => return Verdict::Wait(log_line::wait(n, format!("{LABEL} waits: {why}"))),
             Ok(Some(why)) => return refuse(format!("the millwright may not ask it: {why}")),
             Ok(None) => {}
         }
@@ -466,6 +475,9 @@ pub trait Hands {
     /// Whether the approval `root` that the cycle rests on still stands, asked
     /// last, of the millwright's ask alone.
     fn stands(&mut self, n: u64, root: &Base) -> Result<(), Halt>;
+    /// Whether the finish runs. The hands of a dry poll say `would` in its place
+    /// and answer no.
+    fn goes(&mut self, would: String) -> bool;
     /// `tehas:finish` off the issue; false when it did not come off.
     fn unlabel(&mut self, n: u64) -> bool;
     /// Record the person's ask as `ticket.acted`, keyed on the moment their
@@ -512,7 +524,7 @@ pub const ASK_FORM: &str = "the tehas manual gives its first line under Finishin
 
 /// A text as one short line, masked before it is cut.
 fn one_line(t: &str) -> String {
-    let flat: String = masked(t)
+    let flat: String = tehas_core::question::masked(t, LINE_MAX)
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
@@ -583,15 +595,21 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
             } => {
                 // No person asks: a removal or a hold since ends the approval.
                 let root = a.approval.as_ref().ok().and_then(Option::as_ref);
-                let root = root.and_then(|r| Approval::of(r).base(c.comment_approval));
+                let root = root.and_then(|r| Approval::of(r).base());
                 let stands = match (how, root) {
                     ("millwright", Some(root)) => hands.stands(n, &root),
                     _ => Ok(()),
                 };
                 if let Err(Halt::Unread(why)) = stands {
-                    hands.log(format!(
-                        "wait #{n}: {LABEL} waits: {why}; an allowed account's own {LABEL} runs it without that"
-                    ));
+                    hands.log(log_line::wait(n, format!("{LABEL} waits: {why}; an allowed account's own {LABEL} runs it without that"
+                    )));
+                    continue;
+                }
+                let would = format!(
+                    "would take {LABEL} off #{n}, finish it, which may open its pull request, and say there how that ended, asked by {by} ({how}): {}",
+                    one_line(&reason)
+                );
+                if stands.is_ok() && !hands.goes(would) {
                     continue;
                 }
                 if !hands.unlabel(n) {
@@ -631,9 +649,9 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
     }
 }
 
-/// What the command that refused said, from the line `tehas-cycle finish`
+/// What is told of the command that refused, from the line `tehas-cycle finish`
 /// prints before its refusal, as a line for the poll's log. The issue is told
-/// only the refusal: this line can quote what the cycle wrote.
+/// only the refusal.
 pub fn said(n: u64, ran: &Ran) -> Option<String> {
     let lead = format!("tehas-cycle: finish: #{n}: the command said: ");
     ran.err

@@ -59,7 +59,7 @@ fn sample(method: &str) -> Item {
         "comment-change" => encode(&(ch(4), said(), none())),
         "set-draft" => encode(&(ch(4), true)),
         "merge-as" => encode(&(
-            ch(4),
+            ch(50),
             p::CommitId::new("0123456789abcdef0123456789abcdef01234567").expect("a commit"),
             p::Branch::new("main").expect("a branch"),
             p::MergeHow::Squash,

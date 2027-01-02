@@ -74,6 +74,7 @@
 //!   store cycle-end <issue> --attempt N --status <word> [...] [--signalled]
 //!                | --refused [--rc N] | --stopped | --lost
 //!   store cycle-show <issue> | --running
+//!   store cycles-started
 //!   store settings-view <issue> [--attempt N]
 //!   store cycle-note <issue> --kind quiet --said-for <key>
 //!   store cycle-stop-asked <issue> [--said-only]
@@ -92,7 +93,7 @@
 //!   store records [--plugin <name>] [--issue N] [--open]
 //!   store park <issue> --attempt N --reason <w> [--step <w>] [--pr N]
 //!                [--comment-id <id> --body-sha <sha256>]
-//!   store park-show <issue> | --automatic | --refine
+//!   store park-show <issue> | --automatic
 //!   store park-retry <issue>
 //!   store park-told <issue>
 //!   store question-asked <issue> --id <id> --kind park|plan [--attempt N] [--body-sha <sha256>]
@@ -109,13 +110,9 @@
 //!   store question-list [--after <id>]
 //!   store approval-record <issue> --at <unix> --by <account> --how <how> ...
 //!                [--input-file <file>]
-//!                [--event-id <id> --label-id <id> [--proof <word>]
+//!                [--event-id <id> --label-id <id>
 //!                [--consumed-through <unix>]]
 //!                | --undo --at <unix> [--keep-mark]
-//!                (the proof words are event, host and comment; given, the
-//!                word is what the row's proof is, and comment names a
-//!                person's approval comment in --event-id: an approval
-//!                comment that started something is never used again)
 //!                (the keep is for the undo of a unit that did not come up:
 //!                the row of the issue's newest consumed mark stays, out of
 //!                every start's reach)
@@ -124,13 +121,8 @@
 //!   store approval-current <issue>
 //!   store approval-hosts
 //!   store approval-consumed
-//!   store approval-used
-//!                (the comment ids of the approval comments that started
-//!                something: a used comment approves nothing again, even
-//!                after a copy of the store is put back; and each issue's
-//!                newest start, which spends the comments written before it)
 //!   store approval-view <issue> [--attempt N]
-//!   store plan-begin <issue> --by <account> --label <label> --brief-file <file> [--auto]
+//!   store plan-begin <issue> --by <account> --label <label> --brief-file <file>
 //!                | --undo
 //!   store plan-answer <issue> --turn N --by <account> [--millwright] [--text-file <file>]
 //!                | --turn N --undo

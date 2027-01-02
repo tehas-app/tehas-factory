@@ -32,15 +32,19 @@ pub const MOST_LEFT: usize = 100;
 
 static AT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9T:.Z-]+\z").unwrap());
 static BY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9-]+\z").unwrap());
+
+fn how_regex(words: &[&str]) -> Regex {
+    let pattern = words
+        .iter()
+        .map(|word| regex::escape(word))
+        .collect::<Vec<_>>()
+        .join("|");
+    Regex::new(&format!("^({pattern})\\z")).unwrap()
+}
+
 // The words are core's set, joined: attach reads a manifest's how and must
 // accept exactly the words `approval-record` writes.
-static HOW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        "^({})\\z",
-        tehas_core::grammar::APPROVAL_HOWS.join("|")
-    ))
-    .unwrap()
-});
+static HOW: LazyLock<Regex> = LazyLock::new(|| how_regex(&tehas_core::grammar::APPROVAL_HOWS));
 
 static NULL: Value = Value::Null;
 static NONE: Value = Value::Array(Vec::new());
@@ -790,29 +794,13 @@ pub fn changed_of(kept: &str, new: &str) -> Option<String> {
 
 // --- attach left-out ----------------------------------------------------------
 
-/// The reason of a link and the settings' own words, or nothing for a cycle
-/// that is given attachments by tehas_issue_images. No `files` is a caller
-/// that gives no files, as a cycle of 2.0.
-fn not_given(images: &str, files: &str) -> Option<(&'static str, &'static str)> {
-    match (images, files) {
-        ("0", "") => Some((
-            "This instance gives a cycle no images (TEHAS_WORK_IMAGES=0).",
-            "TEHAS_WORK_IMAGES=0",
-        )),
-        ("0", "0") => Some((
-            "This instance gives a cycle no images and no files (TEHAS_WORK_IMAGES=0, TEHAS_WORK_FILES=0).",
-            "TEHAS_WORK_IMAGES=0, TEHAS_WORK_FILES=0",
-        )),
-        ("0", "1") => Some((
-            "This instance gives a cycle no images (TEHAS_WORK_IMAGES=0).",
-            "TEHAS_WORK_IMAGES=0",
-        )),
-        ("1", "0") => Some((
-            "This instance gives a cycle no files (TEHAS_WORK_FILES=0).",
-            "TEHAS_WORK_FILES=0",
-        )),
-        _ => None,
-    }
+/// The reason of a link and the setting's own words, or nothing for a cycle
+/// that is given attachments by tehas_issue_images.
+fn not_given(images: &str) -> Option<(&'static str, &'static str)> {
+    (images == "0").then_some((
+        "This instance gives a cycle no images (TEHAS_WORK_IMAGES=0).",
+        "TEHAS_WORK_IMAGES=0",
+    ))
 }
 
 /// A link and where it came from.
@@ -983,7 +971,6 @@ pub fn left_out(
     file: &str,
     record: &str,
     images: &str,
-    files: &str,
 ) -> Result<Option<String>, Refused> {
     let on_disk = fs::symlink_metadata(file).ok();
     if on_disk
@@ -992,7 +979,7 @@ pub fn left_out(
     {
         return Ok(None);
     }
-    let Some((reason, given)) = not_given(images, files) else {
+    let Some((reason, given)) = not_given(images) else {
         return Ok(None);
     };
     let unreadable = |what: &str, e: String| -> Refused { ("unreadable", format!("{what}: {e}")) };
@@ -1039,6 +1026,13 @@ fn write_whole(file: &Path, manifest: &str) -> Result<(), Refused> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_how_regex_escapes_each_word() {
+        let how = how_regex(&["a.b"]);
+        assert!(how.is_match("a.b"));
+        assert!(!how.is_match("axb"));
+    }
 
     /// The how of a manifest is the set core's `grammar` owns: exactly those
     /// words match, and no shape a manifest must not carry does.

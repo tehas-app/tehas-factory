@@ -11,7 +11,6 @@ use std::time::Duration;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::GIT_BIN;
 use tehas_core::time::iso;
 use tehas_ports::fake::{FakeSite, World};
 
@@ -146,9 +145,9 @@ fn run_once_with(keys: Option<&str>, dashboard: Option<&str>, args: &[&str]) -> 
     )
 }
 
-struct Server {
+pub struct Server {
     child: Child,
-    port: u16,
+    pub port: u16,
     log: BufReader<ChildStderr>,
     first: String,
     // Kept alive beside the child: the served fake the server reads its
@@ -186,7 +185,7 @@ impl Server {
     }
 
     /// The same, with one more setting in the environment when `set` names one.
-    fn start_full(
+    pub fn start_full(
         live: &str,
         sessions: &str,
         logs: &str,
@@ -321,7 +320,7 @@ impl Server {
         self.child.try_wait().unwrap().is_none()
     }
 
-    fn stop(self) -> String {
+    pub fn stop(self) -> String {
         self.stop_after(0)
     }
 
@@ -929,7 +928,7 @@ fn the_line_of_a_call_names_the_tool_and_no_argument() {
     assert!(!log.contains(secret) && !log.contains("queued"), "{log}");
 
     // A name the server does not have is logged as ?.
-    let body = call("factory_delete", json!({"issue": 987}));
+    let body = call("factory_delete", json!({"issue": 987654}));
     let (status, _) = s.raw(
         &post_raw(
             "POST",
@@ -943,7 +942,7 @@ fn the_line_of_a_call_names_the_tool_and_no_argument() {
     assert_eq!(status, 200);
     let log = s.log_line();
     assert_eq!(shaped(&log), "POST 200 <ms>ms key=<fp> scope=full tool=?");
-    assert!(!log.contains("987"), "{log}");
+    assert!(!log.contains("987654"), "{log}");
 
     // A name that is not text is logged as -, so a client that sends a
     // malformed request is told from one probing a tool the server has not.
@@ -951,7 +950,7 @@ fn the_line_of_a_call_names_the_tool_and_no_argument() {
     // `Mcp-Name` whose text equals the body's name, and no text equals a
     // number, so the modern mirror answers 400 for it (see tests/rpc.rs).
     let malformed = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": 7, "arguments": {"issue": 987}}})
+        "params": {"name": 7, "arguments": {"issue": 987654}}})
     .to_string();
     let (status, _) = s.raw(
         &post_raw("POST", "/mcp", Some(&auth), &legacy_headers(), &malformed),
@@ -960,7 +959,7 @@ fn the_line_of_a_call_names_the_tool_and_no_argument() {
     assert_eq!(status, 200, "the answer before the line");
     let log = s.log_line();
     assert_eq!(shaped(&log), "POST 200 <ms>ms key=<fp> scope=full tool=-");
-    assert!(!log.contains("987"), "{log}");
+    assert!(!log.contains("987654"), "{log}");
 
     // A request that is not a call logs no tool, and neither does one refused
     // before its body is read.
@@ -1042,7 +1041,7 @@ fn legacy_headers() -> [(&'static str, &'static str); 1] {
     [("MCP-Protocol-Version", "2025-11-25")]
 }
 
-fn post_raw(
+pub fn post_raw(
     method: &str,
     path: &str,
     auth: Option<&str>,
@@ -1256,6 +1255,21 @@ fn a_served_log_masks_the_values_given_as_sums() {
     assert_eq!(
         served_text("sums", &text, &[], Some(("TEHAS_MCP_MASK", &line))),
         "***\nplain line\n***\nthe key was ***.\n"
+    );
+}
+
+/// The harm: a secret below the home, set after the cycle began, stands open in the
+/// answer, for the file of a console names the home in its shape.
+#[test]
+fn a_served_log_masks_a_value_whose_home_is_named_in_its_shape() {
+    let home = std::env::var("HOME").unwrap();
+    let value = format!("{home}/keys/Hq7vNc3Xs9Jd2Wr5TbLp");
+    let text = tehas_core::served::Folders::of_env().in_shape(&format!("one\nuses {value}.\n"));
+    assert!(!text.contains(&home), "{text}");
+    let line = tehas_core::mask::sums_line_of(std::slice::from_ref(&value), &[3; 16]);
+    assert_eq!(
+        served_text("shape", &text, &[], Some(("TEHAS_MCP_MASK", &line))),
+        "one\nuses ***.\n"
     );
 }
 
@@ -1608,11 +1622,9 @@ fn served_decisions_mask_the_private_names_given() {
 fn the_git_tools_are_served_to_a_full_key_with_a_checkout() {
     let repo = TestDir::new("mcp-serve-checkout");
     let git = |args: &[&str]| {
-        let ok = Command::new(GIT_BIN)
+        let ok = tehas_core::testing::git()
             .args(args)
             .current_dir(&*repo)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_AUTHOR_NAME", "Ada")
             .env("GIT_AUTHOR_EMAIL", "ada@example.org")
             .env("GIT_COMMITTER_NAME", "Ada")
@@ -1717,13 +1729,13 @@ fn a_checkout_that_is_no_whole_repository_is_78() {
 fn a_handshake_asks_the_fetch_socket_for_a_fetch() {
     use std::io::Read;
     let repo = TestDir::new("mcp-serve-fetch");
-    let ok = Command::new(GIT_BIN)
+    let ok = tehas_core::testing::git()
         .args(["init", "-q", "-b", "main"])
         .current_dir(&*repo)
         .status()
         .unwrap()
         .success()
-        && Command::new(GIT_BIN)
+        && tehas_core::testing::git()
             .args([
                 "-c",
                 "user.name=A",
@@ -1736,8 +1748,6 @@ fn a_handshake_asks_the_fetch_socket_for_a_fetch() {
                 "one",
             ])
             .current_dir(&*repo)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .status()
             .unwrap()
             .success();
@@ -1920,4 +1930,20 @@ fn a_fetch_socket_without_a_checkout_is_78() {
     );
     assert_eq!(rc, 78, "{err}");
     assert!(err.contains("--checkout-fetch needs --checkout"), "{err}");
+}
+
+#[test]
+fn a_served_log_shows_no_value_written_with_escapes() {
+    let value = "madeUp\"it\"/4417\u{e9}9026";
+    let once = r"madeUp\u0022it\u0022\/4417\u00e99026";
+    let twice = once.replace('\\', r"\\");
+    let text = format!("{{\"a\":\"one\"}}\n{{\"a\":\"x {once} y\"}}\n{{\"a\":\"x {twice} y\"}}\n{{\"a\":\"two\"}}\n");
+    let line = tehas_core::mask::sums_line_of(&[value.to_string()], &[3; 16]);
+    let bare = served_text("escaped-bare", &text, &[], None);
+    assert!(bare.contains("4417"), "{bare}");
+    let out = served_text("escaped-sums", &text, &[], Some(("TEHAS_MCP_MASK", &line)));
+    assert!(out.contains("one") && out.contains("two"), "{out}");
+    for piece in ["madeUp", "4417", "9026", "0022", "00e9"] {
+        assert!(!out.contains(piece), "{piece}: {out}");
+    }
 }

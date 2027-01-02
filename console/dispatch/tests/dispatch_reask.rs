@@ -112,8 +112,8 @@ fn asking(name: &str, park: &str) -> (World, Stand) {
     // must answer, as the stubs answered every number in the world of gh.
     let world = tehas_ports::fake::World::new()
         .named("acme/widget")
-        .ticket(7, |t| t.title("Seven").text("Words."))
-        .ticket(8, |t| t.title("Eight").text("Words."))
+        .ticket(7, |t| t.title("Seven").text(common::WORDS))
+        .ticket(8, |t| t.title("Eight").text(common::WORDS))
         .ticket(21, |t| {
             t.title("Stopped")
                 .text("Make it fast.")

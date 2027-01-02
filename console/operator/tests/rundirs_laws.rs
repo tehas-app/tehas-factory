@@ -27,6 +27,9 @@ use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{Grants, RunPath};
 use tehas_plugin_api::port::Fs;
 
+/// The repository a law's plugin is of.
+const REPO: &str = "https://code.example.org/acme/plugh";
+
 /// Bytes well under both the per-file cap and the run's total, so a law
 /// crosses the total with its last write only when the total binds.
 const SMALL: usize = 1 << 20;
@@ -420,6 +423,35 @@ fn the_door_start_sweeps_stale_sets_and_the_next_ask_finds_a_name() {
     drop(dirs);
     let _ = door.kill();
     let _ = door.wait();
+}
+
+/// An operator that stopped between putting a removed plugin's files away and
+/// deleting them left them aside. The next one deletes them at its start, and
+/// nobody asks for it again.
+#[test]
+fn the_door_start_deletes_what_a_forget_left_aside() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let op = keep.path().join("var/op");
+    fs::create_dir_all(&op).expect("the operator's directory");
+    let kept = RunDirs::plugin_state(&op, "plugh", REPO).expect("the kept files' place");
+    fs::create_dir(kept.join("deep")).expect("a tree");
+    fs::write(kept.join("deep/kept.txt"), b"kept").expect("a file");
+    let aside = op.join("forgotten");
+    fs::create_dir(&aside).expect("the place aside");
+    let aside = aside.join(kept.file_name().expect("its name"));
+    fs::rename(&kept, &aside).expect("the first step was done");
+    let other = RunDirs::plugin_state(&op, "other", REPO).expect("it opens");
+    fs::write(other.join("kept.txt"), b"theirs").expect("a file");
+    // It answers only once its start is past the sweep.
+    let mut door = start_door(keep.path());
+    let left = aside.exists();
+    let _ = door.kill();
+    let _ = door.wait();
+    assert!(!left, "the start left it: {}", aside.display());
+    assert_eq!(
+        fs::read(other.join("kept.txt")).expect("it stands"),
+        b"theirs"
+    );
 }
 
 /// A set the sweep cannot take never stops the door from starting: the

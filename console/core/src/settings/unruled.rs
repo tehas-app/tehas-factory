@@ -13,6 +13,10 @@ use super::{load, renamed, rules};
 pub const UNRULED: &[(&str, &str)] = &[
     ("TEHAS_WORK_DIR", "set by the load: where a cycle works"),
     (
+        "TEHAS_HOOK_OFF",
+        "given to a git that tehas starts on the host: the value of the words that name a hook",
+    ),
+    (
         "TEHAS_FIRST_INSTALL",
         "set by the console's setup for both of its install.sh runs: a record that could not mint through the upstream goes on as on a first install",
     ),
@@ -178,7 +182,6 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_MANAGER_VERSION",
         "written by a program that manages the factory, shown by tehas health",
     ),
-    ("TEHAS_PROC_DIR", "a test's /proc"),
     ("TEHAS_SETTINGS_CMD", "a test's console for the settings"),
     (
         "TEHAS_ADAPTER_SOCK_DIR",
@@ -283,6 +286,7 @@ pub fn known(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::product_code;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -330,15 +334,6 @@ mod tests {
         found
     }
 
-    /// Rust source with its test module, if it ends with one, cut off.
-    fn installed_rust(text: &str) -> &str {
-        let cut = text
-            .match_indices("#[cfg(test)]")
-            .find(|(at, m)| text[at + m.len()..].trim_start().starts_with("mod "))
-            .map_or(text.len(), |(at, _)| at);
-        &text[..cut]
-    }
-
     #[test]
     fn every_name_the_source_reads_is_ruled_or_internal() {
         let root = root();
@@ -361,8 +356,8 @@ mod tests {
                 continue;
             }
             read += 1;
-            let text = if rust { installed_rust(&text) } else { &text };
-            for n in names(text, rust) {
+            let text = if rust { product_code(&text) } else { text };
+            for n in names(&text, rust) {
                 // The bare prefix is the family itself.
                 if n != "TEHAS_" && !known(&n) {
                     unknown.push(format!(
@@ -406,10 +401,6 @@ mod tests {
         assert!(known("TEHAS_ADAPTER"));
         assert!(known("TEHAS_ADAPTER_UPSTREAM_CERT_KEY"));
         assert!(known("TEHAS_PLUGIN_ORIGINS_FLOORPLAN"));
-        assert_eq!(
-            installed_rust("a\n#[cfg(test)]\nmod tests { \"TEHAS_X\" }"),
-            "a\n"
-        );
     }
 
     #[test]

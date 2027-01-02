@@ -100,13 +100,17 @@ fn the_schema_refuses_a_row_whose_building_is_false() {
     let mut doc: Value = serde_json::from_str(&text).expect("api/settings-rules.json");
     let mut marked = false;
     for row in doc["settings"].as_array_mut().unwrap() {
-        if row["name"] == json!("TEHAS_LEAN") {
-            assert_eq!(row["building"], json!(true), "TEHAS_LEAN is building");
+        if row["name"] == json!("TEHAS_WORK_ORDERS") {
+            assert_eq!(
+                row["building"],
+                json!(true),
+                "TEHAS_WORK_ORDERS is building"
+            );
             row["building"] = json!(false);
             marked = true;
         }
-        // Plugins, the adapter and its upstream have shipped: their rows are
-        // not marked.
+        // Plugins, the adapter, its upstream and lean have shipped: their
+        // rows are not marked.
         for name in [
             "TEHAS_PLUGIN",
             "TEHAS_PLUGINS",
@@ -115,13 +119,17 @@ fn the_schema_refuses_a_row_whose_building_is_false() {
             "TEHAS_ADAPTER_UPSTREAM_SPKI",
             "TEHAS_ADAPTER_UPSTREAM_CERT",
             "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+            "TEHAS_LEAN",
         ] {
             if row["name"] == json!(name) {
                 assert!(row.get("building").is_none(), "{name} is marked building");
             }
         }
     }
-    assert!(marked, "no TEHAS_LEAN row in api/settings-rules.json");
+    assert!(
+        marked,
+        "no TEHAS_WORK_ORDERS row in api/settings-rules.json"
+    );
     let errors = schema_errors("settings-rules", &doc.to_string());
     has(&errors, ".building");
 }

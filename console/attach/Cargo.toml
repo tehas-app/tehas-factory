@@ -14,15 +14,11 @@ name = "attach"
 path = "src/main.rs"
 
 [dependencies]
-flate2 = "1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-# The `mask` feature is what carries `tehas_core::call`, which attach calls:
-# attach always needs the feature and is not one of the crates that build
-# without mask.
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core" }
 # The tickets port: the served issue read asks it. Its fake answers the
 # served cases of this crate (#4880).
 tehas-ports = { path = "../ports" }
@@ -31,8 +27,3 @@ tehas-adapter-api = { path = "../adapter-api" }
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
 tehas-core = { path = "../core", features = ["testing"] }
-
-# Kani proofs sit in #[cfg(kani)] modules; the Kani job of
-# the release gate (.github/workflows/release-gate.yml) runs them.
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

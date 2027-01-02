@@ -248,7 +248,7 @@
       }
     },
     {
-      "case": "a decision that names an unread issue in an action ends with no actions",
+      "case": "an unread issue with an epic title is left for a later poll",
       "snapshot": {
         "ready": [],
         "epic_titled": [
@@ -264,11 +264,11 @@
         }
       },
       "expect": {
-        "exit": 1,
+        "exit": 0,
         "picked": [],
         "nothing": true,
         "log": [
-          "ERROR: the decision named #7, which could not be read this poll, so the poll acts on nothing"
+          "skip #7: it could not be read this poll (the site failed; it may have been sent): nothing of it is started, stopped, removed, finished or written to"
         ]
       }
     },
@@ -294,7 +294,7 @@
         "issues": {
           "8": {
             "edit": {
-              "rawBody": ""
+              "rawBody": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
             }
           }
         }
@@ -313,7 +313,7 @@
           },
           "8": {
             "edit": {
-              "rawBody": ""
+              "rawBody": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
             }
           }
         }
@@ -757,133 +757,6 @@
         "no_actions": [
           {
             "start": 7
-          }
-        ]
-      }
-    },
-    {
-      "case": "an owed refine of a missing issue is not spent",
-      "snapshot": {
-        "ready": [],
-        "endpoint": {
-          "end": "main"
-        },
-        "asking": [
-          {
-            "number": 7,
-            "labels": [
-              {
-                "name": "needs-human-attention"
-              },
-              {
-                "name": "tehas:question"
-              }
-            ]
-          }
-        ],
-        "refines_owed": [
-          {
-            "issue": 7,
-            "started_at": 1700000001,
-            "started_by": "alice",
-            "park_reason": "underspecified",
-            "question": "4001",
-            "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-          }
-        ],
-        "issues": {
-          "7": {
-            "question": {
-              "plan": null,
-              "id": "4001",
-              "kind": "park"
-            }
-          }
-        }
-      },
-      "asked": {
-        "7": [
-          "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-          ""
-        ]
-      },
-      "expect": {
-        "exit": 0,
-        "log": [
-          "skip #7: its refine waits: its issue could not be read this poll"
-        ],
-        "no_actions": [
-          {
-            "park_retry": 7
-          },
-          {
-            "plan_turn": 7
-          }
-        ]
-      }
-    },
-    {
-      "case": "an owed refine of an issue read closed by itself is spent, for that reason",
-      "snapshot": {
-        "ready": [],
-        "endpoint": {
-          "end": "main"
-        },
-        "asking": [
-          {
-            "number": 7,
-            "labels": [
-              {
-                "name": "needs-human-attention"
-              },
-              {
-                "name": "tehas:question"
-              }
-            ]
-          }
-        ],
-        "refines_owed": [
-          {
-            "issue": 7,
-            "started_at": 1700000001,
-            "started_by": "alice",
-            "park_reason": "underspecified",
-            "question": "4001",
-            "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-          }
-        ],
-        "issues": {
-          "7": {
-            "question": {
-              "plan": null,
-              "id": "4001",
-              "kind": "park"
-            }
-          }
-        },
-        "known": {
-          "7": "closed"
-        }
-      },
-      "asked": {
-        "7": [
-          "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-          ""
-        ]
-      },
-      "expect": {
-        "exit": 0,
-        "log": [
-          "skip #7: not refined: it is closed"
-        ],
-        "actions": [
-          {
-            "park_retry": 7
-          }
-        ],
-        "no_actions": [
-          {
-            "plan_turn": 7
           }
         ]
       }
@@ -1452,100 +1325,6 @@
                 "login": "alice"
               },
               "body": "Words.",
-              "userContentEdits": {
-                "failed": true,
-                "line": "ERROR: the site could not be reached"
-              }
-            }
-          }
-        }
-      },
-      "expect": {
-        "exit": 1,
-        "picked": [],
-        "log": [
-          "ERROR: unreadable edit history of #7: the site could not be reached"
-        ]
-      }
-    },
-    {
-      "case": "an issue owed a refine whose edit history could not be read is held and the poll decides the rest",
-      "queue": [
-        "8"
-      ],
-      "snapshot": {
-        "endpoint": {
-          "end": "main"
-        },
-        "asking": [
-          {
-            "number": 7,
-            "labels": [
-              {
-                "name": "needs-human-attention"
-              },
-              {
-                "name": "tehas:question"
-              }
-            ]
-          }
-        ],
-        "refines_owed": [
-          {
-            "issue": 7,
-            "started_at": 1700000001,
-            "started_by": "alice",
-            "park_reason": "underspecified",
-            "question": "4001",
-            "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-          }
-        ],
-        "issues": {
-          "7": {
-            "view": {
-              "title": "Faster search",
-              "body": "Make it good.",
-              "state": "OPEN",
-              "labels": [
-                {
-                  "name": "needs-human-attention"
-                },
-                {
-                  "name": "tehas:question"
-                }
-              ]
-            },
-            "question": {
-              "plan": null,
-              "id": "4001",
-              "kind": "park"
-            }
-          }
-        }
-      },
-      "asked": {
-        "7": [
-          "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-          ""
-        ]
-      },
-      "approved": {
-        "7": {
-          "by": "alice",
-          "at": "2023-11-14T22:12:21Z",
-          "body": "Make it good."
-        }
-      },
-      "after": {
-        "issues": {
-          "7": {
-            "edit": {
-              "lastEditedAt": "2026-10-02T00:00:00Z",
-              "editor": {
-                "login": "alice"
-              },
-              "body": "Make it good.",
-              "title": "Faster search",
               "userContentEdits": {
                 "failed": true,
                 "line": "ERROR: the site could not be reached"

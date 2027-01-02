@@ -16,7 +16,10 @@ use tehas_dispatch::{decide, Decision, Settings, Snapshot};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Actor, BoardAsk, Bound, Caller, Depth, Scope, Site, WorkItem};
 
-const READ: &str = "Read the old export.\nWrite the new store.";
+/// The text of the issue: a host's approval starts its cycle, so under the
+/// one driver the text carries the `pi-spec v1` block the driver reads.
+const READ: &str = "Read the old export.\nWrite the new store.\n\n\
+                    ```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
 
 fn page() -> Open {
     let marker = tehas_core::question::question_marker("park", 7, 1);
@@ -46,7 +49,7 @@ fn decided(o: &Open, sum: &str) -> Decision {
             "pressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"},
         "now": 1_793_404_800, "hostname": "tehas-test", "bot_prs": [], "marked": [],
         "planning": [], "refresh_history": [], "leftovers": [], "asking": [], "owed": [],
-        "plans": [], "refines": [], "refines_owed": [], "issues": {"7": i},
+        "plans": [], "refines": [], "issues": {"7": i},
         "host_starts": [{"issue": 7, "at": 1_793_404_000, "body_sha256": sum,
             "title_sha256": null, "labels": []}]});
     let settings = json!({"TEHAS_REPO": "acme/widget",

@@ -30,7 +30,7 @@ use std::sync::{Arc, Once};
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, write_exe, EMAIL, GIT_BIN, RESOLVER};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, EMAIL, RESOLVER};
 use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 use tehas_ports::{
     AccountKind, Actor, At, BlueprintNo, Caller, ChangeNo, Depth, Mark, Relation, Scope, Standing,
@@ -121,12 +121,10 @@ fn which(name: &str) -> String {
         .unwrap_or_else(|| format!("/usr/bin/{name}"))
 }
 
-/// A hard link of a built program, or a copy where the two cannot link.
+/// A built program, linked: where the two cannot link, to the one copy of this process, for
+/// a test with many hosts would else hold a copy for each.
 fn place(from: &Path, to: &Path) {
-    let _ = fs::remove_file(to);
-    if fs::hard_link(from, to).is_err() {
-        copy_exe(from, to).unwrap();
-    }
+    link_exe(from, to).unwrap();
 }
 
 /// The end of one run: its exit status and what it printed, both streams.
@@ -251,7 +249,7 @@ impl World {
         // drain`, `tehas stop` and the poll go there, and their absence
         // would print the line to a command's output instead.
         fs::create_dir_all(home.join("logs")).unwrap();
-        copy_exe(store_binary(), t.join("store-bin")).unwrap();
+        place(Path::new(&store_binary()), &t.join("store-bin"));
         let console = t.join("console-bin");
         place(Path::new(env!("CARGO_BIN_EXE_console")), &console);
         // The command as a host has it: bin/tehasbot above the console, with
@@ -287,11 +285,14 @@ impl World {
         // The adapter's curl, so nothing asks the network in a test: each
         // call is kept in $T/calls/curl, CURL_RC alone answers as curl
         // itself failing when a test wants that, and any URL a surviving
-        // read asks is answered 404.
+        // read asks is answered 404. An address given on standard input is
+        // kept beside the arguments, and nothing else of it.
         w.stub(
             "curl",
             &format!(
                 "#!{bash}\nT='{t}'\nprintf '%s\\n' \"$*\" >>\"$T/calls/curl\"\n\
+                 case \" $* \" in *\" -K - \"*) while IFS= read -r l; do\n\
+                 case $l in 'url = '*) printf '%s\\n' \"$l\" >>\"$T/calls/curl\" ;; esac; done ;; esac\n\
                  if [ -n \"${{CURL_RC:-}}\" ]; then exit \"$CURL_RC\"; fi\n\
                  printf 'HTTP/2 404 \\r\\n\\r\\n{{\"message\":\"Not Found\"}}'\n\
                  exit 0\n",
@@ -451,9 +452,8 @@ impl World {
     }
 
     /// The one instant of the case, read at the end of its reset. It is
-    /// the clock of `tehas status` and `tehas top`, and what a case plants
-    /// for them counts back from it, so the ages they print do not depend on
-    /// how long a command took. `tehasbot` and the poll keep the real clock:
+    /// the clock of `tehas status`, and what a case plants for it counts back
+    /// from it, so the ages it prints do not depend on how long a command took. `tehasbot` and the poll keep the real clock:
     /// what they judge by its age counts back from a fresh read of that.
     pub fn now(&self) -> i64 {
         self.now.get()
@@ -537,6 +537,7 @@ impl World {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.home)
@@ -1439,6 +1440,22 @@ impl World {
         self.store_must(&end, Some(e), Some(&end_lock));
     }
 
+    /// Sets `label` and `auto` on the row of the open session of issue `n`: no
+    /// verb of the store writes such a row.
+    pub fn session_was(&self, n: u64, label: &str, auto: bool) {
+        let db = tehas_core::home::Home::new(&self.home)
+            .state_dir()
+            .join("tehas.db");
+        let changed = rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE planning SET label = ?2, auto = ?3 WHERE issue = ?1",
+                rusqlite::params![n as i64, label, auto],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "no planning session of #{n} on record");
+    }
+
     /// The end at epoch `e` of the first planning turn of issue `n` on the
     /// store, as the dispatcher records it (t_plan_end). `fields` is a JSON
     /// object: `started` [e - 60], `by` [alice], `label` [the plan's],
@@ -1452,21 +1469,20 @@ impl World {
         let brief = self.t.join("plan-brief.md");
         fs::write(&brief, "# Faster search\n").unwrap();
         let n_s = n.to_string();
-        let mut begin = vec![
+        let begin = [
             "plan-begin".to_string(),
             n_s.clone(),
             "--by".into(),
             text("by").unwrap_or_else(|| "alice".into()),
             "--label".into(),
-            text("label").unwrap_or_else(|| label_of("Act::Plan")),
+            label_of("Act::Plan"),
             "--brief-file".into(),
             brief.to_string_lossy().into_owned(),
         ];
-        if x["auto"] == Value::Bool(true) {
-            begin.push("--auto".into());
-        }
         let begin: Vec<&str> = begin.iter().map(String::as_str).collect();
         self.store_must(&begin, Some(started), None);
+        let label = text("label").unwrap_or_else(|| label_of("Act::Plan"));
+        self.session_was(n, &label, x["auto"] == Value::Bool(true));
         let outcome = text("status").unwrap_or_else(|| "finished".into());
         let mut end = vec![
             "plan-end".to_string(),
@@ -1715,7 +1731,6 @@ pub fn typed_mark(word: &str) -> Option<Mark> {
     Some(match typ.as_str() {
         "Act::Approve" => Mark::Act(Act::Approve),
         "Act::Plan" => Mark::Act(Act::Plan),
-        "Act::Refine" => Mark::Act(Act::Refine),
         "Act::Finish" => Mark::Act(Act::Finish),
         "Act::Block" => Mark::Act(Act::Block),
         "Act::Pause" => Mark::Act(Act::Pause),
@@ -1725,8 +1740,6 @@ pub fn typed_mark(word: &str) -> Option<Mark> {
         "State::Shipped" => Mark::State(State::Shipped),
         "State::NeedsPerson" => Mark::State(State::NeedsPerson),
         "State::Question" => Mark::State(State::Question),
-        "State::Replaced" => Mark::State(State::Replaced),
-        "State::Refined" => Mark::State(State::Refined),
         "State::Escalated" => Mark::State(State::Escalated),
         "State::Refreshing" => Mark::State(State::Refreshing),
         "State::Proposal" => Mark::State(State::Proposal),
@@ -2069,12 +2082,10 @@ pub fn jq_checked(args: &[&str], input: &str) -> String {
 /// git in `dir`, its output without the last newline. The harness runs the
 /// git of the fixture workspaces; a case says `git`.
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("EMAIL", EMAIL)
         .output()
         .unwrap();

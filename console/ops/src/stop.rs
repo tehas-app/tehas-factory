@@ -10,6 +10,11 @@
 //! `state/cycles/$n.stopped` is what tehasbot cycle reads to say a person
 //! stopped the cycle: one line, the epoch seconds and the account.
 //!
+//! A cycle that a person began with `tehas work` has no unit. The process that
+//! holds its lock is asked to end then, by the signal a stop of the unit sends.
+//! It is held by its descriptor before it is looked at, so what was looked at is
+//! what gets the signal, and not one that got its number later.
+//!
 //! What stays is the cycle's record: `.json`, `.manifest.json`, `.runner_exit`
 //! and `.status` beside the lock, and the logs.
 //!
@@ -26,6 +31,7 @@
 //! Exit: see console/src/usage/stop.txt.
 
 use crate::{account, store};
+use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
@@ -34,13 +40,16 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use tehas_core::cycle_notes;
 use tehas_core::home::Home;
-use tehas_core::lock::{probe, Held, Probe};
+use tehas_core::issue_folders::{self, Folders, Ground, Kept, Wait, Went};
+use tehas_core::left_containers::{self, Whose};
+use tehas_core::lock::{self, probe, Held, Holder, Probe};
 use tehas_core::raise::{self, Writer};
+use tehas_core::sandbox::{self, DOCKER};
 use tehas_core::settings::rules::is_repo;
 use tehas_core::units;
 use tehas_core::verb::{End, Verb};
+use tehas_core::{call, cycle_notes};
 use tehas_ports::events::Dispatcher;
 use tehas_ports::{Mark, Outcome, State, TicketKey, TicketState, TicketWrites};
 
@@ -163,18 +172,11 @@ fn take_lock_file(lock: &str) -> io::Result<File> {
         .open(lock)
 }
 
-/// What came out of a command that ended well, under `timeout <limit>`.
-fn read(limit: &str, program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .arg(limit)
-        .arg(program)
-        .args(args)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+/// What came out of a command that ended well within `limit` seconds.
+fn read(limit: u64, program: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    call::read(cmd, Duration::from_secs(limit)).answer()
 }
 
 /// Whether a command ended well under `timeout <limit>`. It says nothing.
@@ -247,7 +249,15 @@ impl Names {
     }
 
     fn container(&self) -> String {
-        format!("tehas-work-{}", self.n)
+        sandbox::cycle_container(self.issue())
+    }
+
+    /// The id of a container of the issue that is this factory's, by which it may be
+    /// ended, or whose it is.
+    fn ours(&self, name: &str) -> Result<String, Whose> {
+        let folders = Folders::of(&self.work_dir, "", self.issue());
+        let works = folders.workspace().parent().unwrap_or(Path::new(""));
+        left_containers::ours(DOCKER, name, self.issue(), works)
     }
 
     /// What is on the host now and may go: the notes, the console file, the
@@ -268,11 +278,74 @@ impl Names {
             self.user_home, self.n
         ));
         if !keep {
-            for end in ["", ".state", ".before-retry", ".images"] {
+            for end in ["", ".state", ".images"] {
                 out.push(format!("{}-{}{end}", self.work_dir, self.n));
             }
+            // A cycle's /tmp, where it is a folder of the host.
+            let scratch = env::var("TEHAS_SCRATCH_DIR").unwrap_or_default();
+            let folders = Folders::of(&self.work_dir, &scratch, self.issue());
+            out.extend(folders.scratch().map(|p| p.display().to_string()));
+            let killed = self.killed_finishes();
+            out.extend(killed.iter().map(|k| k.path.display().to_string()));
         }
         out
+    }
+
+    /// Which trees of the issue are on this host after a stop, however it went.
+    fn stands(&self) -> Option<String> {
+        let folders = Folders::of(&self.work_dir, "", self.issue());
+        let n = &self.n;
+        let short = |p: &Path| self.short(&p.display().to_string());
+        let mut said = String::new();
+        if folders.workspace().is_dir() {
+            let at = short(folders.workspace());
+            said.push_str(&format!("the workspace of #{n} is at {at}\n"));
+        }
+        match folders.aside() {
+            Ok(all) if all.is_empty() => {}
+            Ok(all) => {
+                let all: Vec<String> = all.iter().map(|a| short(&a.path)).collect();
+                said.push_str(&format!(
+                    "what earlier cycles of #{n} left stays at {}: each goes by its age, after TEHAS_WORKSPACE_KEEP_DAYS\n",
+                    all.join(", ")
+                ));
+            }
+            Err(e) => said.push_str(&format!(
+                "the folders that earlier cycles of #{n} left could not be listed: {e}\n"
+            )),
+        }
+        (!said.is_empty()).then_some(said)
+    }
+
+    /// Where a workspace that is not the last start's is now, and the first day on which
+    /// it can go.
+    fn kept_at(&self, at: &Path) -> String {
+        let days = setting("TEHAS_WORKSPACE_KEEP_DAYS")
+            .parse()
+            .unwrap_or(7_i64);
+        let day = tehas_core::time::iso(tehas_core::time::now() + days * 86_400);
+        format!(
+            "the workspace of #{} is not on record as the one of its last cycle, so it may be earlier work: it is kept at {}, and goes by its age, not before {}\n",
+            self.n,
+            self.short(&at.display().to_string()),
+            day.split('T').next().unwrap_or(&day)
+        )
+    }
+
+    /// What a killed finish of the issue left, and none that is in use.
+    fn killed_finishes(&self) -> Vec<tehas_core::finish_folder::Left> {
+        let Some((works, base)) = self.work_dir.rsplit_once('/') else {
+            return Vec::new();
+        };
+        let mut killed = tehas_core::finish_folder::left(Path::new(works), base);
+        killed.retain(|k| k.issue == self.issue());
+        killed
+    }
+
+    /// The process of a finish of the issue that works now.
+    fn finish_at_work(&self) -> Option<u32> {
+        let (works, base) = self.work_dir.rsplit_once('/')?;
+        tehas_core::finish_folder::at_work(Path::new(works), base, self.issue())
     }
 
     /// A path in the shape a person types.
@@ -297,6 +370,76 @@ impl Names {
 
     fn running(&self) -> bool {
         probe(Path::new(&self.lock())) == Probe::Held
+    }
+
+    /// The lock free, waited for `naps` half seconds at most. The program, not
+    /// a sleep of this process.
+    fn ends_within(&self, naps: usize) -> bool {
+        for _ in 0..naps {
+            if !self.running() {
+                return true;
+            }
+            let _ = Command::new("sleep").arg("0.5").status();
+        }
+        !self.running()
+    }
+
+    /// Whether `h` is the cycle of this issue: `tehas-cycle work` or, with the
+    /// report, `tehas-cycle cycle`.
+    fn is_its_cycle(&self, h: &Holder) -> bool {
+        let mut words = h.words.iter().skip(1);
+        h.program == "tehas-cycle"
+            && words.next().is_some_and(|w| w == "work" || w == "cycle")
+            && words.next().and_then(|w| w.parse().ok()) == Some(self.issue())
+    }
+
+    /// The cycle that holds the lock, by the number of its process. Of a cycle
+    /// and the work it started, both of which hold it, the cycle: it passes a
+    /// signal on.
+    fn cycle_at_work(&self, held_by: &[Holder]) -> Option<u32> {
+        let its = held_by.iter().filter(|h| self.is_its_cycle(h));
+        its.max_by_key(|h| h.words[1] == "cycle").map(|h| h.pid)
+    }
+
+    /// Says that `who` did not answer, and the exit code: what it would have
+    /// named may be at work.
+    fn no_answer(&self, who: &str) -> u8 {
+        eprintln!(
+            "tehas stop: {who} did not answer, so it is not known what of #{} is at work, and nothing was stopped or removed. See that it answers, and run this again.",
+            self.n
+        );
+        1
+    }
+
+    /// What is said where no cycle of the issue holds its lock and others do. A
+    /// killed cycle leaves the client of its container, which holds the lock for
+    /// as long as the container works: that is said, for it is what a person ends.
+    fn held_by_others(&self, held_by: &[Holder]) -> String {
+        let (n, container) = (&self.n, self.container());
+        let its = |w: &[String]| w[0] == "--name" && w[1] == container;
+        let client = |h: &Holder| h.program == DOCKER && h.words.windows(2).any(its);
+        let what = if held_by.iter().any(client) {
+            format!(
+                "Its cycle is gone, and its container {container} is still at work. End it with `{DOCKER} rm -f {container}`, which frees the lock, and run this again. That run removes the workspace too, unless it is given --keep-workspace."
+            )
+        } else {
+            "Look at what holds it, and run this again when it has ended.".to_string()
+        };
+        format!(
+            "tehas stop: no unit of #{n} runs, and its lock is held by {}, no cycle of #{n} that this account can end, so nothing was removed. {what}",
+            named(held_by)
+        )
+    }
+
+    /// Asks the process `pid` to end, when it is this issue's cycle and holds
+    /// its lock. Whether it was asked.
+    fn ask_to_end(&self, pid: u32) -> bool {
+        let raw = i32::try_from(pid).ok().and_then(Pid::from_raw);
+        let Some(process) = raw.and_then(|p| pidfd_open(p, PidfdFlags::empty()).ok()) else {
+            return false;
+        };
+        Holder::of(Path::new(&self.lock()), pid).is_some_and(|h| self.is_its_cycle(&h))
+            && pidfd_send_signal(&process, Signal::TERM).is_ok()
     }
 
     /// The attempt of the cycle's record when it is open, empty when it has
@@ -444,11 +587,23 @@ impl Names {
             .collect();
 
         let args = ["--user", "show", "-p", "ActiveState", "--value", &unit];
-        let unit_state = read("10", "systemctl", &args).unwrap_or_default();
-        let unit_live = matches!(unit_state.trim_end_matches('\n'), "active" | "activating");
-        // A whole line: tehas-work-5 is not tehas-work-51.
-        let names = read("10", "docker", &["ps", "-a", "--format", "{{.Names}}"]);
-        let container_live = names.is_some_and(|all| all.split('\n').any(|c| c == container));
+        let unit_state = read(10, "systemctl", &args);
+        // systemd has a word for a unit that it does not know, too.
+        let unit_state = unit_state.as_deref().map(str::trim_end);
+        let Some(unit_state) = unit_state.filter(|s| !s.is_empty()) else {
+            return Ok(self.no_answer("systemd"));
+        };
+        let unit_live = matches!(unit_state, "active" | "activating");
+        let Some(there) = sandbox::containers(DOCKER) else {
+            let no = self.no_answer(DOCKER);
+            if unit_live {
+                eprintln!(
+                    "tehas stop: to end the cycle now, stop its unit {unit} yourself. That removes nothing, and its container may work on until {DOCKER} answers. Then run this again."
+                );
+            }
+            return Ok(no);
+        };
+        let container_live = there.contains(&container);
         let lock_held = self.running();
 
         if !unit_live
@@ -461,6 +616,28 @@ impl Names {
         {
             say(&format!("nothing to stop for #{n}\n"));
             return Ok(0);
+        }
+
+        // A finish holds the lock of its issue as well, and no unit is its.
+        if let Some(pid) = self.finish_at_work().filter(|_| lock_held && !unit_live) {
+            eprintln!(
+                "tehas stop: a finish of #{n} is at work, process {pid}, and no cycle of it runs, so nothing was removed. Wait until it has ended, or end it with kill {pid}, and run this again."
+            );
+            return Ok(1);
+        }
+
+        // A unit that does not run has nothing of the lock's holder: a person
+        // began this cycle. Where systemd did not say so, the unit is asked.
+        let by_hand = lock_held && matches!(unit_state, "inactive" | "failed");
+        let mut cycle = None;
+        if by_hand {
+            let found = lock::holders(Path::new(&lock));
+            cycle = self.cycle_at_work(&found);
+            // One that let go meanwhile has ended.
+            if cycle.is_none() && self.running() {
+                eprintln!("{}", self.held_by_others(&found));
+                return Ok(1);
+            }
         }
 
         // Before the unit is asked to stop, since the cycle may report as soon
@@ -491,7 +668,36 @@ impl Names {
         let mut rc = 0;
         // As the poll does when it stops a cycle whose work is done: the
         // runner reports as it stops.
-        if asked_to_stop {
+        if let Some(pid) = cycle {
+            let asked = self.ask_to_end(pid);
+            // As long as a stop of the unit is waited for, and its lock.
+            if self.ends_within(80) {
+                let how = if asked {
+                    "stopped the cycle of"
+                } else {
+                    "the cycle ended by itself:"
+                };
+                say(&format!("{how} #{n}, process {pid}\n"));
+            } else {
+                // Who holds it now: the one that was asked may be gone.
+                let found = lock::holders(Path::new(&lock));
+                if let Some(pid) = self.cycle_at_work(&found) {
+                    let told = if asked {
+                        "It was asked to end, and the end of its container can take some minutes."
+                    } else {
+                        "It could not be asked to end."
+                    };
+                    eprintln!(
+                        "tehas stop: the cycle of #{n}, process {pid}, still holds its lock, so nothing was removed. {told} Wait until it has ended, and run this again."
+                    );
+                    return Ok(1);
+                }
+                if self.running() {
+                    eprintln!("{}", self.held_by_others(&found));
+                    return Ok(1);
+                }
+            }
+        } else if asked_to_stop && !by_hand {
             let (status, told) = store::merged(
                 store::bounded("5", "30", "systemctl").args(["--user", "stop", &unit]),
             );
@@ -502,16 +708,10 @@ impl Names {
                 eprintln!("tehas stop: could not stop {unit}");
                 rc = 1;
             }
-            // The program, not a sleep of this process: ten seconds at most.
-            for _ in 0..20 {
-                if !self.running() {
-                    break;
-                }
-                let _ = Command::new("sleep").arg("0.5").status();
-            }
-            if self.running() {
+            if !self.ends_within(20) {
                 eprintln!(
-                    "tehas stop: the cycle for #{n} still holds its lock after the stop, so nothing was removed. It needs a person: stop it with systemctl --user stop {unit} and run this again."
+                    "tehas stop: the cycle for #{n} still holds its lock after the stop, so nothing was removed. It needs a person: {} holds it. End it, and run this again.",
+                    named(&lock::holders(Path::new(&lock)))
                 );
                 return Ok(1);
             }
@@ -520,11 +720,13 @@ impl Names {
         // The container of a cycle whose client died works on with the bot's
         // token, and the next start under its name would fail.
         if container_live {
-            if quiet("30", "docker", &["rm", "-f", &container]) {
-                say(&format!("removed the container {container}\n"));
-            } else {
-                eprintln!("tehas stop: could not remove the container {container}");
-                rc = 1;
+            match self.ours(&container) {
+                Ok(id) if quiet("30", DOCKER, &["rm", "-f", &id]) => {
+                    say(&format!("removed the container {container}\n"));
+                }
+                Ok(_) => eprintln!("tehas stop: could not remove the container {container}"),
+                // Said below, where nothing goes for it.
+                Err(_) => {}
             }
         }
 
@@ -582,6 +784,44 @@ impl Names {
             return Ok(1);
         };
 
+        // Asked again under the lock: docker may have failed to end the container,
+        // and one may have come after the first look. While it is not known to be
+        // gone it may be at work in the workspace, so nothing goes, and the label
+        // stays for the poll.
+        let killed = if keep {
+            Vec::new()
+        } else {
+            self.killed_finishes()
+        };
+        for run in &killed {
+            run.end_container(DOCKER);
+        }
+        let scratch = env::var("TEHAS_SCRATCH_DIR").unwrap_or_default();
+        let folders = Folders::of(&self.work_dir, &scratch, self.issue());
+        let right = match issue_folders::ask(DOCKER, &folders, Path::new(&lock), Wait::USUAL) {
+            Ok(right) => right,
+            Err(why) => {
+                let hint = match &why {
+                    Kept::There(there) if there.iter().any(|name| self.ours(name).is_err()) => {
+                        let why = there.iter().map(|name| {
+                            let whose = self.ours(name).err().unwrap_or(Whose::Ours);
+                            left_containers::why(name, &whose)
+                        });
+                        let why = why.collect::<Vec<_>>().join("; ");
+                        format!("{why}. So nothing of #{n} was removed: its workspace, its other leftovers and its label stay. Run this again when no container of that name is there.")
+                    }
+                    Kept::There(there) => {
+                        let there = there.join(" ");
+                        format!("still on this host: the container {there}. So nothing of #{n} was removed: its workspace, its other leftovers and its label stay. End it with `{DOCKER} rm -f {there}`, and run this again.")
+                    }
+                    Kept::Silent => format!("{DOCKER} did not say whether the container of #{n} is gone, so nothing of #{n} was removed: its workspace, its other leftovers and its label stay. See that {DOCKER} answers, and run this again."),
+                    Kept::Unlocked => format!("the lock of #{n} was replaced meanwhile, so nothing of it was removed. Run this again."),
+                };
+                eprintln!("tehas stop: {hint}");
+                return Ok(1);
+            }
+        };
+
         // Read again: a cycle that stopped just now may have parked as it
         // reported.
         let Parked {
@@ -624,11 +864,36 @@ impl Names {
             }
         }
 
+        let gone = |p: &String| {
+            let at = Path::new(p);
+            let own = [Some(folders.state()), Some(folders.images())];
+            let own = own
+                .into_iter()
+                .flatten()
+                .chain(folders.scratch().map(Path::to_path_buf));
+            if own
+                .chain(killed.iter().map(|k| k.path.clone()))
+                .any(|o| o == at)
+            {
+                return right.remove(at).is_ok();
+            }
+            remove(p)
+        };
         let mut had_lock = false;
         for p in &present {
             if *p == lock {
                 had_lock = true;
-            } else if remove(p) {
+            } else if Path::new(p) == folders.workspace() {
+                match right.remove_tree(folders.workspace(), Ground::Stopped) {
+                    Ok(Went::Gone) => self.removed(p),
+                    Ok(Went::Aside(at)) => say(&self.kept_at(&at)),
+                    Ok(Went::Nothing) => {}
+                    Err(e) => {
+                        eprintln!("tehas stop: could not remove {}: {e}", self.short(p));
+                        rc = 1;
+                    }
+                }
+            } else if gone(p) {
                 self.removed(p);
             } else {
                 eprintln!("tehas stop: could not remove {p}");
@@ -658,6 +923,19 @@ impl Names {
             rc = said(self.take_label(on_record, tickets));
         }
         Ok(rc)
+    }
+}
+
+/// The holders of a lock, as a line names them.
+fn named(held_by: &[Holder]) -> String {
+    let each = held_by.iter().map(|h| {
+        let program = tehas_core::text::coded(&h.program);
+        format!("process {} ({program})", h.pid)
+    });
+    let all: Vec<String> = each.collect();
+    match all.is_empty() {
+        true => "a process that this account cannot see".to_string(),
+        false => all.join(", "),
     }
 }
 
@@ -709,8 +987,9 @@ pub fn main(
     };
     let repo = setting("TEHAS_REPO");
     if let Some(why) = repo_refusal(&repo) {
-        let dir = env::var("TEHAS_INSTANCE_DIR").unwrap_or_else(|_| "?".to_string());
-        eprintln!("tehas: TEHAS_REPO {why} (see {dir}/instance.env)");
+        let dir = env::var("TEHAS_INSTANCE_DIR").unwrap_or_default();
+        let file = tehas_core::settings::instance_file(&dir);
+        eprintln!("tehas: TEHAS_REPO {why} (see {file})");
         return 78;
     }
     let names = Names {
@@ -736,9 +1015,13 @@ pub fn main(
             return 78;
         }
     };
-    names
+    let rc = names
         .run(asked.keep, &events, &mut *tickets)
-        .unwrap_or_else(|rc| rc)
+        .unwrap_or_else(|rc| rc);
+    if let Some(line) = names.stands() {
+        say(&line);
+    }
+    rc
 }
 
 /// The dispatcher of `tehas stop`: the factory's log listener, one line per
@@ -803,6 +1086,31 @@ mod tests {
     use std::os::unix::fs::symlink;
     use tehas_core::testdir::TestDir;
     use tehas_core::verb;
+
+    /// A cycle and the work it started both hold the lock. The cycle is asked to
+    /// end, whichever began first: it passes the signal on and writes its report.
+    #[test]
+    fn of_a_cycle_and_its_work_the_cycle_is_asked_to_end() {
+        let names = Names {
+            home: String::new(),
+            user_home: String::new(),
+            repo: String::new(),
+            work_dir: String::new(),
+            n: "5".into(),
+        };
+        let holder = |pid, word: &str| Holder {
+            pid,
+            program: "tehas-cycle".into(),
+            words: ["tehas-cycle", word, "5"].map(String::from).to_vec(),
+        };
+        for (cycle, work) in [(10, 11), (11, 10)] {
+            let mut held_by = [holder(cycle, "cycle"), holder(work, "work")];
+            assert_eq!(names.cycle_at_work(&held_by), Some(cycle));
+            held_by.reverse();
+            assert_eq!(names.cycle_at_work(&held_by), Some(cycle));
+        }
+        assert_eq!(names.cycle_at_work(&[holder(7, "work")]), Some(7));
+    }
 
     // A home with a store of its own, made by the store's init.
     fn store_home(name: &str) -> TestDir {
@@ -997,7 +1305,7 @@ mod tests {
         let five = names("5");
         let fifty_one = names("51");
         let all = five.candidates(false);
-        assert_eq!(all.len(), cycle_notes::stopped().count() + 6);
+        assert_eq!(all.len(), cycle_notes::stopped().count() + 5);
         for path in &all {
             assert!(!path.contains('*'), "{path}");
             assert!(!fifty_one.candidates(false).contains(path), "{path}");
@@ -1007,9 +1315,26 @@ mod tests {
         assert!(all.contains(&text(home.live_console(5))));
         assert!(all.contains(&"/h/.pi/agent/ensemble-runs/issue-5".to_string()));
         assert!(all.contains(&"/h/tehas/work/widget-5".to_string()));
-        assert!(all.contains(&"/h/tehas/work/widget-5.before-retry".to_string()));
+        assert!(!all.iter().any(|p| p.contains("before-retry")));
         assert_eq!(fifty_one.unit(), "tehas-cycle@51.service");
         assert_eq!(fifty_one.container(), "tehas-work-51");
+    }
+
+    #[test]
+    fn a_stop_takes_what_a_killed_finish_of_the_issue_left() {
+        let d = tehas_core::testdir::TestDir::new("stop-finish");
+        let mut five = names("5");
+        five.work_dir = text(d.join("widget"));
+        for name in ["widget-5.finish.4194999", "widget-51.finish.4194999"] {
+            std::fs::create_dir(d.join(name)).unwrap();
+        }
+        let killed = |keep| {
+            let mut all = five.candidates(keep);
+            all.retain(|p| p.contains(".finish."));
+            all
+        };
+        assert_eq!(killed(false), [text(d.join("widget-5.finish.4194999"))]);
+        assert!(killed(true).is_empty());
     }
 
     #[test]

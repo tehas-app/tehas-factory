@@ -1,11 +1,11 @@
 use super::{reach, Reader, HELD_MOST, LEAST, MOST, PIECES, PIECE_MOST};
-use crate::mask::{build, mask_by, secret_list, values_by, Values};
+use crate::mask::{build, held_values, mask_by, secret_list, Values};
 
 /// The values of `models` as the whole text masks hold them, and their reach.
 fn held(models: &[&str]) -> (Values, usize) {
     let models: Vec<String> = models.iter().map(|m| m.to_string()).collect();
-    let list = secret_list(std::iter::empty(), &models).whole;
-    let values = values_by(&list, &build);
+    let list = secret_list(std::iter::empty(), &models);
+    let values = held_values(&list.whole, &list.forms, &build);
     let reach = reach(&list, &values);
     (values, reach)
 }
@@ -89,7 +89,7 @@ fn a_text_read_in_pieces_is_masked_as_the_whole_text() {
         let (values, reach) = held(models);
         assert!(reach < usize::MAX);
         for _ in 0..1500 {
-            let n = 1 + numbers.below(60);
+            let n = 1 + numbers.below(200);
             let text = text_of(&mut numbers, n);
             let masked = whole(&values, &text);
             for least in [1, 7, 64] {
@@ -150,8 +150,8 @@ fn past_the_most_a_key_block_hides_to_its_footer_and_the_rest_to_the_end() {
     let (one, none) = held(&[ONE]);
     let long = format!("before\n{}\n{token} after\n", "y".repeat(600));
     assert_eq!(read(&one, none, 16, 256, &long), "before\n***");
-    let chain = format!("before\n{}\n{ONE}\n", SPREAD.repeat(40));
-    assert_eq!(read(&values, reach, 16, 1024, &chain), "before\n***");
+    let chain = format!("before\n{}\n{ONE}\n", SPREAD.repeat(160));
+    assert_eq!(read(&values, reach, 16, 4096, &chain), "before\n***");
 }
 
 #[test]
@@ -189,7 +189,80 @@ fn a_value_of_several_lines_is_read_far_enough_past_an_end() {
     let Values::Steps(steps) = &values else {
         panic!("the mask is not built");
     };
+    let steps = steps.iter().filter(|step| !step.is_form()).count();
     let pass = SPREAD.len() * (SPREAD.len().div_ceil(3) + 1);
-    assert_eq!(reach, SPREAD.len() + steps.len() * pass);
+    assert_eq!(reach, 36 * SPREAD.len() + steps * pass);
     assert_eq!(held(&["two lines\nwith a * in"]).1, usize::MAX);
+}
+
+/// Line ends of a break, of a return and a break, and of a return alone, in
+/// the text, and the first two in the values, and a reader that gives a few bytes at a time: a return may be the
+/// last of what it gives.
+#[test]
+fn a_text_with_returns_read_in_pieces_is_masked_as_the_whole_text() {
+    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    let returns = SPREAD.replace('\n', "\r\n");
+    PIECES.with(|n| n.set(0));
+    let mut texts = 0;
+    let mut shown = 0;
+    for models in [&[SPREAD, THREE, ONE][..], &[&returns, THREE]] {
+        let (values, reach) = held(models);
+        assert!(reach < usize::MAX);
+        for round in 0..600 {
+            let n = 1 + numbers.below(200);
+            let mut text = String::new();
+            for part in text_of(&mut numbers, n).split_inclusive('\n') {
+                match part.strip_suffix('\n') {
+                    Some(line) if round % 2 == 0 || numbers.below(2) == 0 => {
+                        text.push_str(line);
+                        let alone = round % 3 == 0 && numbers.below(4) == 0;
+                        text.push_str(if alone { "\r" } else { "\r\n" });
+                    }
+                    _ => text.push_str(part),
+                }
+            }
+            let masked = whole(&values, &text);
+            let plain = masked.replace("\r\n", "\n").replace('\r', "\n");
+            shown += usize::from(plain.contains(SPREAD));
+            for least in [1, 7, 64] {
+                texts += 1;
+                let reader = Reader {
+                    values: &values,
+                    sums: None,
+                    reach,
+                    every_end: false,
+                    least,
+                    most: text.len() + 1,
+                };
+                let mut given = std::io::BufReader::with_capacity(least, text.as_bytes());
+                let mut out = Vec::new();
+                reader.read(&mut given, &mut out).unwrap();
+                assert_eq!(String::from_utf8(out).unwrap(), masked, "{text:?}");
+            }
+        }
+    }
+    assert_eq!(shown, 0, "texts that show a value");
+    let pieces = PIECES.with(std::cell::Cell::get);
+    assert!(pieces > texts, "{pieces} pieces of {texts} texts");
+}
+
+/// How far the text goes on past a line end is counted without its returns: a
+/// value is met whatever returns stand in it, so a text long by them alone is
+/// not read far enough to be cut.
+#[test]
+fn returns_do_not_count_for_how_far_a_text_goes_on() {
+    let (values, reach) = held(&["first-half-4417\nsecond-half-9026"]);
+    let reader = Reader {
+        values: &values,
+        sums: None,
+        reach,
+        every_end: false,
+        least: 1,
+        most: usize::MAX,
+    };
+    let past = |more: &str| format!("a line\n{more}");
+    assert_eq!(reader.cut(past(&"x".repeat(reach)).as_bytes()), Some(7));
+    assert_eq!(reader.cut(past(&"x".repeat(reach - 1)).as_bytes()), None);
+    let returns = format!("{}{}", "x".repeat(reach - 1), "\r".repeat(reach));
+    assert_eq!(reader.cut(past(&returns).as_bytes()), None);
 }

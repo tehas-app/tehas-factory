@@ -52,10 +52,9 @@ for name in dock.js dock.css; do
   # And the page asks for no other name of it.
   t_lacks "$(cat "$th/docs/dashboard.frag")" "src=\"/fun/$name\""
 done
-# The theme a template names keeps its name: nothing here can hash a name the
-# request makes, and the file is installed as it is.
-t_contains "$(cat "$th/docs/_layout.html")" 'href="/fun/theme-{{ $design }}.css"'
-t_eq "$(cd "$th/fun" && find . -name 'theme-*.css' | wc -l)" 2
+# The theme the layout names keeps its name, and the file is installed as it is.
+t_contains "$(cat "$th/docs/_layout.html")" 'href="/fun/theme-beesknees26.css"'
+t_eq "$(cd "$th/fun" && find . -name 'theme-*.css' | wc -l)" 1
 
 t_case "a hashed name of older content is removed, and --check says so"
 # An earlier install's name, of bytes the checkout no longer has: it is stale by
@@ -175,8 +174,8 @@ printf '%s\n' "remote: Write access to repository not granted." \
 t_run "$install --check"
 t_eq "$t_rc" 1
 t_contains "$t_out" "Cycle token:  CANNOT PUSH (tehas-bot[bot] was refused a dry-run push to origin)"
-t_contains "$t_out" "    remote: Write access to repository not granted."
-t_contains "$t_out" "The requested URL returned error: 403"
+t_contains "$t_out" "    returned error: 403, access to repository not granted (rest hidden)"
+t_lacks "$t_out" "The requested URL"
 rm -rf "$product" "$T/push-refused" "$T/push-token" "$T/bin/git" "$th/state"/github*
 
 t_case "a second install makes no labels and enables nothing"

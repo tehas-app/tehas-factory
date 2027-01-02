@@ -28,7 +28,7 @@
 //! flag, the limit and the locks of the planning turns. What only the store or
 //! systemd know comes in as arguments, as the shell got it: the open planning
 //! sessions (`store plan-show --open`), the failed tehas units (`systemctl
-//! --user --failed --plain --no-legend`, left out when systemd did not answer
+//! --user list-units --failed --plain --no-legend`, left out when systemd did not answer
 //! with a list, empty or not), the store's newest backup (`store
 //! backup --show`, left out when the store did not answer) and the idle polls
 //! over their budget (`store poll-idle --budget`, left out when it refused).
@@ -41,6 +41,7 @@ use crate::holds;
 use crate::host_message;
 use crate::jq::{first, obj, J, NULL};
 use crate::mcp::{liveness, Liveness};
+use crate::read_serve::Served;
 use crate::store::{self, bounded, merged, Refusal};
 use crate::supervise;
 use serde_json::Value;
@@ -59,6 +60,7 @@ use tehas_core::hold;
 use tehas_core::home::{Home, Live, State};
 use tehas_core::queue_lists;
 use tehas_core::time;
+use tehas_core::unread::{self, Field, Unread};
 use tehas_core::verb::{Plans, Verb};
 
 /// A queue snapshot older than this is not news.
@@ -103,6 +105,9 @@ const POLL_BUDGET: &str = "cpu=5,wall=30,writes=0";
 
 #[derive(Default)]
 struct Given {
+    /// The views were not published before this report: `live/running.json`
+    /// is of an earlier run.
+    old_views: bool,
     sessions: Option<String>,
     units: Option<String>,
     backup: Option<String>,
@@ -111,6 +116,8 @@ struct Given {
     /// The whole answer of `store poll-idle`: what the idle polls measured.
     poll_idle: Option<String>,
     mcp: Option<String>,
+    /// `checks.read` and, when a person should look, the line of `output`.
+    read: Option<(J, Option<String>)>,
     /// TEHAS_MANAGER_VERSION: the program that manages this factory.
     manager: Option<String>,
     /// TEHAS_MANAGER_NAME: what that program calls itself.
@@ -130,6 +137,8 @@ struct Settings {
     on: String,
     addr: String,
     port: u16,
+    /// `TEHAS_READ_SERVER`: whether the read interface is on.
+    read: bool,
     manager: Option<String>,
     manager_name: Option<String>,
     tested: Option<Tested>,
@@ -143,6 +152,7 @@ impl Settings {
             on: var("TEHAS_MCP"),
             addr: var("TEHAS_HOST_ADDR"),
             port: crate::mcp::PORT,
+            read: crate::read_serve::switch::given() == Some(true),
             manager: env::var("TEHAS_MANAGER_VERSION").ok(),
             manager_name: env::var("TEHAS_MANAGER_NAME").ok(),
             tested: tested(),
@@ -181,6 +191,60 @@ fn mcp_check(l: &Liveness) -> J {
     }
 }
 
+/// Why a person should look at a read interface that is off.
+const READ_STILL_OPEN: &str = "TEHAS_READ_SERVER is off and its server may still have the port open. It looks at the setting each minute and ends by itself. One that stays is ended by a stop of the unit tehas-read.service, or with Ctrl-C in the shell where it runs";
+
+/// `checks.read`: `{on}` of a read interface that is off, with a reason while its
+/// server may listen all the same. Else whether it is installed and answers, when its
+/// certificate ends, whether its keys are closed, and why a person should look:
+/// the state that keeps the port shut first, and last a kept log that cannot be
+/// written. `synchronised` asks the system about its clock, and `served` the server.
+fn read_check(
+    home: &Path,
+    on: bool,
+    now: i64,
+    synchronised: fn() -> bool,
+    served: impl FnOnce() -> Served,
+) -> (J, Option<String>) {
+    if !on {
+        let why = crate::read_serve::may_listen(home).then(|| READ_STILL_OPEN.to_string());
+        let mut o = vec![("on", J::Bool(false))];
+        o.extend(why.iter().map(|why| ("reason", J::str(why.as_str()))));
+        return (obj(o), why);
+    }
+    let keys = crate::read_key::health(&Home::new(home));
+    let cert = crate::read_cert::health(home, now);
+    let shut = crate::read_cert::shut_port(home, now, synchronised());
+    let log = crate::read_serve::keeper::health(&Home::new(home), now);
+    let served = served();
+    let answers = served.silent.is_none();
+    // Why it is silent is known when the port is shut, and without a certificate. That
+    // the program is not there is said all the same: no other reason names that step.
+    let is_told = shut.is_some() || cert.ends.is_none();
+    let silent = (served.silent).filter(|_| !(served.installed && is_told));
+    let whys: Vec<String> = [shut, silent, keys.reason, cert.reason, served.unmasked, log]
+        .into_iter()
+        .flatten()
+        .collect();
+    let reason = (!whys.is_empty()).then(|| whys.join("; "));
+    let mut o = vec![
+        ("on", J::Bool(true)),
+        ("installed", J::Bool(served.installed)),
+        ("answers", J::Bool(answers)),
+    ];
+    if let Some(ends) = cert.ends {
+        o.push(("ends", J::Str(time::iso(ends))));
+    }
+    if let Some(c) = keys.closed {
+        let closed = vec![("word", J::str(c.word)), ("step", J::str(c.step))];
+        o.push(("closed", obj(closed)));
+    }
+    if let Some(why) = &reason {
+        o.push(("reason", J::str(why.as_str())));
+    }
+    (obj(o), reason)
+}
+
 /// What a run asks of the store. `PlanShow` and `Publish` stop the run with
 /// an ERROR line and an exit status of their own; `Backup` and `PollIdle` are
 /// checks whose refusal leaves their own entry out of the file and says so
@@ -213,14 +277,15 @@ impl Step {
     }
 }
 
-/// `systemctl --user --failed --plain --no-legend 'tehas-*'` of <program>
+/// `systemctl --user list-units --failed --plain --no-legend 'tehas-*'` of <program>
 /// under the same 10 s bound the shell gave it. The production caller names
 /// `systemctl` and the host's PATH answers it; a test names a stub of its own,
 /// which is the only seam this read has. Nothing on the read's own answers is
 /// trusted beyond the list: each line is one unit name.
 fn failed_units_of(program: &Path) -> Option<String> {
     let mut cmd = bounded("2", "10", program);
-    cmd.args(["--user", "--failed", "--plain", "--no-legend", "tehas-*"])
+    cmd.args(["--user", "list-units", "--failed", "--plain"])
+        .args(["--no-legend", "tehas-*"])
         .stdin(Stdio::null());
     let (rc, said) = merged(&mut cmd);
     if rc != 0 {
@@ -368,7 +433,7 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
     let sessions = ask(Step::PlanShow, Verb::PlanShow(Plans::Open))?
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".to_string());
-    ask(Step::Publish, Verb::Publish { health: None })?;
+    let views = ask(Step::Publish, Verb::Publish { health: None })?;
     // The whole answer of the read of the newest copy, which is what
     // `--backup` of `report` was given by the shell.
     let backup = ask(Step::Backup, Verb::BackupShow)?.map(|v| v.to_string());
@@ -389,6 +454,7 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
     let units = failed_units_of(systemctl);
     let mcp = liveness(home, &settings.on, &settings.addr, settings.port, MCP_BOUND);
     Ok(Given {
+        old_views: views.is_none(),
         sessions: Some(sessions),
         units,
         backup,
@@ -396,6 +462,13 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
         poll_budget,
         poll_idle: idle.map(|v| v.to_string()),
         mcp: Some(mcp_check(&mcp).dump()),
+        read: Some(read_check(
+            home,
+            settings.read,
+            time::now(),
+            tehas_core::clock::synchronised,
+            || crate::read_serve::served(home, &settings.addr),
+        )),
         manager: settings.manager.clone(),
         manager_name: settings.manager_name.clone(),
         test_features: settings.tested.clone(),
@@ -525,6 +598,7 @@ fn run_with(
         return not_installed();
     }
     supervise::from_env(home, systemd, records, time::now());
+    crate::read_key::settle_here(&tehas_core::home::Home::new(home));
     let given = match checks(home, &budget, systemd, settings) {
         Ok(gathered) => gathered,
         Err(rc) => return rc,
@@ -614,6 +688,7 @@ mod run_tests {
                     on: String::new(),
                     addr: String::new(),
                     port: 0,
+                    read: false,
                     manager: None,
                     manager_name: None,
                     tested: None,
@@ -691,6 +766,9 @@ mod run_tests {
         /// The units read of a host whose systemd answers <text>. The case of
         /// a systemd that does not answer is the report's own.
         fn units(&mut self, text: &str) {
+            // As systemd: the first word that is no option is the command, and
+            // without it the name of the units was taken for one.
+            const VERB: &str = r#"for w; do case "$w" in -*) ;; list-units) break ;; *) echo "Unknown command verb '$w'" >&2; exit 1 ;; esac; done"#;
             // The empty list is systemd answering that nothing failed: no
             // line, which is what --no-legend prints for no unit.
             let said = if text.is_empty() {
@@ -698,7 +776,11 @@ mod run_tests {
             } else {
                 format!("printf '%s\n' '{text}'")
             };
-            write_exe(self.systemctl(), format!("#!/usr/bin/env bash\n{said}\n")).unwrap();
+            write_exe(
+                self.systemctl(),
+                format!("#!/usr/bin/env bash\n{VERB}\n{said}\n"),
+            )
+            .unwrap();
         }
 
         /// The stub systemd of this home, named by the run rather than read
@@ -893,6 +975,22 @@ mod run_tests {
         }
     }
 
+    // Harm: a view of an earlier run is told as this one's, and the cycle that
+    // began since does not run.
+    #[test]
+    fn a_view_that_was_not_published_is_not_said_to_be_read() {
+        let mut s = Store::new("old-view");
+        s.queue();
+        assert_eq!(s.run(), 0);
+        assert_eq!(s.health()["checks"]["unknown"], serde_json::json!([]));
+        s.refuses_publish(Publish::Views, 1, "store: busy #0: the read is held");
+        assert_eq!(s.run(), 0);
+        let checks = &s.health()["checks"];
+        assert_eq!(checks["cycles"], serde_json::json!([]));
+        assert_eq!(checks["unknown"], serde_json::json!(["cycles"]));
+        assert_eq!(s.health()["status"], "warn");
+    }
+
     #[test]
     fn a_backup_or_a_poll_read_that_refused_is_no_check_and_no_warning() {
         let mut s = Store::new("refused");
@@ -986,6 +1084,7 @@ mod run_tests {
             on: "1".into(),
             addr: "127.0.0.1".into(),
             port,
+            read: false,
             manager: None,
             manager_name: None,
             tested: None,
@@ -1115,6 +1214,13 @@ fn poll_file(path: &Path) -> J {
     }
 }
 
+/// Whether something is at `path`. It is asked before the one read of the
+/// file, so that a null of that read is a file that could not be read and not
+/// one that was never written.
+fn is_there(path: &Path) -> bool {
+    !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
 /// A file that is there and not empty, as one JSON value, or null.
 fn snapshot(path: &Path) -> J {
     poll_file(path)
@@ -1205,8 +1311,13 @@ fn platform(live: &Path) -> J {
 /// and under `detail` what is pi-rukas's own: what the host follows and the
 /// commit it names, the clone's commit and the instance layer against
 /// sandbox.Dockerfile. Null on a host with no pi-rukas.
-fn harness(live: &Path) -> J {
-    match read(&live.join(Live::Rukas.name())) {
+///
+/// Beside it whether it was read: an image or a followed commit that did not
+/// answer makes `behind` false, which nobody found.
+fn harness(live: &Path) -> (J, bool) {
+    let file = live.join(Live::Rukas.name());
+    let is_there = is_there(&file);
+    let check = match read(&file) {
         Some(r @ J::Obj(_)) if matches!(r.get("behind"), J::Bool(_)) => obj(vec![
             ("name", J::str("pi-rukas")),
             ("version", r.get("imageVersion").clone()),
@@ -1230,7 +1341,16 @@ fn harness(live: &Path) -> J {
             ),
         ]),
         _ => J::Null,
-    }
+    };
+    let detail = check.get("detail");
+    let is_read = match &check {
+        J::Null => !is_there,
+        _ => {
+            detail.get("follow").is_null()
+                || !(check.get("image").is_null() || detail.get("target").is_null())
+        }
+    };
+    (check, is_read)
 }
 
 /// `{version}` of the program that manages this factory, with the `name`
@@ -1405,12 +1525,18 @@ fn host_message_line(list: &[host_message::Message]) -> Option<String> {
 
 /// The slice as the last poll left it, when that poll is young enough. The
 /// keys are tehas-core's: the dispatcher writes the file through `hold::Report`,
-/// so a key named here is a key that type declares.
-fn slice(live: &Path, now: i64) -> J {
-    let d = poll_file(&live.join(Live::Dispatch.name()));
-    let young = age_of(d.get(hold::KEY_TIME), now).is_some_and(|a| a < POLL_MAX_AGE);
-    if !matches!(d, J::Obj(_)) || d.get(hold::KEY_WHY).as_str().is_none() || !young {
-        return J::Null;
+/// so a key named here is a key that type declares. Beside it whether the file
+/// was read, as an old one and none are.
+fn slice(live: &Path, now: i64) -> (J, bool) {
+    let file = live.join(Live::Dispatch.name());
+    let is_there = is_there(&file);
+    let d = poll_file(&file);
+    let age = age_of(d.get(hold::KEY_TIME), now);
+    let Some(age) = age.filter(|_| d.get(hold::KEY_WHY).as_str().is_some()) else {
+        return (J::Null, !is_there);
+    };
+    if age >= POLL_MAX_AGE {
+        return (J::Null, true);
     }
     let mut f = get_fields(
         &d,
@@ -1442,7 +1568,7 @@ fn slice(live: &Path, now: i64) -> J {
     if !held.is_empty() {
         f.push((hold::KEY_HELD.to_string(), J::Arr(held)));
     }
-    J::Obj(f)
+    (J::Obj(f), true)
 }
 
 /// The ready issues the poll held one by one, each as `hold::Held` writes it.
@@ -1502,12 +1628,18 @@ fn all_held(slice: &J, queue: &J) -> Option<String> {
     ))
 }
 
-/// The demand as the last poll left it, when that poll is young enough.
-fn demand(live: &Path, now: i64) -> J {
-    let d = snapshot(&live.join(Live::Demand.name()));
-    let young = age_of(d.get("time"), now).is_some_and(|a| a < POLL_MAX_AGE);
-    if !matches!(d, J::Obj(_)) || !matches!(d.get("waiting"), J::Num(_)) || !young {
-        return J::Null;
+/// The demand as the last poll left it, when that poll is young enough. Beside
+/// it whether the file was read, as an old one and none are.
+fn demand(live: &Path, now: i64) -> (J, bool) {
+    let file = live.join(Live::Demand.name());
+    let is_there = is_there(&file);
+    let d = snapshot(&file);
+    let age = age_of(d.get("time"), now);
+    let Some(age) = age.filter(|_| matches!(d.get("waiting"), J::Num(_))) else {
+        return (J::Null, !is_there);
+    };
+    if age >= POLL_MAX_AGE {
+        return (J::Null, true);
     }
     let mut f = get_fields(&d, &["time", "waiting"]);
     if let J::Str(_) = d.get("oldest") {
@@ -1519,7 +1651,7 @@ fn demand(live: &Path, now: i64) -> J {
     if let Some(alone) = label_alone(d.get("labelAlone")) {
         f.push(("labelAlone".to_string(), alone));
     }
-    J::Obj(f)
+    (J::Obj(f), true)
 }
 
 /// The most issue numbers `labelAlone` carries, as the dispatcher bounds it.
@@ -1633,13 +1765,25 @@ fn pause_flag(home: &Path) -> J {
     }
 }
 
-/// The failed tehas units, from what systemctl printed. No `--units` is null:
-/// systemd did not answer, which is not the same as none having failed.
+/// The units that are started for one piece of work, by the front of their names:
+/// a cycle, and one fetch of the MCP server's checkout. systemd keeps one that
+/// ended with another status than 0 as failed, and that is no fault of a host: a
+/// cycle's end is told on its issue, and nobody starts it by hand. A planning turn
+/// and the index run leave no unit behind.
+const OF_ONE_PIECE_OF_WORK: [&str; 2] = ["tehas-cycle@", "tehas-mcp-fetch@"];
+
+/// The failed units that stand on this host, from what systemctl printed. No
+/// `--units` is null: systemd did not answer, which is not the same as none having
+/// failed.
 fn units(text: &str) -> J {
+    let stands = |unit: &&str| {
+        let of_work = |front: &&str| unit.starts_with(*front);
+        unit.starts_with("tehas-") && !OF_ONE_PIECE_OF_WORK.iter().any(of_work)
+    };
     J::Arr(
         text.split('\n')
             .map(|l| l.split(' ').next().unwrap_or(""))
-            .filter(|u| u.starts_with("tehas-"))
+            .filter(stands)
             .map(J::str)
             .collect(),
     )
@@ -1933,6 +2077,56 @@ fn order(home: &Path) -> J {
     J::parse(&r.json()).unwrap_or_else(|| obj(vec![("state", J::Str("unreadable".to_string()))]))
 }
 
+/// The view the store publishes (`live/running.json`).
+struct View {
+    running: J,
+    last: J,
+    /// Whether it says which cycles run. If not, `running` holds what could
+    /// be read of it, and an empty one is not none.
+    is_read: bool,
+}
+
+impl View {
+    fn of(live: &Path) -> View {
+        let view = snapshot(&live.join(Live::Running.name()));
+        let has_issue = |c: &J| matches!(c.get("issue"), J::Num(n) if n.parse::<u64>().is_ok());
+        // The view tehas work writes, or the one object an earlier version wrote.
+        let (running, last, is_read) = match &view {
+            J::Obj(o) if o.iter().any(|(k, _)| k == "cycles") => {
+                let cycles = view.get("cycles");
+                (
+                    cycles.or(&J::Arr(vec![])).clone(),
+                    view.get("last").clone(),
+                    matches!(cycles, J::Arr(rows) if rows.iter().all(has_issue)),
+                )
+            }
+            J::Obj(_) if view.get("running").is_true() => {
+                (J::Arr(vec![view.clone()]), J::Null, has_issue(&view))
+            }
+            J::Obj(_) if has_issue(&view) => (J::Arr(vec![]), view.clone(), true),
+            _ => (J::Arr(vec![]), J::Null, false),
+        };
+        View {
+            running,
+            last,
+            is_read,
+        }
+    }
+}
+
+/// Whether the queue snapshot has the four lists that are counted, and the
+/// time they were read.
+fn is_counted(queue: &J, at: &J) -> bool {
+    let lists = [
+        queue_lists::QUEUED,
+        queue_lists::RUNNING,
+        queue_lists::AWAITING,
+        queue_lists::STOPPED,
+    ];
+    at.as_str().and_then(time::from_iso_jq).is_some()
+        && lists.iter().all(|k| matches!(queue.get(k), J::Arr(_)))
+}
+
 fn report(home: &Path, g: &Given, now: i64) -> J {
     let live = Home::new(home).live_dir();
     let endings = match read(&live.join(Live::Endings.name())) {
@@ -1940,18 +2134,24 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         _ => J::Arr(vec![]),
     };
     let queue = snapshot(&live.join(Live::Status.name()));
-    let view = snapshot(&live.join(Live::Running.name()));
+    let View {
+        running,
+        last,
+        is_read: is_view_read,
+    } = View::of(&live);
+    let is_view_read = is_view_read && !g.old_views;
     let disk = disk(&live, now);
     let platform = platform(&live);
-    let harness = harness(&live);
-    let slice = slice(&live, now);
-    let demand = demand(&live, now);
+    let (harness, is_harness_read) = harness(&live);
+    let (slice, is_poll_read) = slice(&live, now);
+    let (demand, is_demand_read) = demand(&live, now);
     let epics = epics(&live, now);
     let sessions = g.sessions.as_deref().and_then(J::parse).unwrap_or(J::Null);
     let plans = plans(home, &sessions);
     let limit = limit(home, now);
     let order = order(home);
     let manager_check = manager(g.manager.as_deref(), g.manager_name.as_deref());
+    let is_manager_read = manager_check.is_some();
     let (test_check, test_line) = test_features(g.test_features.as_ref()).unzip();
     // The host's own record of a sandbox that cannot push: what the poll holds
     // starts on, and what a person has to fix.
@@ -1986,6 +2186,9 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let ticket_lists = (mcp.get("on").is_true() && !mcp_silent)
         .then(|| ticket_lists_line(home, now))
         .flatten();
+    // It warns and never fails: the factory works without its readers.
+    let (read_interface, read_line) = g.read.clone().unzip();
+    let read_line = read_line.flatten();
     // The cleaner's record of its last upkeep, which is what makes the backup.
     let upkeep = match read(&Home::new(home).state(State::Upkeep)) {
         Some(u) if matches!(u.get("ok"), J::Bool(_)) => obj(vec![
@@ -2004,16 +2207,6 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         _ => J::Null,
     };
 
-    // The view tehas work writes, or the one object an earlier version wrote.
-    let (running, last) = match &view {
-        J::Obj(o) if o.iter().any(|(k, _)| k == "cycles") => (
-            view.get("cycles").or(&J::Arr(vec![])).clone(),
-            view.get("last").clone(),
-        ),
-        J::Obj(_) if view.get("running").is_true() => (J::Arr(vec![view.clone()]), J::Null),
-        J::Obj(_) => (J::Arr(vec![]), view.clone()),
-        _ => (J::Arr(vec![]), J::Null),
-    };
     let zero = J::num(0.0);
     let started_since = running.items().iter().any(|c| {
         // A cycle of no known start is running now.
@@ -2073,6 +2266,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     };
     let queue_age = (!queue.is_null())
         .then(|| now - queue_at.as_str().and_then(time::from_iso_jq).unwrap_or(0));
+    let is_queue_read = is_counted(&queue, queue_at);
     let github = adapter_fails::recent(home, now);
     let github_out = github.outage();
     let no_start = !slice.is_null()
@@ -2108,6 +2302,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let status = if queue.is_null() || failed || (push_line.is_some() && !paused) {
         "fail"
     } else if old_queue
+        || !is_view_read
         || message_line.is_some()
         || messages_unreadable
         || paused
@@ -2123,6 +2318,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         || over_budget
         || !unlinked.is_empty()
         || mcp_silent
+        || read_line.is_some()
         || ticket_lists.is_some()
         || github_out
         || held_line.is_some()
@@ -2133,7 +2329,9 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         "pass"
     };
 
+    let mut is_output_read = true;
     let output = if queue.is_null() {
+        is_output_read = false;
         "No queue snapshot yet: the dispatcher has not written one.".to_string()
     } else if let Some(line) = push_line.filter(|_| !paused) {
         // A sandbox that cannot push is the host's own fault and the wider thing
@@ -2141,6 +2339,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         // pause is the operator's deliberate word and stands above it.
         format!("The sandbox cannot push: {line}. The install of the adapter's app needs Contents write on the product repository.")
     } else if failed {
+        is_output_read = is_view_read;
         format!(
             "The last cycle failed: #{} ended as {}.",
             last.get("issue").text(),
@@ -2151,6 +2350,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     } else if github.unknown_query {
         "Industry does not know a question of this release: update industry first.".to_string()
     } else if old_queue {
+        is_output_read = is_queue_read;
         format!(
             "The queue snapshot is {} old: {}.",
             ago(&J::num(queue_age.unwrap_or(0) as f64)),
@@ -2260,6 +2460,8 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
             "The MCP server does not answer: {}.",
             mcp.get("reason").text()
         )
+    } else if let Some(line) = read_line {
+        format!("The read interface: {line}.")
     } else if messages_unreadable {
         format!("The host messages cannot be read: {HOST_MESSAGES_FILE}")
     } else if !unlinked.is_empty() {
@@ -2277,19 +2479,25 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         )
     } else if let Some(line) = test_line {
         line
-    } else if let Some(line) = refused_line {
-        line
-    } else if !running.is_empty() {
-        let issues: Vec<String> = running
-            .items()
-            .iter()
-            .map(|c| format!("#{}", c.get("issue").text()))
-            .collect();
-        format!("Working on {}.", issues.join(", "))
-    } else if let Some(line) = held_line {
-        line
+    } else if !is_view_read {
+        "Which cycles run could not be read, so one may be running: live/running.json is missing or broken, or the state store was busy. The next run looks again.".to_string()
     } else {
-        "Idle, taking work.".to_string()
+        // What is left to say rests on the last poll.
+        is_output_read = is_poll_read;
+        if let Some(line) = refused_line {
+            line
+        } else if !running.is_empty() {
+            let issues: Vec<String> = running
+                .items()
+                .iter()
+                .map(|c| format!("#{}", c.get("issue").text()))
+                .collect();
+            format!("Working on {}.", issues.join(", "))
+        } else if let Some(line) = held_line {
+            line
+        } else {
+            "Idle, taking work.".to_string()
+        }
     };
 
     let count = |k: &str| J::num(queue.get(k).len() as f64);
@@ -2399,6 +2607,10 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     if !push_fault.is_null() {
         checks.push(("pushFault", push_fault));
     }
+    // Only where a run looked at it.
+    if let Some(r) = read_interface {
+        checks.push(("read", r));
+    }
     if let Some(i) = manager_check {
         checks.push(("manager", i));
     }
@@ -2411,6 +2623,25 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     if let Some(installed) = g.adapter {
         checks.push(("adapter", adapter_check(installed, &github)));
     }
+    let is_managed = [&g.manager, &g.manager_name]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.is_empty());
+    let unread: Unread = [
+        (Field::Output, is_output_read),
+        (Field::Queue, is_queue_read),
+        (Field::Cycles, is_view_read),
+        (Field::Demand, is_demand_read),
+        (Field::Harness, is_harness_read),
+        (Field::Manager, is_manager_read || !is_managed),
+    ]
+    .into_iter()
+    .filter_map(|(field, is_read)| (!is_read).then_some(field))
+    .collect();
+    // An empty list too: without the key a reader cannot tell a factory that
+    // read all from one that does not say.
+    let names = serde_json::to_string(&unread).expect("names serialise");
+    checks.push((unread::KEY, J::parse(&names).expect("a list of names")));
     // TEHAS_READ_ONLY (#608): said only when on, so a health file of any
     // other instance is as it was.
     if tehas_core::read_only::on() {
@@ -2434,7 +2665,7 @@ mod tests {
 
     struct Home(TestDir);
 
-    /// A home with a fresh queue snapshot and nothing else.
+    /// A home with a fresh queue snapshot, no cycle and nothing else.
     fn home(name: &str) -> Home {
         let dir = TestDir::new(&format!("health-{name}"));
         let h = Home(dir);
@@ -2444,6 +2675,7 @@ mod tests {
             Live::Status,
             r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":[1,2],"running":[3],"awaiting":[],"stopped":[]}"#,
         );
+        h.write(Live::Running, r#"{"cycles":[],"last":null}"#);
         h
     }
 
@@ -2491,6 +2723,15 @@ mod tests {
 
         fn report(&self, g: &Given) -> J {
             report(&self.0, g, NOW)
+        }
+    }
+
+    /// A read server that answers and hides all that it should.
+    fn well() -> Served {
+        Served {
+            installed: true,
+            silent: None,
+            unmasked: None,
         }
     }
 
@@ -2604,6 +2845,130 @@ mod tests {
         }
         fs::remove_file(h.at().live(Live::Epics)).unwrap();
         assert_eq!(h.report(&Given::default()).get("status").text(), "pass");
+    }
+
+    // Harm: whoever reads the file takes what nobody could read for none.
+    #[test]
+    fn a_source_that_was_not_read_is_named_beside_what_stands_for_it() {
+        let h = home("unread");
+        let none = r#"{"cycles":[],"last":null}"#;
+        h.write(Live::Running, none);
+        let names = |h: &Home, g: &Given| h.report(g).at(&["checks", "unknown"]).dump();
+        let is_whole = |h: &Home| {
+            let r = h.report(&Given::default());
+            assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
+            assert_eq!(names(h, &Given::default()), "[]");
+        };
+        is_whole(&h);
+        let t = "2026-10-17T14:00:00Z";
+        let cases = |file: Live, want: &str, broken: &[&str], whole: &[&str]| {
+            let was = fs::read_to_string(h.at().live(file)).ok();
+            for text in broken {
+                h.write(file, text);
+                assert_eq!(names(&h, &Given::default()), want, "{text}");
+                if file == Live::Running {
+                    let (status, output) = said(&h.report(&Given::default()));
+                    assert_eq!(status, "warn", "{text}");
+                    assert!(output.contains("could not be read"), "{output}");
+                }
+            }
+            for text in whole {
+                h.write(file, text);
+                assert_eq!(names(&h, &Given::default()), "[]", "{text}");
+            }
+            fs::remove_file(h.at().live(file)).unwrap();
+            let is_none = names(&h, &Given::default()) == "[]";
+            if let Some(was) = was {
+                h.write(file, &was);
+            }
+            is_whole(&h);
+            is_none
+        };
+        let odd = ["", "{\"cycles\": [", "5", "[7]", "null", "{}"];
+        let with = |more: &[&'static str]| [odd.as_slice(), more].concat();
+        let is_none = cases(
+            Live::Running,
+            r#"["cycles"]"#,
+            &with(&[
+                r#"{"cycles":null}"#,
+                r#"{"cycles":5}"#,
+                r#"{"cycles":{}}"#,
+                r#"{"cycles":[7]}"#,
+                r#"{"cycles":[{"running":true}]}"#,
+                r#"{"running":true}"#,
+            ]),
+            &[
+                r#"{"cycles":[{"issue":8,"running":true,"startedAt":300}],"last":null}"#,
+                r#"{"issue":8,"running":true,"startedAt":300}"#,
+                r#"{"issue":8,"running":false,"status":"merged"}"#,
+            ],
+        );
+        assert!(!is_none, "every run publishes the view first");
+        let is_none = cases(Live::Status, r#"["output","queue"]"#, &odd, &[]);
+        assert!(!is_none);
+        // A first read of the queue that failed has no lists to keep.
+        cases(
+            Live::Status,
+            r#"["queue"]"#,
+            &[
+                r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":5,"running":[],"awaiting":[],"stopped":[]}"#,
+                r#"{"generatedAt":"2026-10-17T14:00:10Z","queued":[],"running":[],"awaiting":[]}"#,
+            ],
+            &[],
+        );
+        cases(
+            Live::Status,
+            r#"["output","queue"]"#,
+            &[r#"{"generatedAt":"2026-10-17T14:00:10Z","stale":["queue"]}"#],
+            &[],
+        );
+        let demand = |time: &str| format!(r#"{{"time":"{time}","waiting":3}}"#);
+        let is_none = cases(
+            Live::Demand,
+            r#"["demand"]"#,
+            &with(&[
+                r#"{"waiting":3}"#,
+                r#"{"time":"2026-10-17T14:00:00Z","waiting":"3"}"#,
+            ]),
+            &[&demand(t), &demand("2026-10-17T13:00:00Z")],
+        );
+        assert!(is_none, "the last poll wrote nothing");
+        let poll = |time: &str| format!(r#"{{"time":"{time}","why":"","hold":""}}"#);
+        let is_none = cases(
+            Live::Dispatch,
+            r#"["output"]"#,
+            &with(&[r#"{"why":""}"#, r#"{"time":"2026-10-17T14:00:00Z"}"#]),
+            &[&poll(t), &poll("2026-10-17T13:00:00Z")],
+        );
+        assert!(is_none, "no poll got that far");
+        let is_none = cases(
+            Live::Rukas,
+            r#"["harness"]"#,
+            &with(&[
+                r#"{"follow":"release","target":null,"imageName":"a","image":"b","behind":false}"#,
+                r#"{"follow":"release","target":"b","imageName":null,"image":null,"behind":false}"#,
+            ]),
+            &[
+                r#"{"follow":"release","target":"b","imageName":"a","image":"b","behind":false}"#,
+                r#"{"follow":null,"target":null,"imageName":null,"image":null,"behind":false}"#,
+            ],
+        );
+        assert!(is_none, "a host with no harness");
+        let managed = |version: &str, name: &str| {
+            let given = |v: &str| (v != "-").then(|| v.to_string());
+            let g = Given {
+                manager: given(version),
+                manager_name: given(name),
+                ..Given::default()
+            };
+            names(&h, &g)
+        };
+        for (version, name) in [("v0.9", "-"), ("v0.9", "industry"), ("-", "industry")] {
+            assert_eq!(managed(version, name), r#"["manager"]"#);
+        }
+        for (version, name) in [("-", "-"), ("", ""), ("v0.9.0", "-"), ("v0.9.0", "a")] {
+            assert_eq!(managed(version, name), "[]");
+        }
     }
 
     #[test]
@@ -3299,7 +3664,10 @@ mod tests {
         let h = home("units");
         let g = Given {
             units: Some(
-                "tehas-dispatch.path loaded failed failed Dispatch\nother.service x\n".into(),
+                "tehas-cycle@7.service loaded failed failed Cycle\n\
+                 tehas-dispatch.path loaded failed failed Dispatch\n\
+                 tehas-mcp-fetch@3-9-1000.service loaded failed failed Fetch\nother.service x\n"
+                    .into(),
             ),
             ..Given::default()
         };
@@ -3311,6 +3679,14 @@ mod tests {
             h.report(&g).at(&["checks", "units"]).dump(),
             r#"["tehas-dispatch.path"]"#
         );
+        // Ended cycles alone are nothing to tell.
+        let ended = "tehas-cycle@7.service loaded failed failed Cycle\n";
+        let g = Given {
+            units: Some(ended.into()),
+            ..Given::default()
+        };
+        assert_eq!(h.report(&g).at(&["checks", "units"]).dump(), "[]");
+        assert_eq!(said(&h.report(&g)).0, "pass");
         // An empty text is a read that found nothing: an empty list, no warning.
         let g = Given {
             units: Some(String::new()),
@@ -3600,6 +3976,7 @@ mod tests {
             Live::Status,
             r#"{"generatedAt":"2026-10-17T13:59:30Z","queued":[],"running":[],"awaiting":[],"stopped":[]}"#,
         );
+        h.write(Live::Running, r#"{"cycles":[],"last":null}"#);
         let r = report(
             &h.0,
             &Given {
@@ -3616,13 +3993,16 @@ mod tests {
             },
             NOW - 40,
         );
-        let path = {
-            let dir = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../test/fixtures/status-json"
-            );
-            std::path::Path::new(dir).join("lab.health.json")
-        };
+        is_fixture("lab.health.json", &r);
+    }
+
+    /// `r` is the health file `name` that the status samples are made of. With
+    /// TEHAS_SAMPLES_WRITE it is written there.
+    fn is_fixture(name: &str, r: &J) {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/status-json"
+        );
         if std::env::var_os("TEHAS_SAMPLES_WRITE").is_some_and(|v| !v.is_empty()) {
             // The same jq pass the status samples beside it go through.
             let mut child = std::process::Command::new("jq")
@@ -3639,14 +4019,43 @@ mod tests {
                 .expect("the report reaches jq");
             let out = child.wait_with_output().expect("jq answers");
             assert!(out.status.success(), "jq refused the report");
-            fs::write(&path, out.stdout).expect("the fixture is written");
+            fs::write(Path::new(dir).join(name), out.stdout).expect("the fixture is written");
         }
-        let want = fixture("lab.health.json");
         assert_eq!(
-            J::parse(&want).expect("the fixture reads").dump(),
+            J::parse(&fixture(name)).expect("the fixture reads").dump(),
             r.dump(),
-            "lab.health.json: the report makes another object; write it again with TEHAS_SAMPLES_WRITE=1"
+            "{name}: the report makes another object; write it again with TEHAS_SAMPLES_WRITE=1"
         );
+    }
+
+    /// The health files of a cycle that has begun and not reported yet, and of
+    /// a run that could not publish the views, so that the cycles are those of
+    /// the run before. The rows are as the store's `publish` writes them.
+    #[test]
+    fn the_health_fixtures_of_running_cycles_are_reports() {
+        let begun = r#""startedAt":1792245575,"step":"starting","statusText":"""#;
+        let heard = r#""startedAt":1792236000,"updatedAt":1792245480,"step":"review","statusText":"Reviewing the change.""#;
+        for (name, row, old_views) in [
+            ("starting.health.json", begun, false),
+            ("cycles-unread.health.json", heard, true),
+        ] {
+            let h = home("running-fixture");
+            h.write(
+                Live::Status,
+                r#"{"generatedAt":"2026-10-17T13:59:30Z","queued":[],"running":[{"number":12}],"awaiting":[],"stopped":[]}"#,
+            );
+            h.write(
+                Live::Running,
+                &format!(
+                    r#"{{"cycles":[{{"issue":12,"running":true,"status":"running",{row},"console":"console-12.txt","attempt":3,"how":"approved","by":"alice"}}],"last":null}}"#
+                ),
+            );
+            let given = Given {
+                old_views,
+                ..Given::default()
+            };
+            is_fixture(name, &report(&h.0, &given, NOW - 40));
+        }
     }
 
     #[test]
@@ -3853,6 +4262,243 @@ mod tests {
             h.report(&Given::default()).at(&["checks", "poll_cost"]),
             &J::Null
         );
+    }
+
+    /// The harm: a person is called to a factory whose work is not broken.
+    /// `fail` is what `tehas status` ends 3 for.
+    #[test]
+    fn a_certificate_near_its_end_or_past_it_warns_and_never_fails() {
+        const DAY: i64 = 86_400;
+        let h = home("read-cert");
+        let root = h.at().root().to_path_buf();
+        let at = |now: i64| {
+            // The server runs, and wrote the time a moment ago.
+            crate::read_cert::run_at(&root, now);
+            let r = h.report(&Given {
+                read: Some(read_check(&root, true, now, || true, well)),
+                ..Given::default()
+            });
+            (said(&r), r.at(&["checks", "read"]).dump())
+        };
+        let (none, check) = at(NOW);
+        assert_eq!(none.0, "warn");
+        assert_eq!(
+            check,
+            r#"{"on":true,"installed":true,"answers":true,"reason":"there is no certificate: run tehas read-cert make"}"#
+        );
+        crate::read_cert::plant(&root, NOW);
+        let ((status, line), check) = at(NOW + 72 * DAY - 1);
+        assert_eq!(status, "pass", "{line}");
+        assert_eq!(
+            check,
+            r#"{"on":true,"installed":true,"answers":true,"ends":"2027-01-15T14:00:20Z"}"#
+        );
+        let ends = "2027-01-15T14:00:20Z";
+        assert_eq!(
+            at(NOW + 72 * DAY).0,
+            (
+                "warn".into(),
+                format!("The read interface: the certificate ends at {ends}: renew it (tehas help read-cert).")
+            ),
+            "a fifth of the life is left"
+        );
+        assert_eq!(
+            at(NOW + 90 * DAY).0,
+            (
+                "warn".into(),
+                format!("The read interface: the certificate ended at {ends} and readers refuse it: renew it (tehas help read-cert).")
+            )
+        );
+        // Off: nothing is looked at.
+        let off = Given {
+            read: Some(read_check(&root, false, NOW + 90 * DAY, || true, well)),
+            ..Given::default()
+        };
+        let r = h.report(&off);
+        assert_eq!(r.at(&["checks", "read"]).dump(), r#"{"on":false}"#);
+        assert_eq!(said(&r).0, "pass");
+    }
+
+    /// The harm: the port is open though the setting is off, and nothing says so.
+    #[test]
+    fn a_server_that_listens_with_the_setting_off_warns() {
+        let h = home("read-off");
+        let short = tehas_core::testdir::TestDir::short();
+        let at = tehas_core::home::Home::new(short.path());
+        let folder = at.socket_dir(tehas_core::home::Socket::ReadFront);
+        fs::create_dir_all(&folder).unwrap();
+        let door = folder.join(tehas_core::read_front::SOCKET);
+        let listener = std::os::unix::net::UnixListener::bind(&door).unwrap();
+        let off = || read_check(short.path(), false, NOW, || true, well);
+        let (check, why) = off();
+        assert_eq!(check.at(&["on"]), &J::Bool(false));
+        assert_eq!(check.at(&["reason"]), &J::Str(READ_STILL_OPEN.to_string()));
+        let r = h.report(&Given {
+            read: Some((check, why)),
+            ..Given::default()
+        });
+        let (status, line) = said(&r);
+        assert_eq!(status, "warn");
+        assert!(line.contains("TEHAS_READ_SERVER is off"), "{line}");
+        // The name of the socket that an ended one left is no server.
+        drop(listener);
+        assert!(door.exists());
+        let (check, why) = off();
+        assert_eq!((check.dump().as_str(), why), (r#"{"on":false}"#, None));
+    }
+
+    /// The harm: every key is refused and nobody is told why, or a program
+    /// that reads the file has to find it in a sentence.
+    #[test]
+    fn closed_keys_warn_with_their_word_and_step() {
+        let h = home("read-closed");
+        let root = h.at().root().to_path_buf();
+        crate::read_cert::plant(&root, NOW);
+        crate::read_key::plant_closed(&root);
+        let (check, why) = read_check(&root, true, NOW, || true, well);
+        let why = why.unwrap();
+        assert!(why.starts_with("no key opens anything: "), "{why}");
+        assert_eq!(
+            check.at(&["closed"]).dump(),
+            r#"{"word":"log-lost","step":"tehas read-key remove --all"}"#
+        );
+        assert_eq!(check.at(&["reason"]), &J::str(why.as_str()));
+        let r = h.report(&Given {
+            read: Some((check, Some(why))),
+            ..Given::default()
+        });
+        assert_eq!(said(&r).0, "warn");
+        // The certificate's own reason is told beside it.
+        crate::read_cert::run_at(&root, NOW + 90 * 86_400);
+        let (_, both) = read_check(&root, true, NOW + 90 * 86_400, || true, well);
+        let both = both.unwrap();
+        assert!(both.contains("no key opens") && both.contains("; the certificate ended"));
+    }
+
+    /// The harm: the server is down, or shows a secret that was added since its start,
+    /// and the health file says that all is well.
+    #[test]
+    fn a_read_server_that_is_silent_or_hides_too_little_warns() {
+        let h = home("read-silent");
+        let root = h.at().root().to_path_buf();
+        let some = |why: &str| Some(why.to_string());
+        let bad = |installed: bool| Served {
+            installed,
+            silent: some("it is silent"),
+            unmasked: some("env changed"),
+        };
+        // Without a certificate no server can be known, and that has its own reason.
+        let (check, why) = read_check(&root, true, NOW, || true, || bad(true));
+        assert_eq!(check.at(&["answers"]), &J::Bool(false));
+        assert!(!why.unwrap().contains("silent"));
+        crate::read_cert::plant(&root, NOW);
+        for installed in [true, false] {
+            let (check, why) = read_check(&root, true, NOW, || true, || bad(installed));
+            assert_eq!(why, some("it is silent; env changed"));
+            assert_eq!(check.at(&["installed"]), &J::Bool(installed));
+            assert_eq!(check.at(&["answers"]), &J::Bool(false));
+            let r = h.report(&Given {
+                read: Some((check, why)),
+                ..Given::default()
+            });
+            assert_eq!(said(&r).0, "warn");
+        }
+        // The port is shut for a reason that is said.
+        let (_, why) = read_check(&root, true, NOW, || false, || bad(true));
+        let why = why.unwrap();
+        assert!(
+            why.starts_with("the port stays shut") && !why.contains("silent"),
+            "{why}"
+        );
+        // A program that is not there is said also beside another reason.
+        fs::remove_file(root.join("read/current.pem")).unwrap();
+        let (_, why) = read_check(&root, true, NOW, || true, || bad(false));
+        let why = why.unwrap();
+        assert!(
+            why.starts_with("it is silent; there is no certificate"),
+            "{why}"
+        );
+    }
+
+    /// The harm: no log can be read, and the health file says that all is well.
+    #[test]
+    fn a_kept_log_that_cannot_be_written_warns_while_a_server_runs() {
+        let h = home("read-log");
+        let short = tehas_core::testdir::TestDir::short();
+        let at = tehas_core::home::Home::new(short.path());
+        crate::read_cert::plant(short.path(), NOW);
+        let problem = || Some("no log is given".to_string());
+        crate::read_serve::keeper::note(&at, NOW, problem());
+        let why = || read_check(short.path(), true, NOW, || true, well);
+        assert_eq!(why().1, None, "no server runs");
+        let folder = at.socket_dir(tehas_core::home::Socket::ReadFront);
+        fs::create_dir_all(&folder).unwrap();
+        let door = folder.join(tehas_core::read_front::SOCKET);
+        let _listener = std::os::unix::net::UnixListener::bind(&door).unwrap();
+        let (check, said_why) = why();
+        assert_eq!(said_why, problem());
+        assert_eq!(check.at(&["reason"]), &J::str("no log is given"));
+        let r = h.report(&Given {
+            read: Some((check, said_why)),
+            ..Given::default()
+        });
+        assert_eq!(said(&r).0, "warn");
+        crate::read_serve::keeper::note(&at, NOW, None);
+        assert_eq!(why().1, None);
+    }
+
+    /// The harm: the port is shut after a restore, and the health file says that
+    /// all is well. The words are those with which the server ends.
+    #[test]
+    fn a_port_that_is_shut_for_an_old_state_warns_and_says_what_to_do() {
+        const HOUR: i64 = 3600;
+        let h = home("read-old");
+        let root = h.at().root().to_path_buf();
+        // Nothing was made yet, so nothing can be old.
+        assert_eq!(crate::read_cert::shut_port(&root, NOW, true), None);
+        crate::read_cert::plant(&root, NOW);
+        let said_at = |now: i64| read_check(&root, true, now, || true, well).1;
+        assert_eq!(said_at(NOW + HOUR), None);
+        for (now, why) in [
+            (NOW + HOUR + 1, "more than an hour ago"),
+            (NOW - 301, "which is still to come"),
+        ] {
+            let (check, reason) = read_check(&root, true, now, || true, well);
+            let reason = reason.unwrap();
+            assert!(reason.starts_with("the port stays shut: "), "{reason}");
+            for part in [why, "tehas read confirm", "tehas help read-cert"] {
+                assert!(reason.contains(part), "{part}: {reason}");
+            }
+            assert_eq!(check.at(&["reason"]), &J::str(reason.as_str()));
+            let r = h.report(&Given {
+                read: Some((check, Some(reason))),
+                ..Given::default()
+            });
+            assert_eq!(said(&r).0, "warn");
+        }
+    }
+
+    /// The harm: the port is shut until the clock is right, and the health file
+    /// says that all is well. The time of such a clock is compared with nothing.
+    #[test]
+    fn a_port_that_waits_for_the_clock_warns_and_says_so() {
+        let h = home("read-clock");
+        let root = h.at().root().to_path_buf();
+        crate::read_cert::plant(&root, NOW);
+        for now in [NOW, NOW + 7200, NOW - 301] {
+            let (check, reason) = read_check(&root, true, now, || false, well);
+            let reason = reason.unwrap();
+            assert_eq!(
+                reason,
+                "the port stays shut until the system says that its clock is synchronised (timedatectl)"
+            );
+            assert_eq!(check.at(&["reason"]), &J::str(reason.as_str()));
+            let r = h.report(&Given {
+                read: Some((check, Some(reason))),
+                ..Given::default()
+            });
+            assert_eq!(said(&r).0, "warn");
+        }
     }
 
     #[test]

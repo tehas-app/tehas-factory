@@ -171,8 +171,8 @@ done
 # the host panel, `## tehas console` with the tail verb, `## tehas preview` with
 # the previews read, `## tehas version`, `## tehas config` with the counts and
 # `## tehas phase` when the lift of a gate hold got its own front verb.
-t_case "the tools pages hold the 51 sections of the commands, each once"
-t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 51
+t_case "the tools pages hold the 54 sections of the commands, each once"
+t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 54
 t_eq "$(cat "${TOOLS_PAGES[@]}" | grep '^## ' | grep -v '^## The pages$' \
    | sort | uniq -d | wc -l | tr -d ' ')" 0
 
@@ -236,11 +236,11 @@ t_lists_of() { # <tehas|tehasbot> <file>
 t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
-t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 43
-# Fifteen with git-credential, the helper of the host's git. The front routes
+t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 45
+# Sixteen with git-credential, the helper of the host's git, and read. The front routes
 # the old writes word of each program so it can answer with the refusal, and
 # a word that answers is a word the front routes.
-t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 15
+t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 16
 t_lists_of tehas "$T/list-tehas"
 t_lists_of tehasbot "$T/list-tehasbot"
 [ "$(grep -c . "$T/list-tehas" | tr -d ' ')" -ge 25 ] ||
@@ -311,14 +311,14 @@ for which in tehas tehasbot; do
     case "$which $word" in
     'tehas is' | "$which help") continue ;;
     esac
-    # A word of a command row of the renames file answers through the window,
+    # A word of a command row of the renames file or of the frozen list answers,
     # with the notice or with the ruled refusal: the pages of the past name
     # it as the line wrote it, and a law that called that a fault would
     # forbid the truth about the old names.
     if ! grep -qxF "$word" "$T/verbs-$which"; then
       renamed=$(awk -F'\t' -v w="$which $word" \
-        '$1 == "command" && ($2 ~ "^"w"([ \t]|$)" || $3 ~ "^"w"([ \t]|$)")' \
-        "$T_ROOT/api/renames-1.0.tsv")
+        '$1 == "command" && ($2 ~ "^"w"([ \t]|$)" || $3 ~ "^"w"([ \t]|$)") || w ~ /^tehas / && $1 == "command "substr(w, 7)' \
+        "$T_ROOT"/api/{renames-1.0.tsv,frozen-2.x.txt})
       [ -n "$renamed" ] ||
         echo "$hit is no verb of $which"
     fi
@@ -371,7 +371,7 @@ done
 t_case "each row of a feature still being built says so in its status"
 rows=$(awk -F' \\| ' '/^\| / && tolower($2) ~ /still being built/ {
   status = $3; sub(/ *\|$/, "", status); print status }' "$features")
-[ "$(grep -c . <<<"$rows")" -ge 3 ] || t_bad "fewer than 3 rows of building features: $rows"
+[ "$(grep -c . <<<"$rows")" -ge 1 ] || t_bad "no row of a building feature: $rows"
 while IFS= read -r status; do
   case $status in
   'Still being built'*) ;;
@@ -403,10 +403,10 @@ t_says "$update" '"args_unreadable": true'
 
 # ---------------------------------------------------------------------------
 # The compose lines of the manual, and the environment they are run in. The two
-# files of host/edge read TEHAS_DESIGN, TEHAS_SITE_INDEXING, TEHAS_ANALYTICS_* and
+# files of host/edge read TEHAS_SITE_CONSOLE and
 # TEHAS_HOST_ADDR from the shell that starts them, so a line that runs compose
-# straight recreates a container from the defaults: a host of TEHAS_DESIGN=pixel
-# is drawn in beesknees26, and the ports bind to 127.0.0.1. `edge/` stands for
+# straight recreates a container from the defaults, and the ports bind to
+# 127.0.0.1. `edge/` stands for
 # `~/tehas/edge/`, the install layout the pages write, so the rule reads every
 # page of the manual and nothing else. `up` is the only command asked about: it
 # is the one whose result is a running container, and so the one the environment

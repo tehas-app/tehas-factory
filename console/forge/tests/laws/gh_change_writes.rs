@@ -7,6 +7,7 @@ use tehas_adapter_api::typed::encode;
 use tehas_core::testdir::TestDir;
 use tehas_forge_supervise::args::{retyped, Call as Went};
 use tehas_forge_supervise::merges::Kept;
+use tehas_forge_supervise::rules::{Merging, Why};
 use tehas_forge_supervise::wire::{self, Reply};
 use tehas_ports::fake::World;
 use tehas_ports::{
@@ -270,14 +271,22 @@ fn a_text_and_a_comment_are_each_one_write() {
 
 /// What no adapter or no list serves yet is refused with nothing asked.
 #[test]
-fn drafts_and_labels_are_refused_and_ask_nothing() {
+fn what_nothing_serves_yet_is_refused_and_asks_nothing() {
     let ready = "refused unsupported: the code host's adapter makes no pull request a draft or ready for review yet";
     let labels = "refused unsupported: no container's supervisor lets a pull request's labels be changed yet";
+    let required = "refused unsupported: no port says yet what a branch requires of a pull request";
     for (line, why) in [
         ("pr ready 7", ready),
         ("pr ready 7 --undo", ready),
         ("pr edit 7 --add-label x", labels),
         ("pr edit 7 --remove-label x", labels),
+        // What lean asks, from pi-rukas 2.2.1 on, for the checks a branch
+        // requires. It takes "no checks reported" for an answer.
+        ("api repos/{owner}/{repo}/branches/release%2F2.x", required),
+        (
+            "api repos/{owner}/{repo}/rules/branches/release%2F2.x?per_page=100",
+            required,
+        ),
     ] {
         let args: Vec<&str> = line.split(' ').collect();
         unasked(|sock| {
@@ -721,7 +730,7 @@ fn world() -> World {
         .named("acme/widget")
         .default_branch("trunk")
         .ticket(3, |t| t.title("The cycle's issue"))
-        .change(7, "fix/x", |c| c.title("Its change"))
+        .change(7, "lean/issue-3", |c| c.title("Its change"))
         .change(8, "theirs", |c| c.title("Closes #3").author("alice"))
 }
 
@@ -816,7 +825,7 @@ fn a_read_only_cycle_changes_no_change_and_says_so() {
     let world = world();
     world.push("fix/y", "work", "alice");
     let forge = Forge::read_only(&world);
-    let pin = world.head("fix/x").unwrap().as_str().to_string();
+    let pin = world.head("lean/issue-3").unwrap().as_str().to_string();
     let before = world.wrote().len();
     for line in [
         &[
@@ -840,13 +849,47 @@ fn a_read_only_cycle_changes_no_change_and_says_so() {
     assert_eq!(world.wrote().len(), before);
 }
 
+/// The same line where the cycle may not merge: it ends with 1, says who
+/// allows it, and nothing is merged.
+#[test]
+fn a_merge_the_factory_does_not_allow_says_who_does() {
+    let world = world();
+    let pin = world.head("lean/issue-3").unwrap();
+    let line = ["pr", "merge", "7", "--squash", "--match-head-commit"];
+    let line = [&line[..], &[pin.as_str()]].concat();
+    let before = world.wrote().len();
+    let into = |name| Merging::Into(tehas_ports::Branch::new(name).unwrap());
+    let set = "TEHAS_CYCLE_MERGE=1";
+    let file = ".pi/work.json";
+    for (merging, own, says, lacks) in [
+        (Merging::No(Why::MergeSetting), 7, set, file),
+        (Merging::No(Why::MergeFile), 7, file, set),
+        (Merging::No(Why::MergeBoth), 7, set, "nothing"),
+        (
+            into("other"),
+            7,
+            "into the branch it started from alone",
+            set,
+        ),
+        (into("trunk"), 8, "as this cycle's own pull request", set),
+    ] {
+        let forge = Forge::allowed(&world, merging, &[own]);
+        let (status, out, err) = run_gh(&forge.sock, &line);
+        assert_eq!((status, out.as_str()), (1, ""), "{err}");
+        assert!(err.contains("did not merge #7: "), "{err}");
+        assert!(err.contains(says) && !err.contains(lacks), "{err}");
+        assert!(!err.contains("may have been made"), "{err}");
+    }
+    assert_eq!(world.wrote().len(), before);
+}
+
 /// The line a container types where the factory's journal did not send the
 /// merge: it ends with 1, says why, and nothing is merged. One that was not
 /// recorded is never told as maybe made.
 #[test]
 fn a_merge_the_journal_did_not_send_says_why() {
     let world = world();
-    let pin = world.head("fix/x").unwrap();
+    let pin = world.head("lean/issue-3").unwrap();
     let line = ["pr", "merge", "7", "--squash", "--match-head-commit"];
     let line = [&line[..], &[pin.as_str()]].concat();
     for (kept, why) in [

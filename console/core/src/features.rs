@@ -366,16 +366,6 @@ pub fn adapter_left_out(tree: &Path) -> Option<&'static str> {
 }
 
 pub const FEATURES: &[Feature] = &[
-    Feature {
-        name: "lean",
-        stage: Stage::Building,
-        setting: "TEHAS_LEAN",
-        shape: Shape::Switch,
-        settings: &[],
-        since: "v1.0.0-alpha.3",
-        programs: &[],
-        units: &[],
-    },
     // docs/specs/2026-11-21-plugins.md: the gate's program and unit. A
     // release held it off; the release that lifted it turns it on with
     // TEHAS_PLUGIN.
@@ -434,6 +424,20 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
+    // Ships in 2.4, and on: the only driver since then. A line of
+    // `TEHAS_LEAN=off` is refused by the load, not by this registry. It
+    // stands after the three features 2.1 ships so that its word follows
+    // theirs at the end of `features`, which is only added to.
+    Feature {
+        name: "lean",
+        stage: Stage::Shipped,
+        setting: "TEHAS_LEAN",
+        shape: Shape::Switch,
+        settings: &[],
+        since: "v1.0.0-alpha.3",
+        programs: &[],
+        units: &[],
+    },
     // Work orders (#4290): the optional `workOrder` an industry gives a
     // cycle, on the events, status, history, export and the MCP answers.
     // 2.1 has the shape only: nothing fills the field yet, and the switch
@@ -479,6 +483,22 @@ pub const FEATURES: &[Feature] = &[
         shape: Shape::Switch,
         settings: &["TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_PLUGIN_ORIGINS_<NAME>"],
         since: "v2.1.0-beta.3",
+        programs: &[],
+        units: &[],
+    },
+    // The read interface of 2.4: plain JSON over HTTPS for programs that
+    // read a factory (docs/specs/2026-12-24-read-interface.md). Its switch
+    // is a host setting, as TEHAS_MCP is. Its program and its unit are always
+    // installed, as the MCP server's are, so the row names neither. The
+    // commands for its keys work without the switch, so that the keys can be
+    // made first.
+    Feature {
+        name: "read-interface",
+        stage: Stage::Shipped,
+        setting: "TEHAS_READ_SERVER",
+        shape: Shape::Switch,
+        settings: &[],
+        since: "v2.4.0-alpha.1",
         programs: &[],
         units: &[],
     },
@@ -1229,16 +1249,21 @@ mod tests {
             test_features_in(&vars(&[(TEST_VAR, " ")]), true, false),
             None
         );
-        // Plugins has lifted: naming it names no feature a release holds
-        // off, so only the building feature is listed.
+        // Plugins has lifted and lean ships in 2.4: naming either names no
+        // feature a release does not turn on, so only the building feature
+        // is listed.
         assert_eq!(
-            test_features_in(&vars(&[(TEST_VAR, "plugins nothing lean")]), true, false),
-            tested(true, false, true, &["lean"])
+            test_features_in(
+                &vars(&[(TEST_VAR, "plugins nothing lean work-orders")]),
+                true,
+                false
+            ),
+            tested(true, false, true, &["work-orders"])
         );
         // A release does not read it, and says what it names all the same.
         assert_eq!(
-            test_features_in(&vars(&[(TEST_VAR, "lean")]), false, false),
-            tested(false, false, true, &["lean"])
+            test_features_in(&vars(&[(TEST_VAR, "work-orders")]), false, false),
+            tested(false, false, true, &["work-orders"])
         );
         assert_eq!(
             test_features_in(&vars(&[(TEST_VAR, "nothing")]), true, false),
@@ -1292,12 +1317,12 @@ mod tests {
 
     #[test]
     fn a_lab_build_reads_the_test_variable_and_a_release_does_not() {
-        let get = vars(&[(TEST_VAR, "lean")]);
-        let lean = find("lean").unwrap();
-        assert!(usable_in(lean, &get, reads(false, Some("on"))));
-        assert!(usable_in(lean, &get, reads(true, None)));
-        assert!(!usable_in(lean, &get, reads(false, Some("off"))));
-        assert!(!usable_in(lean, &get, reads(false, None)));
+        let get = vars(&[(TEST_VAR, "work-orders")]);
+        let orders = find("work-orders").unwrap();
+        assert!(usable_in(orders, &get, reads(false, Some("on"))));
+        assert!(usable_in(orders, &get, reads(true, None)));
+        assert!(!usable_in(orders, &get, reads(false, Some("off"))));
+        assert!(!usable_in(orders, &get, reads(false, None)));
         // Plugins has lifted: a release turns it on without the variable.
         let plugins = find("plugins").unwrap();
         assert!(usable_in(plugins, &vars(&[]), false));
@@ -1312,6 +1337,12 @@ mod tests {
         }
     }
 
+    /// The row of a setting: of an instance, or of the host.
+    fn row_of(name: &str) -> Option<&'static crate::settings::rules::Setting> {
+        use crate::settings::rules::{HOST, TABLE};
+        TABLE.iter().chain(HOST).find(|s| s.name == name)
+    }
+
     #[test]
     fn every_feature_has_a_lower_case_word_and_a_tehas_switch() {
         let mut names: Vec<&str> = FEATURES.iter().map(|f| f.name).collect();
@@ -1321,10 +1352,8 @@ mod tests {
             assert!(f.setting.starts_with("TEHAS_"), "{}", f.setting);
             assert!(crate::version::is_tag(f.since), "{}", f.since);
             assert!(
-                crate::settings::rules::TABLE
-                    .iter()
-                    .any(|s| s.name == f.setting),
-                "{} has no row in the settings table",
+                row_of(f.setting).is_some(),
+                "{} has no row in a settings table",
                 f.setting
             );
         }
@@ -1336,7 +1365,6 @@ mod tests {
     #[test]
     fn a_building_setting_is_a_building_features_switch_or_own_setting() {
         for name in [
-            "TEHAS_LEAN",
             "TEHAS_WORK_ORDERS",
             "TEHAS_PLACEMENT",
             "TEHAS_ADAPTER_EGRESS",
@@ -1347,6 +1375,7 @@ mod tests {
         for name in [
             "TEHAS_REPO",
             "TEHAS_DRIVER",
+            "TEHAS_LEAN",
             "TEHAS_NOPE",
             "TEHAS_PLUGIN",
             "TEHAS_PLUGINS",
@@ -1361,17 +1390,19 @@ mod tests {
     }
 
     #[test]
-    fn lean_is_building_and_follows_its_switch_only_in_a_test() {
+    fn lean_ships_and_follows_its_switch_in_every_build() {
         let name = "lean";
-        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Building));
-        assert!(!shipped().contains(&name));
-        assert!(!on_in(name, &vars(&[("TEHAS_LEAN", "on")])));
-        let tested = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, name)]);
-        assert!(on_in(name, &tested));
-        assert_eq!(
-            refuse_building(&vars(&[("TEHAS_LEAN", "on")])),
-            Err("TEHAS_LEAN is on and lean is still being built in this release: set it to off or take the line out".to_string())
-        );
+        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Shipped));
+        assert!(shipped().contains(&name));
+        for value in ["on", "1"] {
+            assert!(on_in(name, &vars(&[("TEHAS_LEAN", value)])), "{value}");
+        }
+        for value in ["off", "0", ""] {
+            assert!(!on_in(name, &vars(&[("TEHAS_LEAN", value)])), "{value}");
+        }
+        // A shipped switch is no refusal, and the test variable names nothing.
+        assert_eq!(refuse_building(&vars(&[("TEHAS_LEAN", "on")])), Ok(()));
+        assert_eq!(refuse_building(&vars(&[])), Ok(()));
     }
 
     /// The reason a held shipped feature's switch is refused, without the
@@ -1389,13 +1420,54 @@ mod tests {
         }
     }
 
+    /// `.tehas/features.toml` is the standard's record of the features and
+    /// this registry is what tehas runs by: they name the same ones, in the
+    /// same state.
     #[test]
-    fn plugins_the_adapter_and_its_upstream_are_shipped_in_the_registrys_order() {
-        for name in ["plugins", "adapter", "adapter-upstream"] {
+    fn the_record_of_the_features_and_the_registry_agree() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tehas/features.toml");
+        let record: toml::Table = std::fs::read_to_string(file).unwrap().parse().unwrap();
+        let recorded: BTreeMap<&str, &str> = record["features"]
+            .as_table()
+            .unwrap()
+            .iter()
+            .map(|(name, f)| (name.as_str(), f["state"].as_str().unwrap()))
+            .collect();
+        let here: BTreeMap<&str, &str> = FEATURES
+            .iter()
+            .map(|f| match f.stage {
+                Stage::Building => (f.name, "building"),
+                Stage::Shipped => (f.name, "shipped"),
+            })
+            .collect();
+        assert_eq!(
+            recorded, here,
+            "write .tehas/jigs/specs/feature/<name>.toml, then tehas-jig apply"
+        );
+    }
+
+    #[test]
+    fn what_has_shipped_is_named_in_the_registrys_order() {
+        for name in [
+            "plugins",
+            "adapter",
+            "adapter-upstream",
+            "lean",
+            "read-interface",
+        ] {
             assert_eq!(find(name).map(|f| f.stage), Some(Stage::Shipped), "{name}");
             assert!(!building_setting(find(name).unwrap().setting), "{name}");
         }
-        assert_eq!(shipped(), ["plugins", "adapter", "adapter-upstream"]);
+        assert_eq!(
+            shipped(),
+            [
+                "plugins",
+                "adapter",
+                "adapter-upstream",
+                "lean",
+                "read-interface"
+            ]
+        );
         assert_eq!(find("adapter").unwrap().programs, ["tehas-adapter"]);
         assert_eq!(find("adapter").unwrap().units, &[] as &[&str]);
         for f in ["plugins", "adapter-upstream"] {
@@ -1969,8 +2041,6 @@ mod tests {
             egress.settings,
             ["TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_PLUGIN_ORIGINS_<NAME>"]
         );
-        // Registered last, so the keys of flags only grow at the end.
-        assert_eq!(FEATURES.last().map(|f| f.name), Some(name));
         // It installs nothing beside what is installed without it.
         let switched = vars(&[on, (TEST_VAR, name)]);
         assert_eq!(installs_in(&switched), installs_in(&vars(&[])));
@@ -2160,16 +2230,11 @@ mod tests {
     #[test]
     fn a_part_that_needs_a_feature_names_it_and_its_switch() {
         let what = "TEHAS_DRIVER=lean";
+        // Lean ships in 2.4: its switch says the word, test variable or not.
+        assert_eq!(needs("lean", what, &vars(&[("TEHAS_LEAN", "on")])), Ok(()));
+        assert_eq!(needs("lean", what, &vars(&[("TEHAS_LEAN", "1")])), Ok(()));
         assert_eq!(
-            needs("lean", what, &vars(&[("TEHAS_LEAN", "on")])),
-            Err("TEHAS_DRIVER=lean needs the feature lean, and lean is still being built in this release".to_string())
-        );
-        assert_eq!(
-            needs(
-                "lean",
-                what,
-                &vars(&[("TEHAS_LEAN", "off"), (TEST_VAR, "lean")])
-            ),
+            needs("lean", what, &vars(&[("TEHAS_LEAN", "off")])),
             Err("TEHAS_DRIVER=lean needs the feature lean: set TEHAS_LEAN=on".to_string())
         );
         let tested = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "lean")]);
@@ -2183,27 +2248,30 @@ mod tests {
     #[test]
     fn a_building_feature_is_off_whatever_its_switch_says() {
         for value in ["on", "1", "off", "0", ""] {
-            let get = vars(&[("TEHAS_LEAN", value)]);
-            assert!(!on_in("lean", &get), "{value}");
+            let get = vars(&[("TEHAS_WORK_ORDERS", value)]);
+            assert!(!on_in("work-orders", &get), "{value}");
         }
     }
 
     #[test]
     fn the_test_variable_lets_a_building_feature_follow_its_switch() {
         for (value, want) in [("on", true), ("1", true), ("off", false), ("0", false)] {
-            let get = vars(&[("TEHAS_LEAN", value), (TEST_VAR, "other lean")]);
-            assert_eq!(on_in("lean", &get), want, "{value}");
+            let get = vars(&[
+                ("TEHAS_WORK_ORDERS", value),
+                (TEST_VAR, "other work-orders"),
+            ]);
+            assert_eq!(on_in("work-orders", &get), want, "{value}");
         }
-        let get = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "leanx")]);
-        assert!(!on_in("lean", &get));
+        let get = vars(&[("TEHAS_WORK_ORDERS", "on"), (TEST_VAR, "work-ordersx")]);
+        assert!(!on_in("work-orders", &get));
     }
 
     #[test]
     fn a_release_build_ignores_the_test_variable() {
-        let lean = find("lean").unwrap();
-        let get = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "lean")]);
-        assert!(!usable_in(lean, &get, false));
-        assert!(usable_in(lean, &get, true));
+        let orders = find("work-orders").unwrap();
+        let get = vars(&[("TEHAS_WORK_ORDERS", "on"), (TEST_VAR, "work-orders")]);
+        assert!(!usable_in(orders, &get, false));
+        assert!(usable_in(orders, &get, true));
         // Plugins has lifted: it follows its switch in a release whatever
         // the variable names.
         let plugins = find("plugins").unwrap();
@@ -2403,14 +2471,36 @@ mod tests {
     }
 
     #[test]
+    fn read_interface_has_shipped_and_its_switch_is_the_hosts() {
+        let name = "read-interface";
+        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Shipped));
+        // Registered last, so the keys of flags only grow at the end.
+        assert_eq!(FEATURES.last().map(|f| f.name), Some(name));
+        assert!(crate::settings::rules::in_host_env("TEHAS_READ_SERVER"));
+        assert_eq!(
+            refuse_building(&vars(&[("TEHAS_READ_SERVER", "on")])),
+            Ok(())
+        );
+        for off in ["", "off", "0"] {
+            assert_eq!(
+                refuse_building(&vars(&[("TEHAS_READ_SERVER", off)])),
+                Ok(())
+            );
+        }
+        let tested = vars(&[("TEHAS_READ_SERVER", "on"), (TEST_VAR, name)]);
+        assert!(on_in(name, &tested));
+    }
+
+    #[test]
     fn a_building_features_switch_defaults_to_off_and_a_selector_to_nothing() {
         use crate::settings::rules::When;
         for f in building() {
-            let row = crate::settings::rules::TABLE
-                .iter()
-                .find(|s| s.name == f.setting)
-                .unwrap();
+            let row = row_of(f.setting).unwrap();
             match f.shape {
+                // A setting of the host has no default: unset is off.
+                Shape::Switch if crate::settings::rules::in_host_env(f.setting) => {
+                    assert_eq!(row.default, None, "{}", f.setting);
+                }
                 Shape::Switch => {
                     assert_eq!(row.default.and_then(switch), Some(false), "{}", f.setting);
                 }

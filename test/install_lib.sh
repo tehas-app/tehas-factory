@@ -105,6 +105,7 @@ files="./.bashrc
 ./.config/systemd/user/tehas-preview-sweep.timer
 ./.config/systemd/user/tehas-preview.service
 ./.config/systemd/user/tehas-preview.timer
+./.config/systemd/user/tehas-read.service
 ./.pi/agent/mcp.json
 ./.pi/agent/models.json
 ./.pi/agent/settings.json
@@ -120,7 +121,6 @@ files="./.bashrc
 ./tehas/lib/issue-brief.md
 ./tehas/lib/labels.tsv
 ./tehas/lib/paths.sh
-./tehas/lib/refine-brief.md
 ./tehas/lib/release.list
 ./tehas/libexec/analytics
 ./tehas/libexec/analytics.stamp
@@ -140,6 +140,8 @@ files="./.bashrc
 ./tehas/libexec/tehas-forge.stamp
 ./tehas/libexec/tehas-mcp
 ./tehas/libexec/tehas-mcp.stamp
+./tehas/libexec/tehas-read
+./tehas/libexec/tehas-read.stamp
 ./tehas/libexec/update
 ./tehas/npm/ctx7/package-lock.json
 ./tehas/npm/ctx7/package.json

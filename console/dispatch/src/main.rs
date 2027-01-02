@@ -192,8 +192,6 @@ fn main() {
             }
         }
     }
-    // The poll's own libexec, which the refine brief's path is named by.
-    env["libexec"] = json!(tehas_dispatch::poll::here(Path::new(&home)));
     let settings = Settings::parse(&env);
     // The operator's site is settled here, before the poll runs and before
     // its wiring resolves the assignee: with the adapter host installed, the
@@ -836,10 +834,7 @@ mod tests {
     /// write or any call.
     #[test]
     fn the_poll_runs_one_pass_behind_the_one_stop() {
-        let program = include_str!("main.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .expect("the program part, before the laws");
+        let program = tehas_core::testing::product_code(include_str!("main.rs"));
         let body = program
             .split("fn main(")
             .nth(1)

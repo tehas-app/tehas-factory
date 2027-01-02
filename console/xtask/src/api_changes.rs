@@ -18,8 +18,14 @@
 //! held to the last published final before it instead: each public name that is
 //! gone since then is named, and stops the release unless the tag's section of
 //! CHANGELOG.md says it ([`said`]).
+//!
+//! A release is held to its api/requires.json here too, for the same workflow
+//! step runs before anything is built ([`requires`]), and a patch to what an
+//! industry of its minor relies on ([`relied`]).
 
 use crate::notes;
+use crate::relied;
+use crate::requires;
 use crate::tag::section;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -50,11 +56,53 @@ fn whole(list: &str) -> bool {
 }
 
 /// What the task prints for `tag` in the checkout `root`, and its status:
+/// that of the names ([`compared`]), 1 when the release does not say rightly
+/// which industry it needs or, a patch, changes what one relies on, and 2 when
+/// that cannot be read.
+pub fn check(root: &Path, tag: &str, published: Option<&str>) -> (u8, String) {
+    let (code, text) = compared(root, tag, published);
+    if code == 2 {
+        return (code, text);
+    }
+    if let Some(gone) = published.and_then(|list| without_tag(root, tag, list)) {
+        eprintln!(
+            "api-changes: {gone} is published and this checkout has no tag of it: fetch the tags"
+        );
+        return (2, String::new());
+    }
+    let rev = format!("refs/tags/{tag}");
+    let said = requires::held_at(root, tag, &rev).and_then(|_| relied::held_at(root, tag, &rev));
+    match said {
+        Ok(told) if told.is_empty() => (code, text),
+        Ok(told) => (code, format!("{text}\n- {}\n", told.join("\n- "))),
+        Err(why) => {
+            eprintln!("api-changes: {why}");
+            match why {
+                requires::No::Unread(_) => (2, String::new()),
+                requires::No::Refused(why) => (1, format!("{text}\n**not allowed:** {why}\n")),
+            }
+        }
+    }
+}
+
+/// A final of the minor of `tag` before it that `published` names and that has no
+/// tag here: what an industry carries of it cannot be looked up.
+fn without_tag<'a>(root: &Path, tag: &str, published: &'a str) -> Option<&'a str> {
+    let (x, y, z, ..) = notes::key(tag)?;
+    let tags = notes::git(root, &["tag", "--list", "v*"]).unwrap_or_default();
+    published.lines().find(|t| {
+        let before =
+            notes::key(t).is_some_and(|(a, b, c, stage, _)| (a, b, stage) == (x, y, 3) && c < z);
+        before && !tags.lines().any(|have| have == *t)
+    })
+}
+
+/// What is said of the public names of `tag`, and the status:
 /// 0 nothing forbidden or nothing before it, 1 a public name is not kept, 2
 /// the list, git or the tool cannot say. `published` is the names of the
 /// published releases, one a line; without it any older tag counts, and the
 /// first line says so. A published name whose tag is not here is a 2.
-pub fn check(root: &Path, tag: &str, published: Option<&str>) -> (u8, String) {
+fn compared(root: &Path, tag: &str, published: Option<&str>) -> (u8, String) {
     let unread = |why: String| {
         eprintln!("api-changes: {why}");
         (2, String::new())

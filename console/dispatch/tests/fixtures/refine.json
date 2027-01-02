@@ -1,475 +1,234 @@
 {
- "suite": "test/dispatch_refine_test.sh",
+ "suite": "tehas:refine: it starts nothing, holds the start of a cycle, and its open session ends",
  "cases": [
   {
-   "case": "a cycle parked as underspecified is refined with the refine brief, on the word of its starter",
+   "case": "tehas:refine starts nothing and stays on the issue, which is told once what to do: alice",
    "snapshot": {
     "ready": [],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
+    "refines": [
      {
       "number": 7,
       "labels": [
        {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
+        "name": "tehas:refine"
        }
       ]
      }
     ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
     "issues": {
      "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:refine"
+        },
+        "actor": {
+         "login": "alice"
+        }
+       }
+      ],
       "view": {
        "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
+       "body": "Make it fast."
       }
      }
     }
    },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
    "expect": {
     "exit": 0,
-    "log": [
-     "start refining #7 (its cycle parked as underspecified, started by alice)"
-    ],
+    "picked": [],
     "actions": [
      {
-      "park_retry": 7
+      "issue": 7,
+      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.",
+      "refine_said": true
+     }
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
      },
      {
-      "plan_turn": 7,
-      "kind": "first",
-      "label": "tehas:refine",
-      "by": "alice",
-      "refine": true,
-      "auto": "underspecified"
+      "start": 7
+     },
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:refine"
+      ]
      }
     ]
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:12:21Z",
-     "body": "Make it good."
-    }
    }
   },
   {
-   "case": "when the view of a park owed a refine cannot be read the poll ends",
+   "case": "tehas:refine starts nothing and stays on the issue, which is told once what to do: mallory",
    "snapshot": {
     "ready": [],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
+    "refines": [
      {
       "number": 7,
       "labels": [
        {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
+        "name": "tehas:refine"
        }
       ]
      }
     ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
     "issues": {
      "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:refine"
+        },
+        "actor": {
+         "login": "mallory"
+        }
+       }
+      ],
       "view": {
-       "failed": true
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
+       "title": "Faster search",
+       "body": "Make it fast."
       }
      }
     }
    },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
    "expect": {
-    "exit": 1,
+    "exit": 0,
     "picked": [],
-    "nothing": true,
-    "log": [
-     "ERROR: the labels of #7 could not be read"
-    ]
-   }
-  },
-  {
-   "case": "a cycle parked as too large is refined, and the comment names the reason",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "too-large",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
     "actions": [
      {
-      "plan_turn": 7,
-      "auto": "too-large"
-     }
-    ]
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:12:21Z",
-     "body": "Make it good."
-    }
-   }
-  },
-  {
-   "case": "the next poll starts no second session",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "nothing": true,
-    "log_lacks": [
-     "start refining #7"
-    ]
-   }
-  },
-  {
-   "case": "a closed issue is not refined",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
       "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "CLOSED",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: it is closed"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
+      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.",
+      "refine_said": true
      }
     ],
     "no_actions": [
      {
       "plan_turn": 7
+     },
+     {
+      "start": 7
+     },
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:refine"
+      ]
      }
     ]
    }
   },
   {
-   "case": "a closed issue the page left out is not refined, for that reason",
+   "case": "tehas:refine starts nothing and stays on the issue, which is told once what to do: tehas-bot",
    "snapshot": {
     "ready": [],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
+    "refines": [
      {
       "number": 7,
       "labels": [
        {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
+        "name": "tehas:refine"
        }
       ]
      }
     ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
     "issues": {
      "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:refine"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        }
+       }
+      ],
       "view": {
-       "state": "CLOSED",
-       "labels": []
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
+       "title": "Faster search",
+       "body": "Make it fast."
       }
      }
     }
    },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
    "expect": {
     "exit": 0,
-    "log": [
-     "skip #7: not refined: it is closed"
-    ],
+    "picked": [],
     "actions": [
      {
-      "park_retry": 7
+      "issue": 7,
+      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.",
+      "refine_said": true
      }
     ],
     "no_actions": [
      {
       "plan_turn": 7
+     },
+     {
+      "start": 7
+     },
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:refine"
+      ]
      }
     ]
    }
   },
   {
-   "case": "an issue that carries tehas:blocked is not refined",
+   "case": "tehas:refine on a parked issue starts nothing",
    "snapshot": {
     "ready": [],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
+    "refines": [
      {
       "number": 7,
       "labels": [
+       {
+        "name": "tehas:refine"
+       },
        {
         "name": "needs-human-attention"
        },
        {
         "name": "tehas:question"
-       },
-       {
-        "name": "tehas:blocked"
        }
       ]
      }
     ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
     "issues": {
      "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:refine"
+        },
+        "actor": {
+         "login": "alice"
+        }
+       }
+      ],
       "view": {
        "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        },
-        {
-         "name": "tehas:blocked"
-        }
-       ]
+       "body": "Make it fast."
       },
       "question": {
        "plan": null,
@@ -477,916 +236,447 @@
        "kind": "park"
       }
      }
-    }
+    },
+    "asking": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:refine"
+       },
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:question"
+       }
+      ]
+     }
+    ]
    },
    "asked": {
     "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
+     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
      ""
     ]
    },
    "expect": {
     "exit": 0,
-    "log": [
-     "skip #7: not refined: it carries tehas:blocked"
-    ],
+    "picked": [],
     "actions": [
      {
-      "park_retry": 7
+      "issue": 7,
+      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.",
+      "refine_said": true
      }
     ],
     "no_actions": [
      {
       "plan_turn": 7
+     },
+     {
+      "start": 7
+     },
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:refine"
+      ]
      }
     ]
    }
   },
   {
-   "case": "an issue that carries tehas:refined is not refined",
+   "case": "an issue that was told is not told again",
    "snapshot": {
     "ready": [],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
+    "refines": [
      {
       "number": 7,
       "labels": [
        {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       },
-       {
-        "name": "tehas:refined"
+        "name": "tehas:refine"
        }
       ]
      }
     ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
     "issues": {
      "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:refine"
+        },
+        "actor": {
+         "login": "alice"
+        }
+       }
+      ],
       "view": {
        "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        },
-        {
-         "name": "tehas:refined"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
+       "body": "Make it fast."
       }
      }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
+    },
+    "refine_told": [
+     7
     ]
    },
    "expect": {
     "exit": 0,
-    "log": [
-     "skip #7: not refined: it carries tehas:refined"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
+    "picked": [],
+    "nothing": true
    }
   },
   {
-   "case": "an issue that carries tehas:replaced is not refined",
+   "case": "a dry run says what an issue would be told and changes nothing",
    "snapshot": {
     "ready": [],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
+    "refines": [
      {
       "number": 7,
       "labels": [
        {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       },
-       {
-        "name": "tehas:replaced"
+        "name": "tehas:refine"
        }
       ]
      }
     ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
     "issues": {
      "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:refine"
         },
-        {
-         "name": "tehas:question"
-        },
-        {
-         "name": "tehas:replaced"
+        "actor": {
+         "login": "alice"
         }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: it carries tehas:replaced"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
-   }
-  },
-  {
-   "case": "an issue that carries tehas:running is not refined",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       },
-       {
-        "name": "tehas:running"
        }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
+      ],
       "view": {
        "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        },
-        {
-         "name": "tehas:running"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
+       "body": "Make it fast."
       }
      }
     }
    },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: it carries tehas:running"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
-   }
-  },
-  {
-   "case": "an issue whose park question was answered is not refined",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": null,
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: its park question was answered"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
-   }
-  },
-  {
-   "case": "an issue a planning session filed is not refined",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "6e56ee198685cbb81b0ce128b83324d990cffa69e098bdfd7de6145e0086d32d"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Replaces #3\n\nMake it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: a planning session filed it"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
-   }
-  },
-  {
-   "case": "a sub-issue of a person's epic is refined: a parent alone is no sign of a refine",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "7c9616f368bc1cdc645ede03cf3bbd1bd410545f58378276049e052e97040632"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Part of #3.\n\nMake it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
+   "dry": true,
    "expect": {
     "log": [
-     "start refining #7"
-    ]
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:12:21Z",
-     "body": "Part of #3.\n\nMake it good."
-    }
-   }
-  },
-  {
-   "case": "a cycle started by an account that may no longer label is not refined",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "mallory",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: its cycle was not started by an account that may label (mallory)"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
-   }
-  },
-  {
-   "case": "an issue whose text another account changed since its cycle began is not refined",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      },
-      "edit": {
-       "lastEditedAt": "2099-01-02T00:00:00Z",
-       "editor": {
-        "login": "mallory"
-       },
-       "body": "Make it good.",
-       "title": "Faster search"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: its text changed since its cycle began"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:12:21Z",
-     "body": "Make it good."
-    }
-   }
-  },
-  {
-   "case": "an allowed account's edit since the park stops the refine too: a person is working on the text",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it fast: 50 ms.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: its text changed since its cycle began"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
-   }
-  },
-  {
-   "case": "a Retry ticked while no slot is free is not overridden by the refine",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [x] Retry from a clean start\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     "alice"
-    ]
-   },
-   "hold": [
-    9
-   ],
-   "expect": {
-    "log": [
-     "skip #7: not refined: a choice was made on its park question"
+     "would say on #7: `tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment."
     ],
     "nothing": true
    }
   },
   {
-   "case": "a paused factory refines nothing",
+   "case": "a paused factory tells nothing",
    "snapshot": {
     "ready": [],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
+    "refines": [
      {
       "number": 7,
       "labels": [
        {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
+        "name": "tehas:refine"
        }
       ]
      }
     ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
     "issues": {
      "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:refine"
+        },
+        "actor": {
+         "login": "alice"
+        }
+       }
+      ],
       "view": {
        "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
+       "body": "Make it fast."
       }
      }
     },
     "pause_flag": {
-     "at": "2026-01-01T00:00:00Z",
-     "by": "alice",
-     "reason": "test"
+     "by": "boss",
+     "at": "2026-10-15T10:00:00Z",
+     "reason": "weekend"
     }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
    },
    "expect": {
     "nothing": true
    }
   },
   {
-   "case": "a turn of another issue in flight leaves the refine for a later poll",
+   "case": "tehas:ready beside tehas:refine starts no cycle",
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       },
+       {
+        "name": "tehas:refine"
+       }
+      ]
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "refines": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:refine"
+       },
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:refine"
+        },
+        "actor": {
+         "login": "alice"
+        }
+       },
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        }
+       }
+      ],
+      "view": {
+       "title": "Faster search",
+       "body": "Make it fast."
+      }
+     }
+    },
+    "refine_told": [
+     7
+    ]
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: it carries tehas:refine, so until a person takes the label off no cycle starts on it by tehas:ready, tehas:blocked or tehas start, or again after an outage"
+    ],
+    "nothing": true
+   }
+  },
+  {
+   "case": "tehas:blocked beside tehas:refine starts no cycle once its blockers are closed",
    "snapshot": {
     "ready": [],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
+    "refines": [
      {
       "number": 7,
       "labels": [
        {
-        "name": "needs-human-attention"
+        "name": "tehas:blocked"
        },
        {
-        "name": "tehas:question"
+        "name": "tehas:refine"
        }
       ]
      }
     ],
-    "refines_owed": [
+    "blocked": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:blocked"
+       },
+       {
+        "name": "tehas:refine"
+       }
+      ]
+     }
+    ],
+    "refine_told": [
+     7
+    ]
+   },
+   "blocked_by": {
+    "7": "alice"
+   },
+   "notes": {
+    "7": [
+     [
+      10,
+      "alice",
+      "<!-- tehas:blocked by=12 -->"
+     ]
+    ]
+   },
+   "states": {
+    "7": {
+     "12": "CLOSED"
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: it carries tehas:refine, so until a person takes the label off no cycle starts on it by tehas:ready, tehas:blocked or tehas start, or again after an outage"
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an approval of tehas start beside tehas:refine starts no cycle and is kept",
+   "snapshot": {
+    "ready": [],
+    "refines": [
+     {
+      "number": 12,
+      "labels": [
+       {
+        "name": "tehas:refine"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "12": {
+      "events": []
+     }
+    },
+    "host_starts": [
+     {
+      "issue": 12,
+      "at": 1793404000,
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "title_sha256": null,
+      "labels": [
+       {
+        "name": "tehas:refine"
+       }
+      ]
+     }
+    ],
+    "refine_told": [
+     12
+    ]
+   },
+   "work": {
+    "12": {
+     "labels": [
+      {
+       "name": "tehas:refine"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #12: it carries tehas:refine, so until a person takes the label off no cycle starts on it by tehas:ready, tehas:blocked or tehas start, or again after an outage"
+    ],
+    "nothing": true
+   }
+  },
+  {
+   "case": "a ready issue that tehas:refine holds does not hold up the one behind it",
+   "snapshot": {
+    "refines": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       },
+       {
+        "name": "tehas:refine"
+       }
+      ]
+     }
+    ],
+    "refine_told": [
+     7
+    ]
+   },
+   "queue": [
+    "7 tehas:refine",
+    "8"
+   ],
+   "expect": {
+    "exit": 0,
+    "picked": [
+     8
+    ],
+    "log": [
+     "skip #7: it carries tehas:refine, so until a person takes the label off no cycle starts on it by tehas:ready, tehas:blocked or tehas start, or again after an outage"
+    ]
+   }
+  },
+  {
+   "case": "a retry after a provider outage waits while tehas:refine is on the issue",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "body": {
+    "7": "Words."
+   },
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
      {
       "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
+      "started_at": 1767232800,
+      "started_by": "alice"
      }
     ],
     "issues": {
      "7": {
       "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
        "state": "OPEN",
        "labels": [
         {
@@ -1394,744 +684,637 @@
         },
         {
          "name": "tehas:question"
+        },
+        {
+         "name": "tehas:refine"
         }
        ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
       }
      }
     },
+    "refines": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "needs-human-attention"
+       },
+       {
+        "name": "tehas:refine"
+       }
+      ]
+     }
+    ],
+    "refine_told": [
+     7
+    ]
+   },
+   "parked": {
+    "7": {
+     "reason": "provider-outage",
+     "body": "Words."
+    }
+   },
+   "approved": {
+    "7": {
+     "by": "alice",
+     "at": "2026-01-01T01:00:00Z",
+     "body": "Words."
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: it carries tehas:refine, so until a person takes the label off no cycle starts on it by tehas:ready, tehas:blocked or tehas start, or again after an outage"
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     },
+     {
+      "park_retry": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a list of the label that could not be read tells nothing and the poll goes on",
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "refines": {
+     "failed": true
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [
+     7
+    ],
+    "actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a session of tehas:refine that waits for its answer ends and files nothing: no answer yet",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
     "plan_open": [
      {
-      "issue": 9,
+      "issue": 7,
+      "label": "tehas:refine"
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     []
+    ]
+   },
+   "expect": {
+    "exit": 0,
+    "actions": [
+     {
+      "plan_post": 7
+     }
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
+     },
+     {
+      "start": 7
+     },
+     {
+      "plan_end": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a session of tehas:refine that waits for its answer ends and files nothing: 2",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7,
+      "label": "tehas:refine"
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "alice"
+       },
+       "body": "2",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "expect": {
+    "exit": 0,
+    "actions": [
+     {
+      "plan_post": 7
+     }
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
+     },
+     {
+      "start": 7
+     },
+     {
+      "plan_end": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a session of tehas:refine that waits for its answer ends and files nothing: 4",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7,
+      "label": "tehas:refine"
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "alice"
+       },
+       "body": "4",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "expect": {
+    "exit": 0,
+    "actions": [
+     {
+      "plan_post": 7
+     }
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
+     },
+     {
+      "start": 7
+     },
+     {
+      "plan_end": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a session of tehas:refine that waits for its answer ends and files nothing: 3, the end",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7,
+      "label": "tehas:refine"
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "alice"
+       },
+       "body": "3",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "expect": {
+    "exit": 0,
+    "actions": [
+     {
+      "plan_post": 7
+     }
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
+     },
+     {
+      "start": 7
+     },
+     {
+      "plan_end": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a session of tehas:refine that waits for its answer ends and files nothing: Update this issue",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7,
+      "label": "tehas:refine"
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "alice"
+       },
+       "body": "1",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "expect": {
+    "exit": 0,
+    "actions": [
+     {
+      "plan_post": 7
+     }
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
+     },
+     {
+      "start": 7
+     },
+     {
+      "plan_end": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a session of tehas:refine that waits for its answer ends and files nothing: words",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7,
+      "label": "tehas:refine"
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "alice"
+       },
+       "body": "Use the new index.",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "expect": {
+    "exit": 0,
+    "actions": [
+     {
+      "plan_post": 7
+     }
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
+     },
+     {
+      "start": 7
+     },
+     {
+      "plan_end": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a turn of a session of tehas:refine that runs goes on",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7,
+      "label": "tehas:refine",
       "running": true,
       "in_flight": true
      }
-    ]
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "log": [
-     "refining #7 waits: the turn of #9 is still running"
     ],
-    "nothing": true
-   }
-  },
-  {
-   "case": "a dry run says what it would do and changes nothing",
-   "snapshot": {
-    "ready": [],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
     "issues": {
      "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
       "question": {
-       "plan": null,
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
        "id": "4001",
-       "kind": "park"
+       "kind": "plan"
       }
      }
     }
    },
    "asked": {
     "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     []
     ]
    },
-   "dry": true,
    "expect": {
     "exit": 0,
-    "log": [
-     "would start refining #7 (its cycle parked as underspecified, started by alice)"
-    ],
     "nothing": true
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:12:21Z",
-     "body": "Make it good."
-    }
    }
   },
   {
-   "case": "a dry run of a refused refine spends nothing",
+   "case": "a dry run says that a session of tehas:refine would end",
    "snapshot": {
     "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7,
+      "label": "tehas:refine"
+     }
+    ],
     "endpoint": {
      "end": "main"
     },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "mallory",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
     "issues": {
      "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
       "question": {
-       "plan": null,
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
        "id": "4001",
-       "kind": "park"
+       "kind": "plan"
       }
      }
     }
    },
    "asked": {
     "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     []
     ]
    },
    "dry": true,
    "expect": {
     "log": [
-     "skip #7: not refined"
+     "would end the planning session that refines #7"
     ],
     "nothing": true
-   }
-  },
-  {
-   "case": "a park owed a refine with no time its cycle began is said and spent, not owed every poll",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": null,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: its park record has no time its cycle began (started_at=null)"
-    ],
-    "actions": [
-     {
-      "park_retry": 7,
-      "how": "skipped"
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
-   }
-  },
-  {
-   "case": "a park owed a refine that names no issue is said, and the next one is still refined",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": null,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4002",
-      "body_sha256": "-"
-     },
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "WARN: a park owed a refine names no issue tehas can read (issue=null)",
-     "start refining #7"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ]
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:12:21Z",
-     "body": "Make it good."
-    }
-   }
-  },
-  {
-   "case": "a list of the parks owed a refine that cannot be read ends the poll",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": {
-     "failed": true,
-     "word": "busy",
-     "rc": 1
-    },
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 1,
-    "log": [
-     "ERROR: the state store could not list the parks owed a refine (busy)"
-    ]
-   }
-  },
-  {
-   "case": "without the refine brief the refine starts nothing and is not spent",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    },
-    "refine_brief": false
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "log": [
-     "ERROR: no refine brief at"
-    ],
-    "nothing": true
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:12:21Z",
-     "body": "Make it good."
-    }
-   }
-  },
-  {
-   "case": "a park owed a refine whose approval holds no proof is not refined, and the retry is spent",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "log": [
-     "skip #7: not refined: its cycle rests on no approval of a person the list names now"
-    ],
-    "actions": [
-     {
-      "park_retry": 7
-     }
-    ],
-    "no_actions": [
-     {
-      "plan_turn": 7
-     }
-    ]
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:13:20Z",
-     "body": "Make it good.",
-     "proof": null
-    }
-   }
-  },
-  {
-   "case": "a refine whose edit history was not given whole stays owed",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      },
-      "edit": {
-       "lastEditedAt": "2099-01-02T00:00:00Z",
-       "editor": {
-        "login": "alice"
-       },
-       "body": "Make it good.",
-       "title": "Faster search",
-       "userContentEdits": {
-        "unjudged": true
-       }
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [],
-    "nothing": true,
-    "log": [
-     "skip #7: its text was changed by 'unknown' after its last cycle began; to go on with it, a person must apply tehas:refine"
-    ]
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:12:21Z",
-     "body": "Make it good."
-    }
-   }
-  },
-  {
-   "case": "a refine whose edit history was not given whole stays owed once the label was taken off too",
-   "snapshot": {
-    "ready": [],
-    "endpoint": {
-     "end": "main"
-    },
-    "asking": [
-     {
-      "number": 7,
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
-     }
-    ],
-    "refines_owed": [
-     {
-      "issue": 7,
-      "started_at": 1700000001,
-      "started_by": "alice",
-      "park_reason": "underspecified",
-      "question": "4001",
-      "body_sha256": "705489bc7ef58f045c34222805d3582de88795fad188f8be166763f76e1f5cf0"
-     }
-    ],
-    "issues": {
-     "7": {
-      "view": {
-       "title": "Faster search",
-       "body": "Make it good.",
-       "state": "OPEN",
-       "labels": [
-        {
-         "name": "needs-human-attention"
-        },
-        {
-         "name": "tehas:question"
-        }
-       ]
-      },
-      "question": {
-       "plan": null,
-       "id": "4001",
-       "kind": "park"
-      },
-      "edit": {
-       "lastEditedAt": "2099-01-02T00:00:00Z",
-       "editor": {
-        "login": "alice"
-       },
-       "body": "Make it good.",
-       "title": "Faster search",
-       "userContentEdits": {
-        "unjudged": true
-       }
-      }
-     }
-    }
-   },
-   "asked": {
-    "7": [
-     "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Retry from the issue alone\n- [ ] Leave it parked\n\nTick one box.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
-     ""
-    ]
-   },
-   "expect": {
-    "exit": 0,
-    "picked": [],
-    "nothing": true,
-    "log": [
-     "skip #7: its text was changed by 'unknown' after its last cycle began; to go on with it, a person must apply tehas:refine"
-    ]
-   },
-   "approved": {
-    "7": {
-     "by": "alice",
-     "at": "2023-11-14T22:12:21Z",
-     "body": "Make it good."
-    }
-   },
-   "label_events": {
-    "7": [
-     "-tehas:ready=alice"
-    ]
    }
   }
- ],
- "later": [],
- "not_ported": [
-  "a park of another reason, and an issue that had a planning session before: the store's rule of which parks owe a refine (park-show --refine)",
-  "a refine whose first label change fails: the caller's write after the spend",
-  "what a refine that files does to the original and the filed issues, the links and the marks: plan_replace in console/dispatch/src/apply/plan.rs, the caller's"
  ]
 }

@@ -18,7 +18,7 @@ use std::process::Command;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testing::DOCKER_BIN;
 use work::{
-    absent, count_of, git_out, has, lacks, security_line, security_of, security_tmpfs,
+    absent, count_of, git_out, has, lacks, root, security_line, security_of, security_tmpfs,
     unknown_options, Run, World, DOCKER_OPTS, GONE, HOLD, RUNNER, SECURITY_OPTS, WANT,
 };
 
@@ -147,15 +147,11 @@ fn verb_line(w: &World) -> String {
     }
 }
 
-fn classic(w: &World, more: &str) -> String {
+fn lean(w: &World) -> String {
     format!(
-        "{} {RUNNER} work-classic 7 --timeout 360 --json {more}",
+        "{} {RUNNER} work-lean 7 --timeout 360 --json --base main ",
         w.image
     )
-}
-
-fn lean(w: &World) -> String {
-    format!("{} {RUNNER} work-lean 7 --timeout 360 --json ", w.image)
 }
 
 /// A world with one start of #7 run, which the stub ends at once.
@@ -310,7 +306,10 @@ fn the_image_and_the_working_directory_come_from_the_settings() {
     let (w, _) = ran("image");
     has(
         &w.cycle_args().join(" "),
-        &format!("{} {RUNNER} work-classic 7 --timeout 360 --json", w.image),
+        &format!(
+            "{} {RUNNER} work-lean 7 --timeout 360 --json --base main",
+            w.image
+        ),
     );
     assert_eq!(w.after("-w"), [w.inside.to_string_lossy().into_owned()]);
 }
@@ -459,7 +458,9 @@ fn live_like(w: &World, end: &str) -> usize {
 #[test]
 fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_away() {
     let w = World::new("now-file");
-    w.container(r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}"; exit 0"#);
+    let notice = r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}""#;
+    w.container(notice);
+    w.container_waits_for_step("develop");
     let console = w.tree.join("libexec/console");
     w.fs("tree/libexec/console", NOW_CONSOLE);
     fs::set_permissions(&console, fs::Permissions::from_mode(0o755)).unwrap();
@@ -486,6 +487,7 @@ fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_a
     w.home_file(Home::new(&w.home).live_console_now(7), "stale\n");
     w.clear_calls();
     w.rm("now.step");
+    w.container(notice);
     w.work7();
     lacks(
         &w.row(&["cycle-show", "7"]).to_string(),
@@ -498,7 +500,7 @@ fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_a
 #[test]
 fn a_step_of_the_now_file_is_published_whole_or_not_at_all() {
     let w = World::new("now-step");
-    w.container(r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}"; exit 0"#);
+    let notice = r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}""#;
     let console = w.tree.join("libexec/console");
     w.fs("tree/libexec/console", NOW_CONSOLE);
     fs::set_permissions(&console, fs::Permissions::from_mode(0o755)).unwrap();
@@ -510,6 +512,8 @@ fn a_step_of_the_now_file_is_published_whole_or_not_at_all() {
         (token.replacen("QUJD", "QU:JD", 1), "withheld"),
     ] {
         w.fs("now.step", &step);
+        w.container(notice);
+        w.container_waits_for_step(&step);
         w.under_cycle();
         w.work7();
         let live = fs::read_to_string(w.live.join("cycles/7.json")).unwrap();
@@ -531,6 +535,25 @@ fn the_console_masks_the_host_of_a_roles_own_provider_too() {
         &progress_line(&w),
         "--private models.lan --private elsewhere.lan --private bot@example.com",
     );
+}
+
+/// No cycle goes by the severity bar any more. An instance.env of 2.3 that still sets one
+/// starts its cycle all the same, by the inputs that the runner of 3.4 lists.
+#[test]
+fn an_instance_that_still_sets_the_severity_bar_starts_a_cycle() {
+    let w = World::new("severity-bar");
+    let real = root().join("test/fixtures/headless-3.4.0/capabilities.json");
+    let real: serde_json::Value = serde_json::from_str(&fs::read_to_string(real).unwrap()).unwrap();
+    w.caps_edit(|caps| caps["inputs"] = real["inputs"].clone());
+    for bar in ["CRITICAL", "MEDIUM", "no severity"] {
+        w.minimal(&[&format!("PI_ENSEMBLE_REVIEW_THRESHOLD=\"{bar}\"")]);
+        ok2(&w.work7());
+        assert!(env_names(&w).contains(&"PI_ENSEMBLE_REVIEW_THRESHOLD".to_string()));
+    }
+    // A name that the runner does not list stops the start, so the list was asked.
+    w.minimal(&["PI_ENSEMBLE_REVIEW_THRESHOLDS=MEDIUM"]);
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
 }
 
 #[test]
@@ -712,6 +735,14 @@ fn what_one_cycle_wrote_in_its_own_state_is_not_what_the_next_cycle_of_the_issue
 fn exactly_the_documented_variables_are_passed_in() {
     let (w, _) = ran("variables");
     assert_eq!(env_names(&w), want_and(&[]));
+    // Who commits there is who git's settings of the account name.
+    for (n, key, value) in [
+        (2, "user.name", "Test Bot"),
+        (3, "user.email", "bot@example.com"),
+    ] {
+        assert_eq!(given_value(&w, &format!("GIT_CONFIG_KEY_{n}")), key);
+        assert_eq!(given_value(&w, &format!("GIT_CONFIG_VALUE_{n}")), value);
+    }
 }
 
 /// The marks and the folder by which a program of the host finds the
@@ -865,7 +896,7 @@ fn two_endpoints(w: &World) {
     }
     w.stub(
         "curl",
-        r#"case "$*" in *fleet.test*) echo "{\"data\":[{\"id\":\"test-model\"}]}" ;; *) exit 7 ;; esac"#,
+        r#"case "$* $(cat)" in *fleet.test*) echo "{\"data\":[{\"id\":\"test-model\"}]}" ;; *) exit 7 ;; esac"#,
     );
 }
 
@@ -975,12 +1006,9 @@ fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
         &r1.out,
         "console: --private: Compiled regex exceeds size limit",
     );
-    assert!(
-        w.ws.exists(),
-        "the refused start made no workspace: {}",
-        r1.out
-    );
-    // What the cycle before left in the workspace, to see it come back.
+    assert!(!w.ws.exists(), "the clone goes with its start: {}", r1.out);
+    // What the cycle before left in the workspace, to see that it is not touched.
+    fs::create_dir_all(&w.ws).unwrap();
     fs::write(w.ws.join("kept"), "x\n").unwrap();
     w.fresh();
     w.clear_calls();
@@ -993,18 +1021,14 @@ fn a_mask_that_cannot_be_built_stops_the_cycle_at_78_and_leaves_no_work_tree() {
     // The preflight and the capability probe may have asked docker; the
     // cycle's own container must not have started.
     assert_eq!(cidfile_calls(&w), 0, "the cycle's container was run");
-    // A refused mask leaves no work tree: the clone is gone and the
-    // workspace of the last cycle stands again where it was.
-    assert!(
-        w.ws.join("kept").exists(),
-        "the workspace was not put back: {}",
-        w.ws.display()
-    );
-    assert!(
-        !Path::new(&format!("{}.before-retry", w.ws.display())).exists(),
-        "the workspace of the cycle before was left beside: {}",
-        w.ws.display()
-    );
+    // A refused mask leaves no work tree: the clone is gone, and the workspace of the
+    // last cycle was never moved.
+    assert!(w.ws.join("kept").exists(), "{}", r.out);
+    let trees = tehas_core::issue_folders::trees_in(w.ws.parent().unwrap()).unwrap();
+    assert_eq!(trees, [(7, vec![w.ws.clone()])]);
+    let names = fs::read_dir(w.ws.parent().unwrap()).unwrap().flatten();
+    let mut names = names.map(|e| e.file_name().into_string().unwrap());
+    assert!(!names.any(|n| n.contains(".starting.")));
 }
 
 #[test]
@@ -1028,7 +1052,7 @@ fn the_cycles_container_gets_no_option_beyond_the_documented_ones() {
         "--rm --init",
     );
     assert!(unknown.is_empty(), "{unknown:?}");
-    assert_eq!(verb_line(&w), classic(&w, ""));
+    assert_eq!(verb_line(&w), lean(&w));
 }
 
 // The runner is no init: without one, a process that outlives its parent is
@@ -1431,12 +1455,19 @@ fn freeze_left(w: &World, names: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// For the script of a container: it goes on once the watch has said that the
+/// cycle is frozen, two minutes at most. A container that sleeps for a second
+/// instead is over, or has thawed itself, before a busy machine's first look.
+const FROZEN: &str =
+    r#"for _ in $(seq 2400); do [ ! -s "$T_CYCLES/7.frozen" ] || break; "$nap" 0.05; done"#;
+
 #[test]
 fn a_frozen_cycle_is_paused_is_not_stopped_as_stalled_and_its_freeze_ends_with_it() {
     let w = clocked("frozen");
     w.fs("clock.check", "stalled\n");
     w.home_file(Home::new(&w.home).cycle_note(7, "freeze"), "{}\n");
-    w.container(r#""$nap" 1; says handoff; exit 10"#);
+    // It stays for one whole look more: a frozen cycle is asked nothing.
+    w.container(&format!("{FROZEN}; looked; looked; says handoff; exit 10"));
     let r = w.work7();
     assert_eq!(r.rc, 10, "{}", r.out);
     has(&r.out, "#7 frozen: its container is paused");
@@ -1450,10 +1481,10 @@ fn a_thaw_unpauses_the_container_moves_its_start_and_its_clocks_count_again() {
     let w = clocked("thaw");
     w.fs("clock.check", "stalled\n");
     w.home_file(Home::new(&w.home).cycle_note(7, "freeze"), "{}\n");
-    // The container thaws itself a second in, as tehas thaw would, and is
+    // The container thaws itself once it is frozen, as tehas thaw would, and is
     // then stopped as stalled: the clock's answer counts once it is thawed.
     w.container(&format!(
-        r#""$nap" 1; rm -f "$T_CYCLES/7.freeze"; {HOLD}; {GONE}"#
+        r#"{FROZEN}; rm -f "$T_CYCLES/7.freeze"; {HOLD}; {GONE}"#
     ));
     let r = w.work7();
     ok2(&r);
@@ -1493,8 +1524,8 @@ fn the_container_is_given_a_deadline_of_the_wall_clock_and_the_mark_is_the_cycle
 fn caps_lean(w: &World) {
     w.caps_good();
     w.caps_edit(|v| {
-        v["version"] = json!("0.16.0");
-        v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
+        v["version"] = json!("2.2.0");
+        v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout", "--base"]});
         let f = v["features"].as_object_mut().unwrap();
         f.insert("workLeanResultSchema".into(), json!(5));
         f.insert("leanDeadline".into(), json!(true));
@@ -1526,11 +1557,17 @@ fn driver(name: &str) -> World {
     w
 }
 
-/// lean on, as a test build may turn it on.
+/// lean on by the switch, as a release instance has it since 2.4.
 fn lean_on(name: &str) -> World {
     let w = driver(name);
-    w.env("TEHAS_TEST_FEATURES", "lean");
     w.minimal(&[ALIAS, "TEHAS_LEAN=on"]);
+    w
+}
+
+/// the settings of a run that says `TEHAS_LEAN=off`, which the load refuses.
+fn lean_off(name: &str) -> World {
+    let w = driver(name);
+    w.minimal(&[ALIAS, "TEHAS_LEAN=off"]);
     w
 }
 
@@ -1538,101 +1575,72 @@ fn cidfile_calls(w: &World) -> usize {
     count_lines(&w.calls(DOCKER_BIN), |l| l.contains("--cidfile"))
 }
 
-// lean is still being built: off, a lean start of any kind is 78, starts
-// nothing and never runs classic in its place.
+// Lean ships in 2.4: the switch is on with the line left out, and a line
+// that says off stops the load with 78 before any start, classic included.
 #[test]
-fn with_lean_off_driver_lean_is_78_starts_no_container_and_names_the_feature() {
-    let w = driver("lean-off");
+fn with_the_setting_unset_driver_lean_runs_work_lean() {
+    let w = driver("lean-unset");
+    caps_lean(&w);
+    let r = w.work(&["7", "--driver", "lean"]);
+    ok2(&r);
+    assert_eq!(verb_line(&w), lean(&w));
+}
+
+#[test]
+fn with_the_setting_unset_a_record_that_says_driver_lean_runs_work_lean() {
+    let w = driver("lean-unset-record");
+    caps_lean(&w);
+    lean_record(&w);
+    let r = w.work7();
+    ok2(&r);
+    assert_eq!(verb_line(&w), lean(&w));
+}
+
+#[test]
+fn tehas_lean_off_is_78_starts_no_container_and_names_the_only_driver() {
+    let w = lean_off("lean-off");
     caps_lean(&w);
     let r = w.work(&["7", "--driver", "lean"]);
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "tehas work: --driver lean needs the feature lean, and lean is still being built in this release; not starting a cycle");
+    has(
+        &r.out,
+        "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out",
+    );
     assert!(w.cycle_args().is_empty());
     assert_eq!(cidfile_calls(&w), 0);
 }
 
 #[test]
-fn with_lean_off_a_record_that_says_driver_lean_is_78_and_does_not_run_classic() {
-    let w = driver("lean-off-record");
+fn an_approval_that_names_driver_classic_is_refused_and_starts_nothing() {
+    // The record door is closed: a record that names the driver that was
+    // meets the same 2.2 line as the request words did, and no container
+    // runs.
+    let w = driver("classic-record-refused");
     caps_lean(&w);
-    lean_record(&w);
+    w.classic_record();
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "the approval of #7, which names driver lean, needs the feature lean",
+        "the approval of #7 names driver classic and lean has been the only driver since 2.4: raise the approval again, not starting a cycle",
     );
     assert!(w.cycle_args().is_empty());
+    assert_eq!(cidfile_calls(&w), 0);
 }
 
 #[test]
-fn with_lean_off_driver_classic_and_a_record_with_no_driver_run_classic_work() {
-    let w = driver("lean-off-classic");
+fn a_record_with_no_driver_and_no_environment_line_runs_work_lean() {
+    let w = lean_on("lean-none");
+    // The record's meaning stands while the instance leaves the driver
+    // unnamed: the rules' default is lean, so a record that names no driver
+    // runs lean with no environment line at all.
+    w.instance_default_driver();
     caps_lean(&w);
-    let r = w.work(&["7", "--driver", "classic"]);
-    ok2(&r);
-    assert_eq!(verb_line(&w), classic(&w, ""));
-}
-
-#[test]
-fn driver_other_is_64_and_starts_nothing() {
-    let w = lean_on("lean-other");
-    let r = w.work(&["7", "--driver", "other"]);
-    assert_eq!(r.rc, 64, "{}", r.out);
-    has(&r.out, "--driver takes lean or classic, not other");
-    assert_eq!(w.calls(DOCKER_BIN), "");
-    let r = w.work(&["7", "--driver"]);
-    assert_eq!(r.rc, 64, "{}", r.out);
-    assert_eq!(w.calls(DOCKER_BIN), "");
-}
-
-#[test]
-fn a_lean_start_on_an_image_with_no_lean_is_78_starts_no_container_and_does_not_run_classic() {
-    let w = lean_on("lean-no-image");
-    w.caps_good();
-    lean_record(&w);
+    w.record_is("alice", "Words only.", &[]);
     let r = w.work7();
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "the feature workLeanResultSchema 5");
-    has(&r.out, "the feature leanHandoffHost");
-    has(
-        &r.out,
-        "(driver lean, work-lean; it does not run classic in its place)",
-    );
-    assert!(cycle_exists(&w, "7.lean-refused"));
-    let refused = cycle_file(&w, "7.refused");
-    assert_eq!(refused.lines().next(), Some("caps-lacking"));
-    has(&refused, "the feature leanHandoffHost");
-    assert!(w.cycle_args().is_empty());
-    assert!(w.preflight_args().is_empty());
-    assert!(absent(&w.ws));
-}
-
-#[test]
-fn a_lean_start_on_a_pi_rukas_before_the_lean_floor_parks_as_lean_refused() {
-    let w = lean_on("lean-floor");
-    caps_lean(&w);
-    w.caps_edit(|v| v["version"] = json!("0.15.13"));
-    lean_record(&w);
-    let r = w.work7();
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "pi-rukas 0.15.13, older than 0.16.0");
-    assert!(cycle_exists(&w, "7.lean-refused"));
-    has(
-        &cycle_file(&w, "7.refused"),
-        "pi-rukas 0.15.13, older than 0.16.0",
-    );
-    assert!(w.cycle_args().is_empty());
-}
-
-#[test]
-fn a_classic_start_on_a_pi_rukas_before_the_lean_floor_runs_work() {
-    let w = lean_on("classic-floor");
-    caps_lean(&w);
-    w.caps_edit(|v| v["version"] = json!("0.15.13"));
-    let r = w.work(&["7", "--driver", "classic"]);
     ok2(&r);
-    assert_eq!(verb_line(&w), classic(&w, ""));
+    lacks(&r.out, "a run by hand");
+    assert_eq!(verb_line(&w), lean(&w));
 }
 
 #[test]
@@ -1654,29 +1662,74 @@ fn a_record_that_says_driver_lean_runs_work_lean_bounded_by_the_same_limit_and_d
 }
 
 #[test]
-fn a_record_with_no_driver_runs_classic_work() {
-    let w = lean_on("lean-none");
-    caps_lean(&w);
-    w.record_is("alice", "Words only.", &[]);
-    let r = w.work7();
-    ok2(&r);
-    lacks(&r.out, "a run by hand");
-    assert_eq!(verb_line(&w), classic(&w, ""));
-}
-
-#[test]
-fn driver_lean_by_hand_runs_work_lean_and_driver_classic_runs_work() {
+fn driver_lean_by_hand_runs_work_lean() {
     let w = lean_on("lean-hand");
     caps_lean(&w);
     let r = w.work(&["7", "--driver", "lean"]);
     ok2(&r);
     assert_eq!(verb_line(&w), lean(&w));
-    // The word of the hand stands over the driver the record names.
-    lean_fresh(&w);
-    lean_record(&w);
+}
+
+#[test]
+fn driver_classic_is_64_and_starts_nothing() {
+    let w = lean_on("driver-classic-refused");
     let r = w.work(&["7", "--driver", "classic"]);
-    ok2(&r);
-    assert_eq!(verb_line(&w), classic(&w, ""));
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(
+        &r.out,
+        "--driver is classic and lean has been the only driver since 2.4: take --driver out or pass --driver lean",
+    );
+    assert_eq!(w.calls(DOCKER_BIN), "");
+}
+
+#[test]
+fn driver_other_is_64_and_starts_nothing() {
+    let w = lean_on("lean-other");
+    let r = w.work(&["7", "--driver", "other"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "--driver takes lean or classic, not other");
+    assert_eq!(w.calls(DOCKER_BIN), "");
+    let r = w.work(&["7", "--driver"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    assert_eq!(w.calls(DOCKER_BIN), "");
+}
+
+#[test]
+fn a_lean_start_on_an_image_with_no_lean_is_78_starts_no_container_and_does_not_run_classic() {
+    let w = lean_on("lean-no-image");
+    // The image that knows nothing of lean: the classic answer, with no
+    // work-lean verb and no lean features.
+    w.caps_classic();
+    lean_record(&w);
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "the feature workLeanResultSchema 5");
+    has(&r.out, "the feature leanHandoffHost");
+    has(&r.out, "(driver lean, work-lean)");
+    assert!(cycle_exists(&w, "7.lean-refused"));
+    let refused = cycle_file(&w, "7.refused");
+    assert_eq!(refused.lines().next(), Some("caps-lacking"));
+    has(&refused, "the feature leanHandoffHost");
+    assert!(w.cycle_args().is_empty());
+    assert!(w.preflight_args().is_empty());
+    assert!(absent(&w.ws));
+}
+
+#[test]
+fn a_lean_start_on_a_pi_rukas_before_the_lean_floor_parks_as_lean_refused() {
+    let w = lean_on("lean-floor");
+    caps_lean(&w);
+    w.caps_edit(|v| v["version"] = json!("0.18.0"));
+    lean_record(&w);
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "pi-rukas 0.18.0, older than 2.2.0");
+    assert!(cycle_exists(&w, "7.lean-refused"));
+    has(
+        &cycle_file(&w, "7.refused"),
+        "pi-rukas 0.18.0, older than 2.2.0",
+    );
+    assert!(w.cycle_args().is_empty());
 }
 
 #[test]
@@ -1689,15 +1742,6 @@ fn a_lean_restart_runs_work_lean_without_restart_every_cycle_is_a_fresh_clone_so
     lacks(&r.out, "the flag --restart");
     assert_eq!(verb_line(&w), lean(&w));
     assert!(!cycle_exists(&w, "7.lean-refused"));
-}
-
-#[test]
-fn a_classic_restart_still_passes_restart() {
-    let w = lean_on("classic-restart");
-    caps_lean(&w);
-    let r = w.work(&["7", "--driver", "classic", "--restart"]);
-    ok2(&r);
-    assert_eq!(verb_line(&w), classic(&w, "--restart "));
 }
 
 #[test]

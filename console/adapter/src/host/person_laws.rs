@@ -49,6 +49,17 @@ pub(super) mod laws {
     /// law that scripts it stands behind such a gateway.
     pub(in super::super) const NOT_TAKEN: &str =
         "the body is not one released query of the entry on the factory's own project\n";
+    /// The refusal of an industry's gateway, of 2.3 on, of a stored query that its
+    /// own release does not have. It names it with a word of its own.
+    pub(in super::super) const NOT_KNOWN: &str = "the query is not one of this release\n";
+    /// The word beside a refusal of the gateway, and none beside any other answer.
+    fn gateway_word(body: &str) -> Option<&'static str> {
+        match body {
+            NOT_TAKEN => Some("board"),
+            NOT_KNOWN => Some("unknown-query"),
+            _ => None,
+        }
+    }
     struct Code {
         answers: BTreeMap<String, (u16, String)>,
         headers: &'static [(&'static str, &'static str)],
@@ -72,12 +83,16 @@ pub(super) mod laws {
                 let body: serde_json::Value = serde_json::from_slice(out.body?).ok()?;
                 self.answers.get(body["operationName"].as_str()?)
             });
-            let answer =
-                got.unwrap_or_else(|| panic!("the law was asked an unscripted request: {key}"));
-            let word = [("tehas-upstream-error", "board")];
+            let answer = got.unwrap_or_else(|| {
+                let asked = out.body.map(String::from_utf8_lossy).unwrap_or_default();
+                let name = asked.split("operationName").nth(1).unwrap_or_default();
+                let name: String = name.chars().take(60).collect();
+                panic!("the law was asked an unscripted request: {key} {name}")
+            });
+            let word = gateway_word(&answer.1).map(|word| ("tehas-upstream-error", word));
             let headers = [("content-type", "application/json")]
                 .iter()
-                .chain(word.iter().filter(|_| answer.1 == NOT_TAKEN))
+                .chain(word.iter())
                 .chain(self.headers)
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
@@ -89,7 +104,7 @@ pub(super) mod laws {
             })
         }
         fn upstream(&self) -> bool {
-            self.answers.values().any(|a| a.1 == NOT_TAKEN)
+            self.answers.values().any(|a| gateway_word(&a.1).is_some())
         }
     }
     /// One call: the staged component under `reach`, the desk lending both a

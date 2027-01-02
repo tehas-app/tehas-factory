@@ -117,7 +117,7 @@ Agents can start from [`host/docs/llms.txt`](host/docs/llms.txt).
 
 The [features page](host/docs/features.md) says for each part whether it was
 seen working on a host, covered by tests only, or not built. A part still being
-built, such as the lean driver, is off in a release.
+built, such as work orders, is off in a release.
 
 A running preview of every pull request has been seen working on the example
 instance, but not every part of it yet. One thing tehas does not do: serve
@@ -126,14 +126,22 @@ more than one repository from one host.
 ## Working on tehas
 
 ```
-scripts/verify.sh --changed  # only what the change can affect; the gate a cycle's developer runs
+scripts/verify.sh --changed  # only what the change can affect; by hand, not in a cycle (AGENTS.md, Verify)
 scripts/verify.sh            # the lint, shellcheck, the shell tests, the workspace's tests, the front page's tests where node is
 scripts/verify.sh --full     # plus the workspace's format and lints (rustfmt, clippy); a missing node fails
 ```
 
 The gate needs bash, git, jq, shellcheck, curl and cargo; the full gate also needs
 node. It uses no network and no sandbox image, except that cargo fetches the
-workspace's crates the first time. A Rust test makes its scratch
+workspace's crates the first time and the architecture test fetches the public
+standard's line once per run. That test (`scripts/architecture.py`, against the
+merge base) runs under `TEHAS_VERIFY_STANDARD_SECONDS`, a whole number of
+seconds from 1 to 99999 in ASCII digits (120 when unset; empty or anything else
+fails the step), and passes only with the script's own `## Architecture test`
+heading as a whole line of its output. A tree that names no standard it enforces
+is a skip line, and fails in CI and with `--full`. A kept pass of an unchanged
+tree is replayed only after that test passes again, at a standard it could
+reach, as the standard can move. A Rust test makes its scratch
 directories with `tehas_core::testdir::TestDir`, which removes them when the
 test ends; the gate fails when the workspace's tests leave anything in their
 TMPDIR. Their line counts the tests that passed, and the gate fails when
@@ -154,27 +162,6 @@ with one error that names the runner and the missing tools. It reads the
 repository, reaches the network only for the pinned tools it downloads and the
 advisory queries, and uses no secret. A newer push to a pull request
 cancels the older run; runs on main are not cancelled.
-
-On a pull request into `refactor/coding-standard-v2`, the `merge-train`
-workflow posts the required `merge-train` status once an allowed account
-([`.github/merge-train.json`](.github/merge-train.json)) labels the current
-head `merge-train: go`, the head contains the branch's tip and every other
-check has passed. It never runs the pull request's code. A later event of
-the pull request reads it all again and turns its success into failure when
-a check failed on a re-run, the tip is no longer in the head, the label
-came off or was applied again on another head, or the pull request was
-closed, made a draft or moved to another base. A push turns its success
-on the head the push replaced into failure, so no success outlives its
-head. When an answer cannot be read it posts no success, and a run that
-would take a success back posts failure instead. Its limits: nothing runs
-when the branch moves or a check is run again, so with the ruleset's
-strict status policy on, a moved tip also needs the branch brought up to
-date; and a dispatch, to look again, works only once the workflow is on
-the default branch. Until then, remove the label and apply it again. The
-label events the API lists can lag a few seconds behind, so a quick
-re-application by an account not allowed may be seen only on the next
-event. The status is trusted by its context and its poster, so another
-workflow of the repository could post it too (#3559).
 
 To release and deploy:
 
@@ -231,9 +218,9 @@ host.
 
 ## Licence
 
-Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The pixel
-typeface in `host/fun/` is third-party work under its own terms and is credited
-in the footer of every page.
+Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The
+IBM Plex typefaces in `host/fun/` are third-party work under the SIL Open Font
+License, in [`IBMPlex-OFL.txt`](host/fun/IBMPlex-OFL.txt) beside them.
 
 The files in `api/`, the schemas and samples of what tehas prints and reads,
 are dedicated to the public domain under CC0-1.0: see [`api/LICENSE`](api/LICENSE).

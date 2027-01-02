@@ -66,6 +66,8 @@ pub enum Kept {
     Held,
     /// It did not: the row could not be recorded, or the open rows not read.
     Unrecorded,
+    /// It did not: a hold stands on the work, or none could be ruled out.
+    OnHold,
 }
 
 impl Kept {
@@ -79,6 +81,7 @@ impl Kept {
         };
         match self {
             Kept::Held => (unavailable(Sent::Maybe), Cause::EarlierMerge),
+            Kept::OnHold => (Outcome::Forbidden, Cause::MergeHeld),
             Kept::Asked | Kept::Unrecorded => (unavailable(Sent::No), Cause::NotRecorded),
         }
     }

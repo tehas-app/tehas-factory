@@ -58,7 +58,7 @@ fn ready_by(world: tehas_ports::fake::World, issues: &[u64]) -> tehas_ports::fak
         );
         w.ticket(*n, |t| {
             t.title(&format!("Issue {n}"))
-                .text("Words.")
+                .text(common::WORDS)
                 .mark(ready.clone())
                 .seeded(asked)
         })

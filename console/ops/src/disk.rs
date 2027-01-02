@@ -58,13 +58,13 @@
 //! missing or name a scratch disk that is no absolute path, which reads
 //! nothing of the host.
 
-use crate::store::bounded;
 use serde::Serialize;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::Command;
 use std::time::{Duration, Instant};
+use tehas_core::call;
 use tehas_core::disk::figure;
 use tehas_core::file::Temp;
 use tehas_core::home::{Home, Live};
@@ -302,7 +302,10 @@ fn setting_path(text: &str, name: &str) -> Result<Option<PathBuf>, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b));
     if !ok {
-        return Err(format!("{name} is not an absolute path: {value}"));
+        return Err(format!(
+            "{} is not an absolute path",
+            tehas_core::settings::named(name, &value)
+        ));
     }
     Ok(Some(PathBuf::from(value)))
 }
@@ -314,8 +317,11 @@ impl Instance {
     fn of_this_run() -> Result<Instance, String> {
         let dir = instance_dir().ok_or_else(|| "HOME is not set".to_string())?;
         let file = dir.file(kept::INSTANCE_ENV);
-        let text = fs::read_to_string(&file)
-            .map_err(|_| format!("{} could not be read (run tehas setup)", file.display()))?;
+        let text = fs::read_to_string(&file).map_err(|_| {
+            let at = file.to_string_lossy();
+            let at = tehas_core::settings::folder("the instance.env of TEHAS_INSTANCE_DIR", &at);
+            format!("{at} could not be read (run tehas setup)")
+        })?;
         let home = match std::env::var_os("TEHAS_HOME") {
             // A name of its own, even an empty one, is the caller's: the
             // settings library exports TEHAS_HOME, so an empty one is a host
@@ -578,27 +584,21 @@ fn df(path: &Path, wait: Duration) -> Result<Df, String> {
     })
 }
 
-/// One outside call, under `timeout -k`, its standard input closed. None for
-/// one that could not be run or did not answer in time, with the words the
-/// answer gives for it.
+/// One outside call, its standard input closed. Err for one that could not be
+/// run or did not answer in time, with the words the answer gives for it.
 fn run(program: &str, args: &[&str], wait: Duration) -> Result<String, String> {
-    let secs = wait.as_secs().to_string();
-    let output = bounded("2", &secs, program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let Ok(output) = output else {
-        return Err(format!("{program} could not be run"));
-    };
-    if !output.status.success() {
-        return Err(match output.status.code() {
-            // timeout's own two: out of time, then killed for ignoring TERM.
-            Some(124) | Some(137) => format!("{program} did not answer in {secs} s"),
-            _ => format!("{program} answered nothing"),
-        });
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let ran = call::read_grace(cmd, wait, Duration::from_secs(2));
+    if ran.not_started() {
+        return Err(ran.err);
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    match ran.status {
+        Some(0) if !ran.unread => Ok(ran.out),
+        // 137 is one that had to be ended by force.
+        None | Some(0 | 137) => Err(format!("{program} did not answer in {} s", wait.as_secs())),
+        Some(_) => Err(format!("{program} answered nothing")),
+    }
 }
 
 /// The directory Docker keeps its images in, as Docker itself names it. The
@@ -1117,8 +1117,8 @@ fn used(free: u64, total: u64) -> String {
 mod tests {
     use super::free;
     use super::{
-        cut_word, du, file_systems, gib, lines, one, places, published, put, read, used, Answer,
-        Bounds, Fs, Host, Options, Place, PUBLISH_BOUND,
+        cut_word, du, file_systems, gib, lines, one, places, published, put, read, run, used,
+        Answer, Bounds, Duration, Fs, Host, Options, Place, PUBLISH_BOUND,
     };
     use serde_json::{json, Value};
     use std::fs;
@@ -1152,6 +1152,20 @@ mod tests {
     fn file(path: &Path, bytes: usize) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![b'x'; bytes]).unwrap();
+    }
+
+    /// One that says something and is not done in its time gave no answer, and nor did
+    /// one that left a program holding its output.
+    #[test]
+    fn an_outside_call_answers_whole_and_in_time_or_says_why() {
+        let sh = |script: &str, ms| run("sh", &["-c", script], Duration::from_millis(ms));
+        let late = || Err("sh did not answer in 1 s".to_string());
+        assert_eq!(sh("echo half; exec sleep 30", 1000), late());
+        assert_eq!(sh("setsid sleep 4 & echo half", 1000), late());
+        assert_eq!(sh("echo whole", 60_000), Ok("whole\n".to_string()));
+        assert_eq!(sh("exit 3", 60_000), Err("sh answered nothing".to_string()));
+        let none = run("/no/such/program", &[], Duration::from_secs(1));
+        assert_eq!(none, Err("/no/such/program could not be run".to_string()));
     }
 
     // The two paths of one file system are one entry that names both: the

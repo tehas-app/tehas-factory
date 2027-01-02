@@ -353,10 +353,21 @@ fn the_program_has_the_dependencies_named_here_and_no_other() {
     assert!(deps.contains(r#"path = "../adapter-api", default-features = false"#));
 }
 
-/// The word of `.pi/work.json` by which a repository lets a cycle merge its
-/// own pull request stands in no source of the console: the runner in the
-/// container reads it, and tehas neither asks it nor decides by it. A
-/// repository without it is served as any other.
+/// The sources that name the repository's word for a merge, each with why it
+/// may. One holds the rule that reads it: for the start of a cycle, on the branch
+/// the cycle starts from and before a container runs, for what check-product says,
+/// and for the warning of an update. Two only write of it: that warning, and what
+/// `gh` says to a merge refused for want of it.
+const NAME_IT: [&str; 3] = [
+    "core/src/sandbox.rs",
+    "forge/src/words.rs",
+    "ops/src/update/findings.rs",
+];
+
+/// The word of `.pi/work.json` by which a repository asks that a cycle may
+/// merge its own pull request is named by these sources and no other, and each
+/// of them names it. It decides nothing alone: the instance's setting is
+/// needed too (tehas-app/tehas-factory#5945).
 #[test]
 fn no_source_of_the_console_names_the_repositorys_word_for_a_merge() {
     let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -385,5 +396,10 @@ fn no_source_of_the_console_names_the_repositorys_word_for_a_merge() {
         }
     }
     assert!(read > 100, "{read} files");
-    assert!(named.is_empty(), "{named:?}");
+    let mut named: Vec<String> = named
+        .iter()
+        .map(|path| path.strip_prefix(&console).unwrap().display().to_string())
+        .collect();
+    named.sort();
+    assert_eq!(named, NAME_IT);
 }

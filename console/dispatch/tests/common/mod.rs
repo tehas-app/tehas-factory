@@ -152,7 +152,7 @@ esac"####,
       # of a container's git: it does, as every image built with this host,
       # unless the case takes it away with $T/fx/image.old. Every other
       # run is the capability probe, answered from fx/caps.json.
-      *"-x /usr/local/bin/tehas-git-credential"*) [ ! -e "$T/fx/image.old" ] || exit 1 ;;
+      *"-x /usr/local/bin/tehas-git-credential"*) [ ! -e "$T/fx/image.old" ] || exit 3 ;;
       *) [ -e "$T/fx/caps.json" ] || exit 1; cat "$T/fx/caps.json" ;;
     esac ;;
 esac"####,
@@ -188,8 +188,8 @@ if [ -n "$conf" ]; then
   [ -z "$body" ] || jq -r . <<<"$body" >"$T/calls/curl-body"
 fi
 heard() { [ -n "$conf" ] || cat >"$T/calls/curl-body"; }
-case "$*" in
-  *"/chat/completions") heard; [ -e "$T/fx/reads-images" ] ;;
+case "$* $conf" in
+  *"/chat/completions"*) heard; [ -e "$T/fx/reads-images" ] ;;
   *) cat "$T/fx/mesh.json" 2>/dev/null ;;
 esac"####;
 
@@ -420,7 +420,14 @@ pub fn label_of_mark(key: &str) -> String {
 /// label words: `""` for a mark the file gives no word, as an unknown one
 /// and a retired one are. A project's own mark carries its name.
 pub fn table_mark_name(mark: &tehas_ports::Mark) -> String {
-    use tehas_ports::Mark;
+    // The three of `api/frozen-2.x.txt`, which the site spells all the same.
+    use tehas_ports::{Act, Mark, State};
+    match mark {
+        Mark::Act(Act::Refine) => return "tehas:refine".into(),
+        Mark::State(State::Refined) => return "tehas:refined".into(),
+        Mark::State(State::Replaced) => return "tehas:replaced".into(),
+        _ => {}
+    }
     let key = match mark {
         Mark::Project(name) => return name.as_str().to_string(),
         Mark::Act(a) => format!("Act::{a:?}"),
@@ -580,6 +587,18 @@ pub fn table_marker_text(m: &tehas_ports::Marker) -> Option<String> {
 }
 
 /// The ready mark's word, so the harness names it once.
+/// The one `pi-spec v1` block the release's one driver reads before a start.
+pub const SPEC_BLOCK: &str = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
+
+/// The text of an ordinary issue: `Words.` and the block, as any issue of a
+/// host whose cycle starts has it.
+pub const WORDS: &str = "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
+
+/// `text` with that block after it.
+pub fn with_spec(text: &str) -> String {
+    format!("{text}\n\n{SPEC_BLOCK}")
+}
+
 pub const READY_MARK: &str = "tehas:ready";
 pub const PLAN_MARK: &str = "tehas:plan";
 
@@ -681,7 +700,7 @@ impl World {
         );
         // The checkout's origin is a site's address in many laws, and git
         // refuses to fetch over it rather than ask the machine's resolver.
-        let out = Command::new("git")
+        let out = tehas_core::testing::git()
             .args(["clone", "-q", "-c", "protocol.https.allow=never"])
             .arg(&upstream)
             .arg(w.checkout())
@@ -706,6 +725,8 @@ impl World {
             remove_like(path.parent().unwrap(), name);
         }
         self.store_home();
+        // As an install leaves it where the setting is not there.
+        fs::write(Home::new(&self.home).state(State::CommentsEnded), "none\n").unwrap();
         self.slice_show(&(20 * GIB).to_string(), "");
         self.df_reset();
         self.slice_state("0.00", "");
@@ -1020,6 +1041,7 @@ impl World {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.home)
@@ -1115,6 +1137,23 @@ impl World {
             })
             .unwrap_or(0);
         fs::write(self.t.join("journal-from"), last.to_string()).unwrap();
+    }
+
+    /// Makes the approval on record of issue `n` the comment 4000, as a store
+    /// may hold one: no verb of the store writes such a row.
+    pub fn by_comment(&self, n: u64) {
+        let db = tehas_core::home::Home::new(&self.home)
+            .state_dir()
+            .join("tehas.db");
+        let changed = rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE approvals SET proof = 'comment', event_id = '4000'
+                 WHERE issue = ?1 AND proof IS NOT NULL",
+                [n as i64],
+            )
+            .unwrap();
+        assert!(changed > 0, "no approval of #{n} on record");
     }
 
     /// The store's database, as the store keeps it, read only: one not made
@@ -1330,7 +1369,7 @@ impl World {
         self.store_ok(args)
     }
 
-    fn store_must(&self, args: &[&str], now: Option<i64>, lock: Option<&str>) {
+    pub fn store_must(&self, args: &[&str], now: Option<i64>, lock: Option<&str>) {
         let r = self.store_cmd(args, now, lock);
         assert_eq!(r.rc, 0, "the store refused {args:?}: {}", r.out);
     }
@@ -1354,7 +1393,7 @@ impl World {
     }
 
     /// An approval of issue `n` on record, as the dispatcher records one: the
-    /// body of "Words." unless `extra` names one, tehas:ready for label and
+    /// body of [`WORDS`] unless `extra` names one, tehas:ready for label and
     /// millwright (t_approve).
     pub fn t_approve(&self, n: u64, by: &str, how: &str, at: i64, extra: &[&str]) {
         let (ns, ats, sum) = (n.to_string(), at.to_string(), wsum());
@@ -1442,6 +1481,22 @@ impl World {
         }
     }
 
+    /// Sets `label` and `auto` on the row of the open session of issue `n`: no
+    /// verb of the store writes such a row.
+    pub fn session_was(&self, n: u64, label: &str, auto: bool) {
+        let db = tehas_core::home::Home::new(&self.home)
+            .state_dir()
+            .join("tehas.db");
+        let changed = rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE planning SET label = ?2, auto = ?3 WHERE issue = ?1",
+                rusqlite::params![n as i64, label, auto],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "no planning session of #{n} on record");
+    }
+
     /// On a fresh session of issue `n`, the planning session `j` describes in
     /// the shape its record file had (t_plan): by [alice], label
     /// [tehas:plan], turns, session [abc-123], options and filed of the last
@@ -1485,20 +1540,18 @@ impl World {
         };
         let by = j["by"].as_str().unwrap_or("alice");
         let label = j["label"].as_str().unwrap_or("tehas:plan");
-        let mut begin = vec![
+        let begin = vec![
             "plan-begin",
             &ns,
             "--by",
             by,
             "--label",
-            label,
+            "tehas:plan",
             "--brief-file",
             &brief,
         ];
-        if flag("auto") {
-            begin.push("--auto");
-        }
         self.store_must(&begin, if turns == 0 { at } else { None }, None);
+        self.session_was(n, label, flag("auto"));
         for t in 1..=turns {
             if t != 1 {
                 answer(t, None);
@@ -1994,7 +2047,7 @@ impl Drop for World {
 }
 
 fn git(args: &[&str], dir: &Path) {
-    let out = Command::new("git")
+    let out = tehas_core::testing::git()
         .args(args)
         .current_dir(dir)
         .env("EMAIL", EMAIL)
@@ -2071,9 +2124,9 @@ fn jq_with(args: &[&str], input: &str) -> String {
     s.trim_end_matches('\n').to_string()
 }
 
-/// The sha256 of the body `Words.`, which an approval is recorded against.
+/// The sha256 of the body [`WORDS`], which an approval is recorded against.
 pub fn wsum() -> String {
-    format!("{:x}", Sha256::digest(b"Words."))
+    format!("{:x}", Sha256::digest(WORDS.as_bytes()))
 }
 
 /// The GitHub user id of a login in a test: the sum of its characters.
@@ -2177,6 +2230,45 @@ pub enum Part {
 pub struct Patched {
     pub title: Option<String>,
     pub body: Option<String>,
+}
+
+/// `site` with #8 beside what it has, ready by an account that may.
+pub fn eight_ready(site: &tehas_ports::fake::World) -> tehas_ports::fake::World {
+    let (ready, asked) = ready_credit(site);
+    site.clone().ticket(8, |t| {
+        t.title("Eight").text(WORDS).mark(ready).seeded(asked)
+    })
+}
+
+/// A plugin that gates every start and cannot be asked: pinned and served here, and its
+/// record of the fetch is damaged.
+pub fn gate_unasked(w: &World, world: &tehas_ports::fake::World) {
+    let guard = w.home.join("plugins/guard");
+    fs::create_dir_all(guard.join("repo.git")).unwrap();
+    let on = tehas_core::plugin::enablement::Enablement::on().json();
+    fs::write(guard.join("enablement.json"), on).unwrap();
+    fs::write(guard.join("state.json"), "damaged").unwrap();
+    let mut lines = slot_lines(world, w);
+    lines.push("TEHAS_PLUGIN=on".into());
+    let pin = "a".repeat(40);
+    lines.push(format!(
+        "TEHAS_PLUGINS=guard=https://law.example/guard@{pin}"
+    ));
+    w.slots(1, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// The next start of `issue` lifted by a person, past the gate.
+pub fn lifted(w: &World, issue: u64) {
+    use tehas_core::plugin::gate;
+    let mut entries = gate::read_book_file(&w.home).1;
+    entries.retain(|e| e.issue != issue);
+    entries.push(gate::HeldEntry {
+        issue,
+        plugin: "guard".into(),
+        text: "held".into(),
+        lifted: true,
+    });
+    gate::write_book(&w.home, &entries).unwrap();
 }
 
 /// The harness world of a poll on the adapter branch: `world` served as the
@@ -2317,7 +2409,7 @@ pub fn ready_world() -> tehas_ports::fake::World {
     let site = tehas_ports::fake::World::new();
     let (ready, asked) = ready_credit(&site);
     site.ticket(7, |t| {
-        t.title("Seven").text("Words.").mark(ready).seeded(asked)
+        t.title("Seven").text(WORDS).mark(ready).seeded(asked)
     })
 }
 
@@ -3540,7 +3632,7 @@ fn a_poll_of_the_served_world_marks_the_ticket() {
     );
     let world = world.ticket(7, |t| {
         t.title("Go")
-            .text("Body.")
+            .text(WORDS)
             .mark(ready.clone())
             .seeded(asked.clone())
     });
@@ -3566,7 +3658,7 @@ fn a_poll_of_the_served_world_marks_the_ticket() {
 #[test]
 fn a_served_poll_leaves_the_denied_recorder_empty() {
     let w = World::new("stand-silent");
-    let s = w.serve(default_world().ticket(7, |t| t.title("Seven").text("Words.")));
+    let s = w.serve(default_world().ticket(7, |t| t.title("Seven").text(WORDS)));
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(
@@ -3624,7 +3716,7 @@ fn a_plain_world_has_no_gh_and_claims_no_stub() {
 #[test]
 fn the_asked_log_holds_one_call_in_order() {
     let w = World::new("stand-asked");
-    let s = w.serve(default_world().ticket(7, |t| t.title("Seven").text("Words.")));
+    let s = w.serve(default_world().ticket(7, |t| t.title("Seven").text(WORDS)));
     let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
     let mut one =
         tehas_ports::Site::ticket_writes(&s.site, &by, tehas_ports::Caller::new("case-one"))
@@ -3664,7 +3756,7 @@ fn a_held_call_arrives_and_the_gate_opens_it() {
     let gate = tehas_ports::fake::Gate::new();
     let op = tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::WhatIs);
     let s = w.serve_with(
-        default_world().ticket(7, |t| t.title("Seven").text("Words.")),
+        default_world().ticket(7, |t| t.title("Seven").text(WORDS)),
         |f| f.on(op, tehas_ports::fake::Fault::Held(gate)),
     );
     let site = std::sync::Arc::clone(&s.site);
@@ -3691,7 +3783,7 @@ fn a_held_call_arrives_and_the_gate_opens_it() {
 #[test]
 fn the_writes_read_back_hold_the_writes() {
     let w = World::new("stand-writes");
-    let s = w.serve(default_world().ticket(7, |t| t.title("Seven").text("Words.")));
+    let s = w.serve(default_world().ticket(7, |t| t.title("Seven").text(WORDS)));
     let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
     let mut t = tehas_ports::Site::ticket_writes(&s.site, &by, tehas_ports::Caller::new("reads"))
         .expect("the fake answers");
@@ -3717,7 +3809,7 @@ fn the_reads_read_back_hold_the_marks_notes_and_calls() {
     let w = World::new("stand-reads");
     let world = default_world().ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(WORDS)
             .mark(tehas_ports::Mark::State(tehas_ports::State::NeedsPerson))
     });
     let s = w.serve(world);
@@ -3748,4 +3840,30 @@ fn the_reads_read_back_hold_the_marks_notes_and_calls() {
             mark: tehas_ports::Mark::State(tehas_ports::State::NeedsPerson),
         })
     );
+}
+
+/// A docker with the containers of `$T/left`, a line each: its name, and the folder of the
+/// host that it has. It ends one by its id, `id-<name>`, unless `$T/stays` is there, and
+/// says which there are unless `$T/silent` is. What else it is asked goes to the usual one.
+pub fn docker_with(w: &World, left: &[(&str, &str)]) {
+    let docker = fs::read_to_string(w.t().join("bin/docker")).unwrap();
+    let docker = docker.split_once('\n').unwrap().1.to_string();
+    let own = r#"case $1 in
+ps) [ ! -e "$T/silent" ] || exit 1; cut -d' ' -f1 "$T/left"; exit 0 ;;
+inspect) l=$(grep "^${!#} " "$T/left") || exit 1; printf 'id-%s\n%s\n' "${!#}" "${l#* }"; exit 0 ;;
+rm) for n in "${@:3}"; do [ -e "$T/stays" ] || sed -i "/^${n#id-} /d" "$T/left"; done; exit 0 ;;
+esac"#;
+    w.stub(tehas_core::testing::DOCKER_BIN, &format!("{own}\n{docker}"));
+    let lines = left.iter().map(|(name, folder)| {
+        let folder = w.home.join("work").join(folder);
+        format!("{name} {}\n", folder.display())
+    });
+    fs::write(w.t().join("left"), lines.collect::<String>()).unwrap();
+}
+
+/// The names of the containers that such a docker has.
+pub fn containers(w: &World) -> String {
+    let left = fs::read_to_string(w.t().join("left")).unwrap();
+    let names = left.lines().filter_map(|l| l.split(' ').next());
+    names.collect::<Vec<_>>().join(" ")
 }

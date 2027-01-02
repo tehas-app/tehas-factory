@@ -31,6 +31,11 @@ const MILLWRIGHT_NOTE: &str = "<!-- tehas:millwright issue=7 action=finish -->\n
 /// comment a minute before. Its body is "Words.", and alice approved a
 /// cycle of it. The finish prints the URL, or the line of finish-refuses.
 fn asked(who: &str) -> (World, tehas_adapter_api::serve::Served) {
+    asked_after(who, "2026-10-01T23:59:00Z")
+}
+
+/// The same, with the comment written at `noted`.
+fn asked_after(who: &str, noted: &str) -> (World, tehas_adapter_api::serve::Served) {
     let site = tehas_ports::fake::World::new().named("acme/widget");
     let finish = finish_mark(&site);
     let applied = credited_mark(
@@ -42,14 +47,9 @@ fn asked(who: &str) -> (World, tehas_adapter_api::serve::Served) {
     );
     let world = site.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(finish)
-            .note(
-                71,
-                who,
-                At::new(epoch("2026-10-01T23:59:00Z")),
-                MILLWRIGHT_NOTE,
-            )
+            .note(71, who, At::new(epoch(noted)), MILLWRIGHT_NOTE)
             .seeded(applied)
     });
     let (w, served) = served_world(&world, "finish-ask", 1);
@@ -93,12 +93,37 @@ fn a_paused_factory_runs_no_finish() {
 }
 
 #[test]
-fn a_dry_run_runs_no_finish() {
+fn a_dry_run_runs_no_finish_and_says_the_one_it_would_run() {
     let (w, served) = asked("alice");
-    w.dispatch(&["--dry-run"]);
+    let r = w.dispatch(&["--dry-run"]);
     drop(served);
+    has(
+        &r.out,
+        "would take tehas:finish off #7, finish it, which may open its pull request, and say there how that ended, asked by alice (label): ",
+    );
     assert_eq!(w.calls("fake-finish"), "");
     assert!(!w.off(7, Mark::Act(Act::Finish)), "{:?}", w.writes_of(7));
     assert!(replies(&w).is_empty(), "{:?}", w.writes_of(7));
+    no_pinned_tool_ran(&w);
+}
+
+/// The comment is an hour old, so the ask is refused: a poll takes the label off
+/// and says why, and a dry one says both and does neither.
+#[test]
+fn a_dry_run_says_what_a_refused_ask_would_write() {
+    let (w, served) = asked_after("alice", "2026-10-01T23:00:00Z");
+    let r = w.dispatch(&["--dry-run"]);
+    has(&r.out, "would take tehas:finish off #7\n");
+    has(
+        &r.out,
+        "would say on #7: Tehas took `tehas:finish` off this issue and finished nothing: ",
+    );
+    assert!(!w.off(7, Mark::Act(Act::Finish)), "{:?}", w.writes_of(7));
+    assert!(replies(&w).is_empty(), "{:?}", w.writes_of(7));
+    w.poll();
+    drop(served);
+    assert!(w.off(7, Mark::Act(Act::Finish)), "{:?}", w.writes_of(7));
+    let sent: Vec<FinishResult> = replies(&w).into_iter().map(|(result, _)| result).collect();
+    assert_eq!(sent, [FinishResult::Refused]);
     no_pinned_tool_ran(&w);
 }

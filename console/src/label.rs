@@ -22,77 +22,17 @@ use std::collections::BTreeSet;
 use std::env;
 use std::num::NonZeroU64;
 use std::path::Path;
-use tehas_core::accounts;
-use tehas_core::credit::{
-    self, Account, Approvers, Consumed, Credit, CreditRead, Ended, EndedOn, GrantLabel, IssueRead,
-    PinState, Why,
-};
-use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds};
+use tehas_core::credit::{self, Approvers, Credit, Ended, EndedOn, GrantLabel, Why};
+use tehas_core::issue_read::{approvers, digest, judged_all, unheld, KINDS};
 use tehas_core::label_pins;
-use tehas_core::session_credit::{self, HeldBy, Record, Root};
+use tehas_core::session_credit::{self, HeldBy, Record};
 use tehas_core::settings::{repo, repo_shaped};
 use tehas_ports::{
-    Act, Actor, Caller, Choice, Got, Happened, HappenedKind, Mark, Outcome, Ref, Scope,
-    TicketDigest, TicketEvent, TicketKey, TicketState, Tickets, Took, Window, ALL_MAX,
+    Actor, Caller, Got, Happened, Mark, Ref, Scope, TicketDigest, TicketEvent, TicketKey,
+    TicketState, Tickets,
 };
 
 const USAGE: &str = "usage: console label allowed <issue> <label>";
-
-/// The name of a mark on the site, which is how the judge matches an event to
-/// the label it asks of.
-fn mark_name(mark: &Mark) -> String {
-    let granting = match mark {
-        Mark::Act(Act::Approve) => Some(GrantLabel::Ready),
-        Mark::Act(Act::Plan) => Some(GrantLabel::Plan),
-        Mark::Act(Act::Refine) => Some(GrantLabel::Refine),
-        Mark::Act(Act::Finish) => Some(GrantLabel::Finish),
-        Mark::Act(Act::Block) => Some(GrantLabel::Blocked),
-        Mark::Choice(Choice::Lean) => Some(GrantLabel::Lean),
-        Mark::Choice(Choice::Classic) => Some(GrantLabel::Classic),
-        _ => None,
-    };
-    match granting {
-        Some(l) => l.name().to_string(),
-        None => match mark {
-            Mark::Project(n) => n.as_str().to_string(),
-            _ => String::new(),
-        },
-    }
-}
-
-/// Who may approve, as the dispatcher's own read builds it: the ids recorded
-/// in `state/account-ids` for the logins of `list`, the bot's and the
-/// millwright's. A file that cannot be read allows no one.
-fn approvers(
-    home: &Path,
-    list: &str,
-    bot: &str,
-    millwright: &str,
-) -> (Approvers, accounts::Accounts) {
-    let listed = accounts::listed(list, "");
-    let (ids, accts) = match accounts::settled(home) {
-        Ok(p) => (p.ids.clone(), accounts::Accounts::new(listed, p.ids)),
-        Err(u) => (
-            Default::default(),
-            accounts::Accounts::unreadable(listed, &u),
-        ),
-    };
-    let account = |login: &str, key: String| Account {
-        login: login.to_string(),
-        id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
-        person: false,
-    };
-    (
-        Approvers {
-            allowed: accts.listed_ids(),
-            unrecorded: accts.unrecorded(),
-            bot: account(bot, accounts::bot_key(bot)),
-            millwright: (!millwright.is_empty())
-                .then(|| account(millwright, accounts::bot_key(millwright))),
-        },
-        accts,
-    )
-}
 
 /// The credits of issue `number`, which carries the marks of `carried`: its
 /// label events and the repository's marks read once each and judged by the
@@ -113,60 +53,6 @@ fn judged(
         }
     }
     credits
-}
-
-/// The kinds a history is read with. It is the timeline read whose events
-/// carry their ids, the same one the poll judges a start on. The last two
-/// are asked where an epic may be behind a turn: a person takes its approval
-/// back by closing it, and opening it again brings none back.
-const KINDS: [HappenedKind; 5] = [
-    HappenedKind::Marked,
-    HappenedKind::Unmarked,
-    HappenedKind::Retitled,
-    HappenedKind::Reopened,
-    HappenedKind::Closed,
-];
-
-/// The histories a read gave, each with its issue.
-type Histories = Vec<(u64, Got<Took<TicketEvent>>)>;
-
-/// [`judged`] for several issues at once, each with the marks it carries,
-/// None where they were not read, and their histories.
-fn judged_all(
-    tickets: &mut dyn Tickets,
-    home: &Path,
-    issues: &[(u64, Option<&[Mark]>)],
-    kinds: &[HappenedKind],
-    approvers: Approvers,
-) -> (credit::Credits, Histories) {
-    let marks = tickets.marks(ALL_MAX);
-    let mut histories = Histories::new();
-    for (n, _) in issues {
-        let got = match NonZeroU64::new(*n) {
-            Some(n) => tickets.history(&TicketKey::Number(n), Window::Whole(ALL_MAX), Some(kinds)),
-            None => Err(Outcome::NotFound),
-        };
-        histories.push((*n, got));
-    }
-    let read: Vec<IssueRead<'_>> = (issues.iter().zip(&histories))
-        .map(|((number, carried), (_, history))| IssueRead {
-            number: *number,
-            carried: *carried,
-            history,
-            consumed: Consumed::Never,
-            approve: None,
-            board: None,
-        })
-        .collect();
-    let credits = credit::judge(CreditRead {
-        pins: &PinState::of(&label_pins::load(home)),
-        marks_before: &marks,
-        marks_after: &marks,
-        approvers: &approvers,
-        mark_name: &mark_name,
-        issues: &read,
-    });
-    (credits, histories)
 }
 
 /// Whether an approval of issue `number` was taken off it with none given
@@ -239,9 +125,8 @@ pub(crate) enum Over {
 pub(crate) enum Rests {
     /// A turn run by hand: whatever approved its issue, from this moment on.
     Since(i64),
-    /// The session of the dispatcher's own turn, and the approval of the cycle
-    /// it was opened for, an error where that was not read.
-    Session(Record, Result<Option<Root>, ()>),
+    /// The session of the dispatcher's own turn.
+    Session(Record),
 }
 
 /// The issue of a waited turn as it was just read, and its epic.
@@ -275,14 +160,14 @@ pub(crate) fn turn_stands(
         &var("TEHAS_BOT_LOGIN"),
         &var("TEHAS_MILLWRIGHT_LOGIN"),
     );
-    let (record, root) = match rests {
+    let record = match rests {
         Rests::Since(since) => {
             let mut credits = judged(&mut *tickets, home, n, &on.now.marks, approvers, |_| ());
             credits.outlasts(n, *since).map_err(ended(n))?;
             let held = unheld(&mut *tickets, &Ok(site), "plan", n, *since, &mut credits);
             return held.map_err(ended(n));
         }
-        Rests::Session(record, root) => (record, root),
+        Rests::Session(record) => record,
     };
     let parent = on.now.parent.as_ref().and_then(|p| match p {
         Ref::Here(TicketKey::Number(p)) => Some(p.get()),
@@ -305,10 +190,6 @@ pub(crate) fn turn_stands(
         issue: n,
         opened: &record.opened,
         parent,
-        root: match &root {
-            Ok(root) => Ok(root.as_ref()),
-            Err(()) => Err(()),
-        },
         read_only: tehas_core::read_only::on(),
     };
     let (epic, since) = credits
@@ -358,13 +239,6 @@ pub(crate) fn turn_stands(
     Err(ended(n)(Ended::Unread(Why::HoldUnread)))
 }
 
-/// Issue `n` as the site has it now.
-fn digest(tickets: &mut dyn Tickets, n: u64) -> Got<TicketDigest> {
-    let key = TicketKey::Number(NonZeroU64::new(n).ok_or(Outcome::NotFound)?);
-    let got = tickets.several(std::slice::from_ref(&key)).pop();
-    got.map_or(Err(Outcome::NotFound), |(_, got)| got)
-}
-
 /// The reopenings of a history, in the words the shared rule reads.
 fn reopenings(items: &[TicketEvent]) -> Vec<tehas_core::events::Event> {
     let of = |e: &TicketEvent| tehas_core::events::Event {
@@ -375,38 +249,6 @@ fn reopenings(items: &[TicketEvent]) -> Vec<tehas_core::events::Event> {
     };
     let opened = |e: &&TicketEvent| matches!(e.what, Happened::Reopened);
     items.iter().filter(opened).map(of).collect()
-}
-
-/// Whether no comment holds issue `number` against an approval given at
-/// `since`, its comments read of `site` for `caller`.
-fn unheld(
-    tickets: &mut dyn Tickets,
-    site: &tehas_ports::Got<Box<dyn tehas_ports::Site>>,
-    caller: &'static str,
-    number: u64,
-    since: i64,
-    credits: &mut credit::Credits,
-) -> Result<(), Ended> {
-    let by = (Actor::Ours(Scope::Full), Caller::new(caller));
-    // Whatever stays unread is a doubt, as in the poll.
-    let mut comments = match site {
-        Ok(site) => site.blueprints(&by.0, by.1).ok(),
-        Err(_) => None,
-    };
-    let ports = HoldPorts {
-        blueprints: match comments.as_mut() {
-            Some(b) => Some(&mut **b),
-            None => None,
-        },
-        tickets,
-        mark_name: &mark_name,
-        identity: || match site {
-            Ok(site) => site.identity(&by.0, by.1),
-            Err(o) => Err(o.clone()),
-        },
-    };
-    let _ = Holds::new(0).read(&[HoldAsk::own(number, since)], &[], ports, credits);
-    credits.unheld(number, since)
 }
 
 /// Whether an account of `list` put on `label` as it stands on `issue`, the
@@ -531,7 +373,7 @@ mod tests {
     use tehas_core::testdir::TestDir;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{
-        Account as PortAccount, AccountId, AccountKind, Actor, At, Caller, EventId, Happened,
+        Account as PortAccount, AccountId, AccountKind, Act, Actor, At, Caller, EventId, Happened,
         Login, MarkId, Realm, Scope, Site, TicketEvent,
     };
 
@@ -558,7 +400,7 @@ mod tests {
         if let Some(pins) = pins {
             write(label_pins::FILE, pins);
         }
-        write(accounts::FILE, "alice 510\nbob 307\n");
+        write(tehas_core::accounts::FILE, "alice 510\nbob 307\n");
         d
     }
 

@@ -22,8 +22,6 @@ const LAYERS: &[&[&str]] = &[
     &[
         "store",
         "analytics",
-        "tehas-host-feed",
-        "tehas-mesh-feed",
         "tehas-front",
         "tehas-operator",
         "tehas-forge",
@@ -33,6 +31,7 @@ const LAYERS: &[&[&str]] = &[
     &["tehas-plugin"],
     &["tehas-adapter", "tehas-plugin-gate", "console"],
     // The repository's own tools, which nothing that ships depends on.
+    &["tehas-lean"],
     &["tehas-xtask"],
 ];
 
@@ -54,6 +53,8 @@ struct Edges {
 struct Crate {
     edges: Edges,
     outside: BTreeSet<String>,
+    /// The features of tehas-core that it turns on, its tests' too.
+    of_core: BTreeSet<String>,
 }
 
 fn console() -> PathBuf {
@@ -102,9 +103,16 @@ fn metadata() -> BTreeMap<String, Crate> {
         let mut krate = Crate {
             edges: Edges::default(),
             outside: BTreeSet::new(),
+            of_core: BTreeSet::new(),
         };
         for d in p["dependencies"].as_array().into_iter().flatten() {
             let name = d["name"].as_str().expect("a dependency has a name");
+            if name == "tehas-core" {
+                let on = d["features"].as_array().into_iter().flatten();
+                krate
+                    .of_core
+                    .extend(on.filter_map(|f| f.as_str()).map(String::from));
+            }
             // A build edge counts as normal: it runs the crate's code too.
             let dev = d["kind"].as_str() == Some("dev");
             match (names.contains(name), dev) {
@@ -244,6 +252,32 @@ fn a_pure_crate_uses_only_the_allowed_outside_crates() {
             );
         }
     }
+}
+
+/// The crates that ask core for its `parsers`: the readers of a plugin's page,
+/// sheets and code, with oxc, html5ever and cssparser. Each of these uses
+/// `plugin::dist`, `plugin::page` or the reader apart, `plugin::apart`;
+/// plugin-api does in its tests alone. The list may only get shorter.
+const PARSERS: &[&str] = &[
+    "console",
+    "tehas-adapter",
+    "tehas-dispatch",
+    "tehas-operator",
+    "tehas-ops",
+    "tehas-plugin",
+    "tehas-plugin-api",
+    "tehas-xtask",
+];
+
+#[test]
+fn only_the_crates_that_read_a_plugins_dist_ask_for_the_parsers() {
+    let crates = workspace();
+    let of = |feature: &str| -> Vec<&str> {
+        let asks = crates.iter().filter(|(_, c)| c.of_core.contains(feature));
+        asks.map(|(name, _)| name.as_str()).collect()
+    };
+    assert_eq!(of("parsers"), PARSERS);
+    assert_eq!(of("mask"), [""; 0], "the feature is gone");
 }
 
 /// The store, whose state belongs to the dispatcher and the console:

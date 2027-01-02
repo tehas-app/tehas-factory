@@ -271,11 +271,10 @@ console and no checkout to build one from.
 tehas labels        # one line for the labels, one per label pinned
 ```
 
-Creates the nineteen labels tehas uses in the product repository: `tehas:ready`,
+Creates the sixteen labels tehas uses in the product repository: `tehas:ready`,
 `tehas:running`, `tehas:awaiting-merge`, `tehas:shipped`,
-`needs-human-attention`, `tehas:question`, `tehas:plan`, `tehas:refine`, `tehas:planning`,
-`tehas:replaced` and `tehas:refined` (an issue a [refine](/operating#refining-a-request)
-filed a ticket for), `tehas:millwright-escalated`, `tehas:blocked`, `tehas:refreshing` (on a
+`needs-human-attention`, `tehas:question`, `tehas:plan`, `tehas:planning`,
+`tehas:millwright-escalated`, `tehas:blocked`, `tehas:refreshing` (on a
 pull request a [refresh](/operating#refreshes) works on),
 `tehas:lean` and `tehas:classic` (see [choosing the driver](/operating#choosing-the-driver)),
 `epic` (see [epics](/operating#3-what-happens-next)), `tehas:finish` (see
@@ -283,6 +282,9 @@ pull request a [refresh](/operating#refreshes) works on),
 and `tehas:improvement` (a proposal the factory files).
 `tehas:pause` is made no more: the control issue is gone, the label does
 nothing from 2.0, and its name goes from the public surface in 3.0.
+`tehas:refine`, `tehas:refined` and `tehas:replaced` are not made either, and
+none is taken off an issue: see
+[an issue that carries tehas:refine](/operating#an-issue-that-carries-tehasrefine).
 Run it once for a new product, and again after pulling a version that adds a
 label. Run again, it puts their colours and descriptions back. The labels are
 the rows of `host/labels.tsv`, compiled into the console: the copy that
@@ -306,24 +308,34 @@ tehas check-product --sandbox   # and run the product's gates in the image
 ```
 
 Checks the product checkout against the [contract](/new-project#what-the-product-repository-must-provide),
-on the commit origin's default branch points at, since a cycle reads only what
-is committed there. One line per check, `ok` or `FAIL`:
+on the commit that cycles start from, the tip of `TEHAS_BRANCH` as the checkout
+last fetched it, or of the default branch where that is not set, since a cycle
+reads only what is committed there. One line per check, `ok` or `FAIL`:
 
 | Check     | Passes when                                                                                     |
 | --------- | ----------------------------------------------------------------------------------------------- |
 | `origin`  | `TEHAS_WORK_REPO` is a clone of `TEHAS_REPO`                                                    |
-| `default` | `origin/HEAD` is set, so the default branch is known without the network                        |
+| `default` | The branch that cycles start from is in the checkout: `TEHAS_BRANCH`, or the default branch, which `origin/HEAD` names |
 | `agents`  | `AGENTS.md` is there                                                                            |
-| `gate`    | `.pi/verify-cmd` has a line that is not empty or a comment                                      |
-| `model`   | `.pi/settings.json`, when the product has one, names a model the instance's `models.json` lists |
+| `gate`    | `.pi/verify-cmd` has a line that is not empty or a comment. When there is a `.pi/work.json`, it is JSON of `version` 1, and its `verify.fast` and `verify.full`, the checks of a cycle, are texts: one line for each |
+| `model`   | `.pi/settings.json`, when the product has one, names a model the instance's `models.json` lists. A `FAIL` only where the host's settings of Pi trust every project (`"defaultProjectTrust": "always"`): else no cycle reads that file, and the line is a `note` |
 | `install` | One line per install a cycle runs before it starts: the first command of `.pi/install-cmd`, else one for each lockfile at the root or one directory down (see [the contract](/new-project#what-the-product-repository-must-provide)) |
+
+Where `TEHAS_CYCLE_MERGE` is on and `.pi/work.json` of that commit says
+`"autoMerge": true`, one line more, `note  merge`, says that a cycle may merge
+into that branch. It is no check and changes neither the exit status nor the
+result: whether the branch requires status checks is not looked at, and
+[before a cycle may merge](/new-project#before-a-cycle-may-merge) says how to see it.
 
 With `--sandbox` it then clones that commit into `~/tehas/tmp/<name>`, `<name>`
 the repository's name, and works in the sandbox image as this user and in the
 slice. It runs the installs at the root of the clone, then, in a worktree of the
 clone as pi-rukas makes one in a cycle, `.pi/worktree-setup` with `sh` when there is one,
-the first command of `.pi/verify-cmd-full` (else `.pi/verify-cmd`) and the first
-command of `.pi/smoke-cmd` when there is one. An install that fails, or a tool
+then `verify.fast` and `verify.full` of `.pi/work.json`, the commands a cycle runs, and last the
+first command of `.pi/smoke-cmd` when there is one. When one of them fails or runs too long, the
+`FAIL sandbox` line names it. Where `.pi/work.json` names neither, or is not there, the first command
+of `.pi/verify-cmd-full` (else `.pi/verify-cmd`) runs in their place. A `.pi/work.json` that cannot be
+read is a `FAIL gate` line and no gate runs, for lean stops every cycle on such a file. An install that fails, or a tool
 the image lacks (`no pnpm in the sandbox image`), is a `FAIL install` line and
 no gate runs. Both containers get the limits a cycle's container gets on this
 host, made by the same code (see [Limits and concurrency](/host#limits-and-concurrency)):
@@ -332,10 +344,12 @@ cpuset is set, so `nproc` inside counts the host's CPUs, as in a cycle. When
 the slice cannot be used, the check prints the line `tehas work` would, such as
 `tehas check-product: no slice file on this host (sudo ./bootstrap.sh slice)`,
 exits 78 and clones and starts nothing. The gates' container may run for `TEHAS_VERIFY_TIMEOUT` seconds
-(1800 by default), the bound of one run of the gate in a cycle. One still
+(1800 by default, [as long as one run of a check may take](/operating#the-gates-bound-and-the-cycles-at-once) in a cycle without a setting). One still
 running then is killed by its name and is a `FAIL sandbox` line, `the gates did
-not end within <n>s`, so a gate that hangs fails `tehas setup` instead of
-holding it. The clone and its worktree are removed afterwards; the product's
+not end within <n>s` or, for a command of `.pi/work.json`, `verify.full of .pi/work.json did not end
+within <n>s`, so a gate that hangs fails `tehas setup` instead of holding it. That time is for all the
+gates together. A cycle gives each command 30 minutes, or `verify.tierMinutes` of `.pi/work.json`: for a product
+whose checks take longer, raise `TEHAS_VERIFY_TIMEOUT` to as much. The clone and its worktree are removed afterwards; the product's
 checkout gets no worktree and no branch.
 
 It changes nothing in the product. The result goes to

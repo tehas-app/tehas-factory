@@ -21,9 +21,9 @@ pub fn names_change(head: &str, body: Option<&str>, issue: u64) -> bool {
     issue_of_head(head) == Some(issue) || body.is_some_and(|b| closes_issue(b, issue))
 }
 
-/// The issue whose branch `head` is: `feature/issue-<n>` or
-/// `feature/issue-<n>-<slug>`, and `lean/issue-<n>` of a lean cycle, which
-/// takes no slug. None for a head that names no issue.
+/// The issue whose branch `head` is: `lean/issue-<n>`, which takes no slug, or
+/// `feature/issue-<n>` and `feature/issue-<n>-<slug>`, the names of the cycles
+/// before lean. None for a head that names no issue.
 pub fn issue_of_head(head: &str) -> Option<u64> {
     let n = match head.strip_prefix("lean/issue-") {
         Some(n) => n,

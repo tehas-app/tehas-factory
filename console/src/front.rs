@@ -23,6 +23,7 @@
 //! `tehasbot refresh` and `tehasbot adapter-token --check`, which stay as
 //! aliases through 1.x. The writes verb died with the built in code host and
 //! keeps no new name: the old words answer its refusal (api/frozen-2.x.txt).
+//! `tehas top` draws nothing: the old name answers one line.
 //!
 //! Exit: the command's, a part's its own; 64 a command this does not know
 //! and no part has; 1 a part that could not be run.
@@ -68,7 +69,7 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 41] = [
+const VERBS: [&str; 43] = [
     "work",
     "index",
     "dispatch",
@@ -86,7 +87,6 @@ const VERBS: [&str; 41] = [
     "host-message",
     "pause",
     "analytics",
-    "top",
     "console",
     "api",
     "labels",
@@ -103,6 +103,9 @@ const VERBS: [&str; 41] = [
     "adapter",
     "plugin",
     "remote",
+    "read",
+    "read-cert",
+    "read-key",
     "wake",
     "blockers",
     "answer",
@@ -122,6 +125,8 @@ fn tehas(words: &[String]) -> Go {
             }
         }
         Some("--version") => return Go::Verb,
+        // The dead screen: its name answers one line, with any words after it.
+        Some("top") => return Go::Verb,
         // `github` is 2.1's name of the adapter group: its arms follow below.
         Some(c) if c != "github" && !VERBS.contains(&c) && script("tehas", c).is_none() => {
             return Go::Unknown(c.to_string())
@@ -133,7 +138,7 @@ fn tehas(words: &[String]) -> Go {
         return Go::Text(command.to_string());
     }
     match command {
-        "status" | "disk" | "top" | "console" | "preview" | "dev" | "version" => Go::Verb,
+        "status" | "disk" | "console" | "preview" | "dev" | "version" => Go::Verb,
         // The person's lift of a gate hold: one file of the home, no
         // settings and no call to the door (src/phase.rs).
         "phase" => Go::Verb,
@@ -149,6 +154,9 @@ fn tehas(words: &[String]) -> Go {
             Go::Verb
         }
         "mcp" if word(1) != Some("serve") => Go::Verb,
+        // The keys and the certificate of the read interface: files of the
+        // home alone, so a key can be taken out whatever the settings hold.
+        "read" | "read-cert" | "read-key" => Go::Verb,
         // A plugin author's folder, on any machine: no instance settings.
         "plugin" if matches!(word(1), Some("check" | "test")) => Go::Verb,
         c => script("tehas", c).map_or(Go::Run, Go::Script),
@@ -162,7 +170,7 @@ fn tehasbot(words: &[String]) -> Go {
             "health" | "status" | "refresh" | "clean" | "preview" | "dispatch" | "adapter-token"
             | "git-credential" | "cycle" | "plugin-gate" | "push-probe",
         ) => Go::Run,
-        Some("mcp") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
+        Some("mcp" | "read") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
         // The 2.1 verb words answer as the new verbs do, on stderr (carry.rs).
         Some("github-token") => {
             announce("github-token");
@@ -170,7 +178,7 @@ fn tehasbot(words: &[String]) -> Go {
         }
         // The dead writes verb: the old word goes to the refusal and the new
         // word to the usage line, each with its own answer (commands.rs).
-        Some("mcp" | "adapter-writes" | "github-writes") => Go::Verb,
+        Some("mcp" | "read" | "adapter-writes" | "github-writes") => Go::Verb,
         Some(c) => script("tehasbot", c).map_or_else(|| Go::Unknown(c.to_string()), Go::Script),
     }
 }
@@ -206,6 +214,9 @@ fn announce(old: &str) {
 }
 
 fn text(libexec: &str, command: &str) -> u8 {
+    if command == "top" {
+        return commands::shows_nothing();
+    }
     // `github` is the table's own help alias: the word has no verb to list.
     let listed = VERBS.contains(&command) || command == "github";
     if !listed && script("tehas", command).is_none() {
@@ -373,12 +384,10 @@ mod tests {
     }
 
     #[test]
-    fn status_disk_top_console_and_mcp_key_are_verbs_with_no_settings() {
+    fn status_disk_console_and_mcp_key_are_verbs_with_no_settings() {
         for w in [
             &["status", JSON_FLAG][..],
             &["disk", "--full"],
-            &["top", "--once"],
-            &["top"],
             &["console", "7"],
             &["console", "7", JSON_FLAG],
             &["mcp", "key"],
@@ -499,6 +508,12 @@ mod tests {
             Go::Unknown("outsource-proxy".into())
         );
         assert_eq!(b(&["mcp", "key"]), Go::Verb);
+        assert_eq!(b(&["read", "serve"]), Go::Run);
+        // Any other word gets the usage, before a setting is asked for.
+        for w in [&["read"][..], &["read", "confirm"]] {
+            assert_eq!(b(w), Go::Verb, "{w:?}");
+        }
+        assert_eq!(t(&["read", "serve"]), Go::Verb);
         assert_eq!(b(&["adapter-writes"]), Go::Verb);
         // Energy use left core in 2.0, and so did its sampler.
         assert_eq!(b(&["energy", "--every"]), Go::Unknown("energy".into()));
@@ -606,6 +621,22 @@ mod tests {
             run(&["/l", "1", "/bin/bash", "tehas", "github", "check"]),
             run(&["/l", "1", "/bin/bash", "tehas", "adapter", "check"])
         );
+    }
+
+    #[test]
+    fn the_dead_screen_is_a_verb_with_any_words_and_no_command() {
+        for w in [
+            &["top"][..],
+            &["top", "--once"],
+            &["top", JSON_FLAG],
+            &["top", "--every", "5"],
+            &["top", "--help"],
+        ] {
+            assert_eq!(t(w), Go::Verb, "{w:?}");
+        }
+        assert!(!VERBS.contains(&"top"));
+        assert!(commands::text("top").is_none());
+        assert!(!TEHAS.contains("tehas top"));
     }
 
     #[test]
@@ -905,7 +936,7 @@ mod tests {
             marked.push((r.command.as_str(), name));
         }
         marked.dedup();
-        assert_eq!(marked, [("remote", "remote-runner")]);
+        assert_eq!(marked, [("remote", "remote-runner"),]);
         let plugins = FEATURES.iter().find(|f| f.name == "plugins").unwrap();
         assert_eq!(plugins.stage, Stage::Shipped, "plugins has shipped");
         assert!(
@@ -921,7 +952,7 @@ mod tests {
 
     /// Each public `--json` row of api/commands.txt and the schemas in api/ of
     /// the objects it prints.
-    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 33] = [
+    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 39] = [
         ("analytics", Some("copy"), &["analytics-copy"]),
         ("answer", None, &["answer"]),
         ("api", None, &["api"]),
@@ -947,6 +978,12 @@ mod tests {
         ("plugin", Some("test"), &["plugin-test"]),
         ("preview", None, &["preview"]),
         ("question", None, &["question", "questions"]),
+        ("read-cert", Some("make"), &["read-cert-make"]),
+        ("read-cert", Some("show"), &["read-cert-show"]),
+        ("read-cert", Some("switch"), &["read-cert-switch"]),
+        ("read-key", Some("list"), &["read-key-list"]),
+        ("read-key", Some("make"), &["read-key-make"]),
+        ("read-key", Some("remove"), &["read-key-remove"]),
         ("refresh", None, &["refresh"]),
         ("start", None, &["start"]),
         ("state", Some("check"), &["state-check"]),
@@ -984,8 +1021,8 @@ mod tests {
         // output, those of plugins that no public row prints: its manifest's,
         // its ctx and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
-        // above name by its pattern; those of the runner commands, still
-        // being built; the vetted list, its signers and the hosts the
+        // above name by its pattern; those of the runner commands, still being built,
+        // and of the read interface's routes; the vetted list, its signers and the hosts the
         // release names for plugin distribution.
         named.extend([
             "work-order",
@@ -1006,6 +1043,16 @@ mod tests {
             "plugin-view-request",
             "plugin-view-response",
             "plugin-view-subscribe",
+            "read-decisions",
+            "read-endings",
+            "read-events",
+            "read-issues",
+            "read-log",
+            "read-problem",
+            "read-run",
+            "read-runs",
+            "read-status",
+            "read-stop",
             "remote-attempt",
             "remote-check-in",
             "remote-hold",
@@ -1016,6 +1063,7 @@ mod tests {
             "vetted-list",
             "plugins-signers",
             "plugins-hosts",
+            "requires",
         ]);
         let mut found = Vec::new();
         for e in fs::read_dir(api).unwrap() {
@@ -1033,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn the_internal_flags_are_those_of_the_dispatcher_the_cleaner_and_the_screen() {
+    fn the_internal_flags_are_those_of_the_dispatcher_and_the_cleaner() {
         let marked: Vec<String> = pinned()
             .iter()
             .flat_map(|r| {
@@ -1047,13 +1095,11 @@ mod tests {
             "--brief",
             "--comment",
             "--keep",
-            "--kind",
             "--out",
             "--session",
         ];
         let mut want: Vec<String> = vec!["disk --publish".into(), "index --before-cycle".into()];
         want.extend(plan.iter().map(|f| format!("plan {f}")));
-        want.push("top --json".into());
         assert_eq!(marked, want);
         let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../host/docs/contract.md");
         let page = fs::read_to_string(page).unwrap();
@@ -1061,7 +1107,6 @@ mod tests {
             "`tehas plan`",
             "`tehas index --before-cycle`",
             "`tehas disk --publish`",
-            "`tehas top --json`",
         ] {
             assert!(
                 page.contains(named),

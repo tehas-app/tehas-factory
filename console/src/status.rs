@@ -1,6 +1,5 @@
 //! The factory's state as the health file says it: the lines of `tehas
-//! status`, its `--json` object, and the lines `tehas top` puts in its frame
-//! (src/frame.rs), written once so the two cannot drift apart.
+//! status` and its `--json` object.
 //!
 //!   console status show <health file> <now> [--poll <line>] [--product <file>]
 //!     The lines of `tehas status`: the factory, the poll line given, the
@@ -47,10 +46,14 @@ use tehas_core::limit::Limit;
 use tehas_core::queue_lists;
 use tehas_core::text::to_space;
 use tehas_core::time::from_iso_jq;
+use tehas_core::unread::{self, Field, Unread};
 use tehas_core::verb::Verb;
 
 /// The age after which a health file is not believed.
 pub const MAX_AGE: i64 = 600;
+/// How far ahead of the clock its time may be: one written while it is read is
+/// a second ahead.
+const AHEAD: i64 = 60;
 
 pub fn main(given: &[String]) -> u8 {
     let usage = || {
@@ -128,6 +131,7 @@ pub fn print(given: &[String]) -> u8 {
     ends.extend(end_lines(&tehas_core::end_fault::all(&home), now));
     ends.extend(owed_lines(&home));
     ends.extend(gh_line(&home));
+    ends.extend(merge_line(env::var("TEHAS_CYCLE_MERGE").ok().as_deref()));
     let rc = answer(
         &file,
         now,
@@ -135,6 +139,20 @@ pub fn print(given: &[String]) -> u8 {
         Some((&poll, product.to_str(), &Failing::of(&home, now, every))),
         &ends,
     );
+    let left = tehas_core::left_containers::read(&home);
+    if left.silent {
+        tehas_core::outln!("container {}", tehas_core::left_containers::SILENT);
+    }
+    for (issue, names) in left.left {
+        for (name, whose) in names {
+            let said = tehas_core::left_containers::said(issue, &name, &whose);
+            tehas_core::outln!("container {said}");
+        }
+    }
+    // Whatever the health file says, or where there is none.
+    for line in tree_lines(&home) {
+        tehas_core::outln!("{line}");
+    }
     match damaged {
         Some(_) => exit::NO,
         None => rc,
@@ -237,6 +255,20 @@ fn owed_lines(home: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Where the trees of each issue are in which a cycle may have worked.
+fn tree_lines(home: &Path) -> Vec<String> {
+    let works = home.join("work");
+    let all = match tehas_core::issue_folders::trees_in(&works) {
+        Ok(all) => all,
+        Err(e) => return vec![format!("trees     {} cannot be read: {e}", works.display())],
+    };
+    let line = |(n, trees): &(u64, Vec<PathBuf>)| {
+        let at: Vec<String> = trees.iter().map(|t| t.display().to_string()).collect();
+        format!("trees     #{n}: {}", at.join(", "))
+    };
+    all.iter().map(line).collect()
+}
+
 /// Why a container's `gh` is not tehas-forge, as the last start of a cycle or
 /// a planning turn found it. A file that does not read is no line.
 fn gh_line(home: &Path) -> Option<String> {
@@ -244,6 +276,14 @@ fn gh_line(home: &Path) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(&text).ok()?;
     let (at, line) = (v["at"].as_str()?, v["line"].as_str()?);
     Some(format!("gh        since {at}: {}", oneline(line)))
+}
+
+/// That this factory's cycles may merge, by the loaded setting. They may not
+/// where the line is not there, and a cycle still asks its repository's file.
+fn merge_line(setting: Option<&str>) -> Option<String> {
+    (setting == Some("1")).then(|| {
+        "merge     a cycle may merge its own pull request where the repository asks for it (TEHAS_CYCLE_MERGE=on)".into()
+    })
 }
 
 fn in_time(t: i64, now: i64) -> String {
@@ -1107,6 +1147,24 @@ fn test_features(checks: &J) -> Option<(bool, bool, Vec<String>)> {
     Some((*read, lab, named))
 }
 
+/// Whether `rows` are all the cycles that run: true, or false when they are at
+/// least those. None when that cannot be told: the health file is stale, of a
+/// time that is not yet or of a factory that does not say, it says so in a way
+/// this does not know, or it has a cycle that is no row of the answer.
+fn is_running_known(h: &J, rows: &[J], now: i64, stale: bool) -> Option<bool> {
+    let checks = h.get("checks");
+    let unread: Unread = serde_json::from_str(&checks.get(unread::KEY).dump()).ok()?;
+    // A clock that was set back makes no file old.
+    let is_ahead = h.get("time").as_str().and_then(from_iso_jq) > Some(now + AHEAD);
+    if stale || is_ahead {
+        return None;
+    }
+    if unread.contains(&Field::Cycles) {
+        return Some(false);
+    }
+    matches!(checks.get("cycles"), J::Arr(all) if all.len() == rows.len()).then_some(true)
+}
+
 /// The object tehas status --json prints.
 pub fn status_json(h: &J, now: i64, stale: bool) -> J {
     let checks = h.get("checks");
@@ -1125,12 +1183,13 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         J::Obj(o) => J::Obj(o.iter().filter(|(k, _)| k != "reason").cloned().collect()),
         other => other.clone(),
     };
-    let running = checks
+    let running: Vec<J> = checks
         .get("cycles")
         .items()
         .iter()
         .filter_map(cycle_row)
         .collect();
+    let running_known = is_running_known(h, &running, now, stale).map_or(J::Null, J::Bool);
     let planning = checks
         .get("plans")
         .items()
@@ -1246,6 +1305,7 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("limit", limit),
         ("order", checks.get("order").or(&J::Null).clone()),
         ("running", J::Arr(running)),
+        ("runningKnown", running_known),
         // Left out when the health file names no last, as files written
         // before it did not, and when its last is no row the contract
         // allows. The schema types it an object, never null.
@@ -1258,7 +1318,12 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("capacity", capacity(s)),
         ("versions", versions(checks)),
     ];
-    fields.retain(|(k, v)| !matches!(*k, "limit" | "order" | "pushFault" | "last") || !v.is_null());
+    fields.retain(|(k, v)| {
+        !matches!(
+            *k,
+            "limit" | "order" | "pushFault" | "last" | "runningKnown"
+        ) || !v.is_null()
+    });
     // A read-only instance (#608) says so; any other leaves the key out.
     if checks.get("readOnly").is_true() {
         fields.push(("readOnly", J::Bool(true)));
@@ -1398,23 +1463,34 @@ fn cycle_row(c: &J) -> Option<J> {
 
 /// One start of a read-only instance as the answer lists it. A row the
 /// dashboard cannot show is left out: no number, no word for how it started.
+/// The copies keep the schema's limits; an empty workspace, or a change
+/// whose body is too long, is left out rather than the whole start (#4277).
 fn start_row(r: &J) -> Option<J> {
-    if !matches!(r.get("issue"), J::Num(_)) || !matches!(r.get("how"), J::Str(_)) {
+    if !whole_at_least_one(r.get("issue"))
+        || !r
+            .get("how")
+            .as_str()
+            .is_some_and(|how| (1..=40).contains(&how.chars().count()))
+    {
         return None;
     }
     let mut f = vec![
         ("issue", r.get("issue").clone()),
         ("how", r.get("how").clone()),
     ];
-    for k in ["at", "workspace"] {
-        if matches!(r.get(k), J::Str(_)) {
-            f.push((k, r.get(k).clone()));
-        }
+    if matches!(r.get("at"), J::Str(_)) {
+        f.push(("at", r.get("at").clone()));
+    }
+    if not_empty(r.get("workspace")) {
+        f.push(("workspace", r.get("workspace").clone()));
     }
     let c = r.get("change");
     if ["title", "branch", "body"]
         .iter()
         .all(|k| matches!(c.get(k), J::Str(_)))
+        && c.get("body")
+            .as_str()
+            .is_some_and(|body| body.chars().count() <= 4000)
     {
         f.push((
             "change",
@@ -1796,6 +1872,15 @@ mod tests {
         std::fs::write(&p, r#"{"at":"2026-12-01T10:00:00Z","line":"the\nkit's"}"#).unwrap();
         let said = "gh        since 2026-12-01T10:00:00Z: the kit's";
         assert_eq!(super::gh_line(d.path()).as_deref(), Some(said));
+    }
+
+    #[test]
+    fn only_a_factory_whose_cycles_may_merge_says_so() {
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(super::merge_line(off), None, "{off:?}");
+        }
+        let said = super::merge_line(Some("1")).unwrap();
+        assert!(said.starts_with("merge     a cycle may merge"), "{said}");
     }
 
     #[test]
@@ -2424,6 +2509,59 @@ mod tests {
     }
 
     #[test]
+    fn start_rows_keep_the_issue_and_how_limits() {
+        for row in [
+            h(r#"{"issue":0,"how":"cycle"}"#),
+            h(r#"{"issue":-1,"how":"cycle"}"#),
+            h(r#"{"issue":1.5,"how":"cycle"}"#),
+            h(r#"{"issue":1,"how":""}"#),
+            h(&format!(r#"{{"issue":1,"how":"{}"}}"#, "x".repeat(41))),
+            h(&format!(r#"{{"issue":1,"how":"{}"}}"#, "é".repeat(41))),
+        ] {
+            assert!(start_row(&row).is_none(), "{}", row.dump());
+        }
+        for row in [
+            h(r#"{"issue":1,"how":"x"}"#),
+            h(&format!(r#"{{"issue":1,"how":"{}"}}"#, "x".repeat(40))),
+            h(&format!(r#"{{"issue":1,"how":"{}"}}"#, "é".repeat(40))),
+        ] {
+            assert!(start_row(&row).is_some(), "{}", row.dump());
+        }
+    }
+
+    #[test]
+    fn start_rows_keep_the_workspace_and_change_limits() {
+        let empty = start_row(&h(r#"{"issue":7,"how":"cycle","workspace":""}"#)).unwrap();
+        assert!(empty.get("workspace").is_null());
+        let with_body = |body: String| {
+            start_row(&obj(vec![
+                ("issue", J::num(7.)),
+                ("how", J::str("cycle")),
+                (
+                    "change",
+                    obj(vec![
+                        ("title", J::str("A fix")),
+                        ("branch", J::str("v2/a-fix")),
+                        ("body", J::str(&body)),
+                    ]),
+                ),
+            ]))
+            .unwrap()
+        };
+        let exact = with_body("é".repeat(4000));
+        assert_eq!(
+            exact
+                .get("change")
+                .get("body")
+                .as_str()
+                .map(|body| body.chars().count()),
+            Some(4000)
+        );
+        let over = with_body("x".repeat(4001));
+        assert!(over.get("change").is_null());
+    }
+
+    #[test]
     fn the_adapter_is_said_on_or_on_and_not_installed_with_the_reason() {
         let with = |check: &str| {
             let text = format!(
@@ -2585,6 +2723,63 @@ mod tests {
             status_json(&health, NOW, false).get("running").dump(),
             r#"[{"issue":12,"since":"2026-10-17T13:50:20Z","progress":{"step":"lens-review","stepNumber":7,"stepTotal":9,"round":2,"roundLimit":3,"stepSince":"2026-10-17T13:58:00Z"}},{"issue":13,"since":"2026-10-17T13:50:20Z","progress":{"step":"develop"}},{"issue":14,"since":"2026-10-17T13:50:20Z"}]"#
         );
+    }
+
+    // Harm: a program takes an empty list for an idle factory while a cycle
+    // runs, and updates or stops the host.
+    #[test]
+    fn the_running_cycles_are_said_to_be_all_only_when_that_is_known() {
+        let known = |checks: &str, stale: bool| {
+            let health = h(&format!(r#"{{"status":"warn","checks":{{{checks}}}}}"#));
+            let said = status_json(&health, NOW, stale);
+            let J::Obj(fields) = &said else {
+                panic!("no object: {}", said.dump())
+            };
+            fields
+                .iter()
+                .find(|(k, _)| k == "runningKnown")
+                .map(|(_, v)| v.dump())
+        };
+        let (yes, no) = (Some("true".to_string()), Some("false".to_string()));
+        let one = r#""cycles":[{"issue":12}]"#;
+        for (checks, want) in [
+            (r#""cycles":[],"unknown":[]"#.to_string(), &yes),
+            (format!(r#"{one},"unknown":[]"#), &yes),
+            (format!(r#"{one},"unknown":["queue","demand"]"#), &yes),
+            (r#""cycles":[],"unknown":["cycles"]"#.to_string(), &no),
+            (format!(r#"{one},"unknown":["queue","cycles"]"#), &no),
+            // A factory before 2.4 does not say.
+            (r#""cycles":[]"#.to_string(), &None),
+            (one.to_string(), &None),
+            // Said in a way that is not known.
+            (r#""cycles":[],"unknown":null"#.to_string(), &None),
+            (r#""cycles":[],"unknown":{}"#.to_string(), &None),
+            (r#""cycles":[],"unknown":"cycles""#.to_string(), &None),
+            (r#""cycles":[],"unknown":["later"]"#.to_string(), &None),
+            // A cycle that is no row of the answer, and no list of them.
+            (
+                r#""cycles":[{"issue":12},{"issue":0}],"unknown":[]"#.to_string(),
+                &None,
+            ),
+            (r#""cycles":null,"unknown":[]"#.to_string(), &None),
+            (r#""unknown":[]"#.to_string(), &None),
+        ] {
+            assert_eq!(&known(&checks, false), want, "{checks}");
+            assert_eq!(known(&checks, true), None, "stale: {checks}");
+        }
+        // A time well ahead is that of a clock that was set back since.
+        for (time, want) in [(NOW + AHEAD, Some(true)), (NOW + AHEAD + 1, None)] {
+            let time = tehas_core::time::iso(time);
+            let health = h(&format!(
+                r#"{{"status":"pass","time":"{time}","checks":{{"cycles":[],"unknown":[]}}}}"#
+            ));
+            let said = status_json(&health, NOW, false);
+            assert_eq!(
+                said.get("runningKnown").dump(),
+                want.map_or("null".into(), |w: bool| w.to_string()),
+                "{time}"
+            );
+        }
     }
 
     /// A running cycle's id, how and by (T11.5), from the health file's

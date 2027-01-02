@@ -44,6 +44,6 @@ tehas-core = { path = "../core" }
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift", "wat"] }
 # What the vetting of a plugin's dist/ says a call needs, which
 # tests/dist_fit.rs holds to the grants of a run.
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core", features = ["parsers"] }
 # Parses and resolves api/wit as the bindings will.
 wit-parser = { version = "0.263", default-features = false, features = ["std"] }

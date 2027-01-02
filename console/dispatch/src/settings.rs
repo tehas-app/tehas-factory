@@ -3,6 +3,9 @@
 use serde_json::Value;
 use tehas_core::driver::Driver;
 
+/// The turns of a planning session where TEHAS_PLAN_MAX_TURNS names no number.
+pub(crate) const PLAN_MAX_TURNS: u64 = 20;
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// TEHAS_HOME and the instance directory, as messages name them.
@@ -45,30 +48,28 @@ pub struct Settings {
     pub image: String,
     pub refresh_max: i64,
     pub millwright_max_plan_answers: i64,
+    /// TEHAS_PLAN_MAX_TURNS: a session that had so many gets no other.
+    pub plan_max_turns: u64,
     /// TEHAS_MILLWRIGHT_EPICS: a person's tehas:ready on an epic approves its
     /// open sub-issues, so the millwright's tehas:ready or tehas:plan on one
     /// stands on that person's approval.
     pub millwright_epics: bool,
-    /// TEHAS_COMMENT_APPROVAL=on: an allowed account's comment that names
-    /// the sum of the issue's title and body approves its start, when no
-    /// label event does. Off by default, and off the poll reads no
-    /// comments and a comment approves nothing.
-    pub comment_approval: bool,
     /// The host names a program that manages it: an upstream of the adapter,
     /// or the name or version that program writes in the host's settings.
     /// Its workshop holds issues by comment, so an epic's part is asked for
     /// one before it starts.
     pub managed: bool,
-    /// Where the poll's libexec is, as the refine brief's path names it.
-    pub libexec: String,
     /// TEHAS_WORKSPACE_KEEP_DAYS: the days a kept workspace of an open issue
     /// waits after its last use before the sweep takes it.
     pub keep_days: u64,
-    /// TEHAS_DRIVER=lean: a start no driver label chose runs lean, and
-    /// `tehas:classic` is the choice against it.
+    /// The driver of a start no driver label chose: lean, the release's one
+    /// driver and the rules' default. A line of classic is refused by
+    /// [`Settings::refused`] before the poll reads GitHub.
     pub driver_default: Driver,
-    /// The `lean` feature is on. Off, a start that would run lean starts
-    /// nothing and says why; classic never runs in its place.
+    /// The `lean` feature is on: since 2.4 it is, unless the settings say
+    /// `TEHAS_LEAN=off`, which [`Settings::refused`] stops before the poll
+    /// reads GitHub. A start that would run lean with it off starts nothing;
+    /// no other driver runs in its place.
     pub lean: bool,
 }
 
@@ -127,17 +128,16 @@ impl Settings {
             image: s("PI_ENSEMBLE_IMAGE", ""),
             refresh_max: n("TEHAS_REFRESH_MAX_PER_PR", 2),
             millwright_max_plan_answers: n("TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS", 3),
+            plan_max_turns: n("TEHAS_PLAN_MAX_TURNS", PLAN_MAX_TURNS as i64) as u64,
             millwright_epics: s("TEHAS_MILLWRIGHT_EPICS", "0") == "1",
-            comment_approval: tehas_core::settings::rules::switch(&s(
-                "TEHAS_COMMENT_APPROVAL",
-                "off",
-            ))
-            .unwrap_or(false),
             managed: tehas_core::settings::managed(|k| s(k, "")),
-            libexec: s("libexec", "/home/tehas/tehas/libexec"),
             keep_days: n("TEHAS_WORKSPACE_KEEP_DAYS", 7).max(1) as u64,
-            driver_default: Driver::default_of(&s("TEHAS_DRIVER", "classic")),
-            lean: tehas_core::features::on_in("lean", &|k| s(k, "")),
+            driver_default: Driver::default_of(&s("TEHAS_DRIVER", "lean")),
+            // Lean is the only driver since 2.4: unset is on, and the rules
+            // default exports `1`. `off` is refused before the poll reads this.
+            lean: tehas_core::features::on_in("lean", &|k| {
+                s(k, if k == "TEHAS_LEAN" { "on" } else { "" })
+            }),
         }
     }
 
@@ -152,27 +152,38 @@ impl Settings {
             );
         }
         let driver = v.get("TEHAS_DRIVER").and_then(Value::as_str).unwrap_or("");
+        // The old driver keeps its name in the rules file as an inert word,
+        // and a line that asks for it is refused the way the core load
+        // refuses it, so a host cannot reach it through the poll's own
+        // settings. The check comes before the word list: the name is valid
+        // in the rules, and refused as an ask.
+        if driver == tehas_core::driver::CLASSIC_WORD {
+            return Some(
+                "TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out"
+                    .into(),
+            );
+        }
         if !driver.is_empty() && Driver::named(driver).is_none() {
             return Some("TEHAS_DRIVER is not valid: expected classic or lean".into());
         }
-        if driver == Driver::Lean.word() {
-            let get = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-            if let Err(why) = tehas_core::features::needs("lean", "TEHAS_DRIVER=lean", &get) {
-                return Some(why);
-            }
+        // Lean is the only driver since 2.4: the switch has no off state, and
+        // the load refuses a line of `off`; a run with no load before it must
+        // stop the same way, before GitHub.
+        let lean = v.get("TEHAS_LEAN").and_then(Value::as_str).unwrap_or("");
+        if !lean.is_empty() && tehas_core::settings::rules::switch(lean).is_none() {
+            return Some("TEHAS_LEAN is not valid: expected on or off".into());
         }
-        let comment = v
-            .get("TEHAS_COMMENT_APPROVAL")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !comment.is_empty() && tehas_core::settings::rules::switch(comment).is_none() {
-            return Some("TEHAS_COMMENT_APPROVAL is not valid: expected on or off".into());
+        if tehas_core::settings::rules::switch(lean) == Some(false) {
+            return Some(
+                "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out"
+                    .into(),
+            );
         }
         let k = tehas_core::kinds::SETTING;
         let value = v.get(k).and_then(Value::as_str).unwrap_or("");
         tehas_core::kinds::parse(value)
             .err()
-            .map(|why| format!("{k} is not valid: {why}"))
+            .map(|why| tehas_core::settings::invalid(k, &why))
     }
 
     /// tehas_allowed_labeler: an empty name is nobody. The list is the
@@ -232,19 +243,31 @@ mod tests {
     }
 
     #[test]
-    fn lean_is_on_only_where_the_registry_lets_it_be_and_a_lean_default_needs_it() {
-        assert!(!Settings::parse(&json!({})).lean);
-        assert!(!Settings::parse(&json!({"TEHAS_LEAN": "1"})).lean);
-        let tested = json!({"TEHAS_LEAN": "1", "TEHAS_TEST_FEATURES": "lean"});
-        assert!(Settings::parse(&tested).lean);
+    fn lean_is_on_since_2_2_and_only_a_line_of_off_is_refused() {
+        assert!(Settings::parse(&json!({})).lean);
+        assert!(Settings::parse(&json!({"TEHAS_LEAN": "1"})).lean);
+        assert!(Settings::parse(&json!({"TEHAS_LEAN": "on"})).lean);
+        assert!(!Settings::parse(&json!({"TEHAS_LEAN": "off"})).lean);
+        assert_eq!(Settings::refused(&json!({})), None);
+        assert_eq!(Settings::refused(&json!({"TEHAS_LEAN": "on"})), None);
+        assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": "lean"})), None);
+        let off =
+            "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out";
         assert_eq!(
-            Settings::refused(&json!({"TEHAS_DRIVER": "lean", "TEHAS_LEAN": "1"})).as_deref(),
-            Some("TEHAS_DRIVER=lean needs the feature lean, and lean is still being built in this release")
+            Settings::refused(&json!({"TEHAS_LEAN": "off"})).as_deref(),
+            Some(off)
         );
-        let off = json!({"TEHAS_DRIVER": "lean", "TEHAS_TEST_FEATURES": "lean"});
         assert_eq!(
-            Settings::refused(&off).as_deref(),
-            Some("TEHAS_DRIVER=lean needs the feature lean: set TEHAS_LEAN=on")
+            Settings::refused(&json!({"TEHAS_LEAN": "0"})).as_deref(),
+            Some(off)
+        );
+        assert_eq!(
+            Settings::refused(&json!({"TEHAS_DRIVER": "lean", "TEHAS_LEAN": "off"})).as_deref(),
+            Some(off)
+        );
+        assert_eq!(
+            Settings::refused(&json!({"TEHAS_LEAN": "yes"})).as_deref(),
+            Some("TEHAS_LEAN is not valid: expected on or off")
         );
     }
 
@@ -274,15 +297,22 @@ mod tests {
     }
 
     #[test]
-    fn the_driver_is_classic_unless_the_setting_says_lean() {
+    fn the_driver_is_lean_and_a_line_of_classic_is_refused() {
         let default = |v: Value| Settings::parse(&v).driver_default;
-        assert_eq!(default(json!({})), Driver::Classic);
-        assert_eq!(default(json!({"TEHAS_DRIVER": "classic"})), Driver::Classic);
+        // Lean is the release's one driver: an unset value, an empty one,
+        // and the word lean all answer lean.
+        assert_eq!(default(json!({})), Driver::Lean);
+        assert_eq!(default(json!({"TEHAS_DRIVER": ""})), Driver::Lean);
         assert_eq!(default(json!({"TEHAS_DRIVER": "lean"})), Driver::Lean);
-        let lean =
-            json!({"TEHAS_DRIVER": "lean", "TEHAS_LEAN": "1", "TEHAS_TEST_FEATURES": "lean"});
-        assert_eq!(Settings::refused(&lean), None);
-        assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": "classic"})), None);
+        assert_eq!(Settings::refused(&json!({})), None);
+        assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": ""})), None);
+        assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": "lean"})), None);
+        // The word stays in the rules file as an inert name, and a line that
+        // asks for it is refused with the 2.2 line, as the core load does.
+        assert_eq!(
+            Settings::refused(&json!({"TEHAS_DRIVER": "classic"})).as_deref(),
+            Some("TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out")
+        );
         for bad in ["Lean", "work-lean", " lean"] {
             assert_eq!(
                 Settings::refused(&json!({"TEHAS_DRIVER": bad})).as_deref(),
@@ -323,8 +353,6 @@ mod tests {
         assert!(!Settings::parse(&json!({"TEHAS_WORK_IMAGES": "yes"})).work_images);
     }
 
-    /// The comment approval is off unless the setting says on, and a
-    /// value outside the switch words stops the poll before GitHub.
     #[test]
     fn a_factory_is_managed_when_an_upstream_or_a_manager_is_named() {
         for (v, want) in [
@@ -340,28 +368,6 @@ mod tests {
         ] {
             assert_eq!(Settings::parse(&v).managed, want, "{v}");
         }
-    }
-
-    #[test]
-    fn comment_approval_is_off_unless_it_is_on() {
-        assert!(!Settings::parse(&json!({})).comment_approval);
-        assert!(!Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "off"})).comment_approval);
-        assert!(Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "on"})).comment_approval);
-        assert!(Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "1"})).comment_approval);
-        assert!(!Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "0"})).comment_approval);
-        assert!(!Settings::parse(&json!({"TEHAS_COMMENT_APPROVAL": "yes"})).comment_approval);
-        assert_eq!(
-            Settings::refused(&json!({"TEHAS_COMMENT_APPROVAL": "off"})),
-            None
-        );
-        assert_eq!(
-            Settings::refused(&json!({"TEHAS_COMMENT_APPROVAL": "on"})),
-            None
-        );
-        assert_eq!(
-            Settings::refused(&json!({"TEHAS_COMMENT_APPROVAL": "yes"})).as_deref(),
-            Some("TEHAS_COMMENT_APPROVAL is not valid: expected on or off")
-        );
     }
 
     #[test]

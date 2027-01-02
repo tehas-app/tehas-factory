@@ -1,6 +1,8 @@
 run
 --pull=never
 --rm
+--name
+tehas-prepare-7-@PID@
 --cap-drop
 ALL
 --cap-add
@@ -66,12 +68,16 @@ PI_ENSEMBLE_VERIFY_CONCURRENCY=1
 -e
 PI_ENSEMBLE_SPAWN_TIMEOUT_MS=7200000
 -e
+PI_ENSEMBLE_LEAN_DIRECT_LAND=1
+-e
+PI_ENSEMBLE_LEAN_MERGE=never
+-e
 PI_ENSEMBLE_CYCLE_DEADLINE=@MS@
 --add-host=models:192.0.2.9
 -w
 @T@/home/tehas/work/widget
 -v
-@T@/home/tehas/work/widget-7:@T@/home/tehas/work/widget
+@T@/home/tehas/work/widget-7.starting.@START@:@T@/home/tehas/work/widget
 -v
 @T@/home/tehas/state/adapter-cycle:/run/tehas/adapter:ro
 --entrypoint

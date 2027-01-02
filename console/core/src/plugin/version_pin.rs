@@ -9,7 +9,6 @@ use crate::grammar::commit_id;
 use crate::time::iso;
 use serde::{Deserialize, Serialize};
 use tehas_plugin_manifest::face::{version_fits, Fit};
-use tehas_plugin_manifest::shown::{quoted, Keep};
 
 /// What the tag of a version is, as its repository answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,14 +19,6 @@ pub enum Tag {
     Gone,
     /// No answer, with why.
     Silent(String),
-}
-
-impl Tag {
-    /// No answer, for what git said on standard error: the end of it, as
-    /// its first words are the address and its reason comes last.
-    pub fn unanswered(err: &str) -> Tag {
-        Tag::Silent(quoted(err, Keep::Tail))
-    }
 }
 
 /// The arguments of `git ls-remote` for the tag: the ref, the commit behind

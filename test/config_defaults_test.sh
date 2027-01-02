@@ -30,8 +30,8 @@ for pair in 1:on 0:off; do
 done
 
 t_case "every switch takes on and off, and exports the form its readers compare with"
-printf '%s\n' "${T_MINIMAL[@]}" TEHAS_SITE_INDEXING=on TEHAS_READ_ONLY=off TEHAS_SITE_CONSOLE=1 >"$TEHAS_INSTANCE_DIR/instance.env"
-t_run "$load && echo \"[\$TEHAS_SITE_INDEXING][\$TEHAS_READ_ONLY][\$TEHAS_SITE_CONSOLE]\""
+printf '%s\n' "${T_MINIMAL[@]}" TEHAS_WORK_IMAGES=on TEHAS_READ_ONLY=off TEHAS_SITE_CONSOLE=1 >"$TEHAS_INSTANCE_DIR/instance.env"
+t_run "$load && echo \"[\$TEHAS_WORK_IMAGES][\$TEHAS_READ_ONLY][\$TEHAS_SITE_CONSOLE]\""
 t_eq "$t_out" "[1][0][1]"
 
 for bad in TEHAS_ANALYTICS=On TEHAS_ANALYTICS=yes TEHAS_ANALYTICS=2 "TEHAS_ANALYTICS=on off"; do
@@ -42,22 +42,18 @@ for bad in TEHAS_ANALYTICS=On TEHAS_ANALYTICS=yes TEHAS_ANALYTICS=2 "TEHAS_ANALY
   t_contains "$t_out" "tehas: TEHAS_ANALYTICS is not valid: expected on or off"
 done
 
-t_case "the switch of the factory's analytics and the visitor analytics' cookie are checked apart"
-printf '%s\n' "${T_MINIMAL[@]}" TEHAS_ANALYTICS=off TEHAS_SITE_ANALYTICS_COOKIE=1 >"$TEHAS_INSTANCE_DIR/instance.env"
-t_run "$load && echo \"[\$TEHAS_ANALYTICS][\$TEHAS_SITE_ANALYTICS_COOKIE]\""
-t_eq "$t_out" "[off][1]"
-printf '%s\n' "${T_MINIMAL[@]}" TEHAS_SITE_ANALYTICS_COOKIE=maybe >"$TEHAS_INSTANCE_DIR/instance.env"
-t_run "$load; echo rc=\$?"
-t_contains "$t_out" "TEHAS_SITE_ANALYTICS_COOKIE is not valid: expected on or off"
+t_case "a line of the visitor counts, gone, leaves the switch of the factory's analytics as it is"
+printf '%s\n' "${T_MINIMAL[@]}" TEHAS_ANALYTICS=off TEHAS_SITE_ANALYTICS_COOKIE=maybe >"$TEHAS_INSTANCE_DIR/instance.env"
+t_run "$load && echo \"[\$TEHAS_ANALYTICS][\${TEHAS_SITE_ANALYTICS_COOKIE-unset}]\""
+t_eq "$t_out" "tehas: TEHAS_SITE_ANALYTICS_COOKIE is no longer read: the site counts no visitors since 2.4; remove it from the instance
+[off][unset]"
 
 t_case "a command fails closed on a bad TEHAS_ANALYTICS before it calls GitHub"
 printf '%s\n' "${T_MINIMAL[@]}" TEHAS_ANALYTICS=maybe >"$TEHAS_INSTANCE_DIR/instance.env"
-t_stub gh
 for cmd in "bin/tehasbot cycle 7" "bin/tehasbot dispatch"; do
   t_run "TEHAS_CONSOLE=\"\$TEHAS_SETTINGS_CMD\" \"\$T_ROOT/\"$cmd"
   t_eq "$t_rc" 78
   t_contains "$t_out" "TEHAS_ANALYTICS is not valid"
-  t_eq "$(t_calls gh)" ""
 done
 
 t_case "several labellers separated by single spaces are accepted"
@@ -225,7 +221,7 @@ t_stub nproc 'echo 12'
 # awk keeps an empty field in place, where read would close the gap of tabs.
 cp -R "$T_ROOT/instances/tehas-tehas" "$T/worked"
 awk -F'\t' '$1 == "setting" && $3 != "" { print $2, $3 }' "$T_ROOT/api/renames-1.0.tsv" |
-  while read -r old new; do sed -i "s/^$old=/$new=/" "$T/worked/instance.env"; done; sed -i '/^TEHAS_CONTROL_ISSUE=/d' "$T/worked/instance.env"
+  while read -r old new; do sed -i "s/^$old=/$new=/" "$T/worked/instance.env"; done; sed -i -E '/^TEHAS_(CONTROL_ISSUE|SITE_INDEXING|SITE_ANALYTICS_[A-Z]+)=/d' "$T/worked/instance.env"
 TEHAS_INSTANCE_DIR=$T/worked
 mkdir -p "$T/home/.config/tehas"
 echo TEHAS_ADAPTER_APP_ID=1 >"$T/home/.config/tehas/private.env"
@@ -783,12 +779,12 @@ values=('' ' ' 0 1 2 6 16 17 99 100 600 601 1440 1441 123456 999999999 100000000
   commit:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa commit:aaa main 'build / verify (linux)' verify\&x=1 $'tab\tbed'
   $'new\nline' $'word\n' é)
 names=(PI_ENSEMBLE_MODEL_ PI_ENSEMBLE_PROVIDER_ PI_ENSEMBLE_SUBAGENT_MODEL PI_ENSEMBLE_SUBAGENT_PROVIDER PI_RUKAS_FOLLOW
-  TEHAS_ALLOWED_LABELERS TEHAS_ANALYTICS TEHAS_SITE_ANALYTICS_COOKIE TEHAS_SITE_ANALYTICS_NAME TEHAS_SITE_ANALYTICS_SRC
+  TEHAS_ALLOWED_LABELERS TEHAS_ANALYTICS
   TEHAS_BRANCH TEHAS_BRANCH_CHECK TEHAS_BUILD_TIMEOUT TEHAS_CHILD_TIMEOUT TEHAS_CLEAN_AFTER TEHAS_CLEAN_DIRS
   TEHAS_CLEAN_MIN_FREE TEHAS_WORKSTREAMS TEHAS_CYCLE_MIN_FREE
-  TEHAS_CYCLE_RESERVE TEHAS_DESIGN TEHAS_DOMAIN TEHAS_ADAPTER_APP_ID TEHAS_HOME
+  TEHAS_CYCLE_RESERVE TEHAS_DOMAIN TEHAS_ADAPTER_APP_ID TEHAS_HOME
   TEHAS_HOST_ADDR
-  TEHAS_SITE_INDEXING TEHAS_INSTANCE_DIR TEHAS_MAX_AWAITING
+  TEHAS_INSTANCE_DIR TEHAS_MAX_AWAITING
   TEHAS_MILLWRIGHT_EPICS TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS
   TEHAS_PLAN_MAX_TURNS TEHAS_PLAN_TIMEOUT TEHAS_POLL_BUDGET TEHAS_PREVIEWS TEHAS_PREVIEW_MAX
   TEHAS_PREVIEW_MIN_FREE TEHAS_READ_ONLY TEHAS_REFRESH_MAX_PER_PR
@@ -800,7 +796,7 @@ for name in "${names[@]}"; do
   for value in "${values[@]}"; do printf '%s\0%s\0' "$name" "$value"; done
 done >"$T/pairs"
 TEHAS_HOME=/h/tehas TEHAS_INSTANCE_DIR=/i/ TEHAS_WORK_REPO=/w "$T_CONSOLE" settings valid <"$T/pairs" >"$T/verb"
-t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "aea5a3cab9559dc600952e60c95c14f9369c9d0d2742d1e803b8a1b0a766bd40"
+t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "f1df92a3613a65963c070c46b0eb67b8cd429ac353622e51db31efa2e29881aa"
 
 t_stub nproc 'echo 8'
 t_case "each kind of instance leaves the environment and the words bash left"
@@ -815,7 +811,7 @@ while IFS='|' read -r -u 5 -a lines; do
   # Bash 5.3 names the command it was parsing here, and 5.2 does not.
   t_out=$(sed -E "s/(unexpected end of file) from \`if' command on line [0-9]+/\1/" <<<"$t_out")
   # TMPDIR is left out only as t_run gave it, so a load that changed it shows.
-  grep -vE '^declare -x (PATH|PWD|OLDPWD|SHLVL|_|T|T_ROOT|TEHAS_SETTINGS_CMD|TEHAS_TEST_STORE_ANSWERS)(=|$)|^declare -x TMPDIR="@T/tmp"$|^declare -x TEHAS_TEST_GH_STUB="1"$' <<<"${t_out//uid$EUID/uid@}" >>"$T/loads"
+  grep -vE '^declare -x (PATH|PWD|OLDPWD|SHLVL|_|T|T_ROOT|TEHAS_SETTINGS_CMD|TEHAS_TEST_STORE_ANSWERS)(=|$)|^declare -x TMPDIR="@T/tmp"$|^declare -x (TEHAS_TEST_GH_STUB|GIT_CONFIG_NOSYSTEM)="1"$' <<<"${t_out//uid$EUID/uid@}" >>"$T/loads"
 done 5<<'INSTANCES'
 
 TEHAS_SITE_INDEXING=1
@@ -899,7 +895,7 @@ T_INSIDE=$TEHAS_INSTANCE_DIR/$HOME
 INSTANCES
 T_ENV=()
 t_instance "${T_MINIMAL[@]}"
-t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "fa0ee600bb9ae6cd491f38117e042b03e27d81fb4532581949b04594642c3d84"
+t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "57acc8ea7601a34131097a5a92463950964b18a07e93433e5bf8fcf24013ad3c"
 t_contains "$(cat "$T/loads")" "rc=78"
 
 t_case "no instance.env keeps the environment as it was, as bash did"

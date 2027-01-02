@@ -24,7 +24,7 @@ use std::sync::{Arc, Once};
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, EMAIL, GIT_BIN, RESOLVER};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, EMAIL, RESOLVER};
 use tehas_ports::fake::{
     Call as PortCall, FakeSite, Fault, Faulty, Gate, Op as PortOp, TicketsOp, World as FakeWorld,
     Wrote as PortWrote,
@@ -71,9 +71,9 @@ pub const GIF: &[u8] = b"GIF89aGIFDATA";
 #[allow(dead_code)] // each test file uses a part of this module
 pub const WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
 
-/// What the docker stub says for a push check the sandbox refused.
+/// What is told of what the docker stub says for a push check the sandbox refused.
 #[allow(dead_code)] // each test file uses a part of this module
-pub const PUSH_SAYS: &str = "fatal: could not read from remote repository";
+pub const PUSH_TOLD: &str = "read from remote repository (rest hidden)";
 
 /// What the cycle's container is given (AGENTS.md rule 4): its variables, by
 /// name, in the order the shell tests list them.
@@ -93,6 +93,8 @@ PI_ENSEMBLE_CYCLE_DEADLINE
 PI_ENSEMBLE_HANDOFF_CHANNEL
 PI_ENSEMBLE_HANDOFF_TIMEOUT_MS
 PI_ENSEMBLE_INTEGRATION_VERIFY_TIMEOUT_MS
+PI_ENSEMBLE_LEAN_DIRECT_LAND
+PI_ENSEMBLE_LEAN_MERGE
 PI_ENSEMBLE_MAX_WORKSTREAMS
 PI_ENSEMBLE_SANDBOX_MODE
 PI_ENSEMBLE_SPAWN_TIMEOUT_MS
@@ -266,15 +268,34 @@ exit 0"#;
 /// `$T/image.labels` and `$T/image.label` the image's reads, and `$T/cid` is
 /// written to a cid file, refused when one is there already. What the
 /// container of a cycle does is `$T/container.sh`. The variables CAPS_RC,
-/// PUSH_RC, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
-/// rm-slow, stop-hangs and kill-hangs, change how a verb answers.
-const DOCKER: &str = r#"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
+/// PUSH_RC, PUSH_SAYS, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow, push-log-shut,
+/// install-slow, caps-held, caps-slow, image-held, rm-slow, rm-fails, not-started, docker-silent, stop-hangs and
+/// kill-hangs, change how a verb answers; not-started holds the seconds until it fails.
+/// `$T/containers` holds the names of the containers that are there.
+const DOCKER: &str = r#"# Holds its verb until the case lets it go, a minute at most.
+slow() {
+  : >"$T/slow-began"
+  for _ in $(seq 600); do [ -e "$T/slow-goes-on" ] && return 0; command -p sleep 0.1; done
+}
+if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
+if [ "$1" = ps ]; then
+  [ ! -e "$T/docker-silent" ] || exit 1
+  cat "$T/containers" 2>/dev/null; exit 0
+fi
+# Its name is its id. The folder it has is this factory's, but where `other` names one.
+if [ "$1" = inspect ]; then
+  n=${!#}; i=${n#tehas-*-}
+  echo "$n"; if [ -e "$T/other" ]; then cat "$T/other"; else echo "$T/home/tehas/work/widget-${i%%-*}"; fi; exit 0
+fi
 case " $* " in *" --capabilities "*)
   printf "%s\n" "$*" >>"$T/calls/docker.caps"
   [ ! -e "$T/caps.json" ] || cat "$T/caps.json"
+  [ ! -e "$T/caps-held" ] || command -p sleep 60 &
+  [ ! -e "$T/caps-slow" ] || slow
   exit "${CAPS_RC:-0}" ;;
 esac
 if [ "$1" = image ]; then
+  [ ! -e "$T/image-held" ] || command -p sleep 60 &
   case " $* " in *"{{.Id}}"*) cat "$T/image.inspect" ;; *"{{json .Config.Labels}}"*) cat "$T/image.labels" ;; *) cat "$T/image.label" ;; esac 2>/dev/null
   exit
 fi
@@ -288,7 +309,7 @@ printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env.$$"
 # (tehas-app/tehas-factory#5087).
 case " $* " in
   *"-x /usr/local/bin/tehas-git-credential "*)
-    [ ! -e "$T/helper.absent" ] || exit 1
+    [ ! -e "$T/helper.absent" ] || exit 3
     exit 0 ;;
   # What gh is in the image: the answer in $T/image.gh, no switch without one.
   *" -c [ -x /opt/tehas/forge/cli-switch "*) exit "$(cat "$T/image.gh" 2>/dev/null || echo 3)" ;;
@@ -298,28 +319,28 @@ for a in "$@"; do
   if [ "$prev" = --cidfile ]; then
     [ ! -e "$a" ] || { echo "docker: container ID file found" >&2; exit 125; }
     cat "$T/cid" >"$a"
+    [ ! -e "$T/not-started" ] || { command -p sleep "$(cat "$T/not-started")"; echo "docker: Error response from daemon: failed to create task" >&2; exit 125; }
   fi
   prev=$a
 done
-# Holds its verb until the case lets it go, a minute at most.
-slow() {
-  : >"$T/slow-began"
-  for _ in $(seq 600); do [ -e "$T/slow-goes-on" ] && return 0; command -p sleep 0.1; done
-}
 case " $* " in
-  *"pi-rukas-headless work-classic "*)
+  *"pi-rukas-headless work-lean "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
     . "$T/container.sh" ;;
   *" push --dry-run "*)
     [ ! -e "$T/push-hangs" ] || exec "$(command -pv sleep)" 300
     [ ! -e "$T/push-slow" ] || slow
+    [ ! -e "$T/push-log-shut" ] || "$(command -pv chmod)" 000 /proc/self/fd/2
     [ "${PUSH_RC:-0}" != 125 ] || { echo "docker: Error response from daemon: failed to create task" >&2; exit 125; }
-    [ "${PUSH_RC:-0}" = 0 ] || { echo "fatal: could not read from remote repository" >&2; exit "$PUSH_RC"; } ;;
+    [ "${PUSH_RC:-0}" = 0 ] || { printf '%s\n' "${PUSH_SAYS:-fatal: could not read from remote repository}" >&2; exit "$PUSH_RC"; } ;;
   *" --entrypoint bash "*)
+    [ ! -e "$T/install-slow" ] || slow
     [ -z "${INSTALL_SAYS:-}" ] || echo "$INSTALL_SAYS" >&2
     exit "${INSTALL_RC:-0}" ;;
   " rm -f "*)
-    [ ! -e "$T/rm-slow" ] || slow ;;
+    [ ! -e "$T/rm-slow" ] || slow
+    [ ! -e "$T/rm-fails" ] || { echo "cannot remove container" >&2; exit 1; }
+    [ ! -e "$T/containers" ] || { sed -i "/^$3\$/d" "$T/containers"; echo "$3"; } ;;
   " stop "*)
     [ ! -e "$T/stop-hangs" ] || exec "$(command -pv sleep)" 300
     kill "$(cat "$T/sleeper.pid" 2>/dev/null)" 2>/dev/null ;;
@@ -333,16 +354,20 @@ esac"#;
 /// that ignores TERM and never ends while `$T/client-hangs` names a sleep.
 const DOCKER_HANGS: &str = r#"nap=$(cat "$T/client-hangs" 2>/dev/null)
 case "$*" in
-  *"pi-rukas-headless work-classic "*)
+  *"pi-rukas-headless work-lean "*)
     [ -z "$nap" ] || { echo "$$" >"$T/client-hangs.pid"; trap '' TERM; exec "$nap" 300; } ;;
 esac
 "#;
 
-/// The container of a cycle that named none: one line of progress, so the
-/// stream is not the empty one of a container that never came up.
+/// The container of a cycle that named none: one NDJSON line of its log, so
+/// the stream is not the empty one of a container that never came up, and no
+/// result: as a lean run that ended before its runner wrote one, the cycle
+/// keeps the ending of a runner that said nothing about the issue. A lean run
+/// says its steps in its log, never in a step-started line; a case that wants
+/// a step names one itself.
 const CONTAINER_DEFAULT: &str = r#"nap=$(command -pv sleep)
 progress() { printf "%s\n" "$1" >&2; }
-progress cycle
+progress '{"v":1,"kind":"log","message":"cycle"}'
 exit 0
 "#;
 
@@ -355,7 +380,11 @@ c=$T/home/tehas/logs; b=7; rm -f "$c"/work-$b-*.jsonl.err
 says2() { echo "{\"schemaVersion\":5,\"buildCommit\":null,\"exitCode\":10,\"issues\":[{\"issue\":7,\"status\":\"$1\",\"cap\":\"${2:-}\",\"failedStep\":\"develop\",\"branch\":\"feature/issue-7-x\",\"steps\":[{\"step\":\"explore\"},{\"step\":\"develop\"}],\"usage\":{\"input\":5,\"output\":2,\"cacheRead\":1,\"turns\":3,\"dispatches\":2,\"byRole\":{}},\"failure\":${3:-null},\"exitCode\":10}]}"; }
 says() { says2 "$1" "${2:-}"; }
 progress() { printf "%s\n" "$1" >&2; }
+looked() { rm -f "$live"; for _ in $(seq 2400); do [ ! -s "$live" ] || return 0; "$nap" 0.05; done; }
 "#;
+
+/// The runner's machine-readable flag, named once.
+const JSON_FLAG: &str = "--json";
 
 /// The stub curl: it hands out `fx/net/<address, with _ for
 /// every other character>`; `<name>.rc` is an exit status to fail with. The
@@ -372,7 +401,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$conf" in /proc/*/fd/*) cat "$conf" >>"$T/calls/curl-config" ;; esac
+case "$conf" in
+  /proc/*/fd/*) cat "$conf" >>"$T/calls/curl-config" ;;
+  -) cat >>"$T/calls/curl-config" ;;
+esac
 key=$(printf %s "$url" | tr -c "A-Za-z0-9" _)
 [ "$header" = 1 ] && { printf "%s " "$url"; cat; } >>"$T/calls/curl-headers"
 [ -f "$T/fx/net/$key.rc" ] && exit "$(cat "$T/fx/net/$key.rc")"
@@ -598,6 +630,14 @@ pub struct World {
     env: RefCell<Vec<(String, String)>>,
     always: RefCell<Vec<(String, String)>>,
     instance_on: Cell<bool>,
+    /// Set by the closed door: every approval the case puts on record then
+    /// names driver classic in its input, so the case meets the refusal of
+    /// a record that names the old driver.
+    classic_pin: Cell<bool>,
+    /// Set when a case leaves the driver unnamed in the instance file: the
+    /// load gives the setting its rule default, and a record that names no
+    /// driver follows it.
+    no_driver_line: Cell<bool>,
     record: RefCell<Value>,
     site: Site,
     /// The served path, once a law calls serve: the sockets, the fake
@@ -674,6 +714,8 @@ impl World {
             env: RefCell::new(vec![]),
             always: RefCell::new(vec![]),
             instance_on: Cell::new(false),
+            classic_pin: Cell::new(false),
+            no_driver_line: Cell::new(false),
             record: RefCell::new(Value::Null),
             site: Site::new(),
             serving: RefCell::new(None),
@@ -736,7 +778,7 @@ impl World {
         fs::write(w.upstream.join(".pi/verify-cmd"), "scripts/verify.sh\n").unwrap();
         git(&["add", "-f", "--", ".pi/verify-cmd"], &w.upstream);
         w.commit_upstream("first", None);
-        let out = Command::new(GIT_BIN)
+        let out = tehas_core::testing::git()
             .args(["clone", "-q"])
             .arg(&w.upstream)
             .arg(&w.checkout)
@@ -919,19 +961,51 @@ impl World {
     }
 
     /// What the container of the cycle does: a bash body after the helpers
-    /// `says`, `says2` and `progress`. "" is one line of progress and an end.
+    /// `says`, `says2`, `progress` and `looked`. "" is one line of progress and an
+    /// end. `looked` waits until the watch has written the list of the running
+    /// cycles anew, two minutes at most. The watch writes it once before its first
+    /// look and then in each look, after it has read the container's counts:
+    /// `looked; looked` waits for a look.
     pub fn container(&self, body: &str) {
         let body = if body.is_empty() {
             "progress cycle; exit 0"
         } else {
             body
         };
-        self.fs("container.sh", format!("{CONTAINER_HEAD}{body}\n"));
+        let live = self.live.join("running.json");
+        self.fs(
+            "container.sh",
+            format!("live='{}'\n{CONTAINER_HEAD}{body}\n", live.display()),
+        );
     }
 
-    /// What a runner on result schema 5 answers to --capabilities, cut to
-    /// what the tests use.
-    pub fn caps_good(&self) {
+    /// Makes the container go on, after what it does already, until the console
+    /// has kept `step`, thirty seconds at most. The console is a process of its
+    /// own and nothing else waits for it: a container that ends at once can be
+    /// gone before a busy machine has started it.
+    pub fn container_waits_for_step(&self, step: &str) {
+        let file = self.path("container.sh");
+        let body = fs::read_to_string(&file).unwrap();
+        let now = Home::new(&self.home).live_console_now(7);
+        self.fs(
+            "container.sh",
+            format!(
+                r#"{body}i=0
+until [ "$(command -p head -n 1 '{}' 2>/dev/null)" = '{step}' ] || [ "$i" -ge 600 ]; do
+  command -p sleep 0.05
+  i=$((i + 1))
+done
+"#,
+                now.display()
+            ),
+        );
+    }
+
+    /// The answer to --capabilities of a runner at `version`, with the verbs
+    /// and features given as JSON text, on the contracts the tests read.
+    fn caps_at(&self, version: &str, verbs: &str, features: &str) {
+        let verbs: Value = serde_json::from_str(verbs).unwrap();
+        let features: Value = serde_json::from_str(features).unwrap();
         let mut inputs: Vec<Value> = ["SANDBOX_MODE", "WORKSPACE_ROOT"]
             .iter()
             .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "sandbox"}))
@@ -953,20 +1027,53 @@ impl World {
                 "CYCLE_DEADLINE",
                 "VERIFY_CONCURRENCY",
                 "SPAWN_TIMEOUT_MS",
+                "LEAN_DIRECT_LAND",
+                "LEAN_MERGE",
             ]
             .iter()
             .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"})),
         );
         inputs.push(json!({"name": "PI_ENSEMBLE_SUBAGENT_MODE", "scope": "internal"}));
         self.set_caps(&json!({
-            "schemaVersion": 2, "version": "0.12.80", "commit": null,
-            "contracts": {"exitCodes": {"version": 1}, "resultSchema": {"version": 5},
+            "schemaVersion": 3, "version": version, "commit": null,
+            "contracts": {"exitCodes": {"version": 2}, "resultSchema": {"version": 5},
                 "ndjson": {"version": 1, "stable": {"version": 1}}},
-            "verbs": {"work-classic": {"flags": ["--restart", "--json", "--timeout"]}},
+            "verbs": verbs,
             "inputs": inputs,
-            "features": {"resultFromMemory": true, "cycleDeadline": true,
-                "handoffChannel": true, "restartClearsAttention": true}
+            "features": features
         }));
+    }
+
+    /// What a runner at pi-rukas 2.2.0 answers to --capabilities, cut to what
+    /// the tests use: the lean verb with its flags, the old
+    /// verb still listed beside it for the reader, and the lean feature
+    /// names beside the old ones.
+    pub fn caps_good(&self) {
+        self.caps_at(
+            "2.2.0",
+            &format!(
+                r#"{{"work-lean": {{"flags": ["{JSON_FLAG}", "--base", "--merge", "--spec-intake",
+                    "--verify-full", "--verify-test", "--verify-roster", "--test-dir",
+                    "--test-glob", "--timeout", "--unprepared"]}},
+                  "work-classic": {{"flags": ["--restart", "--continue-pr", "{JSON_FLAG}", "--timeout"]}}}}"#
+            ),
+            r#"{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true,
+                "restartClearsAttention": true, "workLeanResultSchema": 5,
+                "leanDeadline": true, "leanHandoffHost": true}"#,
+        );
+    }
+
+    /// The answer of an image that knows nothing of lean: the old verb
+    /// alone, on a version before the lean floor.
+    pub fn caps_classic(&self) {
+        self.caps_at(
+            "0.12.80",
+            &format!(
+                r#"{{"work-classic": {{"flags": ["--restart", "{JSON_FLAG}", "--timeout"]}}}}"#
+            ),
+            r#"{"resultFromMemory": true, "cycleDeadline": true,
+                "handoffChannel": true, "restartClearsAttention": true}"#,
+        );
     }
 
     /// The runner's answer to --capabilities.
@@ -986,10 +1093,21 @@ impl World {
         self.set_caps(&v);
     }
 
-    /// The flag a runner that can continue a pull request adds to work-classic.
+    /// The product with a lockfile, for which a start runs an install in the sandbox.
+    pub fn lockfile(&self) {
+        fs::create_dir_all(self.upstream.join("extension")).unwrap();
+        fs::write(self.upstream.join("extension/bun.lock"), "{}\n").unwrap();
+        git_out(&self.upstream, &["add", "-f", "--", "extension/bun.lock"]);
+        commit(&self.upstream, "lock", None);
+        let from = self.upstream.to_string_lossy();
+        let main = "+refs/heads/main:refs/remotes/origin/main";
+        git_out(&self.checkout, &["fetch", "-q", &from, main]);
+    }
+
+    /// The flag a runner that can continue a pull request adds to the verb.
     pub fn caps_continue(&self) {
         self.caps_edit(|v| {
-            v["verbs"]["work-classic"]["flags"]
+            v["verbs"]["work-lean"]["flags"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!("--continue-pr"))
@@ -1057,13 +1175,25 @@ impl World {
     // --- The instance and the environment ----------------------------------
 
     /// instance.env, as given, and the factory as its GitHub App unless the
-    /// login is kept already (t_instance).
+    /// login is kept already (t_instance). The driver of the runs is written
+    /// in too: the load gives a setting its default when the instance names
+    /// none, whatever the environment holds, so the file is where a run's
+    /// driver is truly said.
     pub fn instance(&self, lines: &[&str]) {
         let dir = self.t.join("instance");
         fs::create_dir_all(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut text = lines.join("\n");
-        if !lines.is_empty() {
+        let kept: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|l| !l.starts_with("TEHAS_DRIVER="))
+            .collect();
+        let mut text = kept.join("\n");
+        if let Some(line) = self.driver_line() {
+            if !kept.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&line);
             text.push('\n');
         }
         fs::write(dir.join("instance.env"), text).unwrap();
@@ -1099,11 +1229,62 @@ impl World {
     }
 
     /// A variable of every later run, as T_ENV+= is. A name given again
-    /// replaces its value.
+    /// replaces its value. Changing the driver changes the instance file too,
+    /// which is where the load reads it from.
     pub fn env(&self, k: &str, v: &str) {
-        let mut e = self.env.borrow_mut();
-        e.retain(|(n, _)| n != k);
-        e.push((k.into(), v.into()));
+        {
+            let mut e = self.env.borrow_mut();
+            e.retain(|(n, _)| n != k);
+            e.push((k.into(), v.into()));
+        }
+        if k == "TEHAS_DRIVER" {
+            self.rewrite_driver();
+        }
+    }
+
+    /// The driver of the runs, as the instance file states it: the lean
+    /// default of the harness. None when the case leaves the driver unnamed
+    /// and lets the load's rule default answer.
+    fn driver_line(&self) -> Option<String> {
+        if self.no_driver_line.get() {
+            return None;
+        }
+        let held = self.env.borrow();
+        let word = held
+            .iter()
+            .find(|(n, _)| n == "TEHAS_DRIVER")
+            .map_or("lean", |(_, v)| v.as_str());
+        Some(format!("TEHAS_DRIVER={word}"))
+    }
+
+    /// The instance file, its driver line replaced by the runs' present one.
+    fn rewrite_driver(&self) {
+        let file = self.t.join("instance/instance.env");
+        let Ok(text) = fs::read_to_string(&file) else {
+            return;
+        };
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.starts_with("TEHAS_DRIVER="))
+            .collect();
+        let mut next = kept.join("\n");
+        if let Some(line) = self.driver_line() {
+            if !kept.is_empty() {
+                next.push('\n');
+            }
+            next.push_str(&line);
+            next.push('\n');
+        }
+        fs::write(&file, next).unwrap();
+    }
+
+    /// The instance leaves the driver unnamed: the load gives the setting
+    /// its rule default of lean, which is how a record that names no driver
+    /// runs the one driver with no environment line at all.
+    pub fn instance_default_driver(&self) {
+        self.no_driver_line.set(true);
+        self.env_unset("TEHAS_DRIVER");
+        self.rewrite_driver();
     }
 
     /// A variable of the runs taken away.
@@ -1111,10 +1292,35 @@ impl World {
         self.env.borrow_mut().retain(|(n, _)| n != k);
     }
 
-    /// The variables of the runs are those of env_ok alone: the cgroup root.
+    /// The variables of the runs are those of env_ok alone: the cgroup root
+    /// and the lean default the harness now runs by.
     pub fn env_ok(&self) {
         let root = self.t.join("cgroup").to_string_lossy().into_owned();
-        *self.env.borrow_mut() = vec![("TEHAS_CGROUP_ROOT".into(), root)];
+        *self.env.borrow_mut() = vec![
+            ("TEHAS_CGROUP_ROOT".into(), root),
+            ("TEHAS_DRIVER".into(), "lean".into()),
+        ];
+        self.rewrite_driver();
+    }
+
+    /// The record door, closed since 2.4: an approval of #7 whose record names
+    /// the driver that was, and every later approval of the case names it
+    /// too. The only start that reads such a record is the refusal, which
+    /// says that line and starts nothing. The stub answers the issue
+    /// with the body the approval holds the hash of, so the read of the
+    /// text holds its words to the record.
+    pub fn classic_record(&self) {
+        self.classic_pin.set(true);
+        if !Home::new(&self.home).state_dir().join("tehas.db").exists() {
+            self.store_db();
+        }
+        self.issue_is("Words.", "", "");
+        let at = 1_700_000_000 + self.attempt(7) as i64;
+        self.approve(7, "alice", "approved", at, &[]);
+        // The dispatcher claims the row off the record before the unit's
+        // start reads it: a start follows an approval that has run, and an
+        // unused row leaves the driver to the environment.
+        self.started(7, &[]);
     }
 
     /// A variable of every run, whatever env says (T_ENV_ALWAYS).
@@ -1155,6 +1361,7 @@ impl World {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.home)
@@ -1231,6 +1438,22 @@ impl World {
         run(c)
     }
 
+    /// Mounts with the workspace's name in place of the name that the clone of a start has
+    /// until its container is about to run.
+    pub fn of_the_clone(&self, mounts: Vec<String>) -> Vec<String> {
+        let clone = format!("{}.starting.", self.ws.display());
+        let one = |m: String| match m.strip_prefix(&clone).and_then(|r| r.split_once(':')) {
+            Some((_, inside)) => format!("{}:{inside}", self.ws.display()),
+            None => m,
+        };
+        mounts.into_iter().map(one).collect()
+    }
+
+    /// The real console.
+    pub fn console_path(&self) -> &Path {
+        &self.console
+    }
+
     /// `tehas work 7`.
     pub fn work7(&self) -> Run {
         self.work(&["7"])
@@ -1239,10 +1462,19 @@ impl World {
     /// `tehasbot cycle 7` from the unit: the supervisor, the tehas work of
     /// `work7` under it, and its report.
     pub fn cycle7(&self) -> Run {
+        self.cycle7_cleaned_by("true")
+    }
+
+    /// The same, with the real console that cleans after it.
+    pub fn cycle7_cleaned(&self) -> Run {
+        self.cycle7_cleaned_by(&self.console.to_string_lossy())
+    }
+
+    fn cycle7_cleaned_by(&self, console: &str) -> Run {
         let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle")));
         c.args(["cycle", "7", "--work"])
             .arg(self.work_cmd())
-            .args(["--status-cmd", "true", "--console", "true"])
+            .args(["--status-cmd", "true", "--console", console])
             .env("TEHAS_REPO", "acme/widget")
             .env("TEHAS_ALLOWED_LABELERS", "alice")
             .env("TEHAS_WORK_DIR", &self.inside)
@@ -1309,6 +1541,18 @@ impl World {
     /// fake took, the notes it recorded for the run and nothing else.
     pub fn writes_to_site(&self) {
         self.env("TEHAS_TEST_GH_STUB", "");
+    }
+
+    /// A person answered: the mark of #7 that waits for one is off.
+    pub fn answered(&self) {
+        use tehas_ports::{Actor, Caller, Mark, Scope, Site, State};
+        let site = tehas_ports::fake::FakeSite::new(&self.site.world);
+        let by = Actor::Ours(Scope::Full);
+        let mut writes = site.ticket_writes(&by, Caller::new("person")).unwrap();
+        let key = self.site.world.key(7);
+        writes
+            .unmark(&key, &Mark::State(State::NeedsPerson))
+            .unwrap();
     }
 
     /// The served site answers calls of `op` with `fault`, as the laws of
@@ -1435,7 +1679,7 @@ impl World {
     /// The words of the docker call that checks the push before the cycle:
     /// the one that pushes the preflight refspec, found by what it is, not
     /// by its place. The helper question of the start asks the image with
-    /// its own `--entrypoint test` run (tehas-app/tehas-factory#5087), and
+    /// its own `--entrypoint sh` run (tehas-app/tehas-factory#5087), and
     /// stands before the check; the refspec line belongs to the check alone.
     pub fn preflight_args(&self) -> Vec<String> {
         self.docker_call(&["HEAD:refs/heads/tehas-preflight"])
@@ -1630,6 +1874,14 @@ impl World {
     // --- The product -------------------------------------------------------
 
     /// A commit of the product, writing `file` with `line` when one is given.
+    /// The instance's cycles start from `branch`, and their work lands there.
+    pub fn land_on(&self, branch: &str) {
+        let file = self.t.join("instance/instance.env");
+        let text = fs::read_to_string(&file).unwrap();
+        let text = format!("{}\nTEHAS_BRANCH={branch}\n", text.trim_end());
+        fs::write(&file, text).unwrap();
+    }
+
     pub fn commit_upstream(&self, subject: &str, file: Option<(&str, &str)>) {
         commit(&self.upstream, subject, file);
     }
@@ -1765,6 +2017,17 @@ impl World {
     /// body hash of "Words." unless `extra` gives one, tehas:ready for a
     /// label and a millwright (t_approve).
     pub fn approve(&self, n: u64, by: &str, how: &str, at: i64, extra: &[&str]) {
+        // The closed door: while a case pins the old driver, the row names
+        // it in its input, the way every start's row names one. An
+        // input file given by the case is rewritten in place; without one
+        // the row gets a file of its own.
+        let pin_path = if self.classic_pin.get() && !extra.contains(&"--input-file") {
+            let file = self.t.join("classic-input.json");
+            fs::write(&file, json!({"links": [], "driver": "classic"}).to_string()).unwrap();
+            Some(file.to_string_lossy().into_owned())
+        } else {
+            None
+        };
         let (ns, ats) = (n.to_string(), at.to_string());
         let mut a = vec![
             "approval-record",
@@ -1796,6 +2059,21 @@ impl World {
             a.extend(["--rests-issue-at", &root]);
         }
         a.extend_from_slice(extra);
+        if let Some(p) = &pin_path {
+            a.extend(["--input-file", p.as_str()]);
+        } else if self.classic_pin.get() {
+            let i = extra
+                .iter()
+                .position(|x| *x == "--input-file")
+                .unwrap_or_default();
+            let p = Path::new(extra[i + 1]);
+            let mut v: Value = fs::read_to_string(p)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_else(|| json!({"links": []}));
+            v["driver"] = json!("classic");
+            fs::write(p, v.to_string()).unwrap();
+        }
         self.store_ok(&a);
     }
 
@@ -1937,6 +2215,9 @@ impl World {
             if let Some(v) = j.get(k) {
                 input[k] = v.clone();
             }
+        }
+        if self.classic_pin.get() {
+            input["driver"] = json!("classic");
         }
         if how == "refresh" {
             input["refresh_of"] = j.get("refresh_of").cloned().unwrap_or(Value::Null);
@@ -2273,7 +2554,7 @@ impl Drop for World {
 }
 
 fn git(args: &[&str], dir: &Path) {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .args(args)
         .current_dir(dir)
         .env("EMAIL", EMAIL)
@@ -2285,7 +2566,7 @@ fn git(args: &[&str], dir: &Path) {
 #[allow(dead_code)] // each test file uses a part of this module
 /// What git says in `dir`, its last newline gone; a panic when it fails.
 pub fn git_out(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -2301,7 +2582,7 @@ pub fn git_out(dir: &Path, args: &[&str]) -> String {
 #[allow(dead_code)] // each test file uses a part of this module
 /// The exit status of git in `dir`.
 pub fn git_rc(dir: &Path, args: &[&str]) -> i32 {
-    Command::new(GIT_BIN)
+    tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -2507,7 +2788,7 @@ fn served_issue() -> FakeWorld {
 fn attach_read(dir: &str) -> String {
     format!(
         "\"$T/attach-bin\" issue 7 \"$T/{dir}\" --repo acme/widget \
-         --images 0 --files 0 --zips 0 --attach \"$T/attach-bin\""
+         --images 0 --attach \"$T/attach-bin\""
     )
 }
 

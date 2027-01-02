@@ -16,7 +16,7 @@ use tehas_ports::{self as p, AccountId, At, PersonToken, Secret, Token};
 
 use super::*;
 use crate::lend::{Lender, Source, Who};
-use crate::rules::Rules;
+use crate::rules::{Merging, Rules};
 use crate::wire::{self, Ask};
 
 /// A lender whose secrets name their source and their number.
@@ -49,6 +49,37 @@ impl Lender for Keys {
     }
 }
 
+/// The branch of the cycle of issue 3, which change 50 merges from.
+const OWN: &str = "lean/issue-3";
+
+/// The listing of one change, `no` from the branch `head`.
+fn listed(no: u64, head: &str, from_fork: bool) -> Item {
+    let world = World::new().change(no, head, |c| c.title("work"));
+    let by = p::Actor::Ours(p::Scope::Full);
+    let site = p::Site::code_host(&FakeSite::new(&world), &by, p::Caller::new("test"));
+    let bound = p::Bound::new(10).expect("a bound");
+    let mut one = site
+        .and_then(|mut h| h.changes(&p::ChangeFilter::default(), bound))
+        .expect("listed")
+        .into_items()
+        .remove(0);
+    one.from_fork = from_fork;
+    let got: p::Got<p::Whole<p::ChangeDigest>> = Ok(p::Whole::new(vec![one]));
+    encode(&got).expect("encodes")
+}
+
+/// The rules of the cycle of issue 3, which may merge its own change 50 into
+/// main.
+fn may_merge() -> Rules {
+    may_merge_into("main", [50])
+}
+
+/// The rules of the same cycle for the base `into` and its changes `own`.
+fn may_merge_into<const N: usize>(into: &str, own: [u64; N]) -> Rules {
+    let into = p::Branch::new(into).expect("a branch");
+    Rules::new(3, false).merging(Merging::Into(into), own)
+}
+
 fn edge(dir: PathBuf, who: Who) -> Edge {
     Edge {
         sock_dir: dir,
@@ -62,7 +93,7 @@ fn edge(dir: PathBuf, who: Who) -> Edge {
         bot: None,
         bound: Duration::from_secs(30),
         held: Arc::default(),
-        rules: Some(Arc::new(Rules::new(3, false))),
+        rules: Some(Arc::new(may_merge())),
         merges: Some(Book::new(Kept::Asked)),
         pin: Ok(None),
         own: Arc::default(),
@@ -271,6 +302,7 @@ fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>, named: &AtomicBool, ends: &[
             // A blueprint comment's answer as the host types it: a cycle's
             // blueprint write is read by the rules on its way back.
             ("comment", None) => line.send(Kind::End, f.call, ok(commented())),
+            ("changes", None) => line.send(Kind::End, f.call, ok(listed(50, OWN, false))),
             // A merge that may be done, its answer unread.
             ("merge-as", None) => {
                 let unread = p::Outcome::Unread(p::Unread::Inconsistent);
@@ -670,8 +702,8 @@ fn a_person_and_a_turn_lend_their_own() {
 fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     let world = World::new()
         .blueprint(1, |b| b.title("plan").body("old"))
-        .change(50, "work", |c| c.title("work"))
-        .change(51, "theirs", |c| c.title("theirs").author("alice"));
+        .change(50, OWN, |c| c.title("work"))
+        .change(51, "feature/issue-3", |c| c.title("theirs").author("alice"));
     let site = Arc::new(Faulty::new(FakeSite::new(&world)));
     let served = Served::temp(site.clone()).expect("served");
     // A cycle edits only what it created: #1 stands as one it did.
@@ -699,6 +731,7 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     let book = Book::new(Kept::Asked);
     let mut c = Container::on(Edge {
         merges: Some(book.clone()),
+        rules: Some(Arc::new(may_merge_into("main", [50, 51]))),
         ..edge(served.dir().to_path_buf(), Who::Cycle)
     });
     let grant = p::Actor::Ours(p::Scope::CycleMerge);
@@ -709,7 +742,7 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     let read = Op::CodeHost(CodeHostOp::Change);
     let sent = Op::CodeHost(CodeHostOp::MergeAs);
 
-    let own = world.head("work").expect("a head");
+    let own = world.head(OWN).expect("a head");
     c.ask(
         Port::CodeHostWrites,
         "merge-as",
@@ -719,7 +752,7 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     assert_eq!(merged::of(&world), [50]);
     assert_eq!(asked(&site), [read, sent]);
 
-    let head = world.head("theirs").expect("a head");
+    let head = world.head("feature/issue-3").expect("a head");
     c.ask(
         Port::CodeHostWrites,
         "merge-as",
@@ -806,12 +839,15 @@ fn an_unread_merge_as_is_sent_once_and_told_as_unread() {
 /// does the conflict of a merge held to another base, with its kind.
 #[test]
 fn the_changes_branch_a_merge_as_names_reaches_the_container() {
-    let world = World::new().change(50, "work", |c| c.title("work"));
+    let world = World::new().change(50, OWN, |c| c.title("work"));
     let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
     let served = Served::temp(site).expect("served");
-    let head = world.head("work").expect("a head");
-    let mut c = Container::on(edge(served.dir().to_path_buf(), Who::Cycle));
-    let mut asked = |base: &str, drop_head: bool| {
+    let head = world.head(OWN).expect("a head");
+    let asked = |base: &str, drop_head: bool| {
+        let mut c = Container::on(Edge {
+            rules: Some(Arc::new(may_merge_into(base, [50]))),
+            ..edge(served.dir().to_path_buf(), Who::Cycle)
+        });
         let args = encode(&(
             ch(50),
             &head,
@@ -825,21 +861,21 @@ fn the_changes_branch_a_merge_as_names_reaches_the_container() {
         let end = c.until_end();
         assert_eq!(end.len(), 1, "{end:?}");
         assert_eq!(keys(&end[0]), ["ok"], "{end:?}");
+        c.close();
         end[0].get("ok").expect("an answer")
     };
     type Left = p::Got<Option<p::Branch>>;
     let changed: Left = Err(p::Outcome::Conflict(p::Lost::Changed));
     assert_eq!(decode::<Left>(&asked("next", true)), Ok(changed.clone()));
-    assert_eq!(world.head("work"), Some(head.clone()), "nothing is deleted");
+    assert_eq!(world.head(OWN), Some(head.clone()), "nothing is deleted");
     assert_eq!(decode::<Left>(&asked("main", false)), Ok(Ok(None)));
     assert_eq!(decode::<Left>(&asked("next", true)), Ok(changed));
-    world.push("work", "more work", tehas_ports::fake::OPERATOR);
-    let work: Left = Ok(Some(p::Branch::new("work").expect("a branch")));
+    world.push(OWN, "more work", tehas_ports::fake::OPERATOR);
+    let work: Left = Ok(Some(p::Branch::new(OWN).expect("a branch")));
     let whole = encode(&work).expect("encodes");
     for _ in 0..2 {
         assert_eq!(asked("main", true), whole, "the host's answer, unchanged");
     }
-    c.close();
 }
 
 /// The sockets of the adapter host the model below stands in front of:
@@ -1001,7 +1037,7 @@ impl Drop for Counted {
 fn site_world() -> World {
     World::new()
         .blueprint(1, |b| b.title("plan").body("old"))
-        .change(50, "work", |c| c.title("work"))
+        .change(50, OWN, |c| c.title("work"))
 }
 
 fn is_ok(end: &[Body]) -> bool {
@@ -1150,7 +1186,7 @@ fn a_full_host_is_told_as_not_sent_and_a_write_there_is_not_counted() {
         .collect();
     host.places.settle(MAX_CYCLE);
 
-    let (rules, book) = (Arc::new(Rules::new(3, false)), Book::new(Kept::Asked));
+    let (rules, book) = (Arc::new(may_merge()), Book::new(Kept::Asked));
     let mut c = Container::on(Edge {
         rules: Some(rules.clone()),
         merges: Some(book.clone()),

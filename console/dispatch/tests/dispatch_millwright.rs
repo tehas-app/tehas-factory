@@ -32,7 +32,7 @@ fn a_held_tick_on_a_parked_cycle_s_question_starts_nothing_and_stays() {
         .named("acme/widget")
         .ticket(7, |t| {
             t.title("Seven")
-                .text("Words.")
+                .text(common::WORDS)
                 .mark(Mark::State(PState::Question))
                 .mark(Mark::State(PState::NeedsPerson))
                 .note(4001, "tehas-bot", At::new(AT), &body)
@@ -72,7 +72,7 @@ fn plan_site(note: &str) -> tehas_ports::fake::World {
         .named("acme/widget")
         .ticket(7, |t| {
             t.title("Seven")
-                .text("Words.")
+                .text(common::WORDS)
                 .mark(Mark::State(PState::Question))
                 .mark(Mark::State(PState::NeedsPerson))
                 .note(4001, "tehas-bot", At::new(AT), &body)

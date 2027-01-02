@@ -8,6 +8,7 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::processor_time;
 use tehas_ports::{Account, AccountKind, Got, Login, Realm, Standing};
 
 const DOMAIN: &str = "example.org";
@@ -29,7 +30,7 @@ struct Hub {
 #[derive(Clone, Default)]
 struct Stub(Arc<Mutex<Hub>>);
 
-impl GitHub for Stub {
+impl AccessSource for Stub {
     fn permission(&self, login: &str) -> Got<Permission> {
         assert_eq!(login, "alice");
         let mut h = lock(&self.0);
@@ -1071,11 +1072,11 @@ fn a_deep_or_wide_page_is_answered_in_bounded_time_on_a_default_thread() {
     let (deep, fine, wide, took) = std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(move || {
-            let start = std::time::Instant::now();
+            let start = processor_time();
             let deep = of(deep.as_bytes(), "https://tehas.test");
             let fine = of(fine.as_bytes(), "https://tehas.test");
             let wide = of(wide.as_bytes(), "https://tehas.test");
-            (deep, fine, wide, start.elapsed())
+            (deep, fine, wide, processor_time() - start)
         })
         .unwrap()
         .join()
@@ -1087,7 +1088,7 @@ fn a_deep_or_wide_page_is_answered_in_bounded_time_on_a_default_thread() {
     );
     assert!(fine.is_ok(), "{fine:?}");
     assert!(wide.is_ok(), "{wide:?}");
-    assert!(took.as_secs() < 20, "{took:?}");
+    assert!(took.as_secs() < 20, "{took:?} of processor time");
 }
 
 /// The sixth review: a page that builds more than 65,536 elements, those

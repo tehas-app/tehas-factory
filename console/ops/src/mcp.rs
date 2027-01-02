@@ -20,12 +20,15 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tehas_core::call;
 use tehas_core::file::base64url;
 use tehas_core::home::{Home, Socket};
 use tehas_core::mask;
 use tehas_core::models;
 use tehas_core::settings;
 
+/// The program that runs the containers of both servers.
+pub(crate) const DOCKER: &str = "docker";
 const NAME: &str = "tehas-mcp";
 /// The port the container publishes on TEHAS_HOST_ADDR.
 pub const PORT: u16 = 8082;
@@ -41,13 +44,12 @@ fn setting(name: &str) -> String {
 
 /// A command's standard output as `$(...)` keeps it, with its standard error
 /// left to the caller. None when it could not start or did not succeed.
-fn stdout_of(command: &mut Command) -> Option<String> {
-    let out = command.output().ok()?;
-    out.status.success().then(|| {
-        String::from_utf8_lossy(&out.stdout)
-            .trim_end_matches('\n')
-            .to_string()
-    })
+pub(crate) fn stdout_of(program: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let ran = call::read(cmd, call::SITE_BOUND);
+    eprint!("{}", ran.err);
+    ran.printed()
 }
 
 /// 32 random bytes, base64url without padding.
@@ -103,11 +105,10 @@ fn version(file: &[u8]) -> String {
 /// A network made by hand under this name is used only if it lets nothing out.
 fn network() -> Result<(), String> {
     let format = format!("{{{{index .Options \"{MASQUERADE}\"}}}}");
-    let seen = stdout_of(
-        Command::new("docker")
-            .args(["network", "inspect", "--format", &format, NAME])
-            .stderr(Stdio::null()),
-    );
+    // What docker says of a network that is not there yet is no news.
+    let mut inspect = Command::new("docker");
+    inspect.args(["network", "inspect", "--format", &format, NAME]);
+    let seen = call::read(inspect, call::SITE_BOUND).printed();
     match seen.as_deref() {
         Some("false") => Ok(()),
         Some(_) => Err(format!(
@@ -128,7 +129,7 @@ fn network() -> Result<(), String> {
 
 /// Made here, so Docker does not make it as root. The snapshot in it is
 /// private: it holds what the agents saw.
-fn snapshot_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn snapshot_dir(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir)
         .and_then(|()| fs::set_permissions(dir, fs::Permissions::from_mode(0o700)))
         .map_err(|e| format!("could not make {}: {e}", dir.display()))
@@ -175,7 +176,7 @@ fn adapter_folder(home: &str) -> Option<String> {
 }
 
 fn remove_container() {
-    let _ = Command::new("docker")
+    let _ = Command::new(DOCKER)
         .args(["rm", "-f", NAME])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -312,6 +313,32 @@ fn run_args(run: &Run) -> Vec<String> {
     args
 }
 
+/// The digest of the image a server runs in, as install.sh wrote it.
+pub(crate) fn image(home: &str) -> Result<String, String> {
+    let versions = fs::read(format!("{home}/versions.env")).unwrap_or_default();
+    tehas_core::egress::caddy_digest(&String::from_utf8_lossy(&versions))
+        .map(str::to_string)
+        .ok_or(format!(
+            "no CADDY_DIGEST in {home}/versions.env: run install.sh"
+        ))
+}
+
+/// What a server's mask is told of this host: its private names, and the sums
+/// of its secret values with a fresh salt.
+pub(crate) fn masked() -> Result<(Vec<String>, String), String> {
+    let mut salt = [0u8; 16];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut salt))
+        .map_err(|e| format!("could not read /dev/urandom: {e}"))?;
+    // Standard error stays the command's, as git's complaint about a broken
+    // configuration says more than an empty name.
+    let email = tehas_core::git_call::global("user.email", Stdio::inherit());
+    Ok((
+        mask::host_names(&models::host_path(), &email),
+        mask::sums_line(&salt),
+    ))
+}
+
 fn prepare(home: &str) -> Result<Run, (u8, String)> {
     let fail = |line: String| (1, line);
     check_keys(
@@ -319,43 +346,37 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
         &setting("TEHAS_MCP_DASHBOARD_KEYS"),
     )
     .map_err(|line| (78, line))?;
+    // The server says whether the path is a whole clone; what is refused here
+    // is refused before Docker is asked anything or makes an empty one as root.
+    let checkout = Some(setting("TEHAS_MCP_CHECKOUT")).filter(|d| !d.is_empty());
+    if let Some(dir) = &checkout {
+        if !Path::new(dir).is_dir() {
+            return Err((
+                78,
+                format!(
+                    "{} is no directory",
+                    tehas_core::settings::folder("TEHAS_MCP_CHECKOUT", dir)
+                ),
+            ));
+        }
+        if let Some(why) = crate::checkout::of_a_container(home, dir) {
+            return Err((78, why));
+        }
+    }
     let bin = format!("{home}/libexec/tehas-mcp");
     if !tehas_core::file::runnable(Path::new(&bin)) {
         return Err(fail(format!("no {bin}: run install.sh")));
     }
-    let versions = fs::read(format!("{home}/versions.env")).unwrap_or_default();
-    let versions = String::from_utf8_lossy(&versions);
-    let digest = tehas_core::egress::caddy_digest(&versions)
-        .ok_or(fail(format!(
-            "no CADDY_DIGEST in {home}/versions.env: run install.sh"
-        )))?
-        .to_string();
+    let digest = image(home).map_err(fail)?;
     let version = version(&fs::read(format!("{home}/docs/version.txt")).unwrap_or_default());
-    let mut salt = [0u8; 16];
-    File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut salt))
-        .map_err(|e| fail(format!("could not read /dev/urandom: {e}")))?;
+    let (private, sums) = masked().map_err(fail)?;
     network().map_err(fail)?;
     snapshot_dir(&Path::new(home).join("mcp")).map_err(fail)?;
-    // The server says whether the path is a whole clone; a path that is no
-    // directory is refused here, before Docker makes an empty one as root.
-    let checkout = Some(setting("TEHAS_MCP_CHECKOUT")).filter(|d| !d.is_empty());
-    if let Some(dir) = &checkout {
-        if !Path::new(dir).is_dir() {
-            return Err((78, format!("TEHAS_MCP_CHECKOUT {dir} is no directory")));
-        }
+    if checkout.is_some() {
         // Made here, so Docker never makes it as root.
         snapshot_dir(&Home::new(home).socket_dir(Socket::McpFetch)).map_err(fail)?;
     }
-    // Standard error stays the command's, as git's complaint about a broken
-    // configuration says more than an empty name.
-    let email = stdout_of(
-        Command::new("git")
-            .args(["config", "--global", "user.email"])
-            .stderr(Stdio::inherit()),
-    )
-    .unwrap_or_default();
-    let id = |flag: &str| stdout_of(Command::new("id").arg(flag)).unwrap_or_default();
+    let id = |flag: &str| stdout_of("id", &[flag]).unwrap_or_default();
     let addr = setting("TEHAS_HOST_ADDR");
     Ok(Run {
         home: home.to_string(),
@@ -367,8 +388,8 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
         user: format!("{}:{}", id("-u"), id("-g")),
         digest,
         version,
-        private: mask::host_names(&models::host_path(), &email),
-        sums: mask::sums_line(&salt),
+        private,
+        sums,
         checkout,
         adapter: adapter_folder(home),
     })
@@ -401,7 +422,10 @@ pub fn liveness(home: &Path, on: &str, addr: &str, port: u16, bound: Duration) -
     }
     let target = probe_addr(addr, port);
     let Some(target) = target else {
-        return Liveness::Silent(format!("TEHAS_HOST_ADDR {addr} names no address"));
+        return Liveness::Silent(format!(
+            "{} names no address",
+            tehas_core::settings::named("TEHAS_HOST_ADDR", addr)
+        ));
     };
     match status_of(target, bound) {
         Ok(401) => Liveness::Answers,
@@ -413,7 +437,7 @@ pub fn liveness(home: &Path, on: &str, addr: &str, port: u16, bound: Duration) -
 /// Where the published port is reached from this host: TEHAS_HOST_ADDR, the
 /// loopback when it is empty, and the loopback too for an address of every
 /// interface, which is no address to connect to.
-fn probe_addr(addr: &str, port: u16) -> Option<SocketAddr> {
+pub(crate) fn probe_addr(addr: &str, port: u16) -> Option<SocketAddr> {
     let host = addr.trim_start_matches('[').trim_end_matches(']');
     match host.parse::<IpAddr>() {
         Ok(ip) if ip == IpAddr::V4(Ipv4Addr::UNSPECIFIED) => {
@@ -496,6 +520,8 @@ fn serve() -> u8 {
             return rc;
         }
     };
+    // To who runs it. A client is told nothing: one could break on a word more.
+    say("deprecated: the MCP server leaves the factory in 3.0; what takes its place is on the manual's page /contract, \"Deprecated: the MCP server\"");
     remove_container();
     if run.checkout.is_some() {
         // The socket that takes the server's requests for a fetch. A host
@@ -549,6 +575,16 @@ mod tests {
     use super::*;
 
     const KEY: &str = "abcdefghijklmnopqrstuvwxyz012345";
+
+    /// What is asked before a front starts is answered whole or not at all.
+    #[test]
+    fn a_question_before_a_start_has_what_was_printed_or_none() {
+        let sh = |script: &str| stdout_of("sh", &["-c", script]);
+        assert_eq!(sh("echo false; echo"), Some("false".to_string()));
+        assert_eq!(sh("true"), Some(String::new()));
+        assert_eq!(sh("echo false; exit 1"), None);
+        assert_eq!(stdout_of("/no/such/docker", &[]), None);
+    }
 
     #[test]
     fn serve_and_key_take_no_other_word() {
@@ -802,7 +838,7 @@ mod tests {
                 Some(text) => {
                     let _ = c.write_all(text.as_bytes());
                 }
-                None => std::thread::sleep(Duration::from_secs(2)),
+                None => std::thread::sleep(Duration::from_secs(120)),
             }
         });
         port
@@ -886,7 +922,8 @@ mod tests {
                 "POST /mcp on 127.0.0.1:{port}: no answer within 1 s"
             ))
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // Its own second and not the server's two minutes.
+        assert!(started.elapsed() < Duration::from_secs(60));
     }
 
     #[test]

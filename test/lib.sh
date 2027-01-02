@@ -148,7 +148,7 @@ if [ -z "${T_CONSOLE_BIN:-}" ] && [ -z "${T_STORE_WHY:-}" ] && command -v cargo 
   cp "$T_TARGET/debug/console" "$T/settings-console"; then
   export T_CONSOLE_BIN=$T/settings-console
 fi
-export TEHAS_SETTINGS_CMD=${T_CONSOLE_BIN:-}
+export TEHAS_SETTINGS_CMD=${T_CONSOLE_BIN:-} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null # a file's git signs nothing and runs no hook of the machine
 # The stubs name bash by its path: through /usr/bin/env a stub costs one more
 # process each call.
 T_BASH=$(command -v bash)
@@ -205,6 +205,13 @@ t_skip() {
 }
 t_contains() { case "$1" in *"$2"*) ;; *) t_bad "'$2' is not in: $1" ;; esac; }
 t_lacks() { case "$1" in *"$2"*) t_bad "'$2' should not be in: $1" ;; esac; }
+# t_step <text> <part>: root's step in <text> is <part>, or what is said for the /opt/tehas that stands here: not root's, closed, or no clone of the platform.
+t_step() {
+  local at=/opt/tehas says=" && sudo /opt/tehas/bootstrap.sh $2"
+  if [ -n "$(find $at -maxdepth 0 -user root ! -executable 2>/dev/null)" ]; then says="  sudo chmod -R go+rX $at"
+  elif [ -e $at ] && ! { [ "$(stat -c %u $at)" = 0 ] && grep -Eqs 'url = (https://|ssh://|git@).*tehas-app/tehas(-factory)?(\.git)?$' $at/.git/config; }; then says="  no command is printed: $at"; fi
+  t_contains "$1" "$says"; [[ $says == *"$2" ]] || t_lacks "$1" "sudo $at/bootstrap.sh"
+}
 
 # t_app_world [SLUG]: the factory as the one GitHub App it is. The app's login
 # is kept in state/github/login as SLUG[bot], where the settings read the bot from, and a
@@ -421,7 +428,7 @@ t_stub_cargo() {
   # shellcheck disable=SC2016  # the stub's body is expanded when the stub runs
   t_stub cargo 'pkg=console triple="" prev="" offline=""
 for a in "$@"; do
-  [ "$prev" != -p ] || pkg=$a
+  [[ $prev != -p && $prev != --bin ]] || pkg=$a
   [ "$prev" != --target ] || triple=$a/
   prev=$a
   [ "$a" != --offline ] || offline=1
@@ -500,7 +507,7 @@ t_console_source() {
   local member from=${2:-$T_ROOT}
   mkdir -p "$1/console"
   cp -R "$from/console/Cargo.toml" "$from/console/Cargo.lock" "$from/console/src" "$1/console/"
-  for member in adapter adapter-api analytics attach core cycle dispatch forge forge-supervise front host-feed mcp mesh-feed operator ops plugin plugin-api plugin-gate plugin-manifest ports store xtask; do
+  for member in adapter adapter-api analytics attach core cycle dispatch forge forge-supervise front mcp operator ops plugin plugin-api plugin-gate plugin-manifest ports store xtask xtask/lean; do
     mkdir -p "$1/console/$member"
     cp -R "$from/console/$member/Cargo.toml" "$from/console/$member/src" "$1/console/$member/"
     [ ! -d "$from/console/$member/assets" ] || cp -R "$from/console/$member/assets" "$1/console/$member/"
@@ -1047,7 +1054,7 @@ t_run() {
   mkdir -p "$T/tmp"
   t_out=$(env -i "${jail[@]}" PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" TEHAS_HOME="$T/home/tehas" \
     T="$T" T_ROOT="$T_ROOT" CARGO_TARGET_DIR="$T/target" TEHAS_SETTINGS_CMD="$TEHAS_SETTINGS_CMD" \
-    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TEHAS_TEST_GH_STUB=1 TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
+    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TEHAS_TEST_GH_STUB=1 GIT_CONFIG_NOSYSTEM=1 TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
     bash -c "$1" 2>&1)
   t_rc=$?
 }

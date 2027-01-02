@@ -11,7 +11,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tehas_core::home::{Home, State};
 
 /// The store each tagged release writes, by the schema it is at. 2.0
@@ -114,6 +114,7 @@ fn step_sql(to: i64) -> &'static str {
         36 => db::STEP_36,
         37 => db::STEP_37,
         38 => db::STEP_38,
+        39 => db::STEP_39,
         _ => unreachable!("no step to {to}"),
     }
 }
@@ -255,13 +256,13 @@ fn columns(c: &Connection, table: &str) -> Vec<String> {
 }
 
 #[test]
-fn init_writes_schema_38() {
-    assert_eq!(db::SCHEMA_VERSION, 38);
+fn init_writes_schema_39() {
+    assert_eq!(db::SCHEMA_VERSION, 39);
     let home = home("schema-33");
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 38);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 39);
     assert_eq!(
         one::<String>(&home, "SELECT value FROM meta WHERE key = 'schema'"),
-        "38"
+        "39"
     );
     // Schema 38: what a planning session was opened on, last of the row after
     // the polls a waiting turn has waited of schema 37, and when an answer came.
@@ -299,10 +300,17 @@ fn init_writes_schema_38() {
     assert!(how.iter().any(|c| c.contains("'approved'")), "{how:?}");
     assert!(how.iter().all(|c| !c.contains("'label'")), "{how:?}");
     let history = columns(&conn(&home), "cycle_history");
-    // Schema 31: whether a report wrote the line.
+    // Schema 31: whether a report wrote the line. Schema 39: whose fault its
+    // end was.
     assert_eq!(
-        history[history.len() - 3..],
-        ["recorded_at", "signalled", "reported"]
+        history[history.len() - 5..],
+        [
+            "recorded_at",
+            "signalled",
+            "reported",
+            "fault_class",
+            "retry"
+        ]
     );
     assert_eq!(
         columns(&conn(&home), "questions"),
@@ -607,6 +615,226 @@ fn the_step_that_drops_outsource_takes_its_tables_and_keeps_every_other_row() {
     assert_eq!(count(&home, "meta"), meta);
     assert_eq!(host_rows(&conn(&home)), before);
     same_shape_as_init(&home, &conn(&made), "the schema before the drop");
+}
+
+/// Two migrates of one store that both read the old version: whichever waits
+/// at a step finds it done and goes on, and both end well.
+#[test]
+fn two_migrates_at_once_both_end_well() {
+    let home = release("migrate-twice", db::OLDEST);
+    let file = db::path(&home);
+    let before = host_rows(&conn(&home));
+    let both = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut c = db::open_write(&file).unwrap();
+                    both.wait();
+                    db::migrate(&mut c, &file, db::OLDEST, NOW, &settings())
+                })
+            })
+            .collect();
+        for run in runs {
+            assert_eq!(run.join().unwrap().map_err(|e| e.detail()), Ok(()));
+        }
+    });
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), db::SCHEMA_VERSION);
+    assert_eq!(host_rows(&conn(&home)), before);
+    same_shape_as_init(&home, &conn(&self::home("migrate-once")), "two at once");
+}
+
+/// The same over an empty file that is in WAL mode already: the second finds
+/// the schema laid and does not call it corrupt. A file that has tables and no
+/// version is still refused.
+#[test]
+fn a_second_migrate_of_an_empty_store_does_not_call_it_corrupt() {
+    let home = release_home("migrate-empty-twice", "");
+    let file = db::path(&home);
+    let both = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut c = db::open_write(&file).unwrap();
+                    both.wait();
+                    db::migrate(&mut c, &file, 0, NOW, &settings())
+                })
+            })
+            .collect();
+        for run in runs {
+            assert_eq!(run.join().unwrap().map_err(|e| e.detail()), Ok(()));
+        }
+    });
+    same_shape_as_init(&home, &conn(&self::home("migrate-empty")), "two at once");
+
+    let other = release_home("migrate-no-version", "CREATE TABLE mine (a)");
+    let file = db::path(&other);
+    let mut c = db::open_write(&file).unwrap();
+    let said = db::migrate(&mut c, &file, 0, NOW, &settings()).map_err(|e| e.detail());
+    assert_eq!(
+        said,
+        Err(Some("the file already holds a schema".to_string()))
+    );
+}
+
+/// An empty file that another release laid its store in after its version was
+/// read: only the schema this binary writes is taken for its own work.
+#[test]
+fn a_migrate_of_an_empty_store_refuses_one_another_release_laid_meanwhile() {
+    let home = release("migrate-other-release", db::OLDEST);
+    let file = db::path(&home);
+    for version in [db::OLDEST, db::SCHEMA_VERSION - 1, db::SCHEMA_VERSION + 1] {
+        let mut c = db::open_write(&file).unwrap();
+        c.pragma_update(None, "user_version", version).unwrap();
+        let said = db::migrate(&mut c, &file, 0, NOW, &settings()).map_err(|e| e.detail());
+        let want = "the file already holds a schema".to_string();
+        assert_eq!(said, Err(Some(want)), "{version}");
+        assert_eq!(one::<i64>(&home, "PRAGMA user_version"), version);
+    }
+}
+
+/// A step and its version are one commit: a run killed between two would leave
+/// a store that no migrate can take on.
+#[test]
+fn a_step_and_its_version_are_one_commit() {
+    unsafe extern "C" fn commit(count: *mut std::ffi::c_void) -> std::ffi::c_int {
+        let count = &*count.cast::<std::cell::Cell<u32>>();
+        count.set(count.get() + 1);
+        0
+    }
+    let home = release("step-one-commit", db::OLDEST);
+    let mut c = db::open_write(&db::path(&home)).unwrap();
+    let last = db::STEPS.len() - 1;
+    for (_, step) in &db::STEPS[..last] {
+        step(&mut c).unwrap();
+    }
+    let commits = std::cell::Cell::new(0);
+    let to = std::ptr::from_ref(&commits).cast_mut().cast();
+    unsafe { rusqlite::ffi::sqlite3_commit_hook(c.handle(), Some(commit), to) };
+    let said = (db::STEPS[last].1)(&mut c).map_err(|e| e.detail());
+    unsafe { rusqlite::ffi::sqlite3_commit_hook(c.handle(), None, std::ptr::null_mut()) };
+    assert_eq!(said, Ok(()));
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), db::SCHEMA_VERSION);
+    assert_eq!(commits.get(), 1);
+}
+
+/// The copies in `dir` whose name says `from`, each with the schema it holds.
+fn copies_of(dir: &Path, from: i64) -> Vec<(PathBuf, i64)> {
+    let mut all: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap();
+            name.starts_with(&format!("tehas-{from}-")) && name.ends_with(".db")
+        })
+        .map(|p| {
+            let c = Connection::open(&p).unwrap();
+            let held = c.query_row("PRAGMA user_version", [], |r| r.get(0));
+            (p, held.unwrap())
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// Backups asked for in one second, all at once: each has a file of its own.
+#[test]
+fn backups_of_one_second_never_share_a_name() {
+    let home = release("backups-at-once", db::OLDEST);
+    let dir = home.join("copies");
+    fs::create_dir(&dir).unwrap();
+    let all = std::sync::Barrier::new(8);
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    let c = db::open_write(&db::path(&home)).unwrap();
+                    all.wait();
+                    db::backup(&c, &dir, db::OLDEST, NOW).map(|_| ())
+                })
+            })
+            .collect();
+        for run in runs {
+            assert_eq!(run.join().unwrap().map_err(|e| e.detail()), Ok(()));
+        }
+    });
+    let copies = copies_of(&dir, db::OLDEST);
+    assert_eq!(copies.len(), 8, "{copies:?}");
+    assert!(copies.iter().all(|(_, held)| *held == db::OLDEST));
+}
+
+/// A migrate that is killed while it copies leaves nothing under a name that
+/// says it is a backup: until the copy is whole it has another one.
+#[test]
+fn a_backup_has_its_name_only_once_it_is_whole() {
+    type Look = std::cell::RefCell<(PathBuf, std::collections::BTreeSet<String>)>;
+    // SQLite calls it over and over while it copies.
+    unsafe extern "C" fn look(to: *mut std::ffi::c_void) -> std::ffi::c_int {
+        let (dir, seen) = &mut *(*to.cast::<Look>()).borrow_mut();
+        seen.extend(names(dir));
+        0
+    }
+    fn names(dir: &Path) -> Vec<String> {
+        let files = fs::read_dir(dir).unwrap();
+        files
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+    let home = release("backup-part", db::OLDEST);
+    let dir = home.join("copies");
+    fs::create_dir(&dir).unwrap();
+    let c = db::open_write(&db::path(&home)).unwrap();
+    let seen: Look = std::cell::RefCell::new((dir.clone(), Default::default()));
+    let to = std::ptr::from_ref(&seen).cast_mut().cast();
+    unsafe { rusqlite::ffi::sqlite3_progress_handler(c.handle(), 20, Some(look), to) };
+    let (copy, _) = db::backup(&c, &dir, db::OLDEST, NOW).unwrap();
+    unsafe { rusqlite::ffi::sqlite3_progress_handler(c.handle(), 0, None, to) };
+    let whole = copy.file_name().unwrap().to_str().unwrap().to_string();
+    let part = format!("{whole}.part");
+    let seen = seen.into_inner().1;
+    assert!(seen.contains(&part), "{seen:?}");
+    assert!(
+        !seen.contains(&whole),
+        "it had its name too early: {seen:?}"
+    );
+    assert_eq!(names(&dir), [whole], "when it was done");
+}
+
+/// A copy named for the schema a store came from is what a person goes back
+/// to. Where another migrate has moved the store on before the copy was made,
+/// no copy stays under that name.
+#[test]
+fn a_copy_named_for_the_old_schema_holds_it_or_is_not_kept() {
+    let home = release("copy-too-late", db::OLDEST);
+    let file = db::path(&home);
+    let dir = home.join("copies");
+    fs::create_dir(&dir).unwrap();
+    let mut c = db::open_write(&file).unwrap();
+    crate::keep_the_old(&c, &dir, db::OLDEST, NOW).unwrap();
+    assert_eq!(copies_of(&dir, db::OLDEST).len(), 1);
+    db::migrate(&mut c, &file, db::OLDEST, NOW, &settings()).unwrap();
+    crate::keep_the_old(&c, &dir, db::OLDEST, NOW + 1).unwrap();
+    let copies = copies_of(&dir, db::OLDEST);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(copies[0].1, db::OLDEST);
+}
+
+/// A step passes over a schema it or a later step of this binary made, and no
+/// other: one below its own start, or one a later release made, is refused.
+#[test]
+fn a_step_refuses_a_schema_it_does_not_know() {
+    let (_, first) = db::STEPS[0];
+    let (_, second) = db::STEPS[1];
+    let home = release("step-order", db::OLDEST);
+    assert!(second(&mut conn(&home)).is_err());
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), db::OLDEST);
+    let later = db::SCHEMA_VERSION + 1;
+    conn(&home)
+        .pragma_update(None, "user_version", later)
+        .unwrap();
+    assert!(first(&mut conn(&home)).is_err());
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), later);
 }
 
 #[test]
@@ -1448,8 +1676,8 @@ fn the_step_to_34_adds_the_approvals_form_null_on_every_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 38);
-    assert_eq!(db::SCHEMA_VERSION, 38);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 39);
+    assert_eq!(db::SCHEMA_VERSION, 39);
     assert_eq!(host_rows(&conn(&home)), rows);
     assert_eq!(count(&home, "approvals WHERE body_form IS NULL"), kept);
     assert!(columns(&conn(&home), "approvals").contains(&"body_form".to_string()));
@@ -1501,7 +1729,7 @@ fn the_step_to_35_reads_null_proof_on_every_old_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 38);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 39);
     assert_eq!(host_rows(&conn(&home)), rows);
     for column in [
         "event_id",
@@ -1936,6 +2164,41 @@ fn the_step_to_38_guesses_nothing_of_an_open_session() {
     same_shape_as_init(&home, &conn(&made), "37");
 }
 
+/// The step to 39 from a store at 38 with an end that failed: every row is
+/// kept, none says whose fault its end was, and the reader leaves it out.
+#[test]
+fn the_step_to_39_says_nothing_of_the_ends_of_before() {
+    let home = at("step-39", 38);
+    let c = conn(&home);
+    c.execute_batch(
+        "INSERT INTO cycle_history (issue, attempt, at, status, started_at, rc, failure_kind)
+           VALUES (77, 1, 9, 'aborted', 5, 20, 'verify-failed');",
+    )
+    .unwrap();
+    drop(c);
+    let before = rows(&conn(&home));
+    migrate(&home).unwrap();
+    assert_eq!(rows(&conn(&home)), before);
+    let lines = count(&home, "cycle_history");
+    assert_eq!(
+        count(
+            &home,
+            "cycle_history WHERE fault_class IS NULL AND retry IS NULL"
+        ),
+        lines
+    );
+    let said = crate::verbs_tests::ok(&home, &["history-show", "77"]);
+    assert_eq!(said["rows"][0]["failure_kind"], "verify-failed");
+    assert!(said["rows"][0].get("fault_class").is_none(), "{said}");
+    let c = conn(&home);
+    for bad in ["fault_class = 'tooling'", "retry = 2"] {
+        let sql = format!("UPDATE cycle_history SET {bad} WHERE issue = 77");
+        assert!(c.execute(&sql, []).is_err(), "{bad}");
+    }
+    let made = crate::verbs_tests::home("step-39-shape");
+    same_shape_as_init(&home, &conn(&made), "38");
+}
+
 /// The copy put back is an ordinary 35, and so are the 36 and 37 of a store
 /// that never met that alpha.
 #[test]
@@ -1947,7 +2210,7 @@ fn an_ordinary_35_36_and_37_come_to_this_schema_as_before() {
         execute(&home, &Verb::Check, NOW).unwrap();
         rehearse(&home, &Home::new(home.path()).state(State::Backups)).unwrap();
         let said: serde_json::Value = serde_json::from_str(&migrate(&home).unwrap()).unwrap();
-        assert_eq!((&said["from"], &said["to"]), (&schema.into(), &38.into()));
+        assert_eq!((&said["from"], &said["to"]), (&schema.into(), &39.into()));
         assert_eq!(rows(&conn(&home)), before);
         assert!(columns(&conn(&home), "poll_cost").contains(&"adapter".to_string()));
         same_shape_as_init(&home, &conn(&made), &format!("schema {schema}"));

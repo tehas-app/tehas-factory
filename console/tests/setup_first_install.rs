@@ -116,6 +116,58 @@ fn the_end_of_an_install_asks_for_the_ids_it_owes() {
     }
 }
 
+/// install.sh's one git, on the product checkout: it still sets the default
+/// branch, and runs no hook of the checkout. What the caller gives git by the
+/// environment stands, and a folder of hooks named there does not come back.
+#[test]
+fn the_install_s_git_runs_no_hook_of_the_checkout() {
+    let h = Host::new("install-set-head-hook");
+    let text = fs::read_to_string(root().join("install.sh")).unwrap();
+    let start = text.find("\npinned_git() {").unwrap();
+    let from = text.find("\nif [ -z \"${TEHAS_BRANCH:-}\" ]").unwrap();
+    let block = &text[start..from + text[from..].find("\nfi\n").unwrap() + 4];
+    has(block, "remote set-head");
+    let (work, ran) = (h.join("product"), h.join("hook-ran"));
+    let hooks = work.join(".git/hooks");
+    let made = h.sh(&format!(
+        "cd '{}' && export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null && git init -q -b trunk up &&
+        git -C up -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one &&
+        git clone -q up product && git -C product remote set-url origin far:up &&
+        git -C product remote set-head origin -d",
+        h.join("").display()
+    ));
+    assert_eq!(made.rc, 0, "{}", made.out);
+    fs::create_dir_all(&hooks).unwrap();
+    tehas_core::testing::write_exe(
+        hooks.join("reference-transaction"),
+        format!("#!/bin/sh\ntouch '{}'\n", ran.display()),
+    )
+    .unwrap();
+    let env = format!(
+        "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null TEHAS_WORK_REPO='{}'
+        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='url.{}/.insteadOf' GIT_CONFIG_VALUE_0=far:
+        export GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='{}'\"
+        names_upstream() {{ return 1; }}
+        unset TEHAS_BRANCH",
+        work.display(),
+        h.join("").display().to_string().trim_end_matches('/'),
+        hooks.display()
+    );
+    let head = "git -C \"$TEHAS_WORK_REPO\" -c core.hooksPath=/dev/null";
+    // git itself runs it.
+    let r = h.sh(&format!(
+        "{env}\ngit -C \"$TEHAS_WORK_REPO\" remote set-head origin -a && {head} remote set-head origin -d"
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(ran.exists(), "the fixture's hook does not run");
+    fs::remove_file(&ran).unwrap();
+    let r = h.sh(&format!(
+        "{env}\n{block}\n{head} symbolic-ref refs/remotes/origin/HEAD"
+    ));
+    assert_eq!(r.out.trim(), "refs/remotes/origin/trunk");
+    assert!(!ran.exists(), "the checkout's hook ran");
+}
+
 /// The one place install.sh looks the default branch up over the
 /// network runs no git of the person's home on the upstream path: a
 /// libcurl that ignores NETRC looks for `~/.netrc` in HOME, and the

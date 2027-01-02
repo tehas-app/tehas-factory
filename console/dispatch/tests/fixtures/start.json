@@ -785,7 +785,7 @@
      "ERROR: unreadable pull requests of #7"
     ],
     "log_lacks": [
-     "gh api graphql failed"
+     "the site failed"
     ]
    }
   },
@@ -851,8 +851,7 @@
     "actions": [
      {
       "plan_turn": 7,
-      "kind": "first",
-      "label": "tehas:plan"
+      "kind": "first"
      }
     ],
     "log_lacks": [
@@ -904,8 +903,7 @@
     "actions": [
      {
       "plan_turn": 7,
-      "kind": "first",
-      "label": "tehas:plan"
+      "kind": "first"
      }
     ],
     "log_lacks": [

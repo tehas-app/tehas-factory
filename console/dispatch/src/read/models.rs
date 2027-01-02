@@ -1,15 +1,13 @@
 //! What a snapshot asks of the model endpoints and the sandbox image, as
 //! the bash dispatcher asked it: mesh_check over tehas_core::models, image_ok's
-//! image and model, and whether a refresh can continue. curl and docker do the
-//! asking, under the bash's bounds.
+//! image and model, and whether a refresh can continue. The ports' model server
+//! and docker do the asking, under the bash's bounds.
 
 use super::run::{run, run_input};
 use serde_json::{json, Value};
 use std::time::Duration;
-use tehas_core::models::{self, auth, host_path, ModelFile};
-
-/// A png of one pixel, as the bash dispatcher's mesh_pixel.
-const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+use tehas_core::models::{self, host_path, CurlModels, ModelFile};
+use tehas_ports::{ModelEndpoint, ModelServer};
 
 /// The instance's providers and the models its agents use.
 pub struct Models {
@@ -37,16 +35,17 @@ impl Models {
     }
 }
 
-fn ask(url: &str, key: &str, wanted: &[String]) -> Result<(), String> {
-    models::ask(url, key, wanted, &|args, input| {
-        let r = run_input("curl", args, Some(input), Duration::from_secs(15));
+/// The model server, asked through curl under this program's bounds.
+pub fn server() -> impl ModelServer {
+    CurlModels::new(|args: &[String], input: &str, bound| {
+        let r = run_input("curl", args, Some(input), bound);
         models::answered(r.status, r.out, r.err)
     })
 }
 
 /// What mesh_check settles: the snapshot's endpoint ({hold, end, log}) and
 /// the subagent provider's url and key, empty when none was asked.
-pub fn endpoint(m: &Models) -> (Value, String, String) {
+pub fn endpoint(m: &Models, server: &dyn ModelServer) -> (Value, String, String) {
     let mut log: Vec<String> = Vec::new();
     let (mut url_used, mut key_used, mut end) = (String::new(), String::new(), String::new());
     if m.file.url(&m.provider, "main").is_empty() || m.model.is_empty() {
@@ -63,37 +62,36 @@ pub fn endpoint(m: &Models) -> (Value, String, String) {
         }
     }
     for p in providers {
-        let url = m.file.url(p, "main");
-        if url.is_empty() {
+        let main = m.file.endpoint(p, "main");
+        if main.url.is_empty() {
             continue;
         }
-        let models: Vec<String> = m
+        let wanted: Vec<String> = m
             .used
             .iter()
             .filter(|(x, _)| x == p)
             .map(|(_, y)| y.clone())
             .collect();
-        let why = match ask(&url, &m.file.key(p, "main"), &models) {
+        let why = match models::ask(server, &main, &wanted) {
             Ok(()) => {
                 if p == m.provider {
-                    (url_used, key_used, end) = (url, m.file.key(p, "main"), "main".into());
+                    (url_used, key_used, end) = (main.url, main.key, "main".into());
                 }
                 continue;
             }
             Err(w) => w,
         };
-        let backup = m.file.url(p, "backup");
-        let hold = if backup.is_empty() {
+        let backup = m.file.endpoint(p, "backup");
+        let hold = if backup.url.is_empty() {
             format!("holding: no resources: the model endpoint {why}")
         } else {
-            match ask(&backup, &m.file.key(p, "backup"), &models) {
+            match models::ask(server, &backup, &wanted) {
                 Ok(()) => {
                     log.push(format!(
                         "model endpoint: provider {p} is on its backup, the main endpoint {why}"
                     ));
                     if p == m.provider {
-                        (url_used, key_used, end) =
-                            (backup, m.file.key(p, "backup"), "backup".into());
+                        (url_used, key_used, end) = (backup.url, backup.key, "backup".into());
                     }
                     continue;
                 }
@@ -118,7 +116,7 @@ pub fn endpoint(m: &Models) -> (Value, String, String) {
 /// What image_ok asks: the sandbox image's labels, and, with an endpoint
 /// asked, whether models.json says the model takes images and whether it
 /// answers one.
-pub fn images(m: &Models, url: &str, key: &str) -> Value {
+pub fn images(m: &Models, url: &str, key: &str, server: &dyn ModelServer) -> Value {
     let image = env("PI_ENSEMBLE_IMAGE");
     let r = run(
         "docker",
@@ -131,7 +129,7 @@ pub fn images(m: &Models, url: &str, key: &str) -> Value {
         ],
         Duration::from_secs(30),
     );
-    let line = if r.ok() {
+    let line = if r.whole() {
         r.out.lines().next().unwrap_or("").to_string()
     } else {
         String::new()
@@ -171,32 +169,7 @@ pub fn images(m: &Models, url: &str, key: &str) -> Value {
     let answers = reads != "0"
         && !url.is_empty()
         && declares
-        && {
-            let body = json!({"model": m.model, "max_tokens": 1, "messages": [{"role": "user", "content": [
-            {"type": "text", "text": "."},
-            {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{PIXEL}")}}]}]});
-            let config = format!(
-                "{}data = {}\n",
-                auth(key),
-                serde_json::to_string(&body.to_string()).unwrap_or_default()
-            );
-            run_input(
-                "curl",
-                &[
-                    "-fsS".into(),
-                    "-K".into(),
-                    "-".into(),
-                    "-m".into(),
-                    "30".into(),
-                    "-H".into(),
-                    "Content-Type: application/json".into(),
-                    format!("{url}/chat/completions"),
-                ],
-                Some(&config),
-                Duration::from_secs(35),
-            )
-            .ok()
-        };
+        && server.reads_image(&ModelEndpoint::new(url, key), &m.model);
     json!({"rukas": reads, "commit": commit, "declares": declares, "answers": answers})
 }
 
@@ -222,5 +195,59 @@ pub fn continues() -> bool {
         Duration::from_secs(wait),
     );
     let caps: Value = serde_json::from_str(&r.out).unwrap_or(Value::Null);
-    r.ok() && caps.pointer("/features/continuePr") == Some(&json!(true))
+    r.whole() && caps.pointer("/features/continuePr") == Some(&json!(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_ports::fake::{FakeModels, ModelAsked};
+    use tehas_ports::NoModels;
+
+    fn models() -> Models {
+        Models {
+            file: ModelFile {
+                json: json!({"providers": {
+                    "p": {"baseUrl": "main", "backupBaseUrl": "backup"},
+                    "q": {"baseUrl": "other"}}}),
+            },
+            used: [("p", "a"), ("q", "b"), ("p", "c")]
+                .map(|(p, m)| (p.to_string(), m.to_string()))
+                .to_vec(),
+            provider: "p".into(),
+            model: "a".into(),
+        }
+    }
+
+    #[test]
+    fn a_poll_holds_or_goes_to_the_backup_by_what_the_endpoints_offer() {
+        let both = FakeModels::default()
+            .offers("main", &["a", "c"])
+            .offers("other", &["b"]);
+        let (said, url, _) = endpoint(&models(), &both);
+        assert_eq!(said, json!({"hold": "", "end": "main", "log": []}));
+        assert_eq!(url, "main");
+        let asked = |url: &str| ModelAsked::Offered(url.into());
+        assert_eq!(both.asked(), [asked("main"), asked("other")]);
+
+        let moved = FakeModels::default()
+            .offers("main", &["a"])
+            .offers("backup", &["a", "c"])
+            .offers("other", &["b"]);
+        let (said, url, _) = endpoint(&models(), &moved);
+        assert_eq!(
+            said,
+            json!({"hold": "", "end": "backup", "log":
+                ["model endpoint: provider p is on its backup, the main endpoint does not offer c"]})
+        );
+        assert_eq!(url, "backup");
+
+        let down = FakeModels::default().fails("main", NoModels::Refused(None));
+        let (said, url, _) = endpoint(&models(), &down);
+        assert_eq!(
+            said["hold"],
+            "holding: no resources: the model endpoint refused the request, and its backup does not answer"
+        );
+        assert_eq!(url, "");
+    }
 }

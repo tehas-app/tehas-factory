@@ -87,7 +87,6 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 name = "attach"
 version = "0.1.0"
 dependencies = [
- "flate2",
  "regex",
  "serde",
  "serde_json",
@@ -4243,6 +4242,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tehas-core",
  "tehas-ports",
  "url",
  "wasmtime",
@@ -4290,6 +4290,7 @@ version = "0.1.0"
 dependencies = [
  "attach",
  "regex",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -4297,8 +4298,10 @@ dependencies = [
  "signal-hook",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-dispatch",
  "tehas-forge",
  "tehas-forge-supervise",
+ "tehas-mcp",
  "tehas-ports",
 ]
 
@@ -4346,9 +4349,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "tehas-host-feed"
+name = "tehas-lean"
 version = "0.1.0"
 dependencies = [
+ "rustix",
+ "serde_json",
  "tehas-core",
 ]
 
@@ -4356,22 +4361,18 @@ dependencies = [
 name = "tehas-mcp"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "flate2",
  "gix",
  "regex",
+ "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tehas-adapter-api",
  "tehas-core",
  "tehas-ports",
-]
-
-[[package]]
-name = "tehas-mesh-feed"
-version = "0.1.0"
-dependencies = [
- "tehas-core",
 ]
 
 [[package]]
@@ -4395,9 +4396,11 @@ dependencies = [
 name = "tehas-ops"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "flate2",
  "libc",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4407,6 +4410,7 @@ dependencies = [
  "tehas-cycle",
  "tehas-dispatch",
  "tehas-ports",
+ "x509-cert",
  "zlib-rs",
 ]
 
@@ -4470,6 +4474,7 @@ dependencies = [
  "js-component-bindgen",
  "proc-macro2",
  "quote",
+ "regex",
  "rustix",
  "serde",
  "serde_json",
@@ -4478,6 +4483,7 @@ dependencies = [
  "tehas-adapter",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-lean",
  "tehas-ops",
  "tehas-ports",
  "toml",

@@ -31,7 +31,7 @@ use crate::apply;
 use crate::host::{self, Start};
 use crate::start::attempt_shaped;
 use serde_json::Value;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::num::NonZeroU64;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -96,12 +96,11 @@ pub fn number(read: &Got<Blueprint>, item: impl FnOnce() -> Got<Item>) -> Number
 }
 
 /// The label a handoff leaves for a person.
-const ATTENTION: &str = "needs-human-attention";
+pub(crate) const ATTENTION: &str = "needs-human-attention";
 
 /// An issue a handoff left with needs-human-attention starts again only on a
-/// person's answer: --restart tells the runner so, and the cycle takes the
-/// label off before the runner starts.
-fn wants_restart(marks: &[Mark]) -> bool {
+/// person's answer: the cycle takes the label off before the runner starts.
+pub(crate) fn wants_restart(marks: &[Mark]) -> bool {
     marks.contains(&Mark::State(State::NeedsPerson))
 }
 
@@ -145,10 +144,8 @@ fn commit_of(cmd: &[&str], image: &str, bound: Duration) -> Option<String> {
         "{{index .Config.Labels \"tehas.rukas\"}}|{{index .Config.Labels \"tehas.rukas.images\"}}";
     let args = strings(cmd, &["image", "inspect", "--format", format, image]);
     let out = run_full(cmd[0], &args, None, bound, READ_GRACE, &[]);
-    if !out.ok() {
-        return None;
-    }
-    let commit = out.out.lines().next()?.split('|').next()?;
+    let said = out.answer()?;
+    let commit = said.lines().next()?.split('|').next()?;
     let shaped = (7..=40).contains(&commit.len())
         && commit
             .bytes()
@@ -189,19 +186,22 @@ fn start_on_record(home: &Path, issue: u64, events: &Dispatcher) -> Result<Value
                     ));
                     return Err(77);
                 };
-                // A row, or the root it rests on, whose proof is an approval
-                // comment starts a cycle only while the instance has comment
-                // approval on now, read as gives.rs reads it: a row recorded
-                // while it was on is no approval once it is off.
-                let comment_approval = tehas_core::settings::rules::switch(
-                    &std::env::var("TEHAS_COMMENT_APPROVAL").unwrap_or_default(),
-                )
-                .unwrap_or(false);
+                // No start rests on a comment: neither the row nor its root.
                 let comment =
                     |r: &Value| r["proof"].as_str() == Some(tehas_core::approval::PROOF_COMMENT);
-                if (comment(row) || comment(root)) && !comment_approval {
+                if comment(row) || comment(root) {
                     log(&format!(
-                        "refuse #{n}: the approval on record is a comment, and comment approval is off"
+                        "refuse #{n}: the approval on record is a comment, which starts no cycle"
+                    ));
+                    return Err(77);
+                }
+                // The store asks a row for its own proof. A derived row holds
+                // that of its first row, or none, so that one is asked here.
+                if !std::ptr::eq(root, row)
+                    && !tehas_core::approval::base_proven(root["proof"].as_str())
+                {
+                    log(&format!(
+                        "refuse #{n}: the approval on record rests on one with no proof a start may rest on"
                     ));
                     return Err(77);
                 }
@@ -439,8 +439,7 @@ fn supervise(
     stop: &AtomicBool,
 ) -> (i32, bool) {
     let log = home.join(format!("logs/dispatch-work-{}.log", g.issue));
-    let out = OpenOptions::new().create(true).append(true).open(&log);
-    let Ok(out) = out else {
+    let Ok(out) = crate::prepare::open_log(&log) else {
         return (1, stop.load(Ordering::SeqCst));
     };
     let Ok(err) = out.try_clone() else {
@@ -478,6 +477,14 @@ fn supervise(
 /// on `events`. Its exit status.
 pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     let n = g.issue.to_string();
+    if let Err(e) = tehas_core::issue_folders::begin(
+        &Home::new(home).cycle_note(g.issue, cycle_notes::Note::Lock),
+    ) {
+        log(&format!(
+            "ERROR: #{n}: the record of the last workspace could not be cleared: {e}, not starting a cycle"
+        ));
+        return 78;
+    }
     let answer = match start_on_record(home, g.issue, events) {
         Ok(a) => a,
         Err(rc) => return rc,
@@ -498,6 +505,11 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         ));
         return 78;
     }
+    // The cycle is in the live view from here on, and the view names this file:
+    // it has no line of an earlier attempt.
+    let layout = Home::new(home);
+    let _ = std::fs::create_dir_all(layout.live_dir());
+    let _ = std::fs::File::create(layout.live_console(g.issue));
     let start: Option<StartRow> = serde_json::from_value(answer.clone()).ok();
     // The record this start ended as lost: its line is this start's.
     if let Some(lost) = start.as_ref().and_then(|s| s.replaced) {

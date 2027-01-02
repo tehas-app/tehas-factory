@@ -58,7 +58,8 @@ pub mod plan {
     /// turn waited for its token; nothing ran.
     pub const WITHDRAWN: u8 = 6;
     /// Another planning turn of the issue is running, or the factory was
-    /// held or the issue unread once the turn had waited for its token;
+    /// held or the issue unread once the turn had waited for its token, or docker
+    /// did not say whether the container of the turn before is gone;
     /// nothing ran, and the same command may pass later.
     pub const BUSY: u8 = 75;
 }
@@ -84,6 +85,13 @@ pub mod take {
     /// An update or another take is running, or the time was over: nothing
     /// was kept, and the same command may pass later.
     pub const LATER: u8 = 75;
+}
+
+/// `tehas read-key`, `tehas read-cert` and `tehas read confirm`.
+pub mod read {
+    /// Another command held the lock of the read interface's folder for too
+    /// long: nothing was written, and the same command may pass later.
+    pub const BUSY: u8 = 75;
 }
 
 /// `console ids record`.

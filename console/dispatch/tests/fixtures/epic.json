@@ -79,7 +79,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -212,7 +212,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -331,7 +331,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -458,7 +458,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -563,7 +563,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -698,7 +698,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -833,7 +833,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -948,7 +948,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -1029,7 +1029,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -1144,7 +1144,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -1267,7 +1267,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -1379,7 +1379,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -1490,7 +1490,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -1613,7 +1613,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -1721,7 +1721,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -1836,7 +1836,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -1973,7 +1973,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -2095,7 +2095,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -2225,7 +2225,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -2563,9 +2563,7 @@
      {
       "plan_turn": 7,
       "kind": "first",
-      "label": "tehas:plan",
       "by": "alice",
-      "refine": false,
       "epic": 5
      }
     ]
@@ -2885,7 +2883,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -3165,9 +3163,7 @@
      {
       "plan_turn": 7,
       "kind": "first",
-      "label": "tehas:plan",
       "by": "alice",
-      "refine": false,
       "epic": 5
      }
     ]
@@ -3248,7 +3244,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -3371,7 +3367,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -3491,7 +3487,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -3610,7 +3606,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -3731,7 +3727,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -3849,7 +3845,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -3970,7 +3966,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -4095,7 +4091,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -4224,7 +4220,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -4366,7 +4362,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -4509,7 +4505,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -4641,7 +4637,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -4763,7 +4759,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -4881,7 +4877,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -4997,7 +4993,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -5110,7 +5106,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -5230,7 +5226,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -5319,7 +5315,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -5521,7 +5517,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -5642,7 +5638,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -5787,7 +5783,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -5926,7 +5922,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -6101,9 +6097,7 @@
      {
       "plan_turn": 7,
       "kind": "first",
-      "label": "tehas:plan",
       "by": "alice",
-      "refine": false,
       "epic": 5
      }
     ]
@@ -6195,7 +6189,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -6327,7 +6321,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -6464,7 +6458,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -6600,7 +6594,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -6744,7 +6738,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -6891,7 +6885,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -7023,7 +7017,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -7155,7 +7149,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -7292,7 +7286,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -7429,7 +7423,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -7576,7 +7570,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -7725,7 +7719,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -7863,7 +7857,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -8178,7 +8172,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -8304,7 +8298,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -8424,7 +8418,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {
@@ -8544,7 +8538,7 @@
     }
    },
    "body": {
-    "7": "## Plan"
+    "7": "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "after": {
     "issues": {

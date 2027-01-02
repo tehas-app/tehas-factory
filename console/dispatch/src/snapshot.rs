@@ -3,18 +3,20 @@
 //! poll reads only when it needs it is None until it is read.
 
 use crate::decide::known::{read_entry as read_known, Known};
+use crate::decide::refine_gone::REFINE;
 use crate::decide::HOST;
 use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope, Show};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use tehas_core::driver::Driver;
+use std::collections::{BTreeMap, BTreeSet};
+use tehas_core::driver::{Driver, BY_DEFAULT};
 use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
 use tehas_core::hold::{Held, HELD_ACCOUNT};
 use tehas_core::issue_pull::issue_of_head;
-use tehas_core::session_credit::{Opened, Record, Root};
+use tehas_core::outcome::waits_only_for_a_merge;
+use tehas_core::session_credit::{Opened, Record};
 
 /// A list GitHub gave, or a call that failed.
 #[derive(Clone, Debug, Default)]
@@ -43,6 +45,33 @@ pub struct EndLine {
     /// It ended as a park: a person has something to decide.
     #[serde(default)]
     pub parked: Option<bool>,
+    /// How its start was given.
+    #[serde(default)]
+    pub how: Option<String>,
+    #[serde(default)]
+    pub failure_kind: Option<String>,
+}
+
+impl EndLine {
+    /// Its pull request waits only for a merge, as the cycle's report said: by
+    /// its cap, or by one of the two ends of lean that have none. A refresh
+    /// that merged the branch in ends with 0, and a pull request that a
+    /// protected branch holds ends with 10 and the kind `verify`. Both are said
+    /// to be no park.
+    pub fn waits_for_merge(&self) -> bool {
+        self.status == "handoff"
+            && self.parked != Some(true)
+            && match (self.rc, self.cap.as_deref()) {
+                (Some(10 | 11), Some(cap)) => waits_only_for_a_merge(cap),
+                (Some(0), None) => {
+                    self.parked == Some(false) && self.how.as_deref() == Some("refresh")
+                }
+                (Some(10), None) => {
+                    self.parked == Some(false) && self.failure_kind.as_deref() == Some("verify")
+                }
+                _ => false,
+            }
+    }
 }
 
 /// The end of a cycle that left its issue marked as running, with the park it
@@ -91,6 +120,9 @@ pub struct Issue {
     /// The approval of its latest start (approval-view), Err when the
     /// store could not answer.
     pub approval: Option<Result<Option<Approval>, ()>>,
+    /// Whether an approval that no cycle has used rests on a comment, of an
+    /// issue marked as running with no cycle behind it.
+    pub unclaimed_comment: bool,
     /// The pull request approval-current's .current names as its refresh's:
     /// its refresh_pr when its how is refresh and that is a number of 1 to 10
     /// digits with no leading 0, None otherwise.
@@ -112,13 +144,6 @@ pub struct Issue {
     /// state/refresh/<n>.json; and what <n>.said holds.
     pub request: Option<RefreshRequest>,
     pub refresh_said: Option<String>,
-    /// state/approval/<n>.said: the key of the comment-approval reply that
-    /// stands told on the issue; None when the poll did not read it.
-    pub approval_said: Option<String>,
-    /// The author of an approval comment who names a listed login and does not
-    /// count as it, on an issue that no approval comment approves
-    /// (`read::credit::doubted_authors`).
-    pub approval_by: Option<Account>,
     /// state/plan-start/<n>.json: what lets the bot's tehas:ready start this
     /// one issue.
     pub plan_start: Option<PlanStart>,
@@ -356,6 +381,8 @@ pub struct PlanView {
     pub refused: Option<Vec<u64>>,
     pub held: Option<Vec<u64>>,
     pub opened: Opened,
+    /// How many turns it had.
+    pub turns: u64,
 }
 
 /// How much of the hold of refreshes on record a poll reads: a longer one
@@ -387,6 +414,7 @@ pub(crate) fn plan_view(view: &Value) -> Option<PlanView> {
         refused: ids("millwright_refused"),
         held: ids("held"),
         opened: Record::of(view).unwrap_or_default().opened,
+        turns: view.get("turns").and_then(Value::as_u64).unwrap_or(0),
     })
 }
 
@@ -944,6 +972,10 @@ pub struct Leftover {
     /// One of its names, or the lock, was used within TEHAS_WORKSPACE_KEEP_DAYS
     /// days, or cannot be dated.
     pub young: bool,
+    /// There is more of it than trees set aside and clones of starts.
+    pub rest: bool,
+    /// A tree set aside is old, or a start that was cut off left its clone.
+    pub due: bool,
     /// The lock is a lock file, or there is none.
     pub lock_ok: bool,
 }
@@ -955,6 +987,8 @@ pub struct Session {
     pub running: bool,
     pub pending: bool,
     pub in_flight: bool,
+    /// It refines its issue, on a record of `tehas:refine`.
+    pub refine: bool,
     /// The session's own turn did not run yet and waits: a turn in flight is
     /// another one, run by hand.
     pub refused: bool,
@@ -989,14 +1023,14 @@ impl StoreErr {
     }
 }
 
-/// A row of park-show --automatic or --refine. `*_said` is the raw value as
+/// A row of park-show --automatic. `*_said` is the raw value as
 /// JSON text, `null` when it is missing, for the line that says the row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwedPark {
     pub issue: Option<u64>,
     pub issue_said: String,
-    /// The parked cycle's attempt: the record a retry or a refine rests on
-    /// is the one that started it.
+    /// The parked cycle's attempt: the record a retry rests on is
+    /// the one that started it.
     pub attempt: Option<u64>,
     pub started_at: Option<u64>,
     pub started_said: String,
@@ -1198,6 +1232,15 @@ pub struct Approval {
     pub used_by: Option<u64>,
     /// [`Driver::of_record`] of it.
     pub driver: Option<Driver>,
+    /// Its `driver` word is the old driver's, which `of_record` reads as no
+    /// driver: the reader of the record refuses such a start with a
+    /// line of its own rather than call it unknown.
+    pub names_classic: bool,
+    /// Its `driver` word is lean's. `driver` is lean for a record that names
+    /// none too, as an approval given before 2.4 does.
+    pub names_lean: bool,
+    /// The host's default chose its driver, not a label.
+    pub driver_by_default: bool,
     pub rests_on: RestsOn,
     pub refreshes: RefreshCount,
 }
@@ -1261,6 +1304,10 @@ impl Approval {
             blocked_start: v.get("blocked_start").and_then(Value::as_i64),
             used_by: v.get("used_by").and_then(Value::as_u64),
             driver: Driver::of_record(v),
+            names_classic: v.get("driver").and_then(Value::as_str)
+                == Some(tehas_core::driver::CLASSIC_WORD),
+            names_lean: v.get("driver").and_then(Value::as_str) == Some(Driver::Lean.word()),
+            driver_by_default: v["driver_by"] == BY_DEFAULT,
             rests_on: match v.get("rests_on") {
                 None => RestsOn::Absent,
                 Some(Value::Null) => RestsOn::Null,
@@ -1290,10 +1337,19 @@ impl Approval {
     }
 
     /// The base it rests on: rests_on for a millwright's, a refresh's or a
-    /// retry's, the record itself for any other. A row whose proof is the
-    /// word `comment` stands as a base only while the instance has comment
-    /// approval on (`comment_approval`).
-    pub fn base(&self, comment_approval: bool) -> Option<Base> {
+    /// retry's, the record itself for any other. A row whose proof is a
+    /// comment is none.
+    pub fn base(&self) -> Option<Base> {
+        self.resting(tehas_core::approval::base_proven)
+    }
+
+    /// Whether it rests on a comment: nothing new begins on it, and what was
+    /// begun goes on.
+    pub fn by_comment(&self) -> bool {
+        self.base().is_none() && self.resting(tehas_core::approval::proven).is_some()
+    }
+
+    fn resting(&self, proven: fn(Option<&str>) -> bool) -> Option<Base> {
         if !self.rests() {
             return Base::checked(
                 &self.at,
@@ -1301,7 +1357,7 @@ impl Approval {
                 &self.how,
                 self.body_sha256.as_deref()?,
                 self.proof.as_deref()?,
-                comment_approval,
+                proven,
             )
             .map(|b| Base {
                 blocked_start: self.blocked_start,
@@ -1318,21 +1374,12 @@ impl Approval {
             r.how.as_deref()?,
             r.body_sha256.as_deref()?,
             r.proof.as_deref()?,
-            comment_approval,
+            proven,
         )
         .map(|b| Base {
             blocked_start: r.blocked_start,
             event: label_event(&r.proof, &r.event_id),
             ..b
-        })
-    }
-
-    /// [`Approval::base`] for a planning session that rests on it: a comment
-    /// that a cycle began on gave its approval, whatever the setting is now.
-    pub(crate) fn root(&self) -> Option<Root> {
-        self.base(true).map(|b| Root {
-            at: tehas_core::time::from_iso(&b.at),
-            event: b.event,
         })
     }
 
@@ -1372,15 +1419,14 @@ fn label_event(proof: &Option<String>, id: &Option<String>) -> Option<String> {
 impl Base {
     /// A row with no proof is no base, and a derived row is no base of its
     /// own: its `how` is not one of these. The proof words have one owner,
-    /// `tehas_core::approval::base_proven`, which lets a comment row stand
-    /// only while comment approval is on.
+    /// `tehas_core::approval`, whose reader `proven` is.
     fn checked(
         at: &str,
         by: &str,
         how: &str,
         sum: &str,
         proof: &str,
-        comment_approval: bool,
+        proven: fn(Option<&str>) -> bool,
     ) -> Option<Base> {
         let ok = !at.is_empty()
             && at
@@ -1389,7 +1435,7 @@ impl Base {
             && !by.is_empty()
             && by.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             && matches!(how, "approved" | HOST | "answer" | "reply")
-            && tehas_core::approval::base_proven(Some(proof), comment_approval)
+            && proven(Some(proof))
             && sum.len() == 64
             && sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         ok.then(|| Base {
@@ -1435,8 +1481,8 @@ fn approver<'a>(how: &str, by: &'a str) -> &'a str {
 }
 
 /// [`Approval::base`] of a record, {at, by, how, body_sha256}.
-pub(crate) fn record_base(record: &Value, comment_approval: bool) -> Option<Value> {
-    Approval::of(record).base(comment_approval).map(|b| {
+pub(crate) fn record_base(record: &Value) -> Option<Value> {
+    Approval::of(record).base().map(|b| {
         Value::Object(
             b.pairs()
                 .into_iter()
@@ -1578,7 +1624,7 @@ pub struct Asked {
     pub labels: Vec<String>,
 }
 
-/// The issues to plan or refine: a list, or an answer that is not one.
+/// The issues with a label: a list, or an answer that is not one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanList {
     Read(Vec<Asked>),
@@ -1667,13 +1713,18 @@ pub struct Snapshot {
     /// The issues that may get a planning turn and whose lock is held, or
     /// cannot be read (None), with since when: empty when not known.
     pub plan_locks: BTreeMap<u64, Option<String>>,
-    /// gh issue list --label tehas:plan and --label tehas:refine.
+    /// The open issues with `tehas:plan`, and those with `tehas:refine`.
     pub plans: Option<PlanList>,
     pub refines: Option<PlanList>,
-    /// lib/refine-brief.md is there and not empty.
-    pub refine_brief: bool,
-    /// park-show --refine's parks, owed a refine.
-    pub refines_owed: Option<Result<Vec<OwedPark>, StoreErr>>,
+    /// The open issues that were told what `tehas:refine` does.
+    pub refine_told: Vec<u64>,
+    /// When the host's record of `State::CommentsEnded` was made; None where it
+    /// says `none`, is not there or does not read.
+    pub comments_ended: Option<i64>,
+    /// That record is not there or does not read.
+    pub comments_ended_unread: bool,
+    /// What each state/approval/<n>.said holds, by issue.
+    pub approval_said: BTreeMap<u64, String>,
     /// The issues whose cycle holds its lock, with how each started on record.
     pub running: Vec<(u64, String)>,
     /// state/cycles is there but could not be listed: `running` is empty and
@@ -1777,6 +1828,17 @@ pub struct Snapshot {
     /// nothing of them: no cycle starts then.
     pub(crate) pulls_unread: Option<String>,
     pub leftovers: Option<Vec<Leftover>>,
+    /// The issues with a container that outlived its cycle and is still there, and why.
+    pub container_left: BTreeMap<u64, String>,
+    /// Docker did not say which containers it has.
+    pub docker_silent: bool,
+    /// The issues whose retry the gate stopped in this poll: they wait, and the poll
+    /// decides the others. The poll sets it, no read does.
+    pub gate_stopped: BTreeSet<u64>,
+    /// The names of each issue's trees on this host.
+    pub trees: BTreeMap<u64, String>,
+    /// How many of them were set aside.
+    pub trees_aside: u64,
     /// What this poll read of the issues it would end something of, by
     /// number: open or closed, or unread with the line of why. A number
     /// not here is missing.
@@ -2061,6 +2123,7 @@ fn issue(v: &Value) -> Issue {
             a if failed(a) => Err(()),
             a => Ok(Some(Approval::of(a))),
         }),
+        unclaimed_comment: v.get("unclaimed_comment") == Some(&Value::Bool(true)),
         current: v.get("current").map(|a| match a {
             Value::Null => Ok(None),
             a if failed(a) => Err(StoreErr::parse(a)),
@@ -2085,7 +2148,8 @@ fn issue(v: &Value) -> Issue {
             let text = |v: &Value| v.as_str().map(str::to_string);
             let planning = |row: &Value| {
                 let mut view = plan_view(&shape(row))?;
-                view.opened = plan_view(row)?.opened;
+                let of_row = plan_view(row)?;
+                (view.opened, view.turns) = (of_row.opened, of_row.turns);
                 Some(Planning {
                     comment_id: match row.get("comment_id") {
                         None | Some(Value::Null) => String::new(),
@@ -2185,14 +2249,6 @@ fn issue(v: &Value) -> Issue {
             .get("refresh_said")
             .and_then(Value::as_str)
             .map(str::to_string),
-        approval_said: v
-            .get("approval_said")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        approval_by: v.get("approval_by").and_then(|page| {
-            let author = |c: &Comment| c.author.clone();
-            Comments::parse(page).nodes_or_bare()?.first().map(author)
-        }),
         plan_start: v.get("plan_start").map(|p| match p {
             Value::Object(o) => PlanStart::Record {
                 by: o
@@ -2355,6 +2411,7 @@ impl Snapshot {
                                 running: b("running"),
                                 pending: b("pending"),
                                 in_flight: b("in_flight"),
+                                refine: record.opened.label == REFINE,
                                 refused: b("refused"),
                                 first: x.get("turns").and_then(Value::as_u64) == Some(0),
                                 rc: b("rc"),
@@ -2375,8 +2432,19 @@ impl Snapshot {
                 .collect(),
             plans: v.get("plans").map(plan_list),
             refines: v.get("refines").map(plan_list),
-            refine_brief: v.get("refine_brief").and_then(Value::as_bool) != Some(false),
-            refines_owed: v.get("refines_owed").map(owed),
+            refine_told: (v.get("refine_told").and_then(Value::as_array).into_iter())
+                .flatten()
+                .filter_map(Value::as_u64)
+                .collect(),
+            comments_ended: v.get("comments_ended").and_then(Value::as_i64),
+            comments_ended_unread: v.get("comments_ended_unread") == Some(&Value::Bool(true)),
+            approval_said: v
+                .get("approval_said")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(n, key)| Some((n.parse().ok()?, key.as_str()?.to_string())))
+                .collect(),
             running_unlisted: v.get("running_unlisted") == Some(&Value::Bool(true)),
             running: v
                 .get("running")
@@ -2629,12 +2697,31 @@ impl Snapshot {
                 .get("pulls_unread")
                 .filter(|why| !why.is_null())
                 .map(|why| why.as_str().unwrap_or("").to_string()),
+            trees: v
+                .get("trees")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(n, all)| Some((n.parse().ok()?, all.as_str()?.to_string())))
+                .collect(),
+            trees_aside: v.get("trees_aside").and_then(Value::as_u64).unwrap_or(0),
+            container_left: v
+                .get("container_left")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(n, why)| Some((n.parse().ok()?, why.as_str()?.to_string())))
+                .collect(),
+            docker_silent: v.get("docker_silent").and_then(Value::as_bool) == Some(true),
+            gate_stopped: BTreeSet::new(),
             leftovers: v.get("leftovers").and_then(Value::as_array).map(|a| {
                 a.iter()
                     .filter_map(|l| {
                         Some(Leftover {
                             issue: l.get("issue").and_then(number)?,
                             young: l.get("young").and_then(Value::as_bool) == Some(true),
+                            rest: l.get("rest").and_then(Value::as_bool) != Some(false),
+                            due: l.get("due").and_then(Value::as_bool) == Some(true),
                             lock_ok: l.get("lock_ok").and_then(Value::as_bool) != Some(false),
                         })
                     })
@@ -2781,7 +2868,7 @@ mod tests {
     fn a_derived_record_is_no_base_of_its_own() {
         let sum = "a".repeat(64);
         let iso = "2026-11-01T10:00:00Z";
-        let base = |row: Value| Approval::of(&row).base(true).map(|b| (b.at, b.by, b.how));
+        let base = |row: Value| Approval::of(&row).base().map(|b| (b.at, b.by, b.how));
         // A person's row with the proof of its event is a base. A row of no
         // proof, the shape of an older store or of a row written without the
         // claim's event, is none.
@@ -2839,31 +2926,14 @@ mod tests {
         );
     }
 
-    /// With `TEHAS_COMMENT_APPROVAL=on` a person's comment row is a
-    /// base of its own: the snapshot rests on it.
+    /// A comment row is no base, and is known as one.
     #[test]
-    fn a_comment_row_is_a_base_with_comment_approval_on() {
+    fn a_comment_row_is_no_base() {
         let row = json!({"at": "2026-11-01T10:00:00Z", "by": "alice",
                          "how": "approved", "body_sha256": "a".repeat(64),
                          "proof": "comment"});
-        let base = Approval::of(&row).base(true).map(|b| (b.at, b.by, b.how));
-        assert_eq!(
-            base,
-            Some((
-                "2026-11-01T10:00:00Z".into(),
-                "alice".into(),
-                "approved".into()
-            ))
-        );
-    }
-
-    /// With the setting off a comment row is still no base, exactly as
-    /// before comment approval.
-    #[test]
-    fn a_comment_row_is_no_base_with_comment_approval_off() {
-        let row = json!({"at": "2026-11-01T10:00:00Z", "by": "alice",
-                         "how": "approved", "body_sha256": "a".repeat(64),
-                         "proof": "comment"});
-        assert_eq!(Approval::of(&row).base(false), None);
+        let row = Approval::of(&row);
+        assert_eq!(row.base(), None);
+        assert!(row.by_comment());
     }
 }

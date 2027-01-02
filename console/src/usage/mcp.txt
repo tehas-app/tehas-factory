@@ -1,5 +1,8 @@
 The read-only MCP server: run it, or make a key for it.
 
+Deprecated from 2.4: it leaves the factory in 3.0. The page /contract of the manual
+names what takes the place of each tool, command and setting.
+
 The server answers agents outside this host with what the dashboard publishes
 under live/, and the sessions of the last 30 days and their logs, behind the
 keys of two settings: TEHAS_MCP_KEYS gives every tool, TEHAS_MCP_DASHBOARD_KEYS

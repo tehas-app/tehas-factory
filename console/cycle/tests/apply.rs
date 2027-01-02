@@ -65,7 +65,8 @@ impl Host {
         fs::create_dir_all(Home::new(dir.path()).cycles_dir()).unwrap();
         exe(&dir.join("libexec/store"), STORE);
         exe(&dir.join("bin/gh"), GH);
-        exe(&dir.join("bin/docker"), "#!/bin/sh\nexit 1\n");
+        // It has no container, and no image.
+        exe(&dir.join("bin/docker"), "#!/bin/sh\n[ \"$1\" = ps ]\n");
         exe(&dir.join("bin/systemctl"), "#!/bin/sh\nexit 0\n");
         Host { dir }
     }
@@ -632,6 +633,31 @@ fn the_park_of_a_parked_run_precedes_its_end_and_the_end_the_publish() {
     );
 }
 
+/// The report by itself, while another holds the issue's lock: it is made, and the
+/// folders stay for who holds it.
+#[test]
+fn a_report_without_the_lock_of_its_issue_removes_no_folder() {
+    let h = Host::new("merged-unlocked");
+    h.result("merged", "done", "feature/issue-7-x", "");
+    let work = h.marked_work();
+    for tree in ["widget-7", "widget-7.images"] {
+        fs::create_dir_all(work.join(tree)).unwrap();
+    }
+    let world = ticket_world().change(9, "feature/issue-7-x", |c| {
+        c.body("Fixes #7").state(ChangeState::Merged {
+            at: At::new(1200),
+            by: None,
+            commit: None,
+        })
+    });
+    let _held = tehas_core::lock::try_lock(&h.note("lock"))
+        .unwrap()
+        .unwrap();
+    let o = h.report_on(&world, 0, STATUS);
+    assert!(out(&o).contains("its lock is not held here"), "{}", out(&o));
+    assert!(work.join("widget-7").exists() && work.join("widget-7.images").exists());
+}
+
 #[test]
 fn a_merged_cycle_removes_its_workspace_and_its_notes() {
     let h = Host::new("merged");
@@ -680,15 +706,15 @@ fn a_lean_cycle_keeps_the_driver_record_before_it_clears_the_workspace() {
 }
 
 #[test]
-fn a_classic_cycle_keeps_no_lean_record_and_a_lean_one_of_no_file_is_no_warning() {
-    // Classic: no copy, whatever the workspace holds.
-    let classic = Host::new("lean-none");
-    classic.lean_state(r#"{"state":"ready","startedAt":1}"#);
+fn a_run_that_is_no_lean_run_keeps_no_lean_record_and_a_lean_one_of_no_file_is_no_warning() {
+    // No row to read the driver from: no copy, whatever the workspace holds.
+    let unnamed = Host::new("lean-none");
+    unnamed.lean_state(r#"{"state":"ready","startedAt":1}"#);
     // Lean, but the driver wrote no record: nothing to keep.
     let no_file = Host::new("lean-no-file");
     fs::create_dir_all(no_file.marked_work().join("widget-7")).unwrap();
     no_file.approve_lean();
-    for h in [classic, no_file] {
+    for h in [unnamed, no_file] {
         h.result("handoff", "verify", "feature/issue-7-x", "build-blocked");
         let o = h.report_with_analytics(10);
         assert!(o.status.success(), "{}", out(&o));

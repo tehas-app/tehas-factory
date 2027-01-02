@@ -42,6 +42,9 @@
 //!     ghcr.io/<owner>/<name>:sha-<first 12>, lower case. Exit 1 with nothing
 //!     printed when the repository is not on GitHub or the commit is not 40
 //!     hex digits.
+//!   console rukas reason
+//!     What git said, on standard input, without the address in PI_RUKAS_REPO of the
+//!     environment and without an account in another form of it.
 //!   console rukas fetch <clone> <commit>
 //!     Nothing when the clone holds the commit. Otherwise it fetches the tags,
 //!     then the commit by its id: a release pins a commit, and once upstream
@@ -49,25 +52,28 @@
 //!     with one line on stderr when neither brings it.
 //!
 //! Exit 64 for any other words.
+//!
+//! [`too_old`] is the answer `console settings require` and `console update
+//! findings` give about an instance that follows a commit or a branch: a
+//! release line says which pi-rukas it is, and these two do not.
 
-use crate::store::bounded;
 use std::env;
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 use tehas_core::call;
 use tehas_core::file::{write_atomic, Temp};
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::jq::{obj, J};
 use tehas_core::rukas;
+use tehas_core::settings::load::Vars;
 use tehas_core::time;
 
 const FETCH_EVERY: i64 = 3600;
 const LIMIT: Duration = Duration::from_secs(60);
-/// Given to a git that asks upstream by its address: it stands in no
-/// repository then, wherever it was started, and reads the settings of none.
-const NO_REPOSITORY: (&str, &str) = ("GIT_DIR", "/dev/null");
 
 /// What the file is read from, outside this host's files.
 pub trait Outside {
@@ -84,9 +90,15 @@ pub trait Outside {
 
 struct Real;
 
-fn ran(program: &str, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
+fn ran(program: &str, args: &[&str]) -> Option<String> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let r = call::run_input_env(program, &args, None, LIMIT, env);
+    let r = call::run(program, &args, LIMIT);
+    r.ok().then_some(r.out)
+}
+
+/// What git answers in the clone in `dir`.
+fn in_clone(dir: &Path, words: &[&str]) -> Option<String> {
+    let r = git_call::run(dir, words, LIMIT);
     r.ok().then_some(r.out)
 }
 
@@ -94,16 +106,13 @@ impl Outside for Real {
     fn ls_remote(&mut self, args: &[&str]) -> Option<String> {
         let mut all = vec!["ls-remote"];
         all.extend_from_slice(args);
-        ran("git", &all, &[NO_REPOSITORY])
+        let r = git_call::run_nowhere(&all, LIMIT);
+        r.ok().then_some(r.out)
     }
 
     fn image(&mut self, image: &str) -> Option<(String, String, String)> {
         let format = "{{.Id}} {{index .Config.Labels \"tehas.rukas\"}} {{index .Config.Labels \"tehas.layer\"}}";
-        let out = ran(
-            "docker",
-            &["image", "inspect", "--format", format, image],
-            &[],
-        )?;
+        let out = ran("docker", &["image", "inspect", "--format", format, image])?;
         Some(labels(out.lines().next()?)).filter(|(id, _, _)| !id.is_empty())
     }
 
@@ -121,13 +130,11 @@ impl Outside for Real {
                 "/opt/pi-rukas/bin/pi-rukas-headless",
                 "--capabilities",
             ],
-            &[],
         )
     }
 
     fn head(&mut self, dir: &Path) -> Option<String> {
-        let dir = dir.to_str()?;
-        ran("git", &["-C", dir, "rev-parse", "--verify", "HEAD"], &[])
+        in_clone(dir, &["rev-parse", "--verify", "HEAD"])
     }
 }
 
@@ -245,7 +252,7 @@ pub fn read(home: &Path, g: &Given, out: &mut dyn Outside, now: i64) -> Option<J
             if g.follow.is_empty() {
                 J::Null
             } else {
-                J::str(g.follow.clone())
+                J::str(follow_said(&g.follow, target.is_some()))
             },
         ),
         ("target", text_or_null(target)),
@@ -299,6 +306,23 @@ fn ahead(follow: &str, image: Option<&str>, target: Option<&str>) -> bool {
     }
 }
 
+/// A setting as the file of the last question names it: by its sum, which tells whether it
+/// is still the one that was asked, and no more.
+fn asked(setting: &str) -> String {
+    tehas_core::sum::sha256_hex(setting.as_bytes())
+}
+
+/// What health says that the host follows: the setting, and its kind alone while no
+/// commit answers to it, for then the word behind the kind can be anything.
+fn follow_said(follow: &str, answered: bool) -> String {
+    match follow.split_once(':') {
+        Some((kind, word)) if !answered => {
+            format!("{kind}:{}", tehas_core::settings::failed_word(word, "?"))
+        }
+        _ => follow.to_string(),
+    }
+}
+
 /// The commit the host follows and what it is, asked upstream at most once an
 /// hour, and once more for an image on another commit than the answer kept
 /// (`image` in the file is the image the last question was asked for). An
@@ -316,8 +340,8 @@ fn target(
         .ok()
         .and_then(|t| J::parse(&t))
         .filter(|k| {
-            k.get("follow").as_str() == Some(g.follow.as_str())
-                && k.get("repo").as_str() == Some(g.repo.as_str())
+            k.get("follow").as_str() == Some(asked(&g.follow).as_str())
+                && k.get("repo").as_str() == Some(asked(&g.repo).as_str())
         });
     let kept_answer = kept.as_ref().and_then(|k| {
         let c = k.get("commit").as_str()?;
@@ -357,8 +381,8 @@ fn target(
         &file,
         &obj(vec![
             ("at", J::num(now as f64)),
-            ("follow", J::str(g.follow.clone())),
-            ("repo", J::str(g.repo.clone())),
+            ("follow", J::str(asked(&g.follow))),
+            ("repo", J::str(asked(&g.repo))),
             ("commit", commit),
             ("what", what),
             ("image", text_or_null(image.map(str::to_string))),
@@ -423,21 +447,27 @@ fn put(to: &Path, file: &J) {
     let _ = write_atomic(to, text.as_bytes(), 0o644, &Temp::Pid);
 }
 
-const USAGE: &str = "usage: console rukas target <PI_RUKAS_FOLLOW> <PI_RUKAS_REPO>\n       console rukas image <PI_RUKAS_REPO> <commit>\n       console rukas fetch <clone> <commit>";
+const USAGE: &str = "usage: console rukas target <PI_RUKAS_FOLLOW> <PI_RUKAS_REPO>\n       console rukas image <PI_RUKAS_REPO> <commit>\n       console rukas fetch <clone> <commit>\n       console rukas reason";
 
 /// The fetches are bounded as build.sh bounded its own: five minutes each.
-const FETCH_LIMIT: &str = "300";
+const FETCH_LIMIT: Duration = Duration::from_secs(300);
+
+/// The same for [`too_old`]: with the 30 seconds of `ls_remote` it stays under
+/// the 120 an update waits for the settings check of its target.
+const CHECK_LIMIT: Duration = Duration::from_secs(20);
 
 /// Bring `commit` into the clone in `dir`, or say why it is not there.
 pub fn fetch(dir: &Path, commit: &str) -> Result<(), String> {
+    fetch_within(FETCH_LIMIT, dir, commit)
+}
+
+fn fetch_within(limit: Duration, dir: &Path, commit: &str) -> Result<(), String> {
     if !tehas_core::grammar::commit_id(commit) {
         return Err(format!("{commit} is not a commit id"));
     }
     let want = format!("{commit}^{{commit}}");
     let holds = || {
-        Command::new("git")
-            .arg("-C")
-            .arg(dir)
+        git_call::git(At::Checkout(dir))
             .args(["cat-file", "-e", &want])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -453,21 +483,14 @@ pub fn fetch(dir: &Path, commit: &str) -> Result<(), String> {
         &["fetch", "-q", "--tags", "--force", "origin"][..],
         &["fetch", "-q", "origin", commit],
     ] {
-        why = match bounded("10", FETCH_LIMIT, "git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-        {
-            Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
-            Err(e) => e.to_string(),
-        };
+        why = git_call::run(dir, args, limit).err.trim().to_string();
         if holds() {
             return Ok(());
         }
     }
-    let why = why.lines().last().unwrap_or("").to_string();
+    let origin = in_clone(dir, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
+    let why = reason(&why, origin.trim(), "origin");
+    let why = why.lines().last().unwrap_or("");
     Err(format!(
         "the pi-rukas clone in {} does not hold {commit}, and a fetch of its tags and of the commit by id did not bring it{}",
         dir.display(),
@@ -475,7 +498,96 @@ pub fn fetch(dir: &Path, commit: &str) -> Result<(), String> {
     ))
 }
 
+/// git's words as a person is shown them: masked whole, `address` by `name`, and no account
+/// in another form of it. A password can stand there or, alone before the `@`, a token; and
+/// a password can hold a slash, so what goes is all up to the last `@` of the word.
+fn reason(why: &str, address: &str, name: &str) -> String {
+    let why = match address {
+        "" => why.to_string(),
+        address => why.replace(address, name),
+    };
+    let words = why.split_inclusive(char::is_whitespace).map(|word| {
+        let account = |(before, rest): (&str, &str)| {
+            let (_, host) = rest.rsplit_once('@')?;
+            Some(format!("{before}://{host}"))
+        };
+        let shown = word.split_once("://").and_then(account);
+        shown.unwrap_or_else(|| word.to_string())
+    });
+    tehas_core::text::masked(&words.collect::<String>())
+}
+
+/// What the line says after an answer that did not come: another try may help.
+const AGAIN: &str = "; try again when it can be read, or";
+
+/// The version of the pi-rukas at `commit` of the clone in `dir`, as its
+/// `--capabilities` would answer it, or why not.
+fn version_at(dir: &Path, commit: &str) -> Result<String, String> {
+    fetch_within(CHECK_LIMIT, dir, commit).map_err(|why| format!("{why}{AGAIN}"))?;
+    in_clone(dir, &["show", &format!("{commit}:extension/package.json")])
+        .and_then(|text| J::parse(&text))
+        .and_then(|p| p.get("version").as_str().map(str::to_string))
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| format!("{commit} has no version in its extension/package.json;"))
+        .and_then(|v| match version_shaped(&v) {
+            true => Ok(v),
+            false => Err(format!(
+                "its version is {v:?}, and only numbers such as {} are read;",
+                rukas::LEAN_FLOOR
+            )),
+        })
+}
+
+/// The line for an instance whose own `commit:` or `branch:` names a pi-rukas
+/// older than the sandbox image of this release runs, or one whose version
+/// cannot be read. Only a line of instance.env is judged: the environment of an
+/// update may still hold the pin of the release it leaves. A host with no
+/// clone yet is the build's to answer, which names the clone.
+pub(crate) fn too_old(vars: &Vars) -> Option<String> {
+    let file = format!("{}/instance.env", vars.text("TEHAS_INSTANCE_DIR"));
+    let text = fs::read_to_string(&file).ok()?;
+    tehas_core::env_file::value(&text, "PI_RUKAS_FOLLOW")?;
+    let follow = vars.text("PI_RUKAS_FOLLOW");
+    let home = PathBuf::from(vars.text("TEHAS_HOME"));
+    let clone = home.join("repos/pi-rukas");
+    let named = follow.starts_with("commit:") || follow.starts_with("branch:");
+    if !named || !clone.join(".git").exists() {
+        return None;
+    }
+    let mut repo = vars.text("PI_RUKAS_REPO");
+    if repo.is_empty() {
+        let versions = fs::read_to_string(home.join("versions.env")).unwrap_or_default();
+        repo = rukas::pinned(&versions, "PI_RUKAS_REPO").to_string();
+    }
+    let version = rukas::target(&follow, &repo, ls_remote)
+        .ok_or_else(|| {
+            format!("the repository of PI_RUKAS_REPO did not answer with one commit for it{AGAIN}")
+        })
+        .and_then(|(commit, _)| version_at(&clone, &commit));
+    let floor = rukas::LEAN_FLOOR;
+    let why = match version {
+        Ok(v) if rukas::from_floor(&v) => return None,
+        Ok(v) => format!("names pi-rukas v{v}, older than the v{floor} the sandbox image of this release needs;"),
+        Err(why) => format!("names a pi-rukas whose version cannot be read, not known to be the v{floor} or later the sandbox image of this release needs: {why}"),
+    };
+    let (major, minor) = rukas::LINES.floor;
+    Some(format!(
+        "tehas: PI_RUKAS_FOLLOW {why} drop the line to follow the pin this release carries, or name a commit or branch of v{floor} or later, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:{major}.{minor} (see {file})"
+    ))
+}
+
 pub fn main(given: &[String]) -> u8 {
+    if let [verb] = given {
+        if verb == "reason" {
+            let mut why = String::new();
+            if io::stdin().read_to_string(&mut why).is_err() {
+                return 1;
+            }
+            let repo = env::var("PI_RUKAS_REPO").unwrap_or_default();
+            tehas_core::outln!("{}", reason(why.trim_end(), &repo, "PI_RUKAS_REPO"));
+            return 0;
+        }
+    }
     if let [verb, dir, commit] = given {
         if verb == "fetch" {
             return match fetch(Path::new(dir), commit) {
@@ -509,22 +621,15 @@ pub fn main(given: &[String]) -> u8 {
 /// `git ls-remote`, bounded: the cleaner runs unattended on a timer, and no
 /// caller may wait on a network that does not answer.
 pub fn ls_remote(args: &[&str]) -> Option<String> {
-    let said = bounded("5", "30", "git")
-        .arg("ls-remote")
-        .args(args)
-        .env(NO_REPOSITORY.0, NO_REPOSITORY.1)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    said.status
-        .success()
-        .then(|| String::from_utf8_lossy(&said.stdout).into_owned())
+    let words = [&["ls-remote"], args].concat();
+    let said = git_call::run_nowhere(&words, Duration::from_secs(30));
+    said.ok().then_some(said.out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use tehas_core::testdir::TestDir;
 
     const NOW: i64 = 1_792_245_620;
@@ -534,13 +639,11 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let o = Command::new("git")
+        let o = tehas_core::testing::git()
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .expect("git runs");
         assert!(
@@ -603,24 +706,39 @@ mod tests {
             up.display()
         );
         git(&here, &["config", "core.sshCommand", &program]);
-        // git itself takes them.
-        git(&here, &["ls-remote", &url]);
+        // git itself takes them, but for a program for ssh that the environment
+        // names, as the gate of a lean cycle does: that one goes first.
+        let ssh = ["GIT_SSH_COMMAND", "GIT_SSH"];
+        let mut itself = Command::new("env");
+        itself.args(ssh.map(|name| format!("--unset={name}")));
+        itself
+            .arg(tehas_core::testing::GIT_BIN)
+            .args(["ls-remote", &url]);
+        itself.current_dir(&here);
+        let took = itself.stdin(Stdio::null()).output().expect("git runs");
+        assert!(took.status.success(), "{took:?}");
         assert!(marker.exists(), "the fixture's program does not run");
         fs::remove_file(&marker).unwrap();
 
-        let child = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "rukas::tests::the_child_asks_upstream"])
-            .arg("--nocapture")
-            .env("LAW_RUKAS_UPSTREAM", &url)
-            .current_dir(&here)
-            .stdin(Stdio::null())
-            .output()
-            .expect("the child runs");
-        let said = String::from_utf8_lossy(&child.stdout);
-        assert!(!marker.exists(), "the folder's program ran: {said}");
-        let answer = Some(format!("{head}\tHEAD\n{head}\trefs/heads/main\n"));
-        let both = format!("said {:?}", [&answer, &answer]);
-        assert!(said.contains(&both), "{said}");
+        // Also where the environment names the folder's repository.
+        for vars in [&[][..], &[("GIT_DIR", ".git"), ("GIT_COMMON_DIR", ".git")]] {
+            let child = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "rukas::tests::the_child_asks_upstream"])
+                .arg("--nocapture")
+                .env("LAW_RUKAS_UPSTREAM", &url)
+                .env_remove(ssh[0])
+                .env_remove(ssh[1])
+                .envs(vars.iter().copied())
+                .current_dir(&here)
+                .stdin(Stdio::null())
+                .output()
+                .expect("the child runs");
+            let said = String::from_utf8_lossy(&child.stdout);
+            assert!(!marker.exists(), "the folder's program ran: {said}");
+            let answer = Some(format!("{head}\tHEAD\n{head}\trefs/heads/main\n"));
+            let both = format!("said {:?}", [&answer, &answer]);
+            assert!(said.contains(&both), "{said}");
+        }
     }
 
     #[test]
@@ -628,7 +746,7 @@ mod tests {
         let t = TestDir::new("rukas-fetch");
         let (clone, lost) = upstream_with_lost_commit(&t);
         let has = |c: &str| {
-            Command::new("git")
+            tehas_core::testing::git()
                 .arg("-C")
                 .arg(&clone)
                 .args(["cat-file", "-e", &format!("{c}^{{commit}}")])
@@ -642,6 +760,22 @@ mod tests {
         assert!(has(&lost));
         // Held already: nothing to fetch, and still no error.
         assert_eq!(fetch(&clone, &lost), Ok(()));
+    }
+
+    #[test]
+    fn a_fetch_starts_no_program_of_the_clone() {
+        let t = TestDir::new("rukas-monitor");
+        let (clone, lost) = upstream_with_lost_commit(&t);
+        fs::write(clone.join("a"), "a\n").unwrap();
+        git(&clone, &["add", "a"]);
+        let marker = t.join("ran");
+        tehas_core::testing::names_programs(&clone, &marker).unwrap();
+        // git itself runs it.
+        git(&clone, &["fetch", "-q", "origin"]);
+        assert!(marker.exists(), "the fixture's programs do not run");
+        fs::remove_file(&marker).unwrap();
+        assert_eq!(fetch(&clone, &lost), Ok(()));
+        assert!(!marker.exists(), "a program of the clone ran");
     }
 
     #[test]
@@ -661,6 +795,161 @@ mod tests {
             fetch(&clone, "main"),
             Err("main is not a commit id".to_string())
         );
+    }
+
+    #[test]
+    fn a_fetch_that_fails_says_no_address_and_no_account_of_its_repository() {
+        let t = TestDir::new("rukas-fetch-said");
+        let (clone, _) = upstream_with_lost_commit(&t);
+        // git names this one whole, in its last line.
+        let origin = "http://127.0.0.1:1/made0up";
+        git(&clone, &["config", "remote.origin.url", origin]);
+        let why = fetch(&clone, &hex('d')).unwrap_err();
+        assert!(why.contains("'origin/'"), "{why}");
+        assert!(!why.contains("made0up"), "{why}");
+        for (said, wants) in [
+            ("no 'made0up'", "no 'origin'"),
+            (
+                "no Password for 'http://made0up@h:1': x",
+                "no Password for 'http://h:1': x",
+            ),
+            ("'ssh://a:made@up@h/p' 'b@c'", "'ssh://h/p' 'b@c'"),
+            (
+                "'https://a:made0/0up@h/p': x\n'b://c'",
+                "'https://h/p': x\n'b://c'",
+            ),
+            (
+                "http://h/o/r.git/ and x@y://z",
+                "http://h/o/r.git/ and x@y://z",
+            ),
+        ] {
+            assert_eq!(reason(said, "made0up", "origin"), wants);
+        }
+        assert_eq!(reason("as it is", "", "origin"), "as it is");
+    }
+
+    /// A host whose instance follows `follow`, with a clone of an upstream
+    /// that has a branch and a commit of each version; the commits come back.
+    fn follower(t: &TestDir) -> (impl Fn(&str) -> Option<String>, Vec<String>) {
+        let up = t.join("up");
+        fs::create_dir_all(up.join("extension")).unwrap();
+        git(&up, &["init", "-q", "-b", "main"]);
+        let commits = ["2.1.1", "2.2.0", "3.0.0", "2.3.0-rc.1", ""]
+            .map(|v| {
+                let text = format!("{{\"version\": \"{v}\"}}\n");
+                fs::write(up.join("extension/package.json"), text).unwrap();
+                git(&up, &["add", "extension/package.json"]);
+                git(&up, &["commit", "-q", "-m", &format!("at {v}")]);
+                git(&up, &["branch", &format!("at-{v}")]);
+                git(&up, &["rev-parse", "HEAD"])
+            })
+            .to_vec();
+        let url = format!("file://{}", up.display());
+        let (home, inst) = (t.join("home"), t.join("inst"));
+        fs::create_dir_all(home.join("repos")).unwrap();
+        fs::create_dir_all(&inst).unwrap();
+        fs::write(home.join("versions.env"), format!("PI_RUKAS_REPO={url}\n")).unwrap();
+        // A clone from before the versions: what is followed is fetched.
+        git(&home, &["init", "-q", "repos/pi-rukas"]);
+        let clone = home.join("repos/pi-rukas");
+        git(&clone, &["remote", "add", "origin", &url]);
+        let said = move |follow: &str| {
+            fs::write(
+                inst.join("instance.env"),
+                format!("PI_RUKAS_FOLLOW={follow}\n"),
+            )
+            .unwrap();
+            let var = |n: &str, v: String| (n.as_bytes().to_vec(), v.into_bytes());
+            too_old(&Vars::new([
+                var("TEHAS_HOME", home.display().to_string()),
+                var("TEHAS_INSTANCE_DIR", inst.display().to_string()),
+                var("PI_RUKAS_FOLLOW", follow.to_string()),
+            ]))
+        };
+        (said, commits)
+    }
+
+    #[test]
+    fn a_commit_or_branch_followed_is_held_to_the_oldest_pi_rukas_the_image_runs() {
+        let t = TestDir::new("rukas-too-old");
+        let (said, commits) = follower(&t);
+        let see = t.join("inst/instance.env").display().to_string();
+        for old in [format!("commit:{}", commits[0]), "branch:at-2.1.1".into()] {
+            assert_eq!(
+                said(&old).unwrap(),
+                format!("tehas: PI_RUKAS_FOLLOW names pi-rukas v2.1.1, older than the v2.2.0 the sandbox image of this release needs; drop the line to follow the pin this release carries, or name a commit or branch of v2.2.0 or later, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 (see {see})")
+            );
+        }
+        for good in [
+            format!("commit:{}", commits[1]),
+            "branch:at-2.2.0".into(),
+            "branch:at-3.0.0".into(),
+            // A release line is told by its number, with nothing asked.
+            "release:2.1".into(),
+        ] {
+            assert_eq!(said(&good), None, "{good}");
+        }
+    }
+
+    #[test]
+    fn a_followed_pi_rukas_whose_version_cannot_be_read_is_refused_with_why() {
+        let t = TestDir::new("rukas-unread");
+        let (said, commits) = follower(&t);
+        let gone = format!("commit:{}", hex('d'));
+        let again = "; try again when it can be read, or";
+        for (follow, why, end) in [
+            (
+                "branch:at-2.3.0-rc.1",
+                r#"its version is "2.3.0-rc.1", and only numbers such as 2.2.0 are read"#.into(),
+                ";",
+            ),
+            (
+                "branch:at-",
+                format!(
+                    "{} has no version in its extension/package.json",
+                    commits[4]
+                ),
+                ";",
+            ),
+            (
+                "branch:none",
+                "did not answer with one commit for it".to_string(),
+                again,
+            ),
+            (&gone, format!("does not hold {}", hex('d')), again),
+        ] {
+            let line = said(follow).unwrap();
+            assert!(
+                line.contains("whose version cannot be read, not known to be the v2.2.0 or later"),
+                "{line}"
+            );
+            assert!(line.contains(&why), "{line}");
+            assert!(
+                line.contains(&format!("{end} drop the line to follow the pin this release carries, or name a commit or branch of v2.2.0 or later, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 (")),
+                "{line}"
+            );
+            assert_eq!(line.contains("try again"), end == again, "{line}");
+            assert!(!line.contains("older than"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_pin_that_is_not_the_instances_own_and_a_host_with_no_clone_are_not_judged() {
+        let t = TestDir::new("rukas-not-judged");
+        let (said, _) = follower(&t);
+        fs::remove_dir_all(t.join("home/repos/pi-rukas")).unwrap();
+        assert_eq!(said("branch:at-2.1.1"), None);
+        // The pin of the release an update leaves, still in its environment.
+        let (home, inst) = (t.join("home"), t.join("inst"));
+        fs::create_dir_all(home.join("repos/pi-rukas/.git")).unwrap();
+        fs::write(inst.join("instance.env"), "TEHAS_REPO=a/b\n").unwrap();
+        let var = |n: &str, v: String| (n.as_bytes().to_vec(), v.into_bytes());
+        let vars = Vars::new([
+            var("TEHAS_HOME", home.display().to_string()),
+            var("TEHAS_INSTANCE_DIR", inst.display().to_string()),
+            var("PI_RUKAS_FOLLOW", format!("commit:{}", hex('d'))),
+        ]);
+        assert_eq!(too_old(&vars), None);
     }
 
     #[derive(Default)]
@@ -869,6 +1158,28 @@ mod tests {
         let got = read(&d, &given(&format!("commit:{}", hex('b'))), &mut f, NOW).unwrap();
         assert_eq!(got.get("target").text(), hex('b'));
         assert!(got.get("targetVersion").is_null());
+    }
+
+    /// Harm: the word stood in health, which others read, though nothing answered to it.
+    #[test]
+    fn a_follow_that_nothing_answers_to_is_said_by_its_kind_and_kept_by_its_sum() {
+        let d = TestDir::new("rukas-unanswered");
+        let mut f = Fake::default();
+        let bad = given("branch:hunter2hunter");
+        let got = read(&d, &bad, &mut f, NOW).unwrap();
+        assert_eq!(got.get("follow").text(), "branch:?");
+        let file = fs::read_to_string(Home::new(&*d).state(State::RukasTarget)).unwrap();
+        assert!(!file.contains("hunter2"), "{file}");
+        assert!(!file.contains("up/pi-rukas"), "{file}");
+        // Within the hour the question is still known as the one that was asked.
+        let asked = f.asked.len();
+        read(&d, &bad, &mut f, NOW + 1).unwrap();
+        assert_eq!(f.asked.len(), asked);
+        assert_eq!(follow_said("branch:main", false), "branch:main");
+        assert_eq!(
+            follow_said("branch:a-long-name", true),
+            "branch:a-long-name"
+        );
     }
 
     #[test]

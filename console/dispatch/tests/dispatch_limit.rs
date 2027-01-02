@@ -175,7 +175,7 @@ fn limit_cycles_0_holds_a_retry_tick_planning_on_lets_a_session_start() {
 #[test]
 fn limit_expired_unreadable_or_of_another_version_nothing_starts_and_the_hold_says_why() {
     let expired = "holding: the limit expired at 2020-01-01T00:00:00Z: nothing starts";
-    let unreadable = "holding: the limit cannot be read: nothing starts";
+    let unreadable = "holding: the limit cannot be read: nothing starts until it is set again or cleared (tehas limit)";
     for (kind, file, hold) in [
         ("expired", "", expired),
         ("unreadable", "not a limit\n", unreadable),
@@ -187,7 +187,7 @@ fn limit_expired_unreadable_or_of_another_version_nothing_starts_and_the_hold_sa
     ] {
         let world = tehas_ports::fake::World::new().ticket(7, |t| {
             t.title("Seven")
-                .text("Words.")
+                .text(common::WORDS)
                 .mark(tehas_ports::Mark::Act(tehas_ports::Act::Approve))
         });
         let (w, served) = served_world(&world, "limit", 2);
@@ -203,6 +203,8 @@ fn limit_expired_unreadable_or_of_another_version_nothing_starts_and_the_hold_sa
         let d = w.dispatch_state();
         assert_eq!(d["why"], json!("limit"), "{kind}");
         common::has(d["hold"].as_str().unwrap_or_default(), hold);
+        // Anyone is served this file, so it names no folder of the host.
+        common::lacks(&d.to_string(), &w.home.display().to_string());
     }
 }
 
@@ -219,7 +221,7 @@ fn limit_with_or_without_its_set_holds_the_same() {
         ),
     ] {
         let world = tehas_ports::fake::World::new().ticket(7, |t| {
-            t.title("Seven").text("Words.").mark(tehas_ports::Mark::Act(tehas_ports::Act::Approve))
+            t.title("Seven").text(common::WORDS).mark(tehas_ports::Mark::Act(tehas_ports::Act::Approve))
         });
         let (w, served) = served_world(&world, "limit", 2);
         std::fs::create_dir_all(w.limit_file().parent().unwrap()).unwrap();
@@ -244,7 +246,7 @@ fn limit_with_or_without_its_set_holds_the_same() {
 fn a_poll_with_no_room_says_there_are_no_label_pins() {
     let world = tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(tehas_ports::Mark::Act(tehas_ports::Act::Approve))
     });
     let (w, served) = served_world(&world, "limit-no-pins", 2);

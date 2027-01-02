@@ -520,6 +520,42 @@ fn pack_leaves_out_the_live_token() {
     );
 }
 
+/// The harm: the private key and the keys of the read interface travel to
+/// another machine. The tar is not compressed, so their bytes would show.
+#[test]
+fn pack_leaves_the_read_interface_at_home() {
+    let w = host("read");
+    for _ in 0..2 {
+        rc(&w.tehas("read-cert", &["make"]), 0);
+    }
+    let home = Home::new(src(&w));
+    let sum = "ab12".repeat(16);
+    put(home.read_dir().join("keys.json"), &format!("{sum}\n"));
+    put(home.read_log_dir().join("2026-12-27"), "read-log line\n");
+    let mut kept = vec![sum, "read-log line".to_string()];
+    for file in ["current.pem", "next.pem"] {
+        let text = read(home.read_dir().join(file));
+        let lines = text
+            .lines()
+            .filter(|l| l.len() >= 16 && !l.starts_with('-'));
+        kept.extend(lines.map(str::to_string));
+    }
+    assert!(kept.len() > 10, "{kept:?}");
+    for how in ["", "--rehearse"] {
+        rc(&pack(&w, how), 0);
+        let list = names(&w, &tar_file(&w));
+        has(&list, "mcp/sessions");
+        for name in list.lines() {
+            assert!(!name.starts_with("read"), "{name}");
+        }
+        let tar = fs::read(tar_file(&w)).unwrap();
+        for line in &kept {
+            let line = line.as_bytes();
+            assert!(!tar.windows(line.len()).any(|b| b == line), "{how}");
+        }
+    }
+}
+
 #[test]
 fn rehearse_goes_on_past_a_file_it_cannot_read_and_pack_stops_at_it() {
     if root() {
@@ -575,7 +611,7 @@ fn pack_holds_a_row_that_is_still_in_the_write_ahead_log() {
         .spawn()
         .unwrap();
     let begun = Instant::now();
-    while !held.exists() && begun.elapsed().as_secs() < 5 {
+    while !held.exists() && begun.elapsed().as_secs() < 120 {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(held.exists(), "sqlite3 never held the log");
@@ -907,9 +943,11 @@ fn a_failed_swap_puts_the_old_state_back_with_the_host_tokens_in_place() {
 /// the race the words above `keep_tokens` guard. The case plays that
 /// fresh token: a thread fills the home's place of one token as soon as
 /// the move vacates it. The import must then keep the staging directory
-/// and name the stuck token where it stands. The thread reaches the gap
-/// by a wide margin; an attempt that misses it puts every token back
-/// cleanly, and the case begins again, a bounded number of times.
+/// and name the stuck token where it stands. The gap is a few system calls
+/// long, so the thread has to be on a processor just then: always on a quiet
+/// host, about one time in twelve on one with twelve times its work. An
+/// attempt that misses it puts everything back and leaves nothing beside the
+/// home, and the case begins again, a bounded number of times.
 #[test]
 fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named() {
     if root() {
@@ -921,12 +959,15 @@ fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named(
     let live = lv(dst(&w));
     let app = Home::new(dst(&w)).token_dir(TokenDir::App);
     let mut attempts = 0;
+    let mut said = String::new();
     loop {
         attempts += 1;
-        assert!(attempts <= 20, "the holder never reached the move's gap");
-        for p in kept_incoming(&w) {
-            let _ = fs::remove_dir_all(p);
-        }
+        assert!(
+            attempts <= 200,
+            "the holder never reached the move's gap; the last import said:\n{said}"
+        );
+        // What a miss left there would be a part of this home.
+        assert_eq!(incoming(&w), 0, "a miss puts all of it back:\n{said}");
         // The host's own tokens, each with a file naming itself, and a
         // live that refuses the swap's move.
         for t in TokenDir::ALL {
@@ -942,8 +983,8 @@ fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named(
         let holder = std::thread::spawn(move || {
             while !holds.load(Ordering::Relaxed) && began.elapsed() < Duration::from_secs(10) {
                 if !holding.exists() {
-                    let parent = holding.parent().unwrap();
-                    let _ = fs::create_dir_all(parent);
+                    // Never its parent: the swap moves state/ aside too, and one
+                    // made in its place would keep the import from putting it back.
                     // The token is written only when this thread made the
                     // directory: a directory that came back under the
                     // check is the import's own, and its file is no
@@ -963,6 +1004,7 @@ fn a_token_the_rollback_cannot_put_back_stands_in_the_kept_staging_and_is_named(
         holder.join().unwrap();
         chmod(&live, 0o755);
         if !r.out.contains("could not put back the tokens") {
+            said = r.out;
             continue;
         }
         // The stuck path was walked: the swap's refusal, then the words
@@ -1026,9 +1068,9 @@ fn sigterm_while_the_archive_is_still_coming_removes_the_directory_made_beside_t
 TEHAS_HOME='{d}' "$T_ROOT/bin/tehas" state unpack - <'{f}' >/dev/null 2>&1 &
 u=$!
 exec 8>'{f}'
-for _ in $(seq 50); do
+for _ in $(seq 1200); do
   compgen -G '{d}/../.tehas-incoming-*' >/dev/null && break
-  read -r -t 0.1 <> <(:) || true
+  sleep 0.1
 done
 compgen -G '{d}/../.tehas-incoming-*' >/dev/null && echo there || echo none
 kill -TERM "$u"

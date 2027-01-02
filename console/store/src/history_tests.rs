@@ -93,11 +93,15 @@ fn turn(home: &Path, issue: i64, at: i64) {
             "--by",
             "bob",
             "--label",
-            "tehas:refine",
+            "tehas:plan",
             "--brief-file",
             brief.to_str().unwrap(),
         ],
     );
+    // A record of `tehas:refine` is read as it is.
+    conn(home)
+        .execute("UPDATE planning SET label = 'tehas:refine'", [])
+        .unwrap();
     ok_at(
         home,
         at,
@@ -393,4 +397,97 @@ fn history_show_makes_no_issues_row() {
     let home = home("history-reads");
     rows(&home, &["12"]);
     assert_eq!(count(&home, "issues"), 0);
+}
+
+/// The word and the flag of the last row of `issue`, None for a field the row
+/// leaves out. A null is no field left out.
+fn fault_of(home: &Path, issue: i64) -> (Option<String>, Option<bool>) {
+    let row = rows(home, &[&issue.to_string()]).pop().unwrap();
+    let class = row.get("fault_class").map(|v| v.as_str().unwrap());
+    let retry = row.get("retry").map(|v| v.as_bool().unwrap());
+    (class.map(str::to_string), retry)
+}
+
+/// Ends a cycle of `issue` with `args`, and reads its row.
+fn ended_with(home: &Path, issue: i64, args: &[&str]) -> (Option<String>, Option<bool>) {
+    let (_l, attempt) = start(home, issue);
+    let (n, attempt) = (issue.to_string(), attempt.to_string());
+    let mut all = vec!["cycle-end", &n, "--attempt", &attempt];
+    all.extend(args);
+    ok(home, &all);
+    fault_of(home, issue)
+}
+
+fn said(class: &str, retry: bool) -> (Option<String>, Option<bool>) {
+    (Some(class.to_string()), Some(retry))
+}
+
+#[test]
+fn a_cycles_row_says_whose_fault_its_end_was() {
+    let home = home("history-fault");
+    let cases: [(&[&str], &str, bool); 9] = [
+        (
+            &["aborted", "--failure-kind", "verify-failed"],
+            "model",
+            false,
+        ),
+        (&["aborted", "--provider"], "provider", true),
+        (&["handoff", "--parked", "--provider"], "provider", true),
+        (&["parked", "--parked", "--provider"], "provider", true),
+        (&["timeout", "--cap", "wall-clock"], "limit", false),
+        (&["killed", "--cap", "process-limit:commit"], "limit", false),
+        (&["killed", "--cap", "container-killed"], "unknown", false),
+        (&["killed", "--cap", "signal"], "unknown", false),
+        (&["aborted"], "unknown", false),
+    ];
+    for (issue, (args, class, retry)) in (20..).zip(cases) {
+        let mut all = vec!["--rc", "10", "--status"];
+        all.extend(args);
+        let got = ended_with(&home, issue, &all);
+        assert_eq!(got, said(class, retry), "{args:?}");
+    }
+}
+
+#[test]
+fn a_row_of_an_end_that_is_nobodys_fault_leaves_the_fields_out() {
+    let home = home("history-no-fault");
+    let cases: [&[&str]; 7] = [
+        &["handoff", "--rc", "10", "--pr", "4", "--provider"],
+        &["merged", "--rc", "0", "--pr", "5"],
+        &["stopped", "--cap", "disk"],
+        &["refused", "--rc", "78", "--failure-kind", "setup"],
+        &["handoff", "--rc", "10", "--parked", "--cap", "deadline"],
+        &["parked", "--rc", "10", "--parked", "--cap", "turns"],
+        &["parked", "--rc", "10", "--parked", "--failure-kind", "cap"],
+    ];
+    for (issue, args) in (40..).zip(cases) {
+        let mut all = vec!["--status"];
+        all.extend(args);
+        assert_eq!(ended_with(&home, issue, &all), (None, None), "{args:?}");
+    }
+    turn(&home, 60, NOW + 20);
+    assert_eq!(fault_of(&home, 60), (None, None), "a planning turn");
+}
+
+/// The ends no report writes: a lost cycle failed and nobody can say why; one
+/// `tehas stop` stopped and a refused start are nobody's fault.
+#[test]
+fn a_row_no_report_wrote_says_unknown_of_a_lost_cycle_alone() {
+    let home = home("history-short-fault");
+    let cases: [(&[&str], _); 3] = [
+        (&["--lost"], said("unknown", false)),
+        (&["--stopped"], (None, None)),
+        (&["--refused", "--rc", "78"], (None, None)),
+    ];
+    for (issue, (how, want)) in (70..).zip(cases) {
+        let (lock, attempt) = start(&home, issue);
+        // Only a refusal is written by the process that holds the lock.
+        let lock = (how[0] == "--refused").then_some(lock);
+        let (n, attempt) = (issue.to_string(), attempt.to_string());
+        let mut all = vec!["cycle-end", &n, "--attempt", &attempt];
+        all.extend(how);
+        ok_at(&home, NOW + 7200, &all);
+        drop(lock);
+        assert_eq!(fault_of(&home, issue), want, "{how:?}");
+    }
 }

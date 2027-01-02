@@ -43,15 +43,30 @@ words, names gh's program at `bin/gh`, or names the API's address. The
 list is to be empty by the end of 2.2: a place leaves it when its gh or
 its call of the API goes.
 
+The reads list, the table's `[reads]` part, names the places of these Rust
+files that read what a program prints: a line that takes its output with
+`.output()`, gives it a pipe, or makes one. Such a read lasts until the last
+holder of the pipe is gone, and a program can leave another one running that
+holds it, past any time limit of its own: tehas-app/tehas-factory#6106. The
+shared reads of `console/core/src/call.rs` and `git_call.rs` end by the clock
+or by the program's own end, so a new read goes through them. These two files
+are not in the list; every other place has its line, which says why it cannot
+wait for a program that was left behind. The check reads lines and not Rust: it
+does not see a pipe under another name (`use ... Stdio as S`, an imported
+`piped` or `pipe`), one that a macro makes, a socket pair, or `.output` with its
+brackets on the next line. A new place in one of these forms is for the reader.
+
 Exit: 0 when the files and counts the check measures are the files and
 counts of the table, 1 otherwise. With --list the found files print with
 their measured counts, one per line, without the comparison, and then the
-places of the gh list, each line led by `gh`.
+places of the gh list, each line led by `gh`, and those of the reads list,
+each led by `reads`.
 """
 
 import re
 import sys
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 # The constructions, each with the name the check says for it. A line
@@ -77,11 +92,17 @@ GH_SHELL = re.compile(
 SHELL_DIRS = ("bin", "lib", "libexec", "host")
 SHELL_FILES = ("install.sh", "bootstrap.sh")
 
+# A read of what a program prints: its whole output taken, or a pipe for it.
+# The pipe of a standard input is none.
+READ = re.compile(r"\.output\(\)|\bCommand::output\b|\bpipe::pipe\(|(?<!\.stdin\()\bStdio::piped\(\)|\bio::pipe\(\)|\bpipe_with\(")
+READERS = ("console/core/src/call.rs", "console/core/src/git_call.rs")
+
 TABLE = ".tehas/start-list.toml"
 GH = "gh"
+READS = "reads"
 
 
-def read_rows(rows: dict, where: str, rust_only: bool) -> tuple[dict[str, int], list[str]]:
+def read_rows(rows: dict[str, object], where: str, rust_only: bool) -> tuple[dict[str, int], list[str]]:
     """The file to count of the rows of a part of the table, and its problems."""
     counts, problems = {}, []
     for name, entry in rows.items():
@@ -101,20 +122,23 @@ def read_rows(rows: dict, where: str, rust_only: bool) -> tuple[dict[str, int], 
     return counts, problems
 
 
-def read_table(root: Path) -> tuple[dict[str, int] | None, dict[str, int], list[str]]:
-    """The pinned file to count of the table and of its gh list, and the
+def read_table(root: Path) -> tuple[dict[str, int] | None, dict[str, dict[str, int]], list[str]]:
+    """The pinned file to count of the table and of its two lists, and the
     problems, as three parts."""
     try:
         with open(root / TABLE, "rb") as table_file:
             table = tomllib.load(table_file)
     except (OSError, tomllib.TOMLDecodeError) as refused:
         return None, {}, [f"{TABLE}: {refused}"]
-    gh = table.pop(GH, {})
-    if not isinstance(gh, dict):
-        return None, {}, [f"{TABLE}: [{GH}] is no table: {gh}"]
-    counts, problems = read_rows(table, TABLE, True)
-    gh_counts, gh_problems = read_rows(gh, f"{TABLE} [{GH}]", False)
-    return counts, gh_counts, problems + gh_problems
+    parts, problems = {}, []
+    for name in (GH, READS):
+        rows = table.pop(name, {})
+        if not isinstance(rows, dict):
+            return None, {}, [f"{TABLE}: [{name}] is no table: {rows}"]
+        parts[name], said = read_rows(rows, f"{TABLE} [{name}]", name == READS)
+        problems += said
+    counts, said = read_rows(table, TABLE, True)
+    return counts, parts, said + problems
 
 
 def skipped(name: str) -> bool:
@@ -130,6 +154,12 @@ def skipped(name: str) -> bool:
     )
 
 
+def tests_alone(code: str) -> bool:
+    """Whether a line is the gate of a part that only tests have. What `not(test)`
+    gates is the shipped part."""
+    return "#[cfg(" in code and "test" in code.replace("not(test)", "")
+
+
 def gated_mods(root: Path, tracked: list[str]) -> set[str]:
     """The files that are test modules whole: `#[cfg(test)] mod name;` in
     another file carries the gate, not the module's own first line."""
@@ -142,7 +172,7 @@ def gated_mods(root: Path, tracked: list[str]) -> set[str]:
         gated = False
         for line in lines:
             code = line.strip()
-            if "#[cfg(" in code and "test" in code:
+            if tests_alone(code):
                 gated = True
                 continue
             if code.startswith("#[") or code.startswith("//") or not code:
@@ -181,7 +211,7 @@ def starts(line: str) -> bool:
     return any(pattern.search(line) for pattern in CONSTRUCTIONS)
 
 
-def hits(text: str, keep=starts) -> list[str]:
+def hits(text: str, keep: Callable[[str], object] = starts) -> list[str]:
     """The lines a file holds outside its tests and its comments that
     `keep` takes, the construction lines by default, one entry per line,
     so the count the table pins is the number of lines that carry one."""
@@ -200,7 +230,7 @@ def hits(text: str, keep=starts) -> list[str]:
         if code.startswith("//"):
             i += 1
             continue
-        if "#[cfg(" in code and "test" in code:
+        if tests_alone(code):
             # The attribute, then the item it carries: skip the whole item.
             # It may open its braces on the attribute line, on a later
             # line, or hold none at all, as `mod tests;` does.
@@ -231,15 +261,17 @@ def hits(text: str, keep=starts) -> list[str]:
     return found
 
 
-def measure(root: Path, tracked: list[str]) -> dict[str, int]:
-    """The files that hold a construction outside their tests, with the
-    number of construction lines each holds."""
+def measure(
+    root: Path, tracked: list[str], keep: Callable[[str], object] = starts
+) -> dict[str, int]:
+    """The files that hold a line that `keep` takes outside their tests, the
+    construction lines by default, with the number of them each holds."""
     gated = gated_mods(root, tracked)
     return {
         f: len(h)
         for f in tracked
         if not skipped(f) and f not in gated
-        and (h := hits((root / f).read_text(encoding="utf-8", errors="replace")))
+        and (h := hits((root / f).read_text(encoding="utf-8", errors="replace"), keep))
     }
 
 
@@ -319,6 +351,12 @@ GH_PLACES = {
     "gone": f"is in [{GH}] and starts no gh and calls no GitHub API any more: take its line",
     "more": f"a new place of gh in a file of [{GH}], take it to the adapter",
 }
+READ_PLACES = {
+    "what": "reads of a program's output",
+    "new": f"reads what a program prints and [{READS}] does not name it: read it through console/core/src/call.rs, or say in its line of why it cannot wait for a program left behind",
+    "gone": f"is in [{READS}] and reads no program's output any more: take its line",
+    "more": f"a new read in a file of [{READS}], take it through console/core/src/call.rs",
+}
 
 
 def main(argv: list[str]) -> int:
@@ -344,25 +382,31 @@ def main(argv: list[str]) -> int:
 
     found = measure(root, tracked)
     gh = measure_gh(root, found, shell_files(root, every))
+    reads = measure(root, [f for f in tracked if f not in READERS], READ.search)
     if listing:
         for f in sorted(found):
             print(f"{found[f]}\t{f}")
         for f in sorted(gh):
             print(f"gh\t{gh[f]}\t{f}")
+        for f in sorted(reads):
+            print(f"reads\t{reads[f]}\t{f}")
         return 0
 
-    table, gh_table, problems = read_table(root)
+    table, lists, problems = read_table(root)
     if problems:
         for problem in problems:
             print(f"start-list: {problem}", file=sys.stderr)
         return 1
+    assert table is not None  # read_table gives None only beside a problem
     failed = compared(found, table, STARTS)
-    failed = compared(gh, gh_table, GH_PLACES) or failed
+    failed = compared(gh, lists[GH], GH_PLACES) or failed
+    failed = compared(reads, lists[READS], READ_PLACES) or failed
     if failed:
         return 1
     print(
         f"start-list: {len(found)} places, {sum(found.values())} starts, the table holds;"
-        f" {len(gh)} places can start gh or call GitHub's API, {sum(gh.values())} lines, [{GH}] holds"
+        f" {len(gh)} places can start gh or call GitHub's API, {sum(gh.values())} lines, [{GH}] holds;"
+        f" {len(reads)} places read a program's output, {sum(reads.values())} lines, [{READS}] holds"
     )
     return 0
 

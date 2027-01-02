@@ -63,10 +63,13 @@
 # The adapter route rename lengthened the nav links these pages print:
 # granted by name on 2026-12-18 in the pull request, the markup and style
 # from 31427 to 31429.
-page dashboard 129437 31429
+# The pixel design, the visitor counts and the listing left the layout and
+# manual.css in 2.4, which lowers both pages: the dashboard's markup and style
+# to 30288, the manual's to 22491.
+page dashboard 129437 30288
 # The same lengthening reaches the manual: granted by name on 2026-12-18
 # in the pull request, the markup and style from 23627 to 23629.
-page manual 0 23629
+page manual 0 22491
 island factory/tehas-factory-console 4156
 island factory/parts 847
 island factory/tehas-factory-issues 3725

@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::Home;
+use tehas_core::issue_folders::{self, Folders, Ground, Wait, Went};
+use tehas_core::log_line;
+use tehas_core::tree_ages::Ages;
 use tehas_core::units;
 use tehas_core::verb::Verb;
 
@@ -178,23 +181,39 @@ impl Writer {
         }
     }
 
-    /// The names an issue has on this host, as console/ops/src/stop.rs builds them.
+    /// The folders of the issue. None where no start of tehas made the place they
+    /// are in.
+    fn folders(&self, n: u64) -> Option<Folders> {
+        let works = Path::new(&self.host.work_dir).parent()?;
+        let scratch = std::env::var("TEHAS_SCRATCH_DIR").unwrap_or_default();
+        works
+            .join(".tehas-workspaces")
+            .is_file()
+            .then(|| Folders::of(&self.host.work_dir, &scratch, n))
+    }
+
+    /// What an issue has beside its folders: its transcripts and its console.
     fn leftovers(&self, n: u64) -> Vec<PathBuf> {
-        let work = Path::new(&self.host.work_dir);
-        let mut out = Vec::new();
-        if let (Some(works), Some(base)) = (work.parent(), work.file_name()) {
-            if works.join(".tehas-workspaces").is_file() {
-                let base = base.to_string_lossy();
-                for end in ["", ".before-retry", ".images", ".state"] {
-                    out.push(works.join(format!("{base}-{n}{end}")));
-                }
-            }
-        }
         let runs = Path::new(&self.host.user_home).join(".pi/agent/ensemble-runs");
-        out.push(runs.join(format!("issue-{n}")));
-        out.push(runs.join(format!("plan-{n}")));
-        out.push(Home::new(&self.home).live_console(n));
-        out
+        vec![
+            runs.join(format!("issue-{n}")),
+            runs.join(format!("plan-{n}")),
+            Home::new(&self.home).live_console(n),
+        ]
+    }
+
+    /// The folders that killed finishes of the issue left beside its workspace.
+    fn killed_finishes(&self, n: u64) -> Vec<tehas_core::finish_folder::Left> {
+        let work = Path::new(&self.host.work_dir);
+        let (Some(works), Some(base)) = (work.parent(), work.file_name()) else {
+            return Vec::new();
+        };
+        if !works.join(".tehas-workspaces").is_file() {
+            return Vec::new();
+        }
+        let mut left = tehas_core::finish_folder::left(works, &base.to_string_lossy());
+        left.retain(|l| l.issue == n);
+        left
     }
 
     /// sweep_workspaces for one issue the decision found unused: its names
@@ -206,8 +225,9 @@ impl Writer {
             match self.issue_state(n) {
                 Some(tehas_ports::TicketState::Closed(_)) => {}
                 Some(tehas_ports::TicketState::Open) => {
-                    log.push(format!(
-                        "skip #{n}: its issue reads open now, so nothing of it was removed"
+                    log.push(log_line::skip(
+                        n,
+                        "its issue reads open now, so nothing of it was removed",
                     ));
                     return;
                 }
@@ -234,10 +254,91 @@ impl Writer {
             ));
             return;
         };
+        let whole = a.get("whole").and_then(Value::as_bool) != Some(false);
+        let days = a.get("keep_days").or(a.pointer("/reason/days"));
+        let days = days
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::MAX / 86_400 / 2);
+        // What a killed finish left goes with the rest, and one in use stays.
+        let killed = self.killed_finishes(n);
+        for run in &killed {
+            run.end_container(&self.docker);
+        }
+        let folders = self
+            .folders(n)
+            .unwrap_or_else(|| Folders::of(&self.host.work_dir, "", n));
+        // A free lock says that the cycle is gone, not that its container is.
+        let right = match issue_folders::ask(&self.docker, &folders, &lock, Wait::USUAL) {
+            Ok(right) => right,
+            Err(why) => {
+                log.push(format!(
+                    "WARN: {why}, so nothing of #{n} was removed; the next poll tries again"
+                ));
+                return;
+            }
+        };
+        let ages = Ages::read(&self.home);
+        let old = |path: &Path, at| ages.is_old(path, at, days, tehas_core::time::now());
+        let mut all: Vec<(PathBuf, Option<Ground>)> = Vec::new();
+        if self.folders(n).is_some() {
+            let (aside, starting) = (folders.aside(), folders.starting());
+            if let Some(e) = aside.as_ref().err().or(starting.as_ref().err()) {
+                log.push(format!(
+                    "WARN: the folders of #{n} could not be listed ({e})"
+                ));
+                return;
+            }
+            let aside = aside.unwrap_or_default().into_iter();
+            let aside = aside.filter(|a| old(&a.path, a.at));
+            all.extend(aside.map(|a| (a.path, Some(Ground::Aged))));
+            all.extend(starting.unwrap_or_default().into_iter().map(|p| (p, None)));
+            let ws = folders.workspace().to_path_buf();
+            // A cycle by hand may have made it anew since this poll looked.
+            if whole && (closed || !ws.exists() || old(&ws, None)) {
+                let ground = if closed { Ground::Closed } else { Ground::Aged };
+                all.push((ws, Some(ground)));
+                let beside = [Some(folders.images()), Some(folders.state())];
+                let scratch = folders.scratch().map(Path::to_path_buf);
+                all.extend(
+                    beside
+                        .into_iter()
+                        .chain([scratch])
+                        .flatten()
+                        .map(|p| (p, None)),
+                );
+            }
+        }
+        if whole {
+            all.extend(killed.iter().map(|k| (k.path.clone(), None)));
+        }
         let mut said = false;
-        for e in self.leftovers(n) {
-            let shown = e.strip_prefix(&self.home).unwrap_or(&e);
-            let m = match std::fs::symlink_metadata(&e) {
+        for (e, ground) in all {
+            let gone = match ground {
+                Some(ground) => right.remove_tree(&e, ground).map(|went| match went {
+                    Went::Aside(at) => {
+                        let shown = at.strip_prefix(&self.home).unwrap_or(&at).display();
+                        log.push(format!(
+                            "the workspace of #{n} is not on record as the one of its last cycle, so it may be earlier work: it is kept at {shown} and goes by its age"
+                        ));
+                        false
+                    }
+                    went => went == Went::Gone,
+                }),
+                None => right.remove(&e),
+            };
+            match gone {
+                Ok(gone) => said |= gone,
+                Err(why) => {
+                    let shown = e.strip_prefix(&self.home).unwrap_or(&e).display();
+                    log.push(format!("WARN: could not remove {shown} of #{n} ({why})"));
+                    return;
+                }
+            }
+        }
+        let names = if whole { self.leftovers(n) } else { Vec::new() };
+        for e in &names {
+            let shown = e.strip_prefix(&self.home).unwrap_or(e);
+            let m = match std::fs::symlink_metadata(e) {
                 Ok(m) => m,
                 Err(x) if x.kind() == std::io::ErrorKind::NotFound => continue,
                 // A name that cannot be looked at may still be there.
@@ -251,9 +352,9 @@ impl Writer {
                 }
             };
             let gone = if m.is_dir() {
-                std::fs::remove_dir_all(&e)
+                std::fs::remove_dir_all(e)
             } else {
-                std::fs::remove_file(&e)
+                std::fs::remove_file(e)
             };
             if gone.is_ok() {
                 said = true;

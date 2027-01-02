@@ -1,0 +1,4 @@
+added = "2026-12-27"
+description = "Plain JSON over HTTPS for programs that read a factory"
+name = "read-interface"
+state = "shipped"

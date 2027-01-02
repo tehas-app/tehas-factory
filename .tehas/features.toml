@@ -1,0 +1,44 @@
+# @jig:begin feature (tehas-jig apply writes this block from .tehas/jigs/specs/feature; do not edit inside)
+[features.adapter-egress]
+state = "building"
+description = "The hosts that the adapter's way out refuses, and the origin of each plugin"
+added = 2026-12-11
+retire-by = 2027-03-11
+
+[features.adapter-upstream]
+state = "shipped"
+description = "A factory reaches the code host through another adapter host, which TEHAS_ADAPTER_UPSTREAM names"
+added = 2026-12-10
+
+[features.adapter]
+state = "shipped"
+description = "The adapter host: the one way of the factory to the code host"
+added = 2026-11-26
+
+[features.lean]
+state = "shipped"
+description = "The lean driver, the only one since 2.4: a cycle works from the pi-spec v1 block of its issue"
+added = 2026-11-17
+
+[features.plugins]
+state = "shipped"
+description = "Plugins: a repository's own code beside the factory. A host turns them on with TEHAS_PLUGIN"
+added = 2026-11-21
+
+[features.read-interface]
+state = "shipped"
+description = "Plain JSON over HTTPS for programs that read a factory"
+added = 2026-12-27
+
+[features.remote-runner]
+state = "building"
+description = "The commands that hand a prepared attempt to a runner outside the factory"
+added = 2026-12-07
+retire-by = 2027-03-07
+
+[features.work-orders]
+state = "building"
+description = "The work order that an industry gives a cycle, on its events, its status and its history"
+added = 2026-12-07
+retire-by = 2027-03-07
+# @jig:end feature

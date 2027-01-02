@@ -4,15 +4,21 @@
 //! which the analytics writer reads too. A log's file name is never returned.
 
 use crate::args::{Arg, Args};
-use crate::snapshot::{Fact, Loose, Many, Scalar, Session, Snapshot};
+use crate::error::{self, Absent, BadSource, Fault, ReadError, SourceFile};
+use crate::logs::{self, open_plain, Sizes};
+use crate::read::schema::Schema;
+use crate::snapshot::{Fact, Loose, Many, Row, Scalar, Session, Snapshot};
 use crate::spec::Spec;
-use crate::tools::{self, word, Dirs, Links, ToolError};
+use crate::tools::{self, word, Dirs, Links};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::sync::LazyLock;
+use tehas_core::links;
 use tehas_core::queue_lists::{AWAITING, COMPLETED, QUEUED, RUNNING, STOPPED};
+use tehas_ports::events::FaultClass;
 use tehas_ports::{Actor, BlueprintNo, Caller, ChangeNo, Cite, CodeHost, Ref, Scope};
 
 // The words an answer may give for an outcome or a kind, and the words the
@@ -69,11 +75,11 @@ const fn contract<const N: usize>(
 
 /// The scalar fields of a session, `concurrent` last. A summary and an attempt
 /// answer a subset of them, named below.
-const FIELDS: [(&str, &str, &str); 39] = contract(tehas_core::snapshot::RUN_FIELDS);
+const FIELDS: [(&str, &str, &str); 41] = contract(tehas_core::snapshot::RUN_FIELDS);
 /// What a summary of a session answers: a subset of `FIELDS`. A name here
 /// that is not a field of the contract would answer nothing for it, so the
 /// tests check these names against the contract.
-pub const SUMMARY: [&str; 17] = [
+pub const SUMMARY: [&str; 19] = [
     "id",
     "kind",
     "issue",
@@ -86,6 +92,8 @@ pub const SUMMARY: [&str; 17] = [
     "failedStep",
     "failureKind",
     "failureCause",
+    "faultClass",
+    "retry",
     "parkReason",
     "tehasVersion",
     "rukasVersion",
@@ -103,8 +111,10 @@ fn field(f: (&str, &str, &str)) -> (String, Value) {
 /// list names the list, so an answer is checked against the words too.
 fn object_of(fields: &[(&str, &str, &str)]) -> Value {
     let mut props: Map<String, Value> = fields.iter().map(|f| field(*f)).collect();
+    let faults = FaultClass::ALL.map(FaultClass::as_str);
     for (key, words) in [
         ("outcome", &OUTCOMES[..]),
+        ("faultClass", &faults[..]),
         ("kind", &KINDS[..]),
         ("how", &HOWS[..]),
     ] {
@@ -168,10 +178,11 @@ fn session_schema() -> Value {
     p["logs"] = array_of(
         json!({"type": "object", "properties": {
             "file": text("Which log: a word to give factory_log."),
-            "bytes": count("The log's size in bytes."),
+            "bytes": count("The size of the masked log in bytes, the size factory_log gives."),
         }}),
-        "The logs it left.",
+        "The logs it left that factory_log serves.",
     );
+    p["logsLeftOut"] = count("The logs it left that are not in logs, because factory_log does not serve them: one is too large, or its file is gone. Left out when none.");
     p["filed"] = array_of(
         json!({"type": "object", "properties": {
             "issue": count("The issue number a planning session filed."),
@@ -364,7 +375,14 @@ pub fn tools() -> Vec<Value> {
 /// Where a person opens an issue and its pull request, as the code host
 /// links them (`Cites::link`). With no code host for the repository, or a
 /// number that is no item's, nothing is linked.
-pub struct Linker(Option<Box<dyn CodeHost + Send>>);
+pub struct Linker(MadeBy);
+
+enum MadeBy {
+    Nothing,
+    Site(Box<dyn CodeHost + Send>),
+    /// The host made them.
+    File(links::Links),
+}
 
 /// Who the server reads as: the factory's account at read scope, which the
 /// site gives no write handle. A link is made with no request.
@@ -377,43 +395,78 @@ impl Linker {
     /// The links of the repository `repo` names: the code host's read
     /// handle of the site `links` makes. A site that makes none links
     /// nothing.
-    pub fn of(links: Links, repo: Option<&str>) -> Linker {
+    pub fn of(site: Links, repo: Option<&str>) -> Linker {
         Linker(
-            repo.and_then(links)
-                .and_then(|site| site.code_host(&READER, CALLER).ok()),
+            repo.and_then(site)
+                .and_then(|site| site.code_host(&READER, CALLER).ok())
+                .map_or(MadeBy::Nothing, MadeBy::Site),
         )
     }
 
-    fn link(&self, what: Cite) -> Option<String> {
-        Some(self.0.as_ref()?.link(&what)?.as_str().to_string())
+    /// Those in the host's file, for the server that has no way to the code host.
+    /// Without a good file of the repository that the status names, or without a
+    /// status, nothing is linked, and the answer is the same but for that.
+    fn kept(dirs: &Dirs) -> Linker {
+        let repo = live::<Status>(dirs, "status.json").map(|found| found.read.repo.into_inner());
+        let file = open_plain(&dirs.sessions.join(links::FILE), links::BOUND)
+            .ok()
+            .and_then(|(file, _)| std::io::read_to_string(file.take(links::BOUND)).ok())
+            .and_then(|text| links::Links::read(text.as_bytes()));
+        match (repo, file) {
+            (Ok(Some(repo)), Some(file)) if file.repo == repo => Linker(MadeBy::File(file)),
+            _ => Linker(MadeBy::Nothing),
+        }
     }
 
     /// The link of issue `issue`.
     pub fn issue(&self, issue: i64) -> Option<String> {
-        let no = BlueprintNo::new(u64::try_from(issue).ok()?)?;
-        self.link(Cite::Blueprint(Ref::Here(no)))
+        let no = u64::try_from(issue).ok()?;
+        match &self.0 {
+            MadeBy::Nothing => None,
+            MadeBy::Site(site) => link(&**site, Cite::Blueprint(Ref::Here(BlueprintNo::new(no)?))),
+            MadeBy::File(links) => links.issues.get(&no).cloned(),
+        }
     }
 
     /// The link of pull request `pr`.
     pub fn pr(&self, pr: i64) -> Option<String> {
-        let no = ChangeNo::new(u64::try_from(pr).ok()?)?;
-        self.link(Cite::Change(Ref::Here(no)))
+        let no = u64::try_from(pr).ok()?;
+        match &self.0 {
+            MadeBy::Nothing => None,
+            MadeBy::Site(site) => link(&**site, Cite::Change(Ref::Here(ChangeNo::new(no)?))),
+            MadeBy::File(links) => links.changes.get(&no).cloned(),
+        }
     }
 }
 
-fn bad(why: &str) -> ToolError {
-    ToolError::BadArgs(why.to_string())
+fn link(site: &dyn CodeHost, what: Cite) -> Option<String> {
+    Some(site.link(&what)?.as_str().to_string())
 }
 
 /// The session `id` as the snapshot has it, inside the window. The id is
 /// checked before anything is opened.
-pub fn find(snap: &Snapshot, id: &str) -> Result<Session, ToolError> {
+pub fn find(snap: &Snapshot, id: &str) -> Result<Session, ReadError> {
     if !ID.is_match(id) {
-        return Err(bad("id is like work-12-1792485967"));
+        return Err(error::session_id());
     }
-    snap.sessions()
-        .find(|s| s.text("id") == Some(id))
-        .ok_or_else(|| bad(&format!("no session {id} in the last {} days", snap.days)))
+    let mut runs = snap.sessions();
+    while let Some(row) = runs.row() {
+        match row {
+            Row::Run(s) if s.text("id") == Some(id) => return Ok(s),
+            // It is there, and says no time that it started at.
+            Row::Misfit(Some(s)) if s.text("id") == Some(id) => {
+                return Err(SourceFile::Runs.bad(Fault::RunShape {
+                    id: id.to_string(),
+                    why: "started".into(),
+                }))
+            }
+            _ => {}
+        }
+    }
+    Err(runs.lacks(Absent::Run {
+        id: id.to_string(),
+        days: snap.days,
+    }))
 }
 
 /// `live/status.json`, read for the server: the repository whose items an
@@ -480,6 +533,13 @@ pub(crate) struct Planned {
     pub issue: Fact,
 }
 
+/// A published file as `live` read it.
+pub(crate) struct Published<T> {
+    pub read: T,
+    /// Why `read` is empty when the file did not say so itself.
+    pub unread: Option<BadSource>,
+}
+
 /// A published file, read and typed: a file the host has not written reads as
 /// the empty reading, and a field of another type than the one named reads as
 /// nothing - what indexing a document gave for any shape this file is not. A
@@ -487,17 +547,23 @@ pub(crate) struct Planned {
 /// could not look" is never answered as "it is not listed".
 pub(crate) fn live<T: serde::de::DeserializeOwned + Default>(
     dirs: &Dirs,
-    file: &str,
-) -> Result<T, ToolError> {
+    file: &'static str,
+) -> Result<Published<T>, ReadError> {
     match std::fs::metadata(dirs.live.join(file)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        _ => tools::read(&dirs.live, file).map(|v| serde_json::from_value(v).unwrap_or_default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Published {
+            read: T::default(),
+            unread: Some(BadSource::live(file, Fault::Missing)),
+        }),
+        _ => tools::read(&dirs.live, file).map(|v| Published {
+            unread: (!v.is_object()).then(|| BadSource::live(file, Fault::NotObject)),
+            read: serde_json::from_value(v).unwrap_or_default(),
+        }),
     }
 }
 
 /// The links of the repository the published status names.
-fn linker(dirs: &Dirs) -> Result<Linker, ToolError> {
-    let status = live::<Status>(dirs, "status.json")?;
+fn linker(dirs: &Dirs) -> Result<Linker, ReadError> {
+    let status = live::<Status>(dirs, "status.json")?.read;
     Ok(Linker::of(
         dirs.links,
         status.repo.get().map(String::as_str),
@@ -511,15 +577,15 @@ fn session_links(links: &Linker, s: &Session) -> (Option<String>, Option<String>
     }
 }
 
-fn one_of(args: &Args, key: &str, allowed: &[&str]) -> Result<Option<String>, ToolError> {
+fn one_of(args: &Args, key: &'static str, allowed: &[&str]) -> Result<Option<String>, ReadError> {
     match args.get(key) {
         Arg::Absent => Ok(None),
         Arg::Text(s) if allowed.contains(&s) => Ok(Some(s.to_string())),
-        _ => Err(bad(&format!("{key} is one of {}", allowed.join(", ")))),
+        _ => Err(error::one_of(key, allowed)),
     }
 }
 
-fn open(dirs: &Dirs) -> Result<Snapshot, ToolError> {
+fn open(dirs: &Dirs) -> Result<Snapshot, ReadError> {
     Snapshot::open(&dirs.sessions, tools::now())
 }
 
@@ -541,7 +607,7 @@ pub struct ListArgs {
 }
 
 impl ListArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         let outcome = one_of(args, "outcome", &OUTCOMES)?;
         let kind = one_of(args, "kind", &KINDS)?;
         let how = one_of(args, "how", &HOWS)?;
@@ -554,26 +620,27 @@ impl ListArgs {
                 Some(s.strip_prefix("sha256:").unwrap_or(s).to_string())
             }
             _ => {
-                return Err(bad(
-                    "image is an image id sha256:<hex>, or 12 to 64 of its hex",
+                return Err(error::value(
+                    "image",
+                    "is an image id sha256:<hex>, or 12 to 64 of its hex",
                 ))
             }
         };
         let issue = match args.get("issue") {
             Arg::Absent => None,
-            v => Some(i64::from(tools::issue_arg(&v)?)),
+            v => Some(i64::from(tools::issue_arg("issue", &v)?)),
         };
         let limit = match args.get("limit") {
             Arg::Absent => DEFAULT_LIMIT,
             v => v
                 .whole()
                 .filter(|n| (1..=MAX_LIMIT).contains(n))
-                .ok_or_else(|| bad(&format!("limit is from 1 to {MAX_LIMIT}")))?,
+                .ok_or_else(|| error::range("limit", MAX_LIMIT))?,
         } as usize;
         let before = match args.get("before") {
             Arg::Absent => None,
             Arg::Text(s) if ID.is_match(s) => Some(s.to_string()),
-            _ => return Err(bad("before is a session id")),
+            _ => return Err(error::value("before", "is a session id")),
         };
         Ok(ListArgs {
             outcome,
@@ -614,7 +681,34 @@ impl From<ListAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ToolError> {
+/// The links that the tools give of `dirs`, or those of the read interface.
+type Linking = fn(&Dirs) -> Result<Linker, ReadError>;
+
+fn kept(dirs: &Dirs) -> Result<Linker, ReadError> {
+    Ok(Linker::kept(dirs))
+}
+
+pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ReadError> {
+    list_by(dirs, asked, linker, None)
+}
+
+/// The list of the read interface, with the links that the host made. A run that does
+/// not fit `own`, its schema there, is left out and counted, as one that misfits the
+/// tool's.
+pub(crate) fn read_list(
+    dirs: &Dirs,
+    asked: &ListArgs,
+    own: &Schema,
+) -> Result<ListAnswer, ReadError> {
+    list_by(dirs, asked, kept, Some(own))
+}
+
+fn list_by(
+    dirs: &Dirs,
+    asked: &ListArgs,
+    linking: Linking,
+    own: Option<&Schema>,
+) -> Result<ListAnswer, ReadError> {
     let ListArgs {
         outcome,
         kind,
@@ -631,7 +725,7 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ToolErro
     let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
 
     let snap = open(dirs)?;
-    let links = linker(dirs)?;
+    let links = linking(dirs)?;
     let eq = |s: &Session, key: &str, want: &Option<String>| {
         want.as_deref().is_none_or(|w| s.text(key) == Some(w))
     };
@@ -655,7 +749,18 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ToolErro
     let mut passed = before.is_none();
     let mut found: Vec<Value> = Vec::new();
     let mut left_out = 0u64;
-    for s in snap.sessions() {
+    // Those before the last run of the page. The next page begins after that
+    // run, and counts the others.
+    let mut of_page = 0u64;
+    let mut runs = snap.sessions();
+    while let Some(row) = runs.row() {
+        let s = match row {
+            Row::Run(s) => s,
+            Row::Misfit(_) => {
+                left_out += u64::from(passed);
+                continue;
+            }
+        };
         if !passed {
             passed = s.text("id") == before;
             continue;
@@ -678,21 +783,24 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ToolErro
             continue;
         }
         let o = summary(&s);
-        if crate::conform::check(&o, &item).is_err() {
+        if crate::conform::check(&o, &item).is_err() || own.is_some_and(|own| !own.fits(&o)) {
             left_out += 1;
             continue;
         }
         found.push(o);
+        if found.len() == limit {
+            of_page = left_out;
+        }
         if found.len() > limit {
+            left_out = of_page;
             break;
         }
     }
     if !passed {
-        return Err(bad(&format!(
-            "before is not a session of the last {} days",
-            snap.days
-        )));
+        return Err(runs.lacks(Absent::Before { days: snap.days }));
     }
+    // What was read before a fault would look like all there is.
+    runs.whole()?;
     let more = found.len() > limit;
     found.truncate(limit);
     let next = more
@@ -715,13 +823,10 @@ pub struct OneArgs {
 }
 
 impl OneArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
-        let id = args
-            .get("id")
-            .text()
-            .ok_or_else(|| bad("id is a string like work-12-1792485967"))?;
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
+        let id = args.get("id").text().ok_or_else(error::session_id_text)?;
         if !ID.is_match(id) {
-            return Err(bad("id is like work-12-1792485967"));
+            return Err(error::session_id());
         }
         Ok(OneArgs { id: id.to_string() })
     }
@@ -746,7 +851,26 @@ impl From<SessionAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ToolError> {
+pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ReadError> {
+    one_by(dirs, asked, linker, || Ok::<_, ReadError>(()))
+}
+
+/// The run of the read interface, with the links that the host made. `turn` is
+/// asked before each log that has to be masked for its size.
+pub(crate) fn read_one<T, E: From<ReadError>>(
+    dirs: &Dirs,
+    asked: &OneArgs,
+    turn: impl FnMut() -> Result<T, E>,
+) -> Result<SessionAnswer, E> {
+    one_by(dirs, asked, kept, turn)
+}
+
+fn one_by<T, E: From<ReadError>>(
+    dirs: &Dirs,
+    asked: &OneArgs,
+    linking: Linking,
+    turn: impl FnMut() -> Result<T, E>,
+) -> Result<SessionAnswer, E> {
     let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
     let id = asked.id.as_str();
     let snap = open(dirs)?;
@@ -783,13 +907,16 @@ pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ToolErr
             s.insert(key.to_string(), Value::Array(a));
         }
     }
-    let logs: Vec<Value> = raw
-        .logs()
-        .iter()
-        .filter_map(|l| Some(json!({"file": l.word()?, "bytes": l.bytes()?})))
+    let Sizes { served, left_out } = logs::sizes(dirs, &raw, turn)?;
+    let logs: Vec<Value> = served
+        .into_iter()
+        .map(|(word, size)| json!({"file": word, "bytes": size}))
         .collect();
     s.insert("logs".into(), Value::Array(logs));
-    let (i, p) = session_links(&linker(dirs)?, &raw);
+    if left_out > 0 {
+        s.insert("logsLeftOut".into(), json!(left_out));
+    }
+    let (i, p) = session_links(&linking(dirs)?, &raw);
     if let Some(v) = i {
         s.insert("issueUrl".into(), json!(v));
     }
@@ -797,9 +924,11 @@ pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ToolErr
         s.insert("prUrl".into(), json!(v));
     }
     let s = Value::Object(s);
-    crate::conform::check(&s, &session_schema()).map_err(|why| ToolError::File {
-        file: crate::snapshot::FILE.into(),
-        why: format!("has session {id} that does not match the schema: {why}"),
+    crate::conform::check(&s, &session_schema()).map_err(|why| {
+        SourceFile::Runs.bad(Fault::RunShape {
+            id: id.to_string(),
+            why,
+        })
     })?;
     Ok(SessionAnswer {
         stale: snap.stale,
@@ -832,7 +961,7 @@ pub struct FailuresArgs {
 }
 
 impl FailuresArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         let by_image = one_of(args, "by", &GROUPS)?.as_deref() == Some("image");
         let only = word(args, "rukasVersion")?;
         Ok(FailuresArgs { by_image, only })
@@ -888,12 +1017,13 @@ impl From<FailuresAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<FailuresAnswer, ToolError> {
+pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<FailuresAnswer, ReadError> {
     let (by_image, only) = (asked.by_image, &asked.only);
     let snap = open(dirs)?;
     let links = linker(dirs)?;
     let mut pairs: BTreeMap<(Option<String>, Option<String>, String), Pair> = BTreeMap::new();
-    for s in snap.sessions().filter(|s| s.text("kind") == Some("work")) {
+    let mut runs = snap.sessions();
+    for s in runs.by_ref().filter(|s| s.text("kind") == Some("work")) {
         let text = |k: &str| s.text(k).map(str::to_string);
         if only.as_deref().is_some_and(|w| {
             text("rukasVersion").as_deref() != Some(w) && text("rukasCommit").as_deref() != Some(w)
@@ -930,6 +1060,7 @@ pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<FailuresAnsw
             }
         }
     }
+    runs.whole()?;
     let mut ordered: Vec<_> = pairs.into_iter().collect();
     ordered.sort_by_key(|((t, r, _), p)| (t.is_none() || r.is_none(), std::cmp::Reverse(p.runs)));
     let versions: Vec<VersionAnswer> = ordered
@@ -1021,8 +1152,8 @@ pub struct IssueArgs {
 }
 
 impl IssueArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
-        let issue = i64::from(tools::issue_arg(&args.get("issue"))?);
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
+        let issue = i64::from(tools::issue_arg("issue", &args.get("issue"))?);
         Ok(IssueArgs { issue })
     }
 }
@@ -1104,12 +1235,15 @@ impl From<IssueAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolError> {
+pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadError> {
     let issue = asked.issue;
     // The snapshot first: its header is the one file this tool must read, and
     // a host without it has nothing to answer with.
     let snap = open(dirs)?;
-    let status = live::<Status>(dirs, "status.json")?;
+    let Published {
+        read: status,
+        unread,
+    } = live::<Status>(dirs, "status.json")?;
     let links = Linker::of(dirs.links, status.repo.get().map(String::as_str));
 
     // The first list that holds the number, as the dashboard shows it. The
@@ -1130,22 +1264,25 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolE
             break;
         }
     }
-    let running = live::<Running>(dirs, "running.json")?;
+    let Published {
+        read: running,
+        unread: no_running,
+    } = live::<Running>(dirs, "running.json")?;
+    let mut unread = unread.or(no_running);
     let running_cycle = running
         .cycles
         .list()
         .iter()
         .find(|c| c.issue.count() == Some(issue));
     if stage.is_none() && running_cycle.is_none() {
-        let planning = live::<Health>(dirs, "health.json")?
-            .checks
-            .into_inner()
-            .is_some_and(|c| {
-                c.plans
-                    .list()
-                    .iter()
-                    .any(|p| p.issue.count() == Some(issue))
-            });
+        let health = live::<Health>(dirs, "health.json")?;
+        unread = unread.or(health.unread);
+        let planning = health.read.checks.into_inner().is_some_and(|c| {
+            c.plans
+                .list()
+                .iter()
+                .any(|p| p.issue.count() == Some(issue))
+        });
         if planning {
             stage = Some("planning");
         }
@@ -1161,8 +1298,9 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolE
     // the two the answer writes: `prUrl`, whose link the snapshot does not
     // hold, is named here too so one of a hand-written line is no more served
     // than `pick` once served it, until the link replaces it.
-    let mut attempts: Vec<AttemptAnswer> = snap
-        .sessions()
+    let mut runs = snap.sessions();
+    let mut attempts: Vec<AttemptAnswer> = runs
+        .by_ref()
         .filter(|s| s.count("issue") == Some(issue))
         .map(|s| {
             let f = |k: &str| s.field(k).cloned();
@@ -1188,11 +1326,10 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolE
     attempts.reverse();
     if stage.is_none() && attempts.is_empty() {
         // The dashboard lists it nowhere and it has not run in the window.
-        return Err(bad(&format!(
-            "no cycle of the last {} days and no stage for issue {issue}",
-            snap.days
-        )));
+        let days = snap.days;
+        return Err(runs.lacks(Absent::Story { issue, days }).unless(unread));
     }
+    runs.whole()?;
     // The named fields copied as they are: an attempt holds only scalars, so
     // the field is the value or nothing, which is all `pick` with `true` made.
     let first_seen = attempts.first().and_then(|f| f.started.clone());

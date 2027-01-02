@@ -113,7 +113,10 @@ pub fn record(
     let mut faults = Vec::new();
     let mut answers: Vec<(&String, String, u64)> = Vec::new();
     let mut asked = Vec::new();
-    for login in logins {
+    for (at, login) in logins.iter().enumerate() {
+        // One can stand there that is no login: it is said by its place, unless it is short.
+        let place = format!("{} of {LOGINS}", at + 1);
+        let shown = tehas_core::settings::failed_word(login, &place);
         let key = key(login);
         if asked.contains(&folded(&key)) {
             continue;
@@ -121,10 +124,10 @@ pub fn record(
         asked.push(folded(&key));
         match ask(login) {
             Asked::Missing => faults.push(format!(
-                "tehas: the login {login} does not resolve to an account; take it out of the settings or correct it"
+                "tehas: the login {shown} does not resolve to an account; take it out of the settings or correct it"
             )),
             Asked::Failed(why) => faults.push(format!(
-                "tehas: the user id of {login} could not be read{why}"
+                "tehas: the user id of the login {shown} could not be read{why}"
             )),
             Asked::Id(id) => answers.push((login, key, id)),
         }
@@ -241,6 +244,9 @@ fn logins_of(look: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
     }
     out
 }
+
+/// Where [`logins`] come from, in their order.
+const LOGINS: &str = "TEHAS_ALLOWED_LABELERS, TEHAS_BOT_LOGIN and TEHAS_MILLWRIGHT_LOGIN";
 
 /// The settings' logins as written, the allowed ones first.
 fn logins() -> Vec<String> {
@@ -928,6 +934,27 @@ pub(crate) mod tests {
             "mill[bot]" => Asked::Id(3001),
             "down" => Asked::Failed(": HTTP 502".into()),
             _ => Asked::Missing,
+        }
+    }
+
+    /// What stands there can be no login but a secret: a long one is said by its place.
+    #[test]
+    fn a_long_login_that_is_nobodys_is_named_by_its_place() {
+        let of = |login: &str| {
+            let all = logins(&["alice", login]);
+            record(&all, &BTreeMap::new(), &[], &mut |l| match l {
+                "alice" => Asked::Id(1001),
+                "hunter2hunter-down" => Asked::Failed(": no answer".into()),
+                _ => Asked::Missing,
+            })
+            .unwrap_err()
+            .join(" ")
+        };
+        assert!(of("bob").starts_with("tehas: the login bob does not resolve"));
+        for login in ["hunter2hunter", "hunter2hunter-down"] {
+            let why = of(login);
+            assert!(!why.contains("hunter2"), "{why}");
+            assert!(why.contains("login 2 of TEHAS_ALLOWED_LABELERS"), "{why}");
         }
     }
 
@@ -2075,8 +2102,7 @@ pub(crate) mod tests {
     /// and where no adapter program stands its refusal names the cure.
     #[test]
     fn the_record_starts_no_gh_and_its_refusal_names_the_adapter() {
-        let code = include_str!("ids.rs");
-        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let code = tehas_core::testing::product_code(include_str!("ids.rs"));
         for start in ["call::run(", "Command::new(", "\"gh\""] {
             assert!(!code.contains(start), "the record holds {start}");
         }
@@ -2174,7 +2200,7 @@ pub(crate) mod tests {
         assert_eq!(run.global("user.name"), login);
         assert_eq!(
             run.global("user.email"),
-            crate::setup::noreply("369156487", &login)
+            tehas_core::accounts::noreply("369156487", &login)
         );
     }
 
@@ -2232,7 +2258,7 @@ pub(crate) mod tests {
         assert_eq!(plain("user.name"), login);
         assert_eq!(
             plain("user.email"),
-            crate::setup::noreply("369156487", &login)
+            tehas_core::accounts::noreply("369156487", &login)
         );
     }
 

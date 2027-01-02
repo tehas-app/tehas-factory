@@ -96,9 +96,9 @@ const SETTINGS: &[(&str, &str)] = &[
     ("TEHAS_CONSOLE_CMD", "fake-console"),
     ("TEHAS_CONTROL_ISSUE", "1"),
     ("TEHAS_CYCLE_RETRY_WAIT", "0"),
-    ("TEHAS_DRIVER", "classic"),
+    ("TEHAS_DRIVER", "lean"),
     ("TEHAS_ADAPTER_APP_ID", "1"),
-    ("TEHAS_LEAN", "0"),
+    ("TEHAS_LEAN", "1"),
     ("TEHAS_MAX_CYCLES", "127"),
     ("TEHAS_MILLWRIGHT_LOGIN", "tehas-bot[bot]"),
     ("TEHAS_READ_ONLY", "0"),
@@ -263,7 +263,9 @@ impl World {
         w.stub("fake-work", WORK);
         w.stub(
             DOCKER_BIN,
-            "[ -e \"$T/fx/image.label\" ] || exit 1; cat \"$T/fx/image.label\"",
+            // Its containers are in $T/containers, and docker-silent keeps it from
+            // saying them.
+            "if [ \"$1\" = ps ]; then [ ! -e \"$T/docker-silent\" ] || exit 1; cat \"$T/containers\" 2>/dev/null; exit 0; fi\n[ -e \"$T/fx/image.label\" ] || exit 1; cat \"$T/fx/image.label\"",
         );
         for s in ["fake-status", "fake-console", "systemctl"] {
             w.stub(s, "");
@@ -311,6 +313,8 @@ impl World {
             "tehas-bot[bot]\n",
         )
         .unwrap();
+        // As an install leaves it where the setting is not there.
+        fs::write(Home::new(&w.home).state(State::CommentsEnded), "none\n").unwrap();
         w.instance(&[
             "TEHAS_ADAPTER_APP_ID=1",
             "TEHAS_REPO=acme/widget",
@@ -528,6 +532,7 @@ impl World {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.home)
@@ -842,6 +847,7 @@ impl World {
                 clock: &clock,
             },
             workdir: tehas_cycle::host::workdir_with(&start, &env),
+            right: None,
         };
         let (written, logged) = tehas_cycle::after::holding(|| {
             tehas_cycle::apply::write(&self.home, &how, &mut r, &facts, handles)
@@ -976,6 +982,22 @@ impl World {
         }
     }
 
+    /// Makes the newest approval on record of issue 7 a comment, as a store may
+    /// hold one: no verb of the store writes such a row.
+    pub fn by_comment(&self) {
+        let changed = rusqlite::Connection::open(
+            tehas_core::home::Home::new(&self.home).state(tehas_core::home::State::StoreDb),
+        )
+        .unwrap()
+        .execute(
+            "UPDATE approvals SET proof = 'comment', event_id = 'C_12345'
+             WHERE rowid = (SELECT max(rowid) FROM approvals WHERE issue = 7)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(changed, 1);
+    }
+
     /// What the store has on record, through a read verb.
     pub fn row(&self, args: &[&str]) -> Value {
         self.store_ok(args)
@@ -994,8 +1016,9 @@ impl World {
     }
 
     /// An approval on record, as the dispatcher records one: a person's row
-    /// carries the proof the claim gives it, and a retry row names the proven
-    /// root it rests on, as the claim reads it off the parked cycle's start.
+    /// carries the proof the claim gives it, and a retry row names the
+    /// proven root it rests on, as the claim reads it off the parked cycle's
+    /// start.
     pub fn approve(&self, by: &str, how: &str, at: u64, extra: &[&str]) {
         let root = at.saturating_sub(60).to_string();
         let at = at.to_string();

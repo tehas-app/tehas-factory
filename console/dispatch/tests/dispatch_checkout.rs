@@ -9,7 +9,7 @@ mod common;
 use common::{has, no_pinned_tool_ran, served_world};
 
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -20,12 +20,26 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn a_dry_run_refreshes_no_index() {
+fn a_dry_run_refreshes_no_index_and_says_the_status_it_does_not_run() {
     let site = tehas_ports::fake::World::new();
     let (w, served) = served_world(&site, "co-index-dry", 1);
-    w.dispatch(&["--dry-run"]);
+    let r = w.dispatch(&["--dry-run"]);
     drop(served);
-    assert_eq!(w.calls("fake-index"), "");
+    assert_eq!(w.calls("fake-index") + &w.calls("fake-status"), "");
+    has(
+        &r.out,
+        "would run the status, which gives the shipped label to ",
+    );
+}
+
+/// A cycle that runs leaves the index as it is, so there is nothing to say of it.
+#[test]
+fn the_index_has_a_line_only_while_no_cycle_runs() {
+    let gate = |running: &[u64]| {
+        let running = running.to_vec();
+        tehas_dispatch::Action::IndexGate { running }.would().len()
+    };
+    assert_eq!((gate(&[]), gate(&[7])), (1, 0));
 }
 
 #[test]

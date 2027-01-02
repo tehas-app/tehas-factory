@@ -1,4 +1,4 @@
-# The architecture test of tehas-standard std4: scripts/architecture.py
+# The architecture test of tehas-standard std5: scripts/architecture.py
 # checks what .tehas/architecture.toml lists merged with the standard's
 # check libraries, and scripts/architecture_test.py tests the script. The
 # script is one file, the same in every repository of the tehas system; it
@@ -8,8 +8,8 @@
 # scripts/riphub_count_test.py, first and on every run, whatever the
 # version line: the tag gate runs that counter at an rc and a final.
 #
-# The script runs where .tehas/tehas.toml says v2, v3 or std4 and skips at v1,
-# except on pull requests into refactor/coding-standard-v2, the branch that
+# The script runs where .tehas/tehas.toml says v2, v3, std4 or std5 and skips
+# at v1, except on pull requests into refactor/coding-standard-v2, the branch that
 # moves the code to v2 for 2.0.0, where it runs with --force. On a pull
 # request it also compares with the base, so a limit is not raised or a check
 # narrowed without its reason. Main is unchanged: where the script is not in
@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   architecture:
-    # It reads the repository and git; as a follower of the std4 line it
+    # It reads the repository and git; as a follower of the std5 line it
     # fetches the public standard once per run, into the cache. No build.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -42,6 +42,19 @@ jobs:
         # scripts/riphub-count.py, which the tag gate runs from the head of
         # a release candidate or a final; its tests make their own repositories.
         run: python3 -I scripts/riphub_count_test.py
+      - name: the count of lines that name GitHub, shown and not held
+        # Only the tag of a release candidate or a final is refused for it
+        # (console/xtask/src/tag/riphub.rs). Here an answer of 1, a count that
+        # rose or a row that is off, is shown; any other fails.
+        run: |
+          for look in "--check .tehas/riphub-count.max" --gate; do
+            rc=0
+            # shellcheck disable=SC2086  # two words on purpose
+            said=$(python3 -I scripts/riphub-count.py $look) || rc=$?
+            # A counter that breaks ends 1 too, and says nothing here.
+            if [ "$rc" -gt 1 ] || { [ "$rc" -eq 1 ] && [ -z "$said" ]; }; then exit 1; fi
+            printf '%s\n' "riphub-count.py $look ends $rc" "$said" | grep -v '^|' | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - name: the architecture test
         env:
           BASE_REF: ${{ github.base_ref }}

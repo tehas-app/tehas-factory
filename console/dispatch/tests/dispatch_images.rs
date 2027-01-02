@@ -69,7 +69,7 @@ fn sandboxed(w: &World, site: &tehas_ports::fake::World, slots: u32) {
 }
 
 fn image_asks(w: &World) -> usize {
-    w.calls("curl")
+    w.calls("curl-config")
         .lines()
         .filter(|l| l.contains("chat/completions"))
         .count()
@@ -163,7 +163,7 @@ fn ready_ticket(
 
 /// An issue whose text links an attachment in the storage of the law.
 fn pictured_body() -> String {
-    format!("It looks like this:\n\n![shot]({A}/0f3e-41)")
+    common::with_spec(&format!("It looks like this:\n\n![shot]({A}/0f3e-41)"))
 }
 
 /// An issue whose text says a file goes there and links no attachment.
@@ -301,7 +301,7 @@ fn an_issue_that_links_an_image_waits_while_the_model_does_not_answer_an_image()
 fn without_images_for_a_cycle_the_model_is_not_asked_to_read_one() {
     let site = tehas_ports::fake::World::new();
     let (ready, asked) = ready_credit(&site);
-    let world = site.ticket(7, |t| ready_ticket(7, "Words.", &ready, &asked, t));
+    let world = site.ticket(7, |t| ready_ticket(7, common::WORDS, &ready, &asked, t));
     let (w, served) = served_world(&world, "images-off", 1);
     bot_by_login(&w);
     w.mesh_curl();
@@ -309,7 +309,8 @@ fn without_images_for_a_cycle_the_model_is_not_asked_to_read_one() {
     w.mesh(Some(MODELS));
     w.poll();
     assert_eq!(started(&w), "7");
-    lacks(&w.calls("curl"), "chat/completions");
+    has(&w.calls("curl-config"), "/v1/models");
+    assert_eq!(image_asks(&w), 0);
     drop(served);
 }
 
@@ -363,7 +364,7 @@ fn an_issue_that_links_no_image_starts_while_the_model_cannot_read_one_and_the_m
     {
         let site = tehas_ports::fake::World::new();
         let (ready, asked) = ready_credit(&site);
-        let world = site.ticket(7, |t| ready_ticket(7, "Words.", &ready, &asked, t));
+        let world = site.ticket(7, |t| ready_ticket(7, common::WORDS, &ready, &asked, t));
         let (w, served) = served_world(&world, &format!("images-none-{i}"), 1);
         bot_by_login(&w);
         w.mesh_curl();
@@ -410,6 +411,46 @@ fn an_issue_that_links_an_image_waits_while_the_model_does_not_declare_image_inp
     }
 }
 
+/// What a poll sends to the model server, arguments and standard input
+/// alike: the main endpoint that offers nothing, its backup, and one picture.
+#[test]
+fn the_requests_of_a_poll_to_the_model_server_are_these_bytes() {
+    let site = tehas_ports::fake::World::new();
+    let (ready, asked) = ready_credit(&site);
+    let body = pictured_body();
+    let world = site.ticket(7, |t| ready_ticket(7, &body, &ready, &asked, t));
+    list_pictured(&world);
+    let (w, served) = served_world(&world, "images-requests", 1);
+    bot_by_login(&w);
+    pin_ready(&w);
+    commented(&w, &world, 1);
+    let list = json!({"providers": {"test-provider": {
+        "baseUrl": "http://mesh.test/v1", "apiKey": "$TEHAS_MODEL_KEY_MAIN",
+        "backupBaseUrl": "http://backup.test/v1", "backupApiKey": "$TEHAS_MODEL_KEY_BACKUP",
+        "models": [{"id": "test-model", "input": ["text", "image"]}]}}});
+    for file in ["instance/models.json", "home/.pi/agent/models.json"] {
+        w.fs(file, &list.to_string());
+    }
+    w.env("TEHAS_MODEL_KEY_MAIN", "main-key");
+    w.env("TEHAS_MODEL_KEY_BACKUP", "backup-key");
+    w.stub(
+        "curl",
+        r#"conf=$(cat); { printf '%s\n' "$@" "$conf"; echo --; } >>"$T/calls/model-server"
+case "$conf" in
+  *mesh.test*) printf '{"data":[]}' ;;
+  *) cat "$T/fx/mesh.json" ;;
+esac"#,
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(started(&w), "7", "{}", r.out);
+    assert_eq!(
+        w.calls("model-server"),
+        include_str!("fixtures/model-server.requests")
+    );
+    drop(served);
+}
+
 #[test]
 fn the_model_is_asked_to_read_an_image_once_a_poll() {
     let site = tehas_ports::fake::World::new();
@@ -418,7 +459,7 @@ fn the_model_is_asked_to_read_an_image_once_a_poll() {
     let world = site
         .ticket(7, |t| ready_ticket(7, &pic, &ready, &asked, t))
         .ticket(8, |t| ready_ticket(8, &pic, &ready, &asked, t))
-        .ticket(9, |t| ready_ticket(9, "Words.", &ready, &asked, t));
+        .ticket(9, |t| ready_ticket(9, common::WORDS, &ready, &asked, t));
     list_pictured(&world);
     let (w, served) = served_world(&world, "images-once", 3);
     bot_by_login(&w);
@@ -534,7 +575,7 @@ fn a_retry_held_on_its_image_holds_that_issue_not_the_poll_the_next_ready_issue_
     let pic = pictured_body();
     // #7 stopped, held on its image; #8 ready beside it.
     let world = parked_on(site, &pic, &[" ", " "], "retry", false)
-        .ticket(8, |t| ready_ticket(8, "Words.", &ready, &asked, t));
+        .ticket(8, |t| ready_ticket(8, common::WORDS, &ready, &asked, t));
     list_pictured(&world);
     let (w, served) = served_world(&world, "images-retry-next", 3);
     bot_by_login(&w);
@@ -808,7 +849,7 @@ fn an_image_that_reads_them_is_held_for_nothing_and_the_model_is_still_asked() {
 fn a_dispatch_json_that_cannot_be_read_does_not_stop_the_poll() {
     let site = tehas_ports::fake::World::new();
     let (ready, asked) = ready_credit(&site);
-    let world = site.ticket(7, |t| ready_ticket(7, "Words.", &ready, &asked, t));
+    let world = site.ticket(7, |t| ready_ticket(7, common::WORDS, &ready, &asked, t));
     let (w, served) = served_world(&world, "images-bad-state", 1);
     bot_by_login(&w);
     w.mesh_curl();
@@ -824,7 +865,7 @@ fn a_dispatch_json_that_cannot_be_read_does_not_stop_the_poll() {
 fn a_dispatch_json_that_cannot_be_written_is_said_with_its_path() {
     let site = tehas_ports::fake::World::new();
     let (ready, asked) = ready_credit(&site);
-    let world = site.ticket(7, |t| ready_ticket(7, "Words.", &ready, &asked, t));
+    let world = site.ticket(7, |t| ready_ticket(7, common::WORDS, &ready, &asked, t));
     let (w, served) = served_world(&world, "images-report-dir", 1);
     bot_by_login(&w);
     w.mesh_curl();
@@ -856,7 +897,7 @@ esac"#;
 fn a_slice_probe_that_hangs_holds_within_its_bound() {
     let site = tehas_ports::fake::World::new();
     let (ready, asked) = ready_credit(&site);
-    let world = site.ticket(7, |t| ready_ticket(7, "Words.", &ready, &asked, t));
+    let world = site.ticket(7, |t| ready_ticket(7, common::WORDS, &ready, &asked, t));
     let (w, served) = served_world(&world, "images-slice-hangs", 1);
     bot_by_login(&w);
     w.mesh_curl();
@@ -874,4 +915,28 @@ fn a_slice_probe_that_hangs_holds_within_its_bound() {
     drop(served);
     assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
     no_pinned_tool_ran(&w);
+}
+
+/// A time that is none holds the poll by its own name: no cycle is started that would
+/// end on the same setting.
+#[test]
+fn a_wrong_time_of_the_slice_check_holds_the_poll_and_names_itself() {
+    let site = tehas_ports::fake::World::new();
+    let (ready, asked) = ready_credit(&site);
+    let world = site.ticket(7, |t| ready_ticket(7, common::WORDS, &ready, &asked, t));
+    let (w, served) = served_world(&world, "images-slice-wait", 1);
+    bot_by_login(&w);
+    w.mesh_curl();
+    pin_ready(&w);
+    w.env("TEHAS_SLICE_WAIT", "10s");
+    let r = w.poll();
+    assert_eq!(r.rc, 0);
+    has(
+        &r.out,
+        "holding: TEHAS_SLICE_WAIT must be whole seconds, at least 1, not \"10s\"",
+    );
+    assert_eq!(started(&w), "");
+    assert_eq!(w.marks(None), 0);
+    drop(served);
+    assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
 }

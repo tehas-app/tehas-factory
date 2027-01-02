@@ -15,7 +15,7 @@ mod case_credits;
 #[path = "common/replies.rs"]
 mod replies;
 use tehas_dispatch::text::{body_sha256, plan_sum};
-use tehas_dispatch::{decide, Settings, Snapshot};
+use tehas_dispatch::{decide, Action, PlanStep, Settings, Snapshot};
 
 /// The lines a decision says the poll logs: its own, then the line each
 /// action logs once it has worked, in order.
@@ -46,6 +46,10 @@ fn expected(decision: &Value) -> Vec<String> {
 const GIB: u64 = 1_073_741_824;
 /// The poll's clock: 2026-10-31T00:00:00Z.
 const NOW: u64 = 1_793_404_800;
+/// The text of a ready issue no case names: the block the lean driver reads.
+const SPEC_BODY: &str = "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
+/// The plan text of the `planned` shorthand: a plan the one driver can read.
+const PLAN_BODY: &str = "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
 
 fn pressure(full: &str, some: &str) -> String {
     format!("some avg10=0.00 avg60={some} avg300=0.00 total=0\nfull avg10=0.00 avg60={full} avg300=0.00 total=0\n")
@@ -191,7 +195,7 @@ fn expand(c: &Value, snap: &mut Value) {
         let mut is = issues(snap);
         for (n, x) in m {
             let by = x["by"].as_str().unwrap();
-            let text = json!({"title": "feat: the plan", "body": "## Plan"});
+            let text = json!({"title": "feat: the plan", "body": PLAN_BODY});
             let i = is.entry(n.clone()).or_insert_with(|| json!({}));
             i["events"] = json!([
                 {"event": "labeled", "label": {"name": "tehas:plan"}, "actor": {"login": by},
@@ -295,7 +299,7 @@ fn expand(c: &Value, snap: &mut Value) {
         snap["slice"]["show"] =
             json!({"FragmentPath": "", "ActiveState": "inactive", "MemoryMax": "infinity"});
     }
-    // work: what gh api repos/<repo>/issues/<n> answers, over an open issue.
+    // work: what the site answers for the issue, over an open one.
     // body: the body of the edit record, the text an approval binds. spec: the
     // same field, named for the pi-spec v1 block a lean case puts in the body.
     for (key, field) in [("work", "work"), ("body", "edit"), ("spec", "edit")] {
@@ -322,7 +326,7 @@ fn expand(c: &Value, snap: &mut Value) {
     // it: {by, at, body, how}. Its proof is the one the claim gives a
     // person's row (`event`) unless the case says otherwise: null for a row
     // of no proof, which is no base. `used_by` is the attempt the row
-    // started, as the park of a retry or a refine names it.
+    // started, as the park of a retry names it.
     if let Some(m) = c.get("approved").and_then(Value::as_object) {
         let mut is = issues(snap);
         for (n, x) in m {
@@ -469,7 +473,7 @@ fn expand(c: &Value, snap: &mut Value) {
                 nodes[0]["author"] = a.clone();
             }
             nodes.extend(later);
-            let i = is.entry(n).or_insert_with(|| json!({}));
+            let i = is.entry(&n).or_insert_with(|| json!({}));
             i["comments"] =
                 json!({"data": {"repository": {"issue": {"comments": {"nodes": nodes}}}}});
         }
@@ -490,7 +494,7 @@ fn expand(c: &Value, snap: &mut Value) {
         }
     }
     snap["issues"] = Value::Object(is);
-    // What gh api answers for an issue marked tehas:running: open, and
+    // What the site answers for an issue marked tehas:running: open, and
     // carrying the mark.
     let marked: Vec<u64> = snap["marked"]
         .as_array()
@@ -532,8 +536,20 @@ fn expand(c: &Value, snap: &mut Value) {
         }
     }
     for (n, i) in is.iter_mut() {
+        // A case that means an issue with no text at all, as the loader's
+        // "nobody" worlds test, says so with `nobody`: the site then holds
+        // no body, and the record reads as missing.
+        let nobody = c.get("nobody") == Some(&json!(true));
+        let body = if nobody {
+            json!({"lastEditedAt": null, "editor": null})
+        } else {
+            json!({"body": SPEC_BODY, "lastEditedAt": null, "editor": null})
+        };
         let defaults = json!({
-            "edit": {"lastEditedAt": null, "editor": null},
+            // The text of a queued issue no case names: the site holds the
+            // one `pi-spec v1` block the release's one driver needs. A case
+            // that means another text names it with `body`, `spec` or `work`.
+            "edit": body,
             "work": {"number": n.parse::<u64>().unwrap(), "state": "open"},
             "prs": [],
             "comments": {"failed": true},
@@ -577,14 +593,6 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
             .collect()
     };
     let (carried, cut) = (numbers("carried_unknown"), numbers("history_cut"));
-    // comment_approved: {"7": "alice"}, the approval comment of #7 by alice.
-    let comments: Vec<(u64, &str)> = case
-        .get("comment_approved")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(n, by)| Some((n.parse().ok()?, by.as_str()?)))
-        .collect();
     case_credits::of_snapshot(
         snap,
         &case_credits::Who {
@@ -596,7 +604,6 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
             carried: &carried,
             cut: &cut,
             marks: case.get("marks_unread") == Some(&json!(true)),
-            comments: &comments,
         },
     )
 }
@@ -642,7 +649,6 @@ fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
         "owed": [],
         "plans": [],
         "refines": [],
-        "refines_owed": [],
     });
     // A suite's own settings, under each case's.
     if let Some(s) = suite.get("settings") {
@@ -704,7 +710,9 @@ fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
     // account, and a row of the host holds the host's proof. A case that
     // means a row of no proof says so with `"proof": null`. Rows the
     // `approved` shorthand writes already carry their proof. The root a
-    // derived row rests on reads with its own proof.
+    // derived row rests on reads with its own proof. The row names the driver
+    // of its start too, as every claim since 2.4 does: a case that means an
+    // older row says so with `"driver": null`.
     if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
         for (_, i) in issues.iter_mut() {
             if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
@@ -712,6 +720,7 @@ fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
                     let host = a.get("how").and_then(Value::as_str) == Some("host");
                     a.insert("proof".into(), json!(if host { "host" } else { "event" }));
                 }
+                a.entry("driver").or_insert_with(|| json!("lean"));
                 if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
                     if !r.contains_key("proof") {
                         let host = r.get("how").and_then(Value::as_str) == Some("host");
@@ -724,11 +733,87 @@ fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
     (settings, snap)
 }
 
+/// What a dry poll keeps to itself of the poll `real` on the same facts. It says
+/// each action in the words of the action, or in the rule's own with its comment;
+/// it does none; and it decides the same ones, in the same order.
+fn unsaid(real: &tehas_dispatch::Decision, dry: &tehas_dispatch::Decision) -> Vec<String> {
+    let mut bad = Vec::new();
+    // Only a dry poll goes without the count for the demand's file, which is the
+    // host's own.
+    let of_demand = |a: &&Action| !matches!(a, Action::RefreshHeld(_) | Action::BranchNote(_));
+    let did: Vec<&Action> = real.actions.iter().filter(of_demand).collect();
+    let said: Vec<&Action> = dry.would.iter().filter(of_demand).collect();
+    if did != said {
+        bad.push(format!(
+            "a dry poll says {said:?} of a poll that does {did:?}"
+        ));
+    }
+    if !dry.actions.is_empty() || dry.plan.iter().any(|s| matches!(s, PlanStep::Act(_))) {
+        bad.push(format!("a dry poll does {:?}", dry.actions));
+    }
+    // The finish step writes a report anew when there is one (poll.rs, `report_again`).
+    if dry.report.is_some() {
+        bad.push(format!(
+            "a dry poll has a report to write: {:?}",
+            dry.report
+        ));
+    }
+    // Of each act its own lines, once each, or a rule's words and what they leave.
+    let mut said: Vec<Vec<&str>> = vec![Vec::new(); dry.would.len()];
+    for step in &dry.plan {
+        if let PlanStep::Would(line, act) = step {
+            said[*act].push(&dry.log[*line]);
+        }
+    }
+    for (action, said) in dry.would.iter().zip(said) {
+        let is_ruled = |words: &&str| said == action.would_as(words.to_string());
+        if said != action.would() && !said.first().is_some_and(is_ruled) {
+            bad.push(format!("a dry poll says {said:?} of {action:?}"));
+        }
+    }
+    bad
+}
+
+/// The reasons of the refreshes that a real poll dropped, in its record of starts,
+/// with every issue of the case in the start order: the poll asks a dry one beside
+/// it for them. Each has the words with which the refresh was dropped.
+fn dropped(snap: &str, settings: &Settings, credits: &Credits, bad: &mut Vec<String>) -> usize {
+    let mut snap: Value = serde_json::from_str(snap).unwrap();
+    let known = snap["issues"].as_object();
+    let all = known.into_iter().flat_map(|m| m.keys());
+    let all: Vec<u64> = all.filter_map(|n| n.parse().ok()).collect();
+    snap["order"] = json!({"state": "ok", "issues": all, "only": false});
+    let d = decide(&Snapshot::parse(&snap), settings, credits, false);
+    let record = json!(d.starts.written(""));
+    let mut found = 0;
+    for line in &d.log {
+        let Some((n, why)) = line
+            .strip_prefix("drop the refresh of #")
+            .and_then(|rest| rest.split_once(": "))
+        else {
+            continue;
+        };
+        let issues = record["issues"].as_array().unwrap();
+        let of = issues
+            .iter()
+            .find(|v| v["issue"].as_u64() == n.parse().ok());
+        let text = of.and_then(|v| v["reason"]["text"].as_str()).unwrap_or("");
+        found += usize::from(text == format!("its refresh was dropped: {why}"));
+        if text.contains("logs no line") {
+            bad.push(format!(
+                "the dropped refresh of #{n} ({why}) has the reason: {text}"
+            ));
+        }
+    }
+    found
+}
+
 fn run_suite(name: &str) {
     let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
     let suite: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap())
         .unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut failures = Vec::new();
+    let mut told = 0;
     for c in suite["cases"].as_array().unwrap() {
         let name = c["case"].as_str().unwrap();
         let (settings, snap) = world_of(&suite, c);
@@ -736,9 +821,14 @@ fn run_suite(name: &str) {
         let settings = Settings::parse(&settings);
         let credited = credits(&c.to_string(), &snap.to_string(), &settings);
         let d = decide(&Snapshot::parse(&snap), &settings, &credited, dry);
+        let other = decide(&Snapshot::parse(&snap), &settings, &credited, !dry);
         let actions: Vec<Value> = d.actions.iter().map(Value::from).collect();
         let e = &c["expect"];
-        let mut bad = Vec::new();
+        let mut bad = match dry {
+            true => unsaid(&other, &d),
+            false => unsaid(&d, &other),
+        };
+        told += dropped(&snap.to_string(), &settings, &credited, &mut bad);
         let log = expected(&json!({"log": d.log, "actions": actions})).join("\n");
         if let Some(x) = e.get("exit") {
             if x != &json!(d.exit) {
@@ -993,6 +1083,10 @@ fn run_suite(name: &str) {
             ));
         }
     }
+    assert!(
+        name != "refresh" || told > 0,
+        "no case drops a refresh that is in the start order"
+    );
     assert!(
         failures.is_empty(),
         "{name}: {} failed\n{}",
@@ -1485,8 +1579,8 @@ fn an_unread_issue_leaves_the_reason_of_a_refresh_as_it_is() {
 #[test]
 fn every_logged_hold_of_the_fixtures_has_a_code() {
     const WITHOUT: &[&str] = &[
-        // Rule 5a, a refine of a park: it starts no cycle.
-        "not refined",
+        // The label's own hold: its line says what it is, and no code does.
+        "it carries tehas:refine",
         // Rule 5, the answers of a planning session: a turn, not a start.
         "the millwright's answer runs no turn",
         "the millwright saved the question after another account did",
@@ -1543,14 +1637,6 @@ fn an_owed_outage_retry_with_an_unreadable_edit_history_is_held_and_the_poll_dec
     );
 }
 
-/// #7 is owed a refine, and its body edit history could not be read.
-#[test]
-fn an_owed_refine_whose_edit_history_could_not_be_read_is_held_and_the_poll_decides_the_rest() {
-    held_and_the_rest_decided(
-        "an issue owed a refine whose edit history could not be read is held and the poll decides the rest",
-    );
-}
-
 /// #7 is labelled to plan by alice, and its body edit history could not be
 /// read.
 #[test]
@@ -1567,7 +1653,7 @@ fn an_issue_to_plan_with_an_unreadable_edit_history_is_held_and_the_poll_decides
 #[test]
 fn a_turn_that_waits_never_ends_the_decision_of_any_fixture() {
     let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
-    let (mut first, mut next, mut refine) = (0, 0, 0);
+    let (mut first, mut next) = (0, 0);
     let mut bad = Vec::new();
     for file in fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
         if file.extension().is_none_or(|x| x != "json") {
@@ -1593,18 +1679,13 @@ fn a_turn_that_waits_never_ends_the_decision_of_any_fixture() {
             let n = &turn["plan_turn"];
             snap["ready"] = json!([{"number": 88, "labels": [{"name": GRANTING[0]}]}]);
             snap["issues"]["88"] = json!({"events": [ready_event("alice", None)],
-                "edit": {"lastEditedAt": null, "editor": null, "body": "", "rawBody": ""},
+                "edit": {"lastEditedAt": null, "editor": null, "body": SPEC_BODY, "rawBody": SPEC_BODY},
                 "work": {"number": 88, "state": "open", "body": "", "rawBody": "", "attachments": []},
                 "prs": [], "comments": {"failed": true}, "park": null, "approval": null,
                 "current": null, "refresh_said": ""});
             let mut none = snap.clone();
             let mut locks = Map::new();
-            for (list, key) in [
-                ("plans", "number"),
-                ("refines", "number"),
-                ("asking", "number"),
-                ("refines_owed", "issue"),
-            ] {
+            for (list, key) in [("plans", "number"), ("asking", "number")] {
                 for x in snap[list].as_array().into_iter().flatten() {
                     locks.insert(x[key].to_string(), json!("T"));
                 }
@@ -1620,18 +1701,14 @@ fn a_turn_that_waits_never_ends_the_decision_of_any_fixture() {
             if begun.is_some() || !d.picked.contains(&88) || !d.log.contains(&line) {
                 bad.push(format!("{} {}: {:?}", file.display(), c["case"], d.log));
             }
-            match (turn["kind"].as_str(), turn["auto"].as_str()) {
-                (Some("next"), _) => next += 1,
-                (_, Some(_)) => refine += 1,
+            match turn["kind"].as_str() {
+                Some("next") => next += 1,
                 _ => first += 1,
             }
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-    assert!(
-        first > 0 && next > 0 && refine > 0,
-        "{first} first turns, {next} answers, {refine} refines"
-    );
+    assert!(first > 0 && next > 0, "{first} first turns, {next} answers");
     let rules = include_str!("../src/decide/plan.rs").to_owned()
         + include_str!("../src/decide/retry.rs")
         + include_str!("../src/decide.rs");

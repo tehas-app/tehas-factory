@@ -31,7 +31,7 @@ fn issue7(
 ) -> tehas_ports::fake::World {
     let world = tehas_ports::fake::World::new();
     world.ticket(7, |t| {
-        let t = t.title("Seven").text("Words.");
+        let t = t.title("Seven").text(common::WORDS);
         let t = if closed {
             t.closed(tehas_ports::CloseReason::NotPlanned)
         } else {

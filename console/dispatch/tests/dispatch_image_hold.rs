@@ -14,7 +14,7 @@ fn two_ready(name: &str) -> (common::World, tehas_adapter_api::serve::Served) {
     let (ready, asked) = ready_credit(&site);
     let ticket = |n: u64, t: tehas_ports::fake::TicketSpec| {
         t.title(&format!("Issue {n}"))
-            .text("Words.")
+            .text(common::WORDS)
             .mark(ready.clone())
             .seeded(asked.clone())
     };

@@ -1,4 +1,4 @@
-//! The sha256 of bytes as tehas writes it: 64 lower-case hex digits.
+//! The sums of bytes as tehas writes them, in lower-case hex digits.
 
 use sha2::{Digest, Sha256};
 
@@ -7,6 +7,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The SHA-1 of bytes, which git ends its files with. None for bytes made to collide.
+pub fn sha1_hex(bytes: &[u8]) -> Option<String> {
+    let mut hasher = sha1dc::Hasher::default();
+    hasher.update(bytes);
+    hasher.finalize().map(|digest| format!("{digest:x}")).ok()
 }
 
 /// The sha256 of what a reader holds, streamed in pieces: the bytes are

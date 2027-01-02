@@ -107,6 +107,10 @@ PI_ENSEMBLE_VERIFY_CONCURRENCY=1
 -e
 PI_ENSEMBLE_SPAWN_TIMEOUT_MS=7200000
 -e
+PI_ENSEMBLE_LEAN_DIRECT_LAND=1
+-e
+PI_ENSEMBLE_LEAN_MERGE=never
+-e
 PI_ENSEMBLE_CYCLE_DEADLINE=@MS@
 --add-host=models:192.0.2.9
 --network
@@ -127,8 +131,10 @@ no_proxy=localhost,127.0.0.1
 NODE_USE_ENV_PROXY=1
 tehas/pi-rukas:uid@UID@
 /opt/pi-rukas/bin/pi-rukas-headless
-work-classic
+work-lean
 7
 --timeout
 360
 --json
+--base
+main

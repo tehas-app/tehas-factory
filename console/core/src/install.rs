@@ -4,8 +4,9 @@
 //! place of the detection. check-product and a cycle run the script of the
 //! steps in the sandbox, at the root of their clone, before the gate.
 
+use crate::git_call;
 use std::collections::HashSet;
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// The seconds an install may take, in a cycle and in check-product: a cold
 /// package cache on a slow link.
@@ -56,6 +57,32 @@ const KINDS: &[&[(&str, &str, &str)]] = &[
     &[("Gemfile.lock", "bundle", "bundle install")],
     &[("composer.lock", "composer", "composer install")],
 ];
+
+/// The files those installs and the builds of the same ecosystems start from.
+const MANIFESTS: [&str; 8] = [
+    "package.json",
+    "bunfig.toml",
+    "npm-shrinkwrap.json",
+    "Cargo.toml",
+    "pyproject.toml",
+    "go.mod",
+    "Gemfile",
+    "composer.json",
+];
+
+/// Whether a file of this name, in any case, says what an install fetches or
+/// runs: a lockfile an install is made for, or a manifest.
+pub fn decides(name: &str) -> bool {
+    // pip's lists are named as a project likes: requirements-dev.txt.
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("requirements") && lower.ends_with(".txt") {
+        return true;
+    }
+    let locks = KINDS.iter().flat_map(|kind| kind.iter().map(|k| k.0));
+    locks
+        .chain(MANIFESTS)
+        .any(|known| known.eq_ignore_ascii_case(name))
+}
 
 /// Directories whose lockfiles are another project's, not the product's.
 const NOT_OURS: &[&str] = &["node_modules", "vendor", "target"];
@@ -116,17 +143,8 @@ pub fn named(text: &str) -> Option<Step> {
 }
 
 fn git_out(repo: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .args(["-k", "10", "60", "git", "-C"])
-        .arg(repo)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let ran = git_call::run(repo.as_ref(), args, Duration::from_secs(60));
+    ran.ok().then_some(ran.out)
 }
 
 /// The steps of <rev> in <repo>: what .pi/install-cmd names, or else what the

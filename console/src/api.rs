@@ -134,12 +134,17 @@ fn project_of(answer: Option<&J>) -> J {
 fn features() -> Vec<&'static str> {
     let mut words = FEATURES.to_vec();
     words.extend(tehas_core::features::shipped());
-    // Words only: no flag names it and no setting turns it on. With
-    // an upstream named the load needs no GitHub App and reads the
-    // TEHAS_BOT_LOGIN line the factory's manager writes.
-    words.push("adapter-upstream-login");
-    // tehas plugin take, by which industry knows it can hand a plugin over.
-    words.push("plugin-take");
+    // Words only: no flag names them and no setting turns them on. With an
+    // upstream named the load needs no GitHub App and reads the
+    // TEHAS_BOT_LOGIN line the factory's manager writes; by plugin-take
+    // industry knows it can hand a plugin over. They closed the lists of 2.1
+    // and 2.3, and words are only added at the end: what ships later comes
+    // after them.
+    let at = words
+        .iter()
+        .position(|w| *w == "adapter-upstream")
+        .map_or(words.len(), |i| i + 1);
+    words.splice(at..at, ["adapter-upstream-login", "plugin-take"]);
     words
 }
 
@@ -306,7 +311,7 @@ mod tests {
             r#"{"api":1,"tehas":"v1.2.3","commit":null,"repo":"acme/widget","features":["status","#
         ));
         assert!(printed.ends_with(
-            r#""disk","state-check","finish","status-versions","state-copy","state-load","freeze","host-bridge","cycle-writes","settings-rules","start-order","host-message","refresh-pr","host-start","flags","status-previews","wake","start-reasons","blockers","answer","question","cycle-ids","questions","events","config-set","plugins","adapter","adapter-upstream","adapter-upstream-login","plugin-take"],"flags":{"plugins":false,"other":true},"millwright":"mill","poll":{"z":1,"a":2},"store":"0123456789abcdef0123456789abcdef","project":{"recorded":true}}"#
+            r#""disk","state-check","finish","status-versions","state-copy","state-load","freeze","host-bridge","cycle-writes","settings-rules","start-order","host-message","refresh-pr","host-start","flags","status-previews","wake","start-reasons","blockers","answer","question","cycle-ids","questions","events","config-set","plugins","adapter","adapter-upstream","adapter-upstream-login","plugin-take","lean","read-interface"],"flags":{"plugins":false,"other":true},"millwright":"mill","poll":{"z":1,"a":2},"store":"0123456789abcdef0123456789abcdef","project":{"recorded":true}}"#
         ));
     }
 
@@ -336,7 +341,7 @@ mod tests {
     fn features_starts_with_the_words_of_the_last_tag_that_pinned_them() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = tehas_core::testing::git()
                 .arg("-C")
                 .arg(root)
                 .args(args)

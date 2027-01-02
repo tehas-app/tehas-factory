@@ -17,7 +17,17 @@ run.
 
 Usage:
   tehas dispatch               one poll
-  tehas dispatch --dry-run     say what a poll would do, change nothing
+  tehas dispatch --dry-run     one poll that writes nothing to the code host
+                               and starts nothing: a line with "would" names
+                               each act that the poll decides, and one with
+                               "may" what an act can write whose outcome is
+                               read later. It cannot know what the code host
+                               refuses, the words of an answer that a
+                               planning turn or a finish has yet to give,
+                               which issues the status run would label as
+                               shipped, nor what holds a start only
+                               once it is made: a plugin's gate, the sandbox
+                               image, systemd or the code index
   tehas dispatch --once        one poll, and the command exits: the single
                                pass under the name a release's control run
                                asks the dispatcher by, for every rule the
@@ -138,8 +148,8 @@ Rules, in order:
      slice's room hold a refresh; the cap of rule 3 does not: its pull request
      is open already, and the start takes tehas:awaiting-merge off, and
      tehas:question off too. A refresh of a handed-off issue is a restart:
-     tehas cycle passes --restart, which takes needs-human-attention off, and
-     the refresh's own end labels the issue.
+     the cycle takes needs-human-attention off before its runner, and the
+     refresh's own end labels the issue.
   5. A reply on a planning question runs the next turn of that session: the
      number of an option names it, other words are the answer as they are.
      The millwright's marked reply counts only when no
@@ -148,8 +158,8 @@ Rules, in order:
      never for two turns in a row and never as the way out; its reply
      starts with <!-- tehas:millwright issue=<n> action=answer -->.
      Otherwise its reply is said once. An issue
-     whose tehas:plan or tehas:refine label was applied by an
-     allowed account starts a session, a parked one included: as with
+     whose tehas:plan label was applied by an allowed account starts a
+     session, a parked one included: as with
      tehas:ready, tehas:question is no bar to asking for a session, and the
      start takes it off. tehas:planning and tehas:running are, and so is a
      turn running on record (plan-begin refuses it). Neither waits
@@ -157,9 +167,12 @@ Rules, in order:
      rule 3 or the slice's room: a planning turn opens no pull request. A
      slice that cannot be used holds them too, before a label or a comment
      is spent: a turn's container would not start.
-  5a. A cycle that parked as underspecified or too-large is refined once
-     without a label, on the word of the account that started it
-     (park-show --refine), unless a person has acted on the issue since.
+  5a. An open issue that carries tehas:refine is told once that the label
+     starts nothing. While the label is on, no cycle starts there by
+     tehas:ready, tehas:blocked or tehas start, and none is started again
+     after an outage. An open session that is not one of tehas:plan ends
+     once its running turn is over. A cycle that parked as underspecified
+     or too-large waits for a person.
   6. An issue is eligible only if its tehas:ready label was applied by an
      account in TEHAS_ALLOWED_LABELERS. It never names the bot: every poll
      reads its own login and stops when it is listed. An issue with an open
@@ -168,8 +181,8 @@ Rules, in order:
      while the adapter says the number is an open issue: a closed issue and a pull
      request start nothing, whatever label they carry. Nothing else the issue
      carries holds it back: tehas's labels of an earlier outcome go with
-     the start. needs-human-attention stays: the cycle passes --restart,
-     and pi-rukas takes it off. Every start takes tehas:ready off, so a label that is there was
+     the start. needs-human-attention is no bar either: the start that
+     answers it takes it off, the cycle before its runner. Every start takes tehas:ready off, so a label that is there was
      applied after the last start. An issue that an open pull request
      closes is work already done: the poll takes
      tehas:ready off and says so once on the issue, and the wait line names
@@ -226,9 +239,9 @@ Rules, in order:
      its latest event applies it and is by an allowed account or the
      millwright.
      A running cycle is never stopped to make room.
-  8. After the rules, a poll that is not paused, dry or failed runs the finish
+  8. After the rules, a poll that is not paused or failed runs the finish
      step (no slot, no agent, no cycle) for at most three open issues that
-     carry tehas:finish. The asker is who applied it last: an allowed account,
+     carry tehas:finish. A dry poll says which finish it would run. The asker is who applied it last: an allowed account,
      or the millwright when a person approved a cycle of the issue and the
      text is the text they approved. Anyone else is ignored and the label
      stays. The ask is
@@ -316,8 +329,8 @@ else is a start that did not happen.
 A real poll that gets as far as rule 3 writes $TEHAS_HOME/live/dispatch.json:
 what holds cycles back, if anything, and the slice's numbers. Once the model
 endpoint has been settled it also names the subagent provider's endpoint, as
-"endpoint": "main" or "backup": the one word the mesh read asks for, never
-an address, because live/ is public. tehasbot
+"endpoint": "main" or "backup": one word, never an address, because
+live/ is public. tehasbot
 health copies it for tehas status. A hold is logged once, when its reason
 changes, and "released" once when it ends; a dry run prints it every time.
 Every real poll that gets past the bot's login, a paused one too, writes

@@ -116,7 +116,7 @@ fn read_seen(path: &Path, before: &Metadata, bound: u64) -> Result<(Vec<u8>, Met
 
 /// `path` open for reading, itself and not what a link there names, and with no
 /// wait for a writer where it is a pipe.
-fn open_plain(path: &Path) -> io::Result<File> {
+pub fn open_plain(path: &Path) -> io::Result<File> {
     open_flags(path, OFlags::NOFOLLOW | OFlags::NONBLOCK)
 }
 
@@ -274,7 +274,7 @@ fn predictable(path: &Path) -> io::Result<PathBuf> {
 /// rule of the flags' own `owned_regular`, so a name planted under one of them
 /// is never taken away. `id -u`, as the console's account module asks: core
 /// keeps no dependency for the number, and AGENTS.md allows no `unsafe`.
-fn own_uid() -> Option<u32> {
+pub(crate) fn own_uid() -> Option<u32> {
     static UID: OnceLock<Option<u32>> = OnceLock::new();
     *UID.get_or_init(|| {
         let out = Command::new("id")
@@ -316,7 +316,21 @@ fn temp_name(path: &Path, seed: u64) -> PathBuf {
 /// parent directory, best-effort. Whatever fails, the temporary file is
 /// removed and the error returned.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32, temp: &Temp) -> io::Result<()> {
+    write_atomic_if(path, bytes, mode, temp, || Ok(()))
+}
+
+/// [`write_atomic`], where `may` has the last word: it is asked when the
+/// temporary file is whole, and an error of it leaves `path` as it is.
+pub fn write_atomic_if(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    temp: &Temp,
+    may: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let (tmp, mut f) = temp_path(path, temp, mode)?;
+    #[cfg(test)]
+    in_progress::look(&tmp);
     let mut done = f
         .write_all(bytes)
         .and_then(|()| f.flush())
@@ -324,6 +338,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32, temp: &Temp) -> io::Re
     // A file made by create_new has the mode asked for masked by the umask,
     // which a service may widen.
     done = done.and(fs::set_permissions(&tmp, Permissions::from_mode(mode)));
+    done = done.and_then(|()| may());
+    #[cfg(test)]
+    in_progress::look(&tmp);
     done = done.and_then(|()| fs::rename(&tmp, path));
     if let Err(e) = done {
         let _ = fs::remove_file(&tmp);
@@ -357,6 +374,34 @@ pub fn fresh(
         }
     }
     Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// A test's look at the file in progress of [`write_atomic`] while the write
+/// stands still: as it is made, and just before it takes its name. A removal
+/// of the list of read keys stands still for one too, at the list's own path.
+#[cfg(test)]
+pub(crate) mod in_progress {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Look = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        static LOOK: RefCell<Option<Look>> = const { RefCell::new(None) };
+    }
+
+    /// `look` is called for each write of this thread from now on.
+    pub(crate) fn watch(look: impl FnMut(&Path) + 'static) {
+        LOOK.set(Some(Box::new(look)));
+    }
+
+    pub(crate) fn look(tmp: &Path) {
+        // Out of its place meanwhile: what a look does is not looked at.
+        if let Some(mut now) = LOOK.take() {
+            now(tmp);
+            LOOK.set(Some(now));
+        }
+    }
 }
 
 // SQLite names a database's side files by appending to its name.

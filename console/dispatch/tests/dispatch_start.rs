@@ -161,7 +161,7 @@ fn the_issue_is_read_again_before_it_is_parked_and_a_failed_read_ends_the_poll()
     // starts on this road.
     let site = tehas_ports::fake::World::new().ticket(9, |t| {
         t.title("Nine")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(Mark::State(State::Running))
             .closed(CloseReason::Done)
     });

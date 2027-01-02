@@ -197,7 +197,7 @@ fn the_push_checks_container_is_given_no_image_and_not_the_variable() {
     let w = many("images-push-check");
     let pre = w.preflight_args();
     assert_eq!(
-        security_of(&pre, "-v"),
+        w.of_the_clone(security_of(&pre, "-v")),
         vec![
             format!("{}:{}", w.ws.display(), w.inside.display()),
             format!(
@@ -420,7 +420,7 @@ fn an_issue_by_someone_outside_the_repository_is_given_no_image_and_nothing_is_f
     );
     has(
         &cycle_line(&w),
-        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-lean 7 --timeout 360 --json --base main"),
     );
 }
 
@@ -519,7 +519,7 @@ fn an_image_over_what_is_left_of_the_limit_is_left_out_and_the_cycle_starts() {
     );
     has(
         &cycle_line(&w),
-        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-lean 7 --timeout 360 --json --base main"),
     );
 }
 
@@ -573,7 +573,7 @@ fn an_image_of_a_private_repository_that_cannot_be_fetched_is_left_out_and_the_c
     has(&w.notes(), &format!("- {A}/2222: {why}"));
     has(
         &cycle_line(&w),
-        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-lean 7 --timeout 360 --json --base main"),
     );
 }
 
@@ -626,7 +626,7 @@ fn a_comment_that_cannot_be_posted_does_not_stop_the_cycle() {
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
         &cycle_line(&w),
-        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-lean 7 --timeout 360 --json --base main"),
     );
     w.denied_nothing();
 }
@@ -672,6 +672,6 @@ fn an_instance_that_still_sets_describe_loads_and_nothing_is_described() {
     assert_eq!(r.rc, 2, "{}", r.out);
     has(&r.out, "TEHAS_WORK_DESCRIBE is no longer read");
     assert!(!w.imgs.join("images.md").exists());
-    lacks(&w.calls("curl"), "chat/completions");
+    lacks(&w.calls("curl-config"), "chat/completions");
     assert_eq!(w.manifest(".described"), "null");
 }

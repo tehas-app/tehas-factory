@@ -9,11 +9,9 @@ mod common;
 use common::root;
 use regex::bytes::Regex;
 use std::fs;
-use std::process::Command;
-use tehas_core::testing::GIT_BIN;
 
 /// Where the old name stays, and why. A path ending in `/` is a directory.
-const KEPT: [(&str, &str); 10] = [
+const KEPT: [(&str, &str); 11] = [
     (
         "docs/plans/",
         "records of what was true when they were written",
@@ -38,6 +36,10 @@ const KEPT: [(&str, &str); 10] = [
     ("host/docs/tools-update.md", "the line tehas update says"),
     ("console/core/src/release.rs", "the one rule that knows it"),
     (
+        "test/lib.sh",
+        "the copy on the machine a test runs on may be a clone of it",
+    ),
+    (
         "test/fixtures/install-0.30/versions.env",
         "what a 0.30.x release left on a host",
     ),
@@ -53,7 +55,7 @@ fn kept(path: &str) -> bool {
 }
 
 fn tracked() -> Vec<String> {
-    let out = Command::new(GIT_BIN)
+    let out = tehas_core::testing::git()
         .arg("-C")
         .arg(root())
         .arg("ls-files")

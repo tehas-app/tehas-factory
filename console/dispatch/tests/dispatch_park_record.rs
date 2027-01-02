@@ -15,7 +15,7 @@ use common::{
 use std::fs;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use tehas_core::testing::{copy_exe, write_exe};
+use tehas_core::testing::write_exe;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{At, CloseReason, Mark, State};
 
@@ -92,7 +92,7 @@ fn park_site_extra(
     world.ticket(7, |t| {
         let t = t
             .title("Faster search")
-            .text("Make it fast.")
+            .text(&common::with_spec("Make it fast."))
             .mark(Mark::State(State::Question))
             .mark(Mark::State(State::NeedsPerson))
             .note(
@@ -272,7 +272,7 @@ fn when_the_issue_cannot_be_marked_the_tick_stays_and_the_next_poll_starts_the_r
 }
 
 #[test]
-fn a_start_whose_question_cannot_be_taken_off_the_record_starts_nothing_and_its_tick_and_question_stay(
+fn a_question_that_cannot_be_taken_off_the_record_behind_the_claim_is_a_warning_and_the_cycle_starts_once(
 ) {
     let world = park_site();
     let (w, served) = host(&world, "record-withdraw-refused");
@@ -284,22 +284,17 @@ fn a_start_whose_question_cannot_be_taken_off_the_record_starts_nothing_and_its_
     );
     let r = w.poll();
     drop(served);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "ERROR: #7: the question of its park could not be taken off the record (busy), not starting a cycle");
-    assert_eq!(started(&w), "");
-    assert_eq!(w.marks(Some(7)), 0);
-    assert_eq!(w.park_q(7), "4001");
-    assert_eq!(row(&w, &["approval-current", "7"], ".approval"), "null");
-    assert!(
-        patched_of(&world, 7).is_empty(),
-        "the issue text was edited"
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "WARN: #7: the question of its park could not be taken off the record (busy)",
     );
+    assert_eq!(started(&w), "7");
     no_pinned_tool_ran(&w);
 }
 
 #[test]
-fn a_withdraw_that_timed_out_after_it_was_done_puts_the_question_back_and_the_next_poll_starts_the_retry(
-) {
+fn a_withdraw_that_timed_out_after_it_was_done_is_done_and_the_retry_starts_once() {
     let world = park_site();
     let (w, served) = host(&world, "record-withdraw-timeout");
     record_park(&w);
@@ -309,24 +304,20 @@ fn a_withdraw_that_timed_out_after_it_was_done_puts_the_question_back_and_the_ne
     write_exe(
         &bin,
         format!(
-            "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >>'{calls}'\nif [ \"${{1:-}}\" = question-answered ]; then\n  '{s}' \"$@\" >/dev/null 2>&1; exit 124\nfi\nexec '{s}' \"$@\"\n",
+            "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >>'{calls}'\nif [ \"${{1:-}}\" = question-answered ] && [ ! -e '{once}' ]; then\n  : >'{once}'; '{s}' \"$@\" >/dev/null 2>&1; exit 124\nfi\nexec '{s}' \"$@\"\n",
+            once = w.t().join("once").display(),
             calls = w.t().join("calls/store").display(),
             s = store.display()
         ),
     )
     .unwrap();
     let r = w.poll();
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "could not be taken off the record (timeout)");
-    assert_eq!(started(&w), "");
-    assert_eq!(w.park_q(7), "4001");
-    fs::remove_file(&bin).unwrap();
-    w.clear_calls();
-    copy_exe(&store, &bin).unwrap();
-    let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
+    // Asked again, the store does not know the question any more.
+    lacks(&r.out, "could not be taken off the record");
     assert_eq!(started(&w), "7");
+    assert_eq!(w.park_q(7), "none");
 }
 
 #[test]
@@ -441,7 +432,7 @@ fn unrecorded_site() -> tehas_ports::fake::World {
     let world = tehas_ports::fake::World::new();
     world.ticket(9, |t| {
         t.title("Nine")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(Mark::State(State::Question))
             .mark(Mark::State(State::NeedsPerson))
             .note(
@@ -618,7 +609,7 @@ fn swapped() -> String {
 fn swapped_world(words: &str) -> tehas_ports::fake::World {
     tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Faster search")
-            .text("Make it fast.")
+            .text(&common::with_spec("Make it fast."))
             .mark(Mark::State(State::Question))
             .mark(Mark::State(State::NeedsPerson))
             .note(4001, "tehas-bot", At::new(now() - 60), &swapped())

@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
+use tehas_core::home::{Home, Live};
 use tehas_cycle::end_failed::Failure;
 use tehas_ports::fake::{
     BlueprintsOp, Clock, FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld,
@@ -898,17 +899,42 @@ fn and_in_the_comment_that_is_used_when_the_question_cannot_be_posted() {
 }
 
 #[test]
-fn a_78_on_a_classic_start_stays_a_stopped_cycle_with_its_approval_on_record() {
-    let mut w = World::new("park-78-classic");
-    w.fx("rc", "78\n");
-    from_unit(&mut w, "approved", NEW_YEAR, &[]);
-    let world = plain_world("feature/issue-7-a");
-    let (_served, _site) = serve(&mut w, &world);
-    w.run7();
-    let said = dump(&world);
-    has(&said, "stopped without a pull request");
-    lacks(&said, "tehas:lean");
-    assert_eq!(approval(&w)["current"]["by"], "alice");
+fn a_lean_start_tehas_work_refused_is_parked_with_what_to_do_and_its_approval_goes() {
+    let mut w = World::new("park-lean");
+    lean_refused(&mut w);
+    let (r, said) = w.run_on(&plain_world("feature/issue-7-a"));
+    assert_eq!(r.rc, 0);
+    has(&said, "Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit 78), and nothing of it ran. The log names what the image lacks. Rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again;");
+    World::parked(&said);
+    assert!(!said.contains("classic"), "{said}");
+    // One line names the refusal, and no warning of a missing result.
+    has(&r.out, "#7: tehas work refused the start before its runner ran (exit 78): the sandbox image cannot run lean as this start asks");
+    lacks(
+        &r.out,
+        "holds nothing, so its step is read from its run log",
+    );
+    let live: Value =
+        serde_json::from_str(&fs::read_to_string(Home::new(&w.home).live(Live::Running)).unwrap())
+            .unwrap();
+    assert_eq!(
+        live["last"]["statusText"],
+        "the sandbox image cannot run lean as this start asks"
+    );
+    has(&said, "- retry-text: Retry with the issue text only");
+    lacks(&said, "stopped without a pull request");
+    lacks(&said, "mark Act(Approve)");
+    assert_eq!(w.park()["reason"], "lean-refused");
+    let a = approval(&w);
+    assert_eq!(
+        json!([a["approval"], a["current"], a["rests_on"]]),
+        json!([null, null, null])
+    );
+    let h = w.history0();
+    assert_eq!(
+        json!([h["rc"], h["how"], h["by"]]),
+        json!([78, "approved", "alice"])
+    );
+    assert_eq!(w.park()["automatic"], false);
 }
 
 #[test]

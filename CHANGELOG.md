@@ -19,6 +19,736 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+### Changes
+
+- On pi-rukas 1.0, a lean run that read no `pi-spec v1` block, that stopped on the repository's `.pi/work.json`, or whose direct attempt kept no change (`direct-empty`) now parks with tehas's own words for that end: what happened, and what a person can do about it. The park no longer points to a lean comment that does not exist, and lean's rules show once (#3548).
+- A lean start needs a sandbox image of pi-rukas 2.2.0 or later. On an older
+  image, or one whose version cannot be read, the start is refused and parked
+  as a lean start the image cannot run, and the park names 2.2.0 (#3549).
+- Under `TEHAS_DRIVER=lean`, an issue where lean stops before any model call (the repository's `.pi/work.json` cannot run lean, or lean read no `pi-spec v1` block) now parks with the reason for what lean refused, in tehas's fixed words, and waits for a person. Nothing starts on classic in lean's place, and the park asks its usual retry question. A `setup`, `no-spec` or `direct-empty` end reads the same whether the host's default chose lean or a `tehas:lean` label did. (#3551)
+- The lean driver ships in this release and is on. `tehas api --json` lists `lean` in `features` and shows `lean` on in `flags`, and `TEHAS_DRIVER=lean` and `TEHAS_LEAN=on` load. A line of `TEHAS_LEAN=off` in the instance stops every command with 78 and says to take the line out or set it to on. (#3552)
+- A cycle needs a sandbox image of pi-rukas 2.2.0 or later, with lean as its only
+  driver; on an older one the start is refused and parked, and the park names
+  2.2.0 (#5337).
+- A refresh that lean finishes leaves its pull request waiting for a merge,
+  and says that lean merged the branch into it, ran its checks and did not
+  review it again (#5337).
+- `tehas work` gives lean `PI_ENSEMBLE_LEAN_DIRECT_LAND=1`: a run that its
+  review and its gate certify leaves a pull request that is ready and waits
+  for a person in `tehas:awaiting-merge`, where it was a draft before. Lean
+  merges only where the repository's `.pi/work.json` says `"autoMerge": true`:
+  anywhere else `tehas work` gives it `PI_ENSEMBLE_LEAN_MERGE=never` (#5337).
+- A lean pull request whose checks passed and that GitHub holds for what its
+  branch's protection asks for, such as an approval or a check that has not
+  reported, waits in `tehas:awaiting-merge` (#5337).
+- What a plugin keeps for itself on the host belongs to its name and its repository's address together. A plugin of the same name from another repository starts with nothing. `tehas plugin remove` says that this data goes, and asks the plugins' operator to delete it; where it cannot be deleted yet the command says so, and each `tehas update` asks again. On a host where no operator ever ran it says nothing of it. `tehas plugin disable` and a move to another version keep it. No release carries the operator yet (#5711).
+- The written schema of a plugin's manifest is stricter, and the host is as before: the schema refuses more of what the host refused already. That is an origin that is an IP address, has a label over 63 characters or has one that starts with a digit, a `/` or a space in `adapter.credential`, an origin's id off its grammar, a line break in a label or in `solid`, and schedule asks that do not fit each other. It takes a container host named twice, an adapter's empty `actions`, `skills`, `hooks` or `view_wasm`, and a pre-release or build part in `adapter.world`, as the host does. The manual names some of the rules that the schema cannot state, and `tehas plugin check` holds all of them (#5801).
+- `tehas read-key make`, `list` and `remove` make and take out the keys of the read interface, which answers programs that read a factory with plain JSON over HTTPS. A key has named rights (`status`, `events`, `runs`, `logs`) and an end date, 90 days ahead when not given and at most 365. It is shown once and only its hash is kept. The keys of the MCP server are not touched (#5937).
+- A key that was taken out never works again, also when an older `~/tehas/read/keys.json` is put back alone: `~/tehas/read-log/keys.log` decides. When that log is missing, damaged or cut, no key is good, and `tehas read-key list` and the health run say so with the command to use. They also say when the list is gone, or lacks a key that was never taken out and that an older list would open again (#5937).
+- The mask hides a key of the read interface (`tehasr_...`) that stands in a log (#5937).
+- `tehas read-cert show`, `make` and `switch --to <pin>` make, show and renew
+  the certificate of the read interface. The factory
+  makes the private key itself. It stays in `~/tehas/read`, which `tehas state
+  pack` leaves at home. With the interface on, the health file warns before the
+  certificate ends (#5938).
+- The read interface gets its server. `tehas-read.service` runs `tehasbot read serve`: a part on the host that has port 8083 and copies bytes, and a container without a network that answers. The unit and its program `tehas-read` are installed beside the MCP server's and stay stopped: the setting `TEHAS_READ_SERVER` is off until you set it to `on`. An update starts the unit again only where it runs (#5939).
+- The server of the read interface does not start when a file that the mask takes secrets from is there and cannot be read, or when `TEHAS_PLUGIN_GATE_ADDR` names port 8083: the plugins' gate keeps that port (#5939).
+- `tehas update --to` a version without the read interface stops and disables `tehas-read.service` first, so no port stays open that the older version does not know, and takes the unit out of the follow-ups that an unfinished update left. Where systemd gives no answer it installs nothing when the server was ever started, and never while a server still listens outside the unit, as one in a shell does (#5939).
+- The read server makes its first certificate itself when it starts and there is none, and prints its pin. A new factory starts with no key and refuses every request until `tehas read-key make` (#5939).
+- The read server keeps its port shut, or closes it within about a minute, when the state of the interface may be an old one, as after a restore, or when its keys cannot be trusted. It says what to do and ends with 78. After a stop of more than an hour it wants `tehas read confirm`. It waits for a clock that the system does not call synchronised. When another folder is put in the place of one that its container has, it closes the port, ends with 1 and is started again with the new one. It does so too when another command holds the lock of the keys too long and more than the end of a key waits to be written down. What stands wrong is said once in the journal, and again when it changes (#5939).
+- `tehas read confirm` works: it says that this machine was only switched off, writes the time anew and prints what it confirms, also that the certificate has ended and one that waits for its switch. It refuses while a step after a restore is visibly not done, and when `~/tehas/read` is another folder, or has changed, since it was looked at (#5939).
+- The read interface answers for the runs of the last 30 days: `/v1/runs` lists them with the filters and the paging of the MCP tool `factory_sessions`, and `/v1/runs/{id}` gives one run as `factory_session` does. A key needs the right `runs` (#5940).
+- The MCP tools `factory_sessions` and `factory_session` no longer pass over a fault of the snapshot in silence. A list whose reading broke off is an error and no longer the part that was read. A record that is no run, or says no time that it started at, is counted in `leftOut`, and one that is asked for by its id is an error that names it and no longer said not to exist. What is left out between two pages is counted once (#5940).
+- A cycle merges its pull request only where the repository asks for it, with
+  `"autoMerge": true` in `.pi/work.json`, and the factory allows it, with the
+  new setting `TEHAS_CYCLE_MERGE=on`. It is off by default. The host refuses
+  any other merge of a cycle before it is sent, and `gh pr merge` says which
+  of the two is missing (#5945).
+- A cycle merges only a pull request that it or an earlier attempt on its
+  issue opened, or the one it continues, from its issue's own branch and into
+  the branch it started from (#5945).
+- `tehas status` says where cycles may merge (#5945).
+- An update to 2.4 stops before it switches or builds anything when
+  `PI_RUKAS_FOLLOW` in `instance.env` names a commit or a branch of pi-rukas
+  older than v2.2.0, or one whose version cannot be read. It names the setting,
+  the oldest version that works and what to write instead. Before, the image
+  build ended with `Unknown flag: --in-place` (#5952).
+- `sandbox/build.sh` of an instance that follows a branch ends with 78, where
+  it ended with 1, when the repository gives no answer for that branch, and
+  `tehas update --check` then ends with 78 as well (#5952).
+- The build of the sandbox base names the prompt file that is missing or
+  empty, and looks at each one lean uses (#5952).
+- The analytics keep the start, the end and the seconds of each step of a lean
+  cycle, which were empty (tehas-app/tehas-factory#5980).
+- `.tehas/features.toml` records the features of tehas with their states, and a job checks on every pull request that the generated files are the ones the jigs write (#5989).
+- `tehas:refine` starts nothing. The labels `tehas:refine`, `tehas:refined` and `tehas:replaced` stay valid until 3.0: `tehas setup` and `tehas labels` make none of the three, and tehas takes none off. An open issue that carries `tehas:refine` is told so once. While the label is on an issue, no cycle starts there by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider: the comment says so, and what waits starts once a person takes the label off. An answered retry of a park, a refresh and `tehas:finish` go on. A cycle that parks as `underspecified` or `too-large` waits for a person, and its comment says what to do: add acceptance criteria, or split the issue. An open planning session that is not one of `tehas:plan` ends once its running turn is over. One comment on the issue links what it filed, says where its draft is, holds what is on no other comment yet, and names what comes off the issue so that no cycle starts by that end: `tehas:ready`, `tehas:blocked`, and an approval of `tehas start`. What still waits on the issue to go on by itself is given up with that end and named too: the start again after an outage of the model's provider, a refresh that was asked for, the finish of a cycle that failed on the code host's side, and the question of a parked cycle that got no answer. While the running turn of such a session lasts, a poll may give up that start again and that refresh before the end, which the log says and the comment does not. What a person puts on or asks for after the comment stays. A planning question offers no filing as a new issue. An agent session on a person's login may set and take off `tehas:finish` and no other label of tehas's. `tehas:plan` and its "Update this issue" are as they were (tehas-app/tehas-factory#5992).
+- A planning session (`tehas:plan`) keeps its plan to what one cycle can
+  finish. When the request is larger, it says so, proposes the parts and asks
+  which comes first. The plan is then for that part, and lists the others for a
+  person to file (tehas-app/tehas-factory#5993).
+- The workspace no longer holds the two crates kept for the plugin inputs
+  `feed:mesh` and `feed:host`. No release made either feed, and nothing in the
+  factory called the crates. The grant `feed:<name>` and its path
+  `/feed/<name>.json` stay, and the settings `TEHAS_ENERGY`, `TEHAS_ENERGY_URL`
+  and `TEHAS_ENERGY_SOURCE_URL` still load with a warning
+  (tehas-app/tehas-factory#5994).
+- The attachment checker `libexec/attach` reads images alone. Its verb
+  `unpack` and its flags `--files` and `--zips` are gone, and each is now an
+  argument it does not know, exit 64. No command of tehas gave them. The png,
+  jpg, webp and gif images of an issue reach a cycle and a planning session as
+  before, and any other file is left out with its reason
+  (tehas-app/tehas-factory#5995).
+- A comment on an issue approves no start. The setting `TEHAS_COMMENT_APPROVAL` stays valid until 3.0, with any value; it does nothing then, and each load of the settings, so each command, says so once. A start is approved by `tehas:ready` from an account of `TEHAS_ALLOWED_LABELERS`, or by `tehas start <issue>` on the host. Where the setting was on, an issue that waited for a start on a comment does not start after the update: tehas says once on it that it wants `tehas:ready`. A cycle that runs goes on to its end; what would begin again on such an approval without a person, a retry after an outage, a refresh or a finish, does not begin, and tehas says so once on the issue. A finish that tehas or the millwright would begin on such an approval waits for a person: write the comment with your reason that a finish asks for, and within ten minutes put `tehas:finish` on the issue from the same account, as the manual says under "Finishing a stopped cycle". A hold comment goes on holding where the setting was on; where the update cannot tell whether it was, the update says so, and hold comments count until a person settles it, as the manual says under "When the record is missing". `tehas:plan` and its "Update this issue" are as they were (#6010).
+- The pages always ask search engines not to list them. A factory that had `TEHAS_SITE_INDEXING=on` asks them too after the update: every answer of its docs server says `noindex`, `/robots.txt` disallows everything, and `/sitemap.xml` is gone.
+- The site counts no visitors: no page loads a script of another site. `tehas analytics`, the factory's own runs, stays as it is.
+- The settings `TEHAS_SITE_INDEXING`, `TEHAS_SITE_ANALYTICS_SRC`, `TEHAS_SITE_ANALYTICS_NAME` and `TEHAS_SITE_ANALYTICS_COOKIE` stay valid until 3.0, with any value; they do nothing, and each load of the settings, so each command, says so once. `TEHAS_SITE_CONSOLE` stays (#6011).
+- A cycle's end says whose fault it was: `model`, `provider`, `limit`, `platform` or `unknown`, and whether a retry may help. The event `cycle.ended` and the work lines of `tehas history --json` have them as `faultClass` and `retry`, the analytics as `runs.fault_class` and `runs.retry`. Every failed cycle has a word, a handoff or a park only `provider`, and any other end none. A cycle that ran out of a time it was given is `limit`, also when the runner names only the failure kind `timeout`. Runs from before the update have none. It is advice to a reader: what tehas starts again by itself does not change. No cycle gets `platform` yet. The state store goes to schema 39 (tehas-app/tehas-factory#6012).
+- A job runs `mypy --strict` over the Python scripts and shellcheck over the shell scripts on every pull request (#5989).
+- The health file (`live/health.json`, `/health`) says what a run could not read: `checks.unknown` names `output`, `queue`, `cycles`, `demand`, `harness` or `manager` when what stands there is not known to be so. An empty `checks.cycles` beside a `cycles` in that list does not mean that no cycle runs, and the status is then `warn` and no longer `pass`, in `tehas status` and the MCP tool `factory_status` too, which also says `stale` true. The list is empty when everything was read (#5939).
+- `bootstrap.sh root` says when the services of the tehas user cannot use Docker
+  yet, because its user manager ran before the user was in the group `docker`,
+  and names the command that cures it.
+- Two backups of the store in the same second never share a name: the second takes the next one, where it could fail with "cannot make the backup". A `store migrate` that finds the store already migrated by another leaves no copy of the new store under the old schema's name.
+- Two tests of the GitHub check that set variables for the whole process no longer run into each other when they share one.
+- The reader of a plugin's manifest has a fuzz target of its own, `manifest_read`, beside the other 23, and its samples run with the ordinary tests. A manifest reads as before.
+- When two `store migrate` run at once over an empty store, the second no longer
+  says that the store is corrupt. It may still say that the database is busy;
+  the same command then goes through.
+- `store migrate` writes its backup as `<name>.part` and names it once it is
+  whole, so a run that is killed leaves no part of a copy under the name of a
+  backup.
+- Two `store migrate` of an old store at the same moment both end well. The one that waited said that the store was corrupt, though the other had migrated it and it was sound.
+- The dispatcher's check of the model endpoints and the choice between a provider's main and backup endpoint ask through `ModelServer`. The requests, the holds and their words are as before.
+- The ports have a trait for the server the agents' models answer from, `ModelServer`, with an adapter over curl and a fake for tests. The dispatcher and `tehas setup` ask through it.
+- Two names inside the code say what they are: the poll's failed read is `ReadFail`, and what the access check asks is an `AccessSource`. They were named for one code host.
+- The report of a cycle is cut into phases: the notes beside the result, the pull requests, the stops, the cap and the record each have a function of their own. Every report stays the same, byte for byte.
+- The report of a cycle has the words of a start that never ran in a file of its own. No report changes.
+- Tests: the whole report of a cycle is held to its bytes, over the recorded cycles as they are and with one thing changed at a time.
+- The report of a cycle has the sentence on the workspace, and what is tidied, in a file of its own. No report changes.
+- `tehas setup` says why a model endpoint gave no list: curl could not be started, curl cannot read the address, the host is not known, no connection could be made, no answer came in 30 s, the endpoint could not be reached for another reason such as its certificate, the endpoint refused the request and with which status, it answered with something that is no list, or it answered with no models. It says to check the key at 401 and 403, and to check the address at 404 and for an answer that is no list. For an address curl cannot read it says to check the name and password in it too.
+- `tehas setup` shows an endpoint without the name and password in its address, and refuses a model key with a control character in it, such as a line end.
+- An address of a model endpoint may have brackets and braces in it.
+- Tests: the fixtures of a failed read use the words the site's port gives, three shell tests leave a stray `gh` to the harness, which fails their case, and two tests ask for the state folder instead of writing its path.
+- `issue_entry` of the attach crate no longer takes the program name it did not read. Nothing a person sees changes.
+- Only the newest release line gets security fixes, which is 2.3 now. 2.2 gets
+  none any more, although its releases promised them until 2.4.0.
+- `tehas drain` no longer says `drained` when it could not read which cycles run. It says `not drained:` with the reason, `drained: false` with `--json`, and exits 3. `tehas config` does not lower the memory of the containers then (#5939).
+- `tehas drain` asks the state store too, and says `drained` only when no cycle holds its lock and the store has none without an end. The folder of the locks can be gone while a cycle runs. A cycle that was killed keeps the drain at `not drained`, with its number, until its record is ended, by a poll or by `tehas stop <issue>`; `--wait` waits for that. A store that cannot be read is `not drained` as well (tehas-app/tehas-factory#5939).
+- The sessions that outside agents read list the steps of a run in the order they ran, also where two began in the same second or one has no start. They were sorted by the second of their start and then by name.
+- The manual says in one place when a stopped cycle can be finished with
+  `tehas:finish`: it has a commit in a workspace the host keeps, and its
+  issue has no open pull request.
+- `tehas index`, where `state/` and `tmp/` lie on two file systems, moves plain files alone, each by a rename.
+- Since 2.4 the lean driver is the only driver, so a cycle record that names
+  no driver reads as lean, as an approval written before 2.4 does. The store
+  keeps the driver with every new start it writes.
+- A request for the classic driver is now refused with a clear line. A
+  `TEHAS_DRIVER=classic` line, a `tehas:classic` label applied by an allowed
+  account, and `tehas work --driver classic` each stop with a line that says
+  the lean driver is the only driver since 2.4, and says the next step: take
+  the line out, use the lean word, or take the label off. The old words stay
+  in the contract as inert names, so nothing is renamed and the label set
+  keeps `tehas:classic`.
+- A host with nothing set now runs lean: `TEHAS_DRIVER` defaults to lean, so
+  an unset value, an empty one, and the word lean all start cycles on the
+  lean driver, and an approval record that names no driver runs lean too. A
+  line of `TEHAS_DRIVER=classic` is refused when the settings load, and the
+  dispatcher stops the same way before it reads GitHub.
+- The sandbox build asks and smokes lean: the base image is checked against
+  what `work-lean` answers, and one offline lean work turn runs in each new
+  image before the uid tag moves, which must reach its own end with a result
+  document. The build no longer asks the runner for a restart, since lean
+  1.0.x has none yet.
+- A cycle can no longer run classic: the old driver's code is gone, and lean
+  is the only driver a factory runs. An approval that was given before 2.4
+  names no driver. Whatever goes on from it, an answered retry, the retry
+  after a provider outage or a refresh, runs lean by the rule of a new start:
+  without a `pi-spec v1` block in the issue's text nothing starts, and the
+  issue says what is missing. An approval record that names driver classic
+  starts nothing and is refused with the same words the settings line, the
+  flag and the label get. The words `classic` and `tehas:classic` stay
+  in the rules file, the contract and the label set as inert names, and
+  old runs keep their driver word in the history and the analytics.
+- **Every host switches to lean.** Up to 2.3 a host ran the classic
+  driver and lean was still being built; in 2.4 lean ships, is on, and is the
+  only driver a factory runs. `tehas update` brings
+  the switch; no setting of the old default needs replacing, because there is
+  no longer a default to choose.
+- **The cycle image runs the lean work.** An image that cannot run
+  `work-lean`, a pi-rukas before v0.16.0 or one whose version cannot be
+  read, is 78 and the cycle is parked with what to do; tehas starts nothing
+  in its place. The release's vetted image builds and smokes on the lean
+  work: the build roots that asked the classic driver went with it.
+- **History keeps its words.** Old runs keep their classic driver word, and
+  history and analytics keep reading it; that reading is pinned in a test
+  and named on the analytics page. The words `classic` and `tehas:classic`
+  keep their names in the rules, the contract and the label set as inert
+  names, so nothing is renamed and no old label breaks a host silently.
+- A finish, and the check of a refresh, merge with git's own merge by lines. Line
+  ends, `merge=union` and git-lfs work as before.
+- A finish counts what the branch holds, and stops with the number and the
+  bound when that is over it. The bound holds for the whole run. The check of a
+  refresh that conflicts counts both sides too, and leaves nothing it wrote in
+  the workspace.
+- A finish whose branch needs more memory than one call of git may hold, 2048 MiB
+  or a twelfth of a host with less than 24 GiB, says so with the bound and what to
+  do, and the workspace stays. The check of a refresh that conflicts says that it
+  has no answer then.
+- A finish makes each merge on the branch again and refuses, with the merge's commit,
+  one that holds more than git's own merge of its parents: the rebase leaves merges
+  out. The workspace stays. A plain merge of the default branch goes through, and the
+  draft says that the rebase left commits out where it did.
+- A finish names a conflict only where files have two sides. A rebase that failed
+  in another way is said to have failed, and a call that ran out of its time is
+  named with that time.
+- The commits of a finish carry the name and address of the account's git
+  settings, or those of the factory's bot where git has none. Their author stays.
+- A finish refuses a branch that brings a new file kept with git-lfs and names
+  the files. It sends none, and the workspace stays. A version that the default
+  branch held before at the same path may come back.
+- A finish that is stopped ends the git under way and removes its folder. What a
+  killed one left is removed by `tehasbot clean`, by the poll's sweep of the
+  issue and by `tehas stop`.
+- A finish that ends after its push was taken says that the branch stands on the
+  remote and what to do about it.
+- A finish reads the kept workspace in a container of the sandbox image that has
+  that folder alone, read-only and with no network. It needs the image that
+  `PI_ENSEMBLE_IMAGE` names on the host: without it the finish refuses before it
+  reads the workspace or asks the code host about the issue, and names the command
+  that builds it. It also refuses while a cycle of the issue runs.
+- `tehas stop` names a finish of the issue that is at work, and what ends it.
+- The sandbox base and `bootstrap.sh user` build pi-rukas with steps of their
+  own: its prompts, its packages, its bundles and the links Pi finds it by. A
+  pi-rukas after 2.2.0, which has no `install.sh`, builds the same way as 2.2.0.
+- `bootstrap.sh user` leaves the pi-rukas clone on the commit the factory
+  follows, and stops with a plain line when the clone is not on it or holds
+  changed files. Before, the installer of pi-rukas 1.1 to 2.2 could move the
+  clone to a newer release while it was being installed.
+- `bootstrap.sh check` calls pi-rukas `MISSING` when a run stopped before its
+  end, and `bootstrap.sh user` then builds it again, also when the clone is on
+  the commit already. While `user` builds it, a `pi` started by hand on the host
+  has no pi-rukas.
+- `bootstrap.sh user` takes away the links in `~/.pi/agent/skills` to skills of
+  the clone that pi-rukas no longer has. Your own folders, and your links under
+  other names to skills it still has, stay.
+- A folder in the place of `~/.pi/agent/extensions/pi-rukas` stops
+  `bootstrap.sh user` before it changes the clone, with a line that names it.
+- Right before a cycle merges its own pull request, the host reads whether a
+  hold stands on the issue, on its epic or on the pull request: a label or a
+  comment that would refuse a start. Where one does, or where that cannot be
+  read, the pull request stays open for a person, the cycle ends as one whose
+  pull request waits for a merge, and `gh pr merge` says why.
+- A cycle merges only through `tehas-forge`. Where its container has another
+  `gh`, its pull request waits for a person's merge, and the start says so.
+- Where `/opt/tehas` holds a folder root cannot run from, the line that prints
+  no command for root's step now names the second way out too: move the copy
+  away and start with the clone.
+- From pi-rukas 2.2.1 on, a lean pull request whose checks passed and that GitHub
+  still holds waits in `tehas:awaiting-merge`, as it did with 2.2.0. The comment on
+  the issue says that lean could not read which checks the branch requires,
+  because the `gh` of a cycle does not answer that yet: look on the pull request
+  whether a required check has not reported or only an approval is missing.
+- The manual says how far to lower `TEHAS_CHILD_TIMEOUT` when
+  `TEHAS_WORK_TIMEOUT` is lowered, now that a ticket runs two sessions under
+  lean. The defaults stay.
+- An instance that names `release:2`, or a minor of it from 2.2 on, keeps that line, and a cycle still runs on an image of 2.2.0 or later.
+- pi-rukas 3.4 has no `PI_ENSEMBLE_LEAN_DETECT_VERIFY` and no
+  `PI_ENSEMBLE_LEAN_DIRECT_PROOF_FIX`. tehas sets neither.
+- Tehas says early when a `pi-spec v1` block asks for something the lean driver
+  cannot deliver: a criterion with `verify` `manual`, or the size `L`. One line for each criterion
+  names it and says what to write instead. It stands in the question under a
+  drafted plan, and once in the comment of a cycle's start. Nothing is refused
+  for it.
+- The planner's briefs no longer ask for a test file for each criterion. They
+  ask for what can be seen to happen, or for a test.
+- The mask of logs, comments and pages counts the places of a text once for all
+  its passes.
+- The installer puts the MCP server in before the console.
+- A log of very many short lines, such as a progress bar writes, is masked
+  two to four times faster. What the mask hides is the same.
+- The MCP tools `factory_sessions` and `factory_session` say of a work run whose fault its end was, `faultClass`, and whether a retry may help, `retry`, in the words of `tehas history --json`. Both are left out where the end has no such word and on a run from before 2.4 (#5940).
+- The site has one design. The pixel design is gone, with its theme file, its drawing of the factory and its share card; a factory that set `TEHAS_DESIGN=pixel` is drawn in the standard design, `beesknees26`, after the update. The setting `TEHAS_DESIGN` stays valid until 3.0, with any value; it does nothing, and each load of the settings, so each command, says so once.
+- The comment on the end of an old planning session puts "The last words of the session:" above what the agent wrote last. Where that comment cannot be read again, the line in the log says what to do: take the label off the issue, or delete the comment. That the issue of such a session cannot be read is in the log once, not at every poll.
+- `tehas top` draws no screen any more, and its `--json` prints no snapshot. The old name stays valid until 3.0, with its flags; it does nothing then and says so once, on standard error, with exit 0. `tehas status` shows the factory, its queue and its cycles, `tehas console <issue>` one cycle, and the system's own `top` the load of the host.
+- A cycle is among the running cycles from the moment its start is on record: in the health file, `tehas status`, the MCP tool `factory_status` and the dashboard. Until it first reports its step is `starting` and it has no `updatedAt`, and its console begins empty (#5939).
+- `tehas status --json` says with `runningKnown` whether `running` holds every running cycle. `true` beside an empty `running` means that no cycle runs. `false` means that which cycles run could not all be read, and `state` is then never `pass`. The field is left out when that cannot be told, as when `stale` is `true` (#5939).
+- Taking `TEHAS_READ_SERVER` to `off` while the read server runs closes its port within about a minute, and `tehas-read.service` stays stopped. `checks.read` of the health file warns while a server may still listen with the setting off. The steps to restore a store start `tehas-mcp.service` and `tehas-read.service` only where they are enabled (#5939).
+- `checks.read` of the health file says when the port of the read interface is shut because its state may be an old one, and what to do, or that it waits for a clock that the system does not call synchronised (#5939).
+- The MCP tools `factory_failures`, `factory_issue` and `factory_search` answer with an error when the reading of the runs broke off (#5940).
+- A log of more than 1,000,000 lines is not served: `factory_log`, and a `factory_search` that comes to one, answer with an error that says so (#5940).
+- `factory_log` and `factory_search` take turns, a search anew for each of its logs. Two answers are sent at once (#5940).
+- The pull request of a cycle goes into the branch that the cycle started from, `TEHAS_BRANCH` where it is set. In v2.4.0-alpha.1 it went into the default branch that the code host names, also with `TEHAS_BRANCH` set to another one (#6094).
+- The container of the read interface's server gets no swap beside its 256 MB of memory (#5939).
+- The manual says how a finish counts files kept with git-lfs that have the same content: as one, at the path that git names first. They come back together or are refused together.
+- A finish refuses a kept workspace whose `.git` holds `commondir`, `objects/info/alternates` or a link, other than among the hooks or as `info/exclude`. It names what it found, and the workspace stays.
+- `TEHAS_MCP_CHECKOUT` takes no folder in `~/tehas/work` or
+  `~/tehas/dev`, which belong to the cycles and the sessions: the MCP server and
+  its fetch stop with 78 and say so. A linked worktree is refused the same way.
+- One function asks git for a person's own name and mail address.
+- tehas runs no git hook and no file system monitor of `~/tehas/platform`, the
+  product checkout and the pi-rukas clone when it works in them. The other programs
+  that your git settings name still run there: ssh, a credential helper, gpg, a filter
+  or a merge driver.
+- A fetch or an update by tehas of such a checkout brings no submodule up to date.
+  Your own `git fetch` does. A cycle's workspace has no submodules.
+- Where a product's settings say `push.recurseSubmodules=check` or `on-demand`, a
+  push by tehas looks into no submodule and pushes none. Your own `git push` does.
+- `bootstrap.sh check` prints a note when the host's git is newer than the newest
+  one that tehas was tried with. It does not change the exit status.
+- The mask reads a text as it came and as it will be shown: without the line
+  separators and control characters, and in a comment the returns, that are
+  left out of it. It hides what any of these readings finds.
+- Where a setting of 2.3 stops 2.4, tehas says first to take the line out: `TEHAS_LEAN=off`, `TEHAS_DRIVER=classic` and an older `PI_RUKAS_FOLLOW`. The value that 2.4 takes is refused by 2.3, which runs the update.
+- The read server writes down which key read which log of which run, on which day and how often, in `~/tehas/read-log/`, and counts all other requests. The first read of a log is on the disk before the log is sent: when it cannot be written, no log is given and the health file warns. The log is kept while the key is in the list and 90 days after, within 512 MiB (#5939).
+- The runs in the answers of the read interface have the addresses of their issue and pull request. The host makes them with each `tehasbot status`, so the server needs no step of root and no way to the adapter (#5939).
+- `/v1/runs/{id}/logs/{file}` of the read interface gives a log of a run, or of a cycle that is running, masked and in parts, as the MCP tool `factory_log` does; `bytes=0` asks for its size alone. A key needs the right `logs`, and no other route gives the text of a log (#5940).
+- The manual has a page on [the read interface](/read-interface): how it is switched on, the first read, who can reach the port, a proxy in front, and what the interface does not promise (#5941).
+- Each release from 2.4 on, a prerelease too, says in its package which industry it needs at the least, in `api/requires.json`: an industry reads it before it drains a factory, and an older one installs nothing and names that version. A release without the file, or with one that names an industry of another minor, is neither tagged nor built (tehas-app/tehas-factory#6073).
+- A patch from 2.4 on is released only when it changes nothing that an industry of its minor relies on: the units, the exit statuses, the parts and options of `bootstrap.sh`, the headers to a gateway, the required settings, the store's schema, the signing key and what else `console/xtask/relied-on.json` lists. An industry can so take a factory to a later patch without a patch of its own (tehas-app/tehas-factory#6073).
+- The release of a patch from 2.4 on says when its plugin has other lists than an earlier final of its minor: an industry that carries those is upgraded before its factories. The page on releases says when withdrawing a plugin needs a patch of industry (tehas-app/tehas-factory#6073).
+- `tehas check-product`, which `tehas setup` runs too, checks the branch that cycles start from and names it. With `TEHAS_BRANCH` set to another branch than the default one it checked the default one, so it said nothing of what a cycle meets (#6105).
+- `sandbox/build.sh` builds on no pi-rukas whose lean driver does not take `--base`, which a cycle that starts afresh passes, and names the flag. Such a cycle was refused at its start on that image (#6105).
+- The release job finds a green run of the release gate at once: it asks each run for its state and not a filtered list, which GitHub brings up to date late. It names a run that has not ended (#6107).
+- A factory works on a project with any number of open issues. A poll read every open issue, 25 to a request, and had half a minute for it, so with more than about 300 it read no queue and started nothing. It asks for the issues that carry a label of tehas now, and reads by number the epics they are parts of and the issues that a record of the host names: those that `tehas start` approved, those with a refresh asked for, a finish in doubt or a retry owed. The limit of about 300 stands for issues with a label of tehas alone (#6108).
+- The `epic` label for a title comes from the issues that changed since the last poll. After the update the first polls read the older issues that way too, 100 changes and at most 10 labels a poll. An idle poll makes one call more for it (#6108).
+- A cycle ends in order, with its handoff, also when `TEHAS_WORK_TIMEOUT` is over 21600. pi-rukas ends a run after 6 hours by itself, without the run's own result, and the deadline that tehas gave it could lie behind that. It now counts from 21600 seconds at most, and `tehas work` says so in the cycle's log. A value up to 25200 is still taken, but gives a cycle no more time (#6125).
+- A cycle whose target branch is protected learns which checks that branch requires. Where the code host blocks a pull request though every check passed, lean asks two things of the target branch, and `gh` in the container refused both, so the cycle ended with the words that the required checks could not be read. The two reads are now answered in a cycle, by the way `gh pr ready` has, in exactly the form lean gives them. A planning turn is not given them (tehas-app/tehas-factory#5337).
+- A program that tehas runs with a time limit is read to that limit and a few seconds more, also when a helper that it started lives on.
+- The npm tree that builds the plugin engine takes tar 8.1.6, past five published advisories (GHSA-9pfw-68pj-348w, GHSA-q6pp-gp3x-fc7h, GHSA-5vw7-xqq4-x9hg, GHSA-qxp6-2fh7-hvwj, GHSA-2h56-6pjq-xv8m). The build loads tar and calls nothing of it, and no release or host holds it: the engine a release carries is the same file as before.
+- git on the host's own checkouts ends with its time also when a helper that it started is still there: the helper is ended a few seconds later.
+- A lean cycle that is handed back is reported with the step it stopped in, such as `ci` or `direct`, where the report said `handback`. When its own check was red the report gives the cause `ci:full`. So stops in different steps have a different `sig` in the marker of the park comment, and are not taken for the same park any more; two stops on a red check still have the same one. `factory_park` gives the same step and `sig`. The first such stop after this update is not said to repeat the one before it.
+- v2.4.0-alpha.3 to v2.4.0-alpha.7 ran the GitHub plugin v2.2.0-beta.1, the first beta of the plugin for tehas 2.4. It can ask GitHub for the open issues that carry one of the factory's labels, so a project with many open issues can be read. Two stored read queries are new for it. They read the same fields of the same repository as the queries they are made from, only for issues that carry one of at most twenty labels. No new permission, host or write.
+- The answer of `factory_search` has `whole`: true when the search read to the end of all the logs asked for, so no line was left unread (#5940).
+- The read interface ships: a factory answers programs that read it with plain JSON over HTTPS, on port 8083, behind keys with rights and an end date. It is off until `TEHAS_READ_SERVER=on` in `~/.config/tehas/env` and its unit is enabled. [The read interface](/read-interface) has the steps, also those to switch it off. `tehas api --json` has the word `read-interface` in `features`. One of us tried to break into it for about an hour, on v2.4.0-alpha.7, and found no way through; nobody from outside has tried, as far as we know. So leave the port on the loopback address or behind a tunnel, and behind an industry on the bridge between them. The names of its commands, settings, routes and fields are fixed from this release on (#5941).
+- The MCP server, its tools, `tehas mcp` and the `TEHAS_MCP` settings are deprecated and leave the factory in 3.0. They work as before until then. [The contract](/contract#deprecated-the-mcp-server) names what takes the place of each, or that nothing does: searching logs and counting failures and outcomes have no route. `tehasbot mcp serve` says it once when it starts (#5941).
+- The frozen list of what an industry relies on, `console/xtask/relied-on.json`, now names the arguments of the release's installer, the files and the signature beside a package, the requests to a gateway with their scopes, the paths of three logs and how a line of `dispatch.log` says that an issue waits. A patch from 2.4 on changes none of them (tehas-app/tehas-factory#6101).
+- `tehas check-product --sandbox` runs `verify.fast` and `verify.full` of the product's `.pi/work.json`, the checks a cycle runs, and names the one that fails or runs too long. It ran `.pi/verify-cmd-full`, so it could be green while the cycles' own check failed. A product without those commands is checked as before. A `.pi/work.json` that cannot be read fails the check (#6118).
+- `tehas finish` no longer fails where the git settings of the factory's user ask for signed commits: the commits it lays on the default branch have no signature, as those of a cycle have none (#6143).
+- `scripts/verify.sh` runs no more tests at once than their scratch has room for. In the container of a cycle `/tmp` is in memory, half of its limit, and with many tests at once it could fill up: hundreds of tests were then red for no fault of the change, and nothing in the gate's own words said why. A `note` line names the lower number, and the last line of a failed gate says when a test found no space left (tehas-app/tehas-factory#6151).
+- `tehas stop <issue>` ends a cycle that a person began with `tehas work`. Such a cycle has no unit, and the command said that it had stopped one while the cycle ran on. It finds the process that holds the cycle's lock, asks it to end as a stop of the unit does, waits for it and names it. Any other process that holds the lock gets no signal: the command names it and removes nothing (tehas-app/tehas-factory#6175).
+- The health file says of the read interface whether its server is installed and answers (`checks.read.installed` and `.answers`), and warns when it does not. It warns too when a file with secrets or names of the host changed after the server started, because the server hides in its logs only what it knew then: `systemctl --user restart tehas-read.service` (tehas-app/tehas-factory#5939).
+- The read server's log has the last counts of a key that was taken out. The server hands its counts over once a minute, and those that came behind the next look at the list of keys were dropped, with "1 lines of the server were not taken" in the journal. Reads of logs were not touched: each is written down before the log is sent (#5939).
+- A second `tehasbot read serve` that ends at once no longer hides that the running read server has older settings than the host: the health file goes on saying so (tehas-app/tehas-factory#5939).
+- After a killed cycle, `tehas stop <issue>` names the container that still works and holds the issue's lock, and says that ending it frees the rest. It named the process of the container's client alone.
+- `tehas stop <issue>` stops and removes nothing where systemd or docker does not answer when it asks what is at work. It took no answer for "no unit" and "no container", so it could say that there was nothing to stop, or remove a workspace while the container still worked in it. It says which of them did not answer now, and ends with 1.
+- These too end by their time limit now: what `tehas disk` and the dates of the images in the cleaner ask docker, what an update asks docker about an image, and what the setup of the MCP front and of the read server asks docker. The fetch of an issue's files for `tehas dev` and `tehas plan` had no limit and has one of ten minutes.
+- `TEHAS_SLICE_WAIT` that is no whole number of seconds, or 0, is named in the refusal. It was told as "systemctl gave no answer".
+- The start of a cycle no longer waits for a program that docker left running: what it asks docker about the image, and the removal of a container that is left, end at their time limit (#6106).
+- `tehas init-product` looks for its branch on the host for two minutes at most, and does not push when that look was late or cut off (#6106).
+- The load of the settings, which a poll, an update and most commands begin with, no longer waits for a program that the settings file put in the background (#6106).
+- The install that `tehas check-product` runs in the sandbox, the first run of a new image, and the calls whose words an update reads end with their program, and five seconds later at most where it left another program running (#6106).
+- These calls end by their time limit, also when the program that they started left another one running: the questions to the attachment checker about an issue's files (not the fetch of them), the check of the slice, the questions that an image answers for itself, the removal of a cycle's container, what the egress proxy asks docker, the cleaner's lists of containers and images, and what `tehas stop` asks docker and systemctl.
+- These calls of docker had no limit and have one of two minutes: the network and the images of a preview, the image of the index and the labels that `tehas dev` and `tehas plan` read. In the cleaner two lists have the ten minutes of its others.
+- A fetch or a read of git that has a time limit ends by it, also when git left another program running: the fetches into a tree, the look at the steps of an install, the default branch, the clone of pi-rukas and the cleaner's questions.
+- `tehas check-product` says where a cycle may merge its own pull request: with `TEHAS_CYCLE_MERGE` on and `"autoMerge": true` in the product's `.pi/work.json`, a line `note  merge` names the branch, says that it has not looked whether the branch requires status checks, and where the manual has the commands that show them. No check is added and no exit status changes.
+- The console of a cycle ends when its cycle was killed. It holds the cycle's lock, and it went on for good, so the issue stayed held after its container had ended, until a person ended the console. The container of a killed cycle keeps the issue's place for as long as it works, as before.
+- `tehas dispatch --dry-run` names every act that the next poll decides: each comment and label, each start, stop and removal, in a line with `would`, with the refresh of the code index and the finishes. For an act whose outcome is read only later, such as the end of a planning turn, it says what that act may write. It said nothing of some comments and label changes, such as the end of a planning session the host has no record of, and nothing of the finishes. The manual says what a dry poll cannot know.
+- The manual says that one factory writes to a repository. A second one on it is read-only, and each has an app of its own.
+- The programs that write the files of `live/`, which a factory serves to anyone, put `~` in the place of the home of the factory's account also where a program wrote its slashes as `\/`. The live console has its `x` for each letter there too.
+- The manual says in one place how long a check may take and what a person sets for a longer one ([How long a check may take](/operating#the-gates-bound-and-the-cycles-at-once)). It said that `TEHAS_VERIFY_TIMEOUT` bounds the gate in a cycle. It does not: a run has 30 minutes there, or `verify.tierMinutes` of `.pi/work.json` from pi-rukas 3.0.1. The setting bounds `tehas check-product --sandbox` alone.
+- The manual says what to do before a cycle may merge its own pull request: protect the branch that cycles start from, with required checks, for the host looks at none before a merge. It has two commands that show which checks a branch requires ([Before a cycle may merge](/new-project#before-a-cycle-may-merge)).
+- The warning of `tehas update` that a product asks for merges and the factory does not allow them, and its finding on the product's session model, go by the branch that cycles start from. They read the files of the checkout, which can be of another branch.
+- The manual says what a container holds of the model's key: what a cycle runs, the project's gates and packages among it, can read `TEHAS_MODEL_KEY_<NAME>`. It says what to do: a key of its own for each factory, with a limit and a budget, and `TEHAS_EGRESS=on` ([The model key in a container](/host#the-model-key-in-a-container)). The table of what enters a container left the key out.
+- The manual says that a paused factory still writes: each poll ends with its tidy, which takes the state labels off closed issues. The page on the update to 2.4 says it of the first poll.
+- A model that a product's `.pi/settings.json` names, and `models.json` does not list, stops neither `tehas setup` nor `tehas update` any more. Pi reads that file only of a project that a person has trusted, so no cycle uses it: `tehas check-product` says so in a `note  model` line in place of a `FAIL`. Where the instance's settings of Pi trust every project (`"defaultProjectTrust": "always"`) a cycle does read it, and both stay as strict as before. The manual said that the product's model wins in a cycle; it no longer does.
+- The manual says why no cycle should start while the branch it starts from is red, and which setting holds them.
+- The line `provider retry:` of a cycle's log names the values that are in force. It took in the product's own `.pi/settings.json`, which Pi does not read in a cycle, and the manual said that a product could change the values there. A product that has such values in its file sees the host's in the line now; the cycles themselves run as before.
+- The build of the sandbox image stops when the pinned Pi takes the settings of a project that nobody has trusted. The Pi of this release does not. A cycle rests on that, and a later Pi could have another default.
+- The programs that write the files of `live/`, which a factory serves to anyone, put `~` in the place of the home of the factory's account, and in the live console an `x` for each letter of it. They pass each text through one place.
+- `tehas console` takes the home of the account from the system where `HOME` is not set. Where the system has none it says so and shows nothing.
+- The manual says what a red check with `No space left on device` means: a cycle's `/tmp` is in memory, half of the container's limit, and a big test suite can fill it. It gives the setting that lets fewer tests run at once ([how long a check may take](/operating#the-gates-bound-and-the-cycles-at-once)).
+- When `tehas state unpack` fails and cannot put directories back, the error separates their names with a comma, as in `state/github, state/adapter-cycle`. It separated them with a space (#4150).
+- State import now separates stuck token paths with a comma, so they can be told apart when the path of the home holds a space (#4168).
+- The read-only starts in `tehas status --json` now keep the schema's limits: a row with an `issue` or `how` outside them is left out, so is an empty `workspace`, and a `change` whose body is over 4000 characters is left out whole (#4277).
+- The manual says rightly how a cycle's pi children load pi-rukas: from the `--extension` paths alone. The copy registered in pi's agent dir serves a pi that discovers its extensions, such as the session of `tehas dev` (#4313).
+- `tehas plugin check` no longer says that the operator's vetting did not run when a JavaScript file that is not UTF-8 comes before a readable one (#4423).
+- The adapter host keeps listening after a passing accept error and exits with status 1 on a lasting one (#4474).
+- `tehas plugin` says both for a plugin that is off and was refused: `off: <reason> (refused: <why>)`. `--json` is as before (#4504).
+- `tehas update` now says when a vetted bundle was stored but its list rename failed, and that the next update fetches both again (#4928).
+- `GET /v1/issues/{n}/stop` of the read interface says an outage of the model's provider under two names, `providerOutage` and `provider`, which are always the same. `provider` is the name that the schema of v2.4.0-alpha.3 had. It is deprecated and goes in 3.0: read `providerOutage`.
+- `flags.read-interface` in what `tehas api --json` prints is always there, and its schema does not require it, as in v2.4.0-alpha.3. A program goes by the word `read-interface` in `features`.
+- Fixed one issue that GitHub does not give stopping the whole poll: such an issue with a planning session, an epic title, `tehas:refine` or a blocked hold that has cleared made the poll do nothing for any issue, at each poll until it could be read. It is now left for a later poll, and the poll does the rest.
+- The plugins menu documentation now states the grant and view rules, including that a plugin with no view the menu may list has no entry (#4519).
+- The reader of a plugin's route table refuses a query key whose type is not a word of the contract (#4561).
+- The adapter host refuses `TEHAS_ADAPTER_SOCK_DIR` when it is set but empty or cannot be read as text, instead of treating it as unset (#4628).
+- A chunk frame whose body is not bytes now closes the connection instead of bypassing the chunk size limit (#4816).
+- The `tehas plugin` usage examples now name the adapter release in `api/adapter/component.pin`, with a test that keeps them together (#4938).
+- When bootstrap.sh removes an adapter drop in and socket file, its message now also says that an open login shell of that user keeps the old socket directory until its next login (#5109).
+- Reading a plugin library during `tehas plugin review` no longer lets the account's `~/.curlrc` change the request (#5558).
+- The signers file now uses the same host-name check as the hosts file, including the 63-character limit on each label (#5561).
+- A retry no longer puts the work of the cycle before it at risk. It clones and checks under a name of its own, and the last workspace stays in its place until the container is about to run. Then it is set aside as `<name>-<issue>.before-retry.<time>`. Before, a start that was cut off, or whose container docker did not start, could lose work that was not pushed.
+- Each retry keeps the source tree that every cycle before it left. A tree that was set aside goes by its age alone, after `TEHAS_WORKSPACE_KEEP_DAYS` days that the polls have seen go by. The end of a retry, a merge, a closed issue and `tehas stop` leave it; before, the end of a retry removed it whether its work was pushed or not, and a second retry replaced it. An issue that is retried often takes more disk for that time. Build output that git ignores still goes at the end of each cycle.
+- `tehas status` names every tree of the issue, also those of a former name of the project, and `tehas stop` those of today's name. The comment on a cycle that died with its host names those that stood before that end, and so does the comment at the end of a cycle for those of today's name. Where the workspace itself stays, or is set aside at a merge, `tehas status` lists it.
+- `tehas stop`, a merge and a closed issue remove a workspace only where it is on record as the one of the last start. A retry that ended before its container ran has not touched it, so it is the work of the cycle before: it is set aside, and `tehas stop` says where it is. Before, that work was removed.
+- When the disk is too low for a cycle, the dispatcher's line says how many folders are set aside.
+- The poll ends a container that outlived its cycle before it decides what to start. An issue whose container docker does not end takes no place from another issue, and `tehas status` names the container. An answered retry keeps its answer, and a retry that is owed after a provider outage stays owed, until its cycle starts. Before, an answer was lost where a plugin's gate or an update that owed the sandbox image held the start.
+- A container of a cycle, of a finish or of a start's checks that was left behind is ended by the poll, a start, `tehas stop` and `tehasbot clean` only when docker shows that it is this factory's: a folder of the issue in this factory's folder of workspaces is mounted in it. The containers of planning turns, of the code index, of previews and of the factory's services still go by their names, and so does the one that a cycle or a finish started itself and watches. So two factories should not share one docker daemon, as [What a factory machine needs](/host#what-a-factory-machine-needs) says. An issue whose number has such a container of the other factory waits until that is gone, the poll and `tehas status` say so and name its folder, and every other issue goes on. Before, a start and `tehas stop` ended a container by its name alone.
+- A start is refused with 78 where the scratch that `TEHAS_SCRATCH_DIR` gives the issue is a workspace, lies in one, or has the workspaces or the factory's home in it, and `tehasbot clean` leaves such a folder alone. Before, it was emptied, with work that was not pushed.
+- `tehasbot clean` asks docker before it removes the build output or the scratch of an issue.
+- `tehas stop <issue>` no longer removes a workspace while a container may still work in it. It asks docker again just before the removals. Until docker says that the containers of the issue are gone, nothing of the issue is removed, the command leaves `tehas:running` on, says what is still there or that docker did not answer, and ends with 1. Before, it named a container that docker did not remove and removed the rest all the same.
+- The poll's sweep of an issue asks docker the same and tries again at the next poll, and `tehasbot clean` keeps the folder of a killed finish until docker says that its container is gone. With a docker that does not answer, these leftovers stay on the disk until it does.
+- Nothing that a cycle or a finish of an issue left on the host is removed or moved while one of their containers may still work in it. The poll starts no cycle until docker says that no container of the issue is left, a cycle's, a finish's or one that a start uses for its checks: the issue stays ready, and the next poll looks again. A start by hand ends with 78 and says that it was docker. Before, a retry moved the workspace first, and went on where the container could not be removed.
+- The end of a cycle asks docker before the first thing goes, and again before the build output and the scratch go. Where docker does not say that the container is gone, what would go then stays, and the poll's sweep removes them later.
+- The lines of the dispatcher's log are not on the host alone: `factory_events` of the MCP server and `GET /v1/events` of the read server give them, through the mask, to everybody whose key or right allows it. So a value that a line of that log said by mistake can have reached them too. If a search of the logs finds a secret there, make it anew, even if few people have an account on the host.
+- A finish that cannot fetch the branch that cycles start from names its setting, `TEHAS_BRANCH`, in the comment on the issue, and not what stands in it.
+- The pinned npm tree of Pi takes ws 8.23.4, past two advisories of 31 December (GHSA-25qv-j4h4-x525, GHSA-8862-65x6-997w), as the check of the lockfiles asks. Both tell of a peer that can hold up the program it is connected to; neither tells of a secret or of code that runs. Pi stays at 1.10.0. The `pi` program has a copy of ws of its own inside its bundle, older than 8.23, and the clone of pi-rukas on a host has one too, 8.20.1 with pi-rukas 3.0.1, both from before the cure; this does not change them, and they stay until a new version of each. An update builds the sandbox image anew with the tree. The tree that the host itself has stays as it is until `bootstrap.sh user` runs, which `tehas update` does not do.
+- Why the sandbox cannot push is told in tehas's own words in `state/push-fault.json`, on the health page, in `tehas status` and in the log of the poll: the faults that git's words hold, such as `denied to (rest hidden)`, or `its own words are not shown`; before, git's first line stood there. The whole of it is in the `.preflight` log of the start that found it out.
+- A comment that says that a file of an issue could not be checked says why in fixed words, and no longer with a path of the host; the cycle's log has the rest.
+- The read server starts on a full disk again, as in v2.4.0-alpha.3. In v2.4.0-alpha.5 it ended with 1 when it could not write `state/read-masked.json`, the note by which the health file sees that a secret was added after the start. The mask does not hang on that note. Where there is no room for it, the server says so in its journal and takes the older note away, and once there is room the health file warns until the unit is started again. Any other failure to write it still ends the start with 1.
+- Where tehas refuses the value of a setting, or cannot use it, it names the setting now, and a word in a list by its place, such as `word 2`; before, many lines said the value, and it stayed in the journal, in a log, on a page or in a comment on an issue. The page of v2.3.5 has the places. The alphas of 2.4 had more such lines, of `TEHAS_HOST_ADDR`, `TEHAS_SLICE_WAIT` and `PI_RUKAS_FOLLOW`.
+- What is still said is what the page of v2.3.5 lists: a word shorter than eight characters, numbers and sizes, an absolute path and `TEHAS_HOME`, names such as those of the repository, the branch and the sandbox image, and the words of another program that refuses a value later. A place can have been missed. So put a secret only where its page says that it belongs.
+- The address of the product checkout's `origin`, where it has `://` in it, is said without the account and the password in it.
+- When the product's install or the push check of a start fails, its last lines are masked in the run log, `~/tehas/logs/dispatch-work-<issue>.log`; before, they stood there as they were printed. That log, and the `.preflight` file beside a cycle's log, which keeps what was printed, are readable by the factory's account alone now, mode 600. A run log that is there already is closed to others when the next start of its issue writes to it; `tehasbot clean` removes the old ones after seven days.
+- `tehas update` no longer waits for a program that its trial push, or the making of the token for it, left running. An answer that may have been cut off is no proof that the token can push, and no proof that the platform checkout has no local changes. Of what git says to that push only the faults of a fixed list are shown, such as `access to repository not granted` (tehas-app/tehas-factory#6243).
+- The git calls that fetch a plugin, ask for its versions or read its clone at the step of the gate end with their program, also when it left another program running. A command of `tehas plugin` and a poll wait five seconds at most for that one. What another program says, such as git, curl or tar, is not shown any more: a reason names the faults of a fixed list that stood in it, such as `Could not resolve host`, and, where there is one to give, the command that shows the rest, to run by hand (tehas-app/tehas-factory#6244).
+- A folder of the project's own that has the name of build output, such as `src/target/`, stays in a kept workspace. Before, such a folder was removed when its cycle ended or by the hourly cleaner, by its name alone, at any depth, and what was in no commit was lost. Now such a folder goes only when git ignores all that is in it, and nothing of it was tracked when the cycle started. Where that is not known for certain, the folder stays, low on disk too. `~/tehas/logs/clean.log` has a line `kept <folder>: <why>` for each one that stays, once; when one of them changes, those of that workspace are said again (tehas-app/tehas-factory#6250).
+- A folder that cargo marks with `CACHEDIR.TAG` goes on the same terms. One that git does not ignore was removed too before, and stays now: it takes its room on the disk until the workspace is removed (tehas-app/tehas-factory#6250).
+- The lift of a held start, `tehas phase lift <issue>`, is spent when the start has marked the issue as running. Before, it was spent when the poll looked at the gate, so a start that something else then stopped, such as a docker that did not answer or a site that refused the mark, used it up, and a person had to lift the hold again.
+- A planning turn removes the workspace of the turn before only when docker says that no container of that turn is left. One that is left is ended first, by its id, and only where a folder of this factory is mounted in it; else the turn does not start and says why. Before, the workspace was removed first, and the container was ended by its name, on a docker that two factories share the other one's too.
+- `tehas stop --help` says which of the workspaces that retries set aside it names: those of the repository name in the settings now. `tehas status` names all.
+- The build of the sandbox image tells a container that docker did not start, as on a disk that stands still, from an image that prints nothing. It tries once more where the container was not started, and says "docker did not start its container" where that fails too. An image that starts and fails is refused at once, as before.
+- Where docker cannot be asked, because its socket is not there or the factory's account may not open it, tehas no longer says that the sandbox image has no credential helper and has to be built. It did so with a docker client of release 29. The image's own no has a status now that docker never gives, so other words of docker change nothing in it (tehas-app/tehas-factory#6335).
+- A retry that a plugin's gate refuses or holds, answered or owed after a provider outage, leaves its place to the next issue in the same poll and is not spent. Before, the poll ended there and started no cycle, and the next one came to the same retry again before the ready issues, so those waited until the gate let it through or a person stepped in (tehas-app/tehas-factory#6336).
+- The cleaner removes the folders of `TEHAS_CLEAN_DIRS` whose names begin with a dot, such as `.venv`, `.next` and `.mypy_cache`. The list had them from the start, but the cleaner passed over every such folder, so they stayed until the workspace went. They go on the same terms as the others: when git ignores all that is in them, and nothing of it was tracked when the cycle started.
+- A finish that is refused names in the log what it knows of the call itself, such as that it did not end in its time, or the faults of a fixed list that git or docker named, such as `Connection refused`. The other words of git and docker are not shown.
+- Every mask finds the value of a secret also where a JSON text writes it with escapes, and in a JSON text inside another. The value is hidden, or its whole line reads `***`.
+- `factory_log` and `factory_search` mask all the lines of a log as one window before a line is chosen or cut, and `factory_park` does so with the runner's extract and its evidence. A search reads each log whole, whatever it finds, and its cap of 8 MiB counts the masked bytes, so what it reads can be more. A caller who wants it cheaper names the runs in `ids` and the logs in `files`.
+- The last line of a log that is still written, that of a running cycle and `dispatch`, is left out of `factory_log`, `factory_search` and `GET /v1/runs/{id}/logs/{file}` while it has no end, and `unfinished` says so. A search that left one out is not `whole`. In the log of a cycle that ended, a last line without an end is given as `***`.
+- Two secret values that run into each other, the end of one being the front of the other, are hidden from the first character to the last.
+- `bytes` of a log in `factory_session` and `GET /v1/runs/{id}` is the size of the masked log, the same number as `size` of the log. It can differ from the size of the file on the host. A log that is not served, such as one over 16 MiB, is not in the list, and the new `logsLeftOut` counts those. It is absent when there is none.
+- `factory_search` reads at most 32 logs in a call. When there are more, `whole` is false, and `next` names the first it did not read, unless the search has reached its cap of bytes. Search on with `ids`, from that run on; matches of that run that you have can come again.
+- `factory_session` and `GET /v1/runs/{id}` refuse a run whose record names a log by a word that tehas does not know. tehas itself writes none.
+- A minor version of 2.x has at most one patch release now, its .1, such as 2.4.1 after 2.4.0. Security fixes come with that one or with the next minor version, so run the newest release; 2.3 and older get no fixes. `SECURITY.md` says so, and the manual says what to do about a bad version of the adapter's plugin until the next release.
+- The manual says what each right of a read key shows, and `tehas read-key make` says it when it makes a key with `events`, `runs` or `logs`. The mask of the read interface does not know a password that stands in a setting that is not made for one: look over your settings before you give such a key.
+- A secret value that has a line end is hidden on each of its lines where a log is read line by line, as `factory_log`, `factory_search` and the console do.
+- `sig` of `factory_park` is made of the words as the answer shows them, behind the mask. It is the same as before for every word that the mask leaves alone.
+- The workspace of a cycle and the clone of `tehas dev` have the address of the product without a login that stands in the address of the checkout. git in a container gets its login from the helper of the factory.
+- A checkout follows pi-rukas's 3.4 line (`PI_RUKAS_FOLLOW=release:3.4`): it gets every new pi-rukas 3.4.Z at its next `tehas update`, and a 3.5 or a 4.0 waits for a tehas change. Earlier versions of 2.4 followed the 3.0 line.
+- Security: pi-rukas 3.4.0 tightens one check of a lean run: which pull request counts as its own. Everyone on pi-rukas before 3.4.0 should update. Earlier versions of 2.4 run pi-rukas 3.0.
+- A cycle and the sandbox build take a pi-rukas whose exit codes are of version 3, as those of 3.1 on are. Version 3 adds a code for pi-rukas's verbs `merge-check` and `merge-audit`, which no cycle runs; before, tehas refused such an image with `exit codes version 3, not 2`.
+- Lean keeps the test files that a run writes, in a tests folder too. Before pi-rukas 3.3 it took them back. So tehas no longer warns of a `pi-spec v1` block that asks for a test there, and the planner's brief lets a criterion ask for one. A run that takes out an existing test, or leaves fewer checks in it, can end as a draft for a person.
+- Lean reviews and repairs more. After the change is written and its gate has run, two reviewers read the whole change against the issue, one of them in six passes, and at most one session fixes what they found. Where the review that follows proves a serious fault, or the gate is red, the run goes back to repair it, at most three times; before, it ended there.
+- A pull request can be ready with a serious finding that no check proved, and with a proven one of grade HIGH that the old code has too, where lean had no repair left. They are listed in the pull request or in a comment on it. A proven finding of grade CRITICAL, and a proven serious fault that the change itself brings, hold it back. Before, an unproven serious finding left the pull request a draft.
+- Lean runs `.pi/worktree-setup` also in a checkout of the base commit, when it has to know whether a gate that is red was red before the change. Where the script fails there, or takes longer than 10 minutes, the cycle hands back.
+- Where pi-rukas is left with only a word for a kind of work as the title of a plan, as for an issue called `Bug. The page is blank`, the planning session asks for a title that begins with what is to change, and for a new session.
+- A draft of a planning session that could not read the default branch says so, and no more; what git said stays in the run. A planning turn also sets `PI_ENSEMBLE_PLAN_BASE_PROBE=0`, whatever `instance.env` says.
+- Before a cycle merges, pi-rukas asks for an open issue with the label `merge-paused` and does not merge while one is open, or while it cannot ask. The `gh` of a cycle answers it: `issue list` takes `--label`, which narrows the list before the limit, and a question it cannot answer ends with an error.
+- `tehas update` gives the build of the sandbox image two hours, where it gave 30 minutes. This update builds the image anew on every host, and on a slow disk that can take longer than 30 minutes. A build that is stopped all the same stays owed: run `tehas update --pending`.
+- The time limits of a cycle stay as they were: the cycle's deadline, `TEHAS_CHILD_TIMEOUT` for each session and `verify.tierMinutes` of `.pi/work.json` for each check.
+- The manual says which command is the gate of a cycle: `verify.fast` and `verify.full` of the product's `.pi/work.json`. No cycle of 2.4 runs `.pi/verify-cmd`, `.pi/verify-cmd-full`, `.pi/verify-cmd-fast` or `.pi/smoke-cmd`, which 2.3 ran. They stay for a person, and `tehas check-product --sandbox` runs `.pi/smoke-cmd`.
+- No cycle goes by `PI_ENSEMBLE_REVIEW_THRESHOLD` or by a severity that `AGENTS.md` names any more. Of what the review of lean, the one driver of 2.4, finds, only findings of grade CRITICAL and HIGH that a check proved hold a pull request back. The manual says so now, and the example instance has the setting no more. In a session of `tehas dev` the code review that a person asks for still goes by both.
+- The commands of the manual that install `minisign` by hand read the package lists first, with `sudo apt-get update`, so they work on a fresh Ubuntu image too.
+- The release runs the GitHub plugin v2.2.0-rc.1, whose code is that of v2.2.0-beta.2, which v2.4.0-alpha.8 and v2.4.0-beta.1 ran. v2.4.0-alpha.3 to v2.4.0-alpha.7 ran v2.2.0-beta.1. It reads the closing words and the markers in a text in one pass each, and what it answers is the same. Its permissions, hosts, stored queries and routes are those of v2.2.0-beta.1.
+- `scripts/verify.sh` runs the shell tests after the workspace's tests, not beside them, when fewer than 4 processors are usable, counting a container's CPU quota. On a small host the two no longer compete for the same processors.
+
+### Adopter action
+
+**This is the first release candidate of 2.4. It is for test hosts: a factory that you need stays on v2.3.6, the newest final release.** On 1 January 2027 industry installed v2.4.0-beta.1 on an empty Ubuntu 26.04 machine, and on 2 January one issue went there from its label to a pull request that a person merged. For a count of ours, one service of that factory could also write a list of its calls. What was run with it stands on [its page](https://github.com/tehas-app/tehas-factory/releases/tag/v2.4.0-rc.1).
+
+2.4 has one driver, lean. The alphas ran some thirty small issues of tehas itself, and v2.4.0-beta.1 five more on 1 and 2 January 2027, with pi-rukas 3.4.0, on one host and with one model. Each ended with a pull request that was ready, with GitHub's checks green, after 92 to 130 minutes. **Green was not enough:** three of the five needed commits by hand, five in total. So read each change and its tests before you merge it, and leave `TEHAS_CYCLE_MERGE` off. tehas was set to leave each merge to a person, so that it merges by itself was not tried.
+
+**What was walked of these steps, with v2.4.0-alpha.6 and v2.4.0-alpha.7:** steps 1 to 4, 6 to 8, 10 and 12 to 17, on one test machine with a GitHub App, from v2.3.6 to 2.4, back to v2.3.6 and forward again by `tehas update`. Each command ended as its step says. No cycle ran there in any version, the state store was nearly empty, the model was made up, and step 3 found no setting to take out. So that a cycle runs behind step 12, and that v2.3.6 takes a new approval behind the way back, was not seen. Steps 5, 9 and 11 were not walked, and neither were the entries under "Only if you have it": they rest on the code.
+
+They are for a host on v2.3.6 that was installed from a release (it has `~/tehas/current`), with no industry before it. `tehas version` says what runs; an older host goes to v2.3.6 first, by the page of that release. "The manual" is [this release's page of `tehas update`](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-rc.1/host/docs/tools-update.md), for the one on the host is still that of 2.3. `instance.env` lies in the folder that `~/.config/tehas/instance-dir` names, else in `~/.config/tehas`.
+
+**On a host that runs an alpha or the beta of 2.4,** with no industry before it, three steps are enough, and of "Only if you have it" what you have. If you switched the reading over HTTPS on, `systemctl --user disable --now tehas-read.service` first. Then `tehas update --to v2.4.0-rc.1`: it builds the sandbox image on pi-rukas 3.4, or on the line, the commit or the branch that you keep. It worked when `tehas version` begins with `tehas v2.4.0-rc.1` and `tehas state check` says `integrity   ok`. Then step 8, for the host's own pi-rukas and for its tree of Pi. Where you switched the reading off, switch it on again: `systemctl --user enable --now tehas-read.service`.
+
+**Back to v2.4.0-beta.1,** on a host that came from it, with no industry before it: switch the reading over HTTPS off first, as above. Then `tehas update --to v2.4.0-beta.1`. The state store has the same form in both versions, so what v2.4.0-rc.1 recorded stays. It worked when `tehas version` begins with `tehas v2.4.0-beta.1` and `tehas state check` says `integrity   ok`. Then step 8 once more, and the reading on again. This rests on the code: nobody had walked it when v2.4.0-rc.1 was made.
+
+**Behind an industry, stay on the version you run** until industry v2.4.0-rc.1 is out. The industries before it, from v2.3.0 on, refuse to take a factory to this version and change nothing. An older one does not look, so do not ask it to. The page of industry v2.4.0-rc.1 says which version of the factory it carries. Then update the industry first, and each factory behind it with `sudo industry factory upgrade <project> --tag <version>`, with the version that its page names; that takes the place of step 7. On v2.3.6 steps 1 to 6 come before it all the same, with the settings of steps 2 and 3 changed in industry's settings repository and not on the machine; the drain of step 6 it does itself. This was read in the code and not run.
+
+**Before the update, while v2.3.6 runs**
+
+Two entries of "Only if you have it" below are for before the update too: `TEHAS_SLICE_WAIT`, and the model `mistral-5-nano`, each with its condition.
+
+1. **Keep a copy of `instance.env`,** outside its folder: the way back needs it.
+
+2. **Take three settings out of `instance.env`:** `TEHAS_LEAN`, `TEHAS_DRIVER` and a `PI_RUKAS_FOLLOW` that names a `release`. Take the lines out and do not change them: no value of theirs is good for v2.3.6 and for 2.4. A `PI_RUKAS_FOLLOW` with `commit:` or `branch:` may stay when that is pi-rukas 2.2.0 or later. It worked when `grep -nE '^ *(export +)?(TEHAS_LEAN|TEHAS_DRIVER|PI_RUKAS_FOLLOW)=' instance.env` prints nothing, or only such a commit or branch.
+
+3. **Take out the settings that pi-rukas 3.4 does not have,** whatever their value. A start that finds one is refused, and the update does not look for them. The manual lists all 15 under "Before updating to 2.4". It worked when `instance.env` holds none of them.
+
+4. **Give the project a `.pi/work.json`** on the branch the factory works on, with `"version": 1`, with a `verify.test` that has exactly one `{file}`, with the project's whole check as `verify.full`, which is the command of `.pi/verify-cmd-full` or of `.pi/verify-cmd`, and with `verify.roster` where its tests are not run by pytest. Without the file or its `verify.test` every start parks, and without `verify.full` the last check of each cycle is red. It worked when `git fetch origin && git show origin/<branch>:.pi/work.json | jq -c '.version, .verify.test, .verify.full'` prints 1 and the two commands, and no `null`.
+
+5. **Write a `pi-spec v1` block into each issue that is to be worked on.** `/plan` of pi-rukas writes one. It may ask for a test in a tests folder: lean keeps such a test now. Without a block no new start begins on 2.4, and a retry or a refresh of an older approval needs one too. An account of `TEHAS_ALLOWED_LABELERS` takes the label `tehas:classic` off, which holds a new start. Put `tehas:ready` on only in step 12: on v2.3.6 it would start the old driver.
+
+6. **End what runs.** End open planning sessions of `tehas:refine` with the answer `end` on their issue, for 2.4 ends them, and stop programs of yours that set that label. Then `tehas drain --wait 3600`; when it ends with 3, something still runs: say it again. It worked when it says `drained` and ends with 0, and `tehas status` has no `plan` line that says `running`.
+
+**The update**
+
+7. `tehas update --to v2.4.0-rc.1`; a plain `tehas update` passes over a release candidate. No step of root is needed. It stops with 78 and switches nothing when a line of step 2 is still there. It copies the state store, moves it to a newer schema and builds the sandbox image on pi-rukas 3.4, or on the commit or branch that you kept. It worked when `tehas version` begins with `tehas v2.4.0-rc.1` and `tehas state check` says `integrity   ok`.
+
+   On a disk as slow as an old hard disk, with nothing there from before, the first build of the sandbox image took 46 minutes and went through at the first try. That was v2.4.0-alpha.7, once, and the build by itself. We stopped a second build like it after 30 minutes: its steps were done, and its smoke run was not. The same command, given once more, took over the finished steps and ended well after one minute. A build that is stopped in the middle of a step has not been tried. With that version we also went the way out below once through `tehas update`, whose limit there is 30 minutes: we ended its build between two steps, ran the build by itself and then `tehas update --pending`, and nothing was left to do. `tehas update` gives the build two hours. When it says `sandbox: the build gave no answer in 7200s`, the new version is in place, but the image is still the old one or missing, and a cycle may not start. If `failed its smoke run (no answer)` stands above that line, the image need not be a bad one: the build was stopped during that run. In both cases run the build by itself, which has no limit: `~/tehas/sandbox/build.sh`. When it ends with `built tehas/pi-rukas:` and a name, run `tehas update --pending`. If the line begins with `pi-rukas:` and not with `sandbox:`, run `tehas update` as the last command instead. On the way back to v2.3.6 the limit is 30 minutes, and the same commands help.
+
+   If it ends with 1 and says that the image `failed its smoke run`, the new version is in place and its sandbox image is owed. With `docker did not start its container` behind it, the disk was too slow for the first start. Run `tehas update --pending`, again if need be: until it has ended with 0 no cycle starts.
+
+8. **Move the host's own pi-rukas and its tree of Pi:** when no cycle runs, `~/tehas/current/bootstrap.sh user`, as the last lines of the update ask. Where that tree is not the pinned one yet, `~/tehas/current/install.sh --check` says `Dependencies: NOT OK` and names pi as `not the pinned tree`. Behind an industry, its upgrade of the factory does this step. Where the sandbox image is not built yet it builds it too, which takes some ten minutes. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
+
+**After it, before the factory starts again**
+
+9. **If cycles are to merge their own pull requests,** which we advise against for now, as said at the top, two things are needed: `TEHAS_CYCLE_MERGE=on` in `instance.env`, and `"autoMerge": true` in the project's `.pi/work.json`. A sentence in `AGENTS.md`, which was enough on v2.3.6, is not. A pull request that a cycle opened before the update still waits for a person. It worked when, in a shell opened after that, `tehas status` has the line `merge     a cycle may merge its own pull request`, and the command of step 4 with `.autoMerge` prints `true`.
+
+10. **Take out the settings that do nothing any more:** `TEHAS_DESIGN`, `TEHAS_SITE_INDEXING`, `TEHAS_SITE_ANALYTICS_SRC`, `TEHAS_SITE_ANALYTICS_NAME`, `TEHAS_SITE_ANALYTICS_COOKIE` and `TEHAS_COMMENT_APPROVAL`. The last one not before the update has ended, for the update reads it. It worked when `tehas limit` no longer names one.
+
+11. **Look at issues with `tehas:refine`.** It starts nothing now, and holds a start by `tehas:ready`, `tehas:blocked` or `tehas start`; an answered retry, a refresh and `tehas:finish` go on. Take it off where a start may begin. A plan is asked for with `tehas:plan`.
+
+12. **Start the factory:** `tehas limit clear`. Then an account of `TEHAS_ALLOWED_LABELERS` puts `tehas:ready` on the issues of step 5, and on those where tehas says that a comment approves no start; take it off first where it is on. It worked when `tehas status` shows a cycle of such an issue.
+
+**Then look once for lines that were written before.** Older versions could say the value of a setting that they refused, and show on the health page what git said about a refused push. A secret can stand in both by mistake. Do what the pages of [v2.3.5](https://github.com/tehas-app/tehas-factory/releases/tag/v2.3.5) and [v2.3.6](https://github.com/tehas-app/tehas-factory/releases/tag/v2.3.6) say about it under Adopter action, unless you did it for those releases. On a host that ran an alpha of 2.4, do it once more, unless you did it behind v2.4.0-beta.1, with the words that the page of v2.3.5 names for the alphas too, and take an old reason off the health page.
+
+**Only if you have it**
+
+- **The MCP server:** when `tehas-mcp.service` stops with 78 and its journal names `TEHAS_MCP_MASK`, run `~/tehas/current/install.sh`, then `systemctl --user restart tehas-mcp.service`. It worked when `systemctl --user is-active tehas-mcp.service` says `active`.
+
+- **Only if the address of your product checkout has a token or a password in it.** These steps need no update: do them on 2.3 too, they are the whole cure there. `git -C ~/tehas/repos/<name> config --get remote.origin.url` prints the address; the folder is another one where `TEHAS_WORK_REPO` is set. Each workspace and each clone of `tehas dev` that was made before this version has that address in its git configuration, and its container could read it there. If there is a token or a password between `://` and the `@` before the name of the host:
+
+  1. Take it out: `git -C ~/tehas/repos/<name> remote set-url origin <the address without it>`.
+  2. Replace that token or password where you made it, so that the old one opens nothing any more. The update changes no clone that is there already, and this step is what makes the old address worthless in each of them. Look once for what was written before, as the manual of 2.4 says on its page "The host", under "What the mask reads". The workspaces in `~/tehas/work`, those that a retry set aside among them, keep it until the factory removes them. The clones of `tehas dev`, `~/tehas/dev/<name>`, are kept for good, but for those of a disposable session, and the container of a session could read it there too: take it out of each with `git -C ~/tehas/dev/<name> remote set-url origin <the address without it>`. Who pushes or fetches by hand from such a clone then needs a login of their own for git, as the address has none any more.
+  3. Run `git -C ~/tehas/repos/<name> fetch origin`. It worked when it ends without an error. If git asks for a login or is refused, give it the new one by a credential helper of git, not in the address.
+
+- Expect longer cycles and more use of the model: up to seven sessions of one cycle ask it at once, and each repair runs the project's whole gate again and has the change read whole again. Where the gate takes long, look whether cycles now end at `TEHAS_WORK_TIMEOUT`.
+
+- Merging by itself is off unless you switch it on. Read the list of findings in each pull request before you merge, also in one that is marked ready.
+
+- Look whether `.pi/work.json` of each product names `verify.full`, and `verify.fast` if you want a quick check first. Put the command of `.pi/verify-cmd-full`, or of `.pi/verify-cmd`, there. Without a `verify.full` the last check of each cycle is red. Keep `.pi/verify-cmd`: where it, `package.json` and `Cargo.toml` are all missing, a cycle parks at its start. It worked when `tehas check-product` has a line `gate` that begins with `.pi/work.json verify.full:`.
+
+- Look whether `instance.env` sets `PI_ENSEMBLE_REVIEW_THRESHOLD`, or `AGENTS.md` names the severity that blocks. Cycles start as before with either. With MEDIUM or LOW set there, findings down to that grade held a change back before; now those below HIGH are only listed in the pull request. With CRITICAL, findings of grade HIGH let a change pass; now one that a check proved can hold it back. Read the list of findings before you merge.
+
+- Look whether `.pi/worktree-setup` of each product also works in a checkout of an older commit of it.
+
+- Look whether `instance.env` sets `PI_RUKAS_FOLLOW`. With `release:3.0` the instance stays on pi-rukas 3.0, while the manual speaks of 3.4: lean takes back the test files that a run writes, and tehas no longer warns of an issue that asks for one. `tehas update` says so at its end. Take the line out and run `tehas update` again. Do not set `release:3.4` in its place: after a way back to an earlier version that line would stay, and the sandbox image of pi-rukas 3.4 does not run there. An instance that names a `commit:` or a `branch:` stays where that is, and the update says nothing of it.
+
+- To pause the merges of a product's cycles, with pi-rukas 3.2 or later, open an issue in its repository with the label `merge-paused`, in small letters; close it, or take the label off, and they merge again. GitHub takes a moment to list a label that was just put on, 4 to 12 seconds in 21 tries of ours on a small repository, and promises no time; [the manual](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-rc.1/host/docs/new-project.md#the-lean-drivers-settings) says how to stop merges for sure.
+
+- A project whose `.pi/work.json` sets `lean.direct` to `"attempts"` gets no certificate (trail-openers/pi-rukas#3236): each of its pull requests stays a draft and is never merged. To have them reviewed and merged, take the key out of `.pi/work.json`.
+
+- **`tehas:finish`:** it needs the sandbox image on the host. It runs no filter and no merge driver of the host's git config, so look its draft over before you merge it, and it does not finish a branch that brings a new file kept with git-lfs. The [troubleshooting page](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-rc.1/host/docs/troubleshooting.md) says how to take such work out by hand.
+
+- **A site that search engines list, or that counts its visitors:** the factory's pages do neither any more. Set up a site of your own for it, and ask the search engine to take the old one out. `curl -i <site>/robots.txt` has the header `X-Robots-Tag: noindex, nofollow`.
+
+- **Programs of your own:** `tehas top` shows nothing now; read `tehas status --json` and `tehas console <issue> --json`. `libexec/attach` takes no `--files`, no `--zips` and no `unpack`. The files `theme-pixel.css`, `factory.svg` and `share.png` under `/fun/` are now `theme-beesknees26.css`, `favicon.svg` and `share-logo.png`.
+
+- If `TEHAS_MCP_CHECKOUT` names a folder in `~/tehas/work` or `~/tehas/dev`, make
+  a clone of the product somewhere else and name that. Do the same if it names a
+  linked worktree. Then run `systemctl --user restart tehas-mcp.service`.
+  `systemctl --user status tehas-mcp.service` shows it running, and an agent with
+  a full key is served `factory_git_log` again.
+- tehas runs none of your own git hooks in `~/tehas/platform`, in the product
+  checkout and in `~/tehas/repos/pi-rukas`. If you need what one of them does, run
+  it by hand.
+- If you keep the submodules of the product checkout laid out, bring them up to
+  date yourself after tehas has moved it: `git submodule update --init --recursive`
+  in that checkout.
+- **A program of yours that reads the factory over MCP** needs nothing now. When you can, move it to the read interface before 3.0, and look in the contract whether each tool it calls has a replacement.
+- Run `tehas check-product --sandbox` after the update. It worked when it ends green: until now it may have checked another command than your cycles run.
+- If your repository has a rule that asks for signed commits, and your factory's user signed them until now: the branch `finish/issue-<n>` has unsigned commits from this version on, as the branches of cycles have. Leave these branches out of the rule, or merge their pull requests in a way that makes a signed commit, such as a squash on GitHub (tehas-app/tehas-factory#6143).
+- **Before the update:** `TEHAS_SLICE_WAIT` is read as whole seconds, at least 1. Where it is set to something else, such as `10s` or `0`, change it or take it out: the check of the slice has no answer otherwise and neither a cycle nor a session starts.
+- If you raised `TEHAS_VERIFY_TIMEOUT` or `budgets.ci.minutes` for a long check: set `verify.tierMinutes` and `budgets.ci.minutes` in `.pi/work.json` to as many minutes as one run needs, merge that, and set `TEHAS_WORK_STALL=21600` in `instance.env`, for a cycle writes nothing while it checks or waits. It worked when the health file names pi-rukas 3.0.1 or later under `checks.harness` and the file on the branch that cycles start from has the minutes.
+- **Before the update, the model `mistral-5-nano`:** where the instance's own `settings.json` of Pi has `"defaultProjectTrust": "always"` and the product is tehas-factory, tehas-industry or tehas-interface, add the model to the instance's `models.json`. The session model that these three name in `.pi/settings.json` was `qwen3.8-flash-next`, an alias of the same model. With that setting `install.sh` stops with "nothing was installed" where the list lacks the model; without it nothing is to be done. It worked when `install.sh --check` says nothing of the session model.
+
+- **`TEHAS_SCRATCH_DIR`:** where it gives an issue a scratch that is a workspace, lies in one, or has the workspaces or the factory's home in it, give it a folder of its own outside the factory's home. Until it has one, the issues concerned are not started. It worked when a start of such an issue no longer ends with 78.
+- **Workspaces of a version before v2.4.0-alpha.6** have no record of whose they are. So `tehas stop`, a merge or a closed issue sets such a one aside, once, where it was removed before. On a factory with many of them this can take the room of one source tree for each, with its build output, for `TEHAS_WORKSPACE_KEEP_DAYS` days. A `.before-retry` folder of such a version is kept and goes by the same age, counted from the first poll of 2.4 that sees it.
+- **Build output that git does not ignore** stays on the disk until the workspace itself is removed, seven days after its last cycle unless `TEHAS_WORKSPACE_KEEP_DAYS` says otherwise. So look whether the `.gitignore` of the project names its build output, such as `target/` and `node_modules/`. A name that you left out of `TEHAS_CLEAN_DIRS` for a folder of your own can go back in.
+- **For about a week after the update the disk can fill sooner,** on a host that comes from an alpha before v2.4.0-alpha.7 too. The host has no record of what an older cycle started from, so the cleaner removes no build output of the workspaces that are there at the update, not even when the disk is low; `~/tehas/logs/clean.log` has a line for each. They go by their age, after `TEHAS_WORKSPACE_KEEP_DAYS` days. To have the room sooner, look at `tehas status`, [take out first](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-rc.1/host/docs/troubleshooting.md#taking-work-out-of-a-kept-workspace) what you want to keep, and remove a folder by hand while no cycle of its issue runs.
+- **`tehas stop`, a merge or a closed issue removes the last workspace of a cycle that v2.4.0-alpha.6 or later ran, with all in it,** also work that was not pushed. So take out first what you want to keep, before you merge or close. To end a cycle that runs and keep its workspace: `tehas stop <issue> --keep-workspace`. One of an older version they set aside, once, which frees no room.
+- **If you go back to an earlier version and update again:** a version before v2.4.0-alpha.6 neither names nor removes the folders that were set aside; the end of "The way back" says where they lie. After a start that it refused, the next `tehas stop`, merge or closed issue behind the second update can remove the last workspace, so push work that matters first.
+
+**The way back to v2.3.6.** What 2.4 recorded is lost, for v2.3.6 does not read the newer store.
+
+13. `tehas drain --wait 3600`, and every line of `TEHAS_LEAN`, `TEHAS_DRIVER` and `PI_RUKAS_FOLLOW` out of `instance.env`. Then `tehas update --to v2.3.6`: it stops with 78, switches nothing and names the copy to go back on, `tehas-38-<time>.db`. Do not go back with `get`: it makes v2.3.6 the current version before the store is asked. The end of this section is for a host where that was done.
+
+14. Restore that very copy, not the `tehas-39` beside it, not a daily one and not another `tehas-38`, for the setup of v2.3.6 leaves one too, as ["Backups and restore"](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-rc.1/host/docs/operating.md) says, as far as `tehas state check`, which says `integrity   ok`. Do not start the units yet.
+
+15. `systemctl --user disable --now tehas-read.service`, for v2.3.6 does not know that unit. Then `tehas update --to v2.3.6` again. It worked when `tehas version` begins with `tehas v2.3.6`.
+
+16. Put the copy of step 1 back in the place of `instance.env`. Where it has a `PI_RUKAS_FOLLOW`, run `tehas update` once more, which builds the image for it. Then `~/tehas/current/bootstrap.sh user`. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
+
+17. Take the label `tehas:lean` off where it is on, or the first poll takes `tehas:ready` off there. Take `tehas:refine` off too: v2.3.6 opens a planning session for it, and it holds no start there, so take `tehas:ready` or `tehas:blocked` off as well where you want no cycle. Then start the units as that page says, all but `tehas-read.service`, and `tehas limit clear`. Put `tehas:ready` on again where it was given on 2.4: v2.3.6 does not start an approval that names lean.
+
+**What 2.4 set aside of earlier cycles stays on the disk** in `~/tehas/work`, as `<name>-<issue>.before-retry.<time>`. v2.3.6 neither names nor removes these folders. `ls -d ~/tehas/work/*.before-retry.*` lists them: push or copy what you still want, then remove them by hand. A folder `<name>-<issue>.starting.<time>` is the clone of a start that was cut off and holds no work.
+
+**If somebody went back with `get` already,** `~/tehas/current/install.sh` of v2.3.6 ends with 78 and says `nothing was installed`. It names no copy to go back on, and with a `PI_RUKAS_FOLLOW` of 2.4 it speaks of that line alone. The installed programs and the store are still those of 2.4. Then:
+
+- Take every line of `TEHAS_LEAN`, `TEHAS_DRIVER` and `PI_RUKAS_FOLLOW` out of `instance.env`, as in step 13. v2.3.6 refuses a `PI_RUKAS_FOLLOW=release:3.0` before it asks the store; it offers `release:1.0` too, but take the line out. It builds its image on a `commit:` or `branch:`; that was read in the code and not run. Where `get` itself stopped at `TEHAS_LEAN` or `TEHAS_DRIVER` and says `nothing was put in the home`, 2.4 is still the current version: go by step 13 instead, or stay on 2.4. Root's part of v2.3.6 has run by then, but it makes the same units and the same sudo rule as that of 2.4, so neither way needs a step of root for it. How a factory with a GitHub App takes that run was not seen.
+- `tehas drain --wait 3600`, and `systemctl --user disable --now tehas-read.service`.
+- In `~/tehas/state/backup` take the `tehas-38-<number>.db` that has the same number as a `tehas-39-<number>.db`; with several such pairs, the pair with the highest number.
+- Restore it as step 14 says, as far as `tehas state check`. That takes `tehas.db-wal` and `tehas.db-shm` away too.
+- `~/tehas/current/install.sh`, then `~/tehas/current/host/sandbox/build.sh`, then steps 16 and 17. Then `tehas update --pending`, which runs what `install.sh` left to do. It worked when `tehas version` begins with `tehas v2.3.6`, `tehas state check` says `integrity   ok` and `~/tehas/current/install.sh --check` ends without an error.
+
+This list was walked from v2.4.0-alpha.6 and from v2.4.0-alpha.7, on test machines without a GitHub App. For want of the App `install.sh` ended with 78 there once more, and went on with `TEHAS_FIRST_INSTALL=1`, which a host with its App does not need. From v2.4.0-alpha.7 it was also walked on a test machine with its App: the first `install.sh` ended with 78 as said above, the one behind the restore with 0, and `tehas update --pending` ran the four steps that it had left. On the machines without an App that last command was not tried. Each time the copy of step 1 held none of the three lines, and the labels of step 17 were not part of it.
+
+
+## v2.3.6 (2026-12-31)
+
+The sixth patch of tehas 2.3. The health page no longer shows what git says when a push is refused, and a folder for a cycle's scratch that would take workspaces with it is refused. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6. This is the last release of tehas 2.3; what is found from now on is mended in tehas 2.4, which follows.
+
+tehas hides secrets in its logs as well as it can, and a place can have been missed: treat the logs of a factory as you treat its keys, and give them to nobody unread.
+
+### Changes
+
+- When the sandbox cannot push, the health page, `/live/health.json`, `tehas status`, `state/push-fault.json` and the dispatcher's log give the reason in tehas's own words: the faults that git names, such as `denied to (rest hidden)`, or `its own words are not shown`. Before, the first line of git stood there, through the mask. A token that stands alone before the `@` of an address, or one that was cut off, could pass the mask, and whoever reaches the health page can read it. What git said to the start that found it out is on the host whole, in the `.preflight` log beside that cycle's log, until the cleaner takes it after seven days; a later check by the dispatcher takes its own log away when it ends.
+- A start is refused with 78 where the scratch that `TEHAS_SCRATCH_DIR` gives the issue is a workspace, lies in one, or has the workspaces or the factory's home in it. The end of a cycle and `tehasbot clean` leave such a folder alone and say so. Before, it was emptied, with work that was not pushed ([tehas-app/tehas-factory#6296](https://github.com/tehas-app/tehas-factory/issues/6296)).
+- The manual says what the fourth field of `console slice room` gives for a `TEHAS_CYCLE_RESERVE` that is no size.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.6`, then `sudo industry factory upgrade <project> --tag v2.3.6`. An industry takes no factory newer than the one that it carries, so stay on the version that you run until industry v2.3.6 is out. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From v2.3.4 or older, do what the page of v2.3.5 says as well: its step for the host's tree of Pi, and its search for lines that were written before. From a 2.2, do the steps on the page of v2.3.0 too, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.6`. The update starts the services anew by itself.
+
+**Look at `TEHAS_SCRATCH_DIR`** in the factory's `instance.env`, if it is set. When it is the folder of the workspaces, `~/tehas/work`, or a link to it, or when the path of the factory's home goes through a folder directly below it that is called like the project with a number, such as `widget-7`, give it a folder of its own that holds nothing else, such as `/mnt/scratch`. Until then no cycle of an issue that it concerns starts. If you stopped `tehas-clean.timer` as the page of v2.3.5 said, start it again: `systemctl --user start tehas-clean.timer`, then `tehas resume`.
+
+**Look whether git ever said a secret there.** It can have, if the address of the product checkout's `origin` has a token or a password in it. As the factory's user, where nobody else sees your screen, run
+
+```
+git -C ~/tehas/repos/<name> remote get-url origin
+grep -rE 'the sandbox cannot push: ' ~/tehas/logs
+```
+
+If the first shows a token or a password, or the second a line with one, make that secret anew where it was issued, and make the old one invalid there.
+
+**Then take an old reason off the health page.** One that an older version kept stays there until the next check of the push, and a factory that is paused, that has nothing waiting or that cannot ask makes none by itself. To check at once, also while the factory is paused, run as its user
+
+```
+~/tehas/bin/tehasbot push-probe
+~/tehas/bin/tehasbot health
+```
+
+The first takes the old reason away where the sandbox can push, and writes it anew in tehas's own words where it cannot; the second writes the health page anew. If the first says that the sandbox could not be asked, the old reason stands still. Take it away by hand then: `rm ~/tehas/state/push-fault.json`, and `~/tehas/bin/tehasbot health` once more. Nothing is lost by it, for every start asks by itself whether it can push.
+
+### Known issues
+
+- The known issues on the page of v2.3.5 stand, but for the one about `TEHAS_SCRATCH_DIR`, which this release mends.
+
+## v2.3.5 (2026-12-31)
+
+The fifth patch of tehas 2.3, a security fix: in many places tehas said the value of a setting that it refused or could not use, and a secret can stand there by mistake. Every factory should update, and look once at what its services wrote before, as the action below says. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.6.
+
+### Changes
+
+- Many lines said the value of a setting that tehas refused or could not use, and it stayed in the journal, in a log, on a page or in a comment on an issue. They name the setting now, and a word in a list by its place, such as `word 2`. These are the reasons for which a setting is refused when it is loaded, a model that its endpoint does not offer, a folder for a cycle's scratch that cannot be made, a branch that a finish cannot fetch, an issue type that the owner does not have, a check that cannot be read, an account that cannot be assigned, the folders and the repository that a command cannot use, and what `tehas setup` and `tehas config set` were given. An address of the product checkout's `origin` that has `://` in it is said without the account and the password in it.
+- **What is still said,** in a log, the journal, the state or on a screen: a word shorter than eight characters; numbers and sizes, such as a time limit that is too long; an absolute path and `TEHAS_HOME`; the names of the repository, of the release repository, of the branch and of the sandbox image; the release line, the branch and the address of the repository of pi-rukas, with an account that stands in it; the name, the address and the commit of a plugin; an account by its login; and, in the record of a cycle and in the analytics, the model, the provider, the branch and the other `PI_ENSEMBLE_` settings that it ran with, where they look like plain words. A value that keeps its rule and is refused later by another program can still stand in what that program says, and in a place that we missed. So put a secret only where its page says that it belongs.
+- **What others can read,** when it works as it is meant: in a comment on an issue `TEHAS_HOME`, such as the folder of a kept workspace, the time limit of a cycle, the size of its scratch and the free space at which it stops, another limit once it is reached, the name of the branch that cycles start from, and the words that pi-rukas gives for a cycle or a planning turn that failed; in the description of a pull request that name too, the domain of its preview, the free space that a preview needs and the number of previews; on the factory's pages the domain, the analytics script and its name; on the health page the address that the factory listens on, its reserve, its limits of cycles and of issues that await a merge, the free space under which no cycle starts, and the name of the branch when its check is red.
+- The pinned npm tree of Pi takes ws 8.23.4, past two advisories of 31 December (GHSA-25qv-j4h4-x525, GHSA-8862-65x6-997w), as the check of the lockfiles asks. Both tell of a peer that can hold up the program it is connected to; neither tells of a secret or of code that runs. Pi stays at 1.10.0. The `pi` program has a copy of ws of its own inside its bundle, older than 8.23, and the clone of pi-rukas on a host has one too, 8.20.1 with pi-rukas 3.0.1, both from before the cure; this does not change them. An update builds the sandbox image anew with the tree. The tree that the host itself has stays as it is until `bootstrap.sh user` runs, which `tehas update` does not do.
+- `console settings valid`, which an industry asks before it writes a factory's settings, gives its reasons in the same words.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.6`, then `sudo industry factory upgrade <project> --tag v2.3.5`. An industry takes no factory newer than the one that it carries. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.5`. The update starts the services anew by itself. It builds the sandbox image anew too, so it takes longer than the last ones and wants the network.
+
+**Then, on a factory without an industry,** bring the host's tree of Pi to the pinned one; behind an industry its upgrade of the factory does this by itself. When the update has finished and no cycle runs, run as the factory's user the line that the update printed after `later:`. On a host installed from a release it is
+
+```
+~/tehas/current/bootstrap.sh user
+```
+
+and on one installed from a checkout `~/tehas/platform/bootstrap.sh user`. Until then `install.sh --check` from the same folder says `Dependencies: NOT OK` and names pi as `not the pinned tree`; afterwards it says `Dependencies: OK`.
+
+**Then look once for a line that was written before.** The update changes none of them. Each search shows the whole line, with a secret that stands in it, so run it where nobody else sees your screen. As the factory's user, run
+
+```
+old='is not valid: |TEHAS_ISSUE_TYPES maps |could not be read: cycles start|no instance.env in |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not offer |could not assign |has no check named |TEHAS_HOST_ADDR is |PI_ENSEMBLE_IMAGE=|is not an absolute path: |its finish was refused: |finish #[0-9]+: refused|the finish of #[0-9]+ was refused'
+journalctl --user --no-pager | grep -E "$old"
+grep -rE "$old" ~/tehas/logs
+```
+
+The adapter host writes to the journal of the system, which the factory's user does not see. On the factory's own machine, also without an industry, run
+
+```
+sudo journalctl --no-pager | grep -E 'TEHAS_REPO .+ is not owner/name'
+```
+
+**If you know which secret stood in a wrong setting, look for it by itself.** This finds it in the files as well. Run this one line, then type or paste the secret and press Enter; it is not shown. It prints the names of the files that hold it:
+
+```
+read -rs secret; if [ -n "$secret" ]; then grep -srlaF -f <(printf '%s\n' "$secret") ~/tehas/logs ~/tehas/live ~/tehas/state ~/tehas/mcp; echo 'search ended'; else echo 'nothing was typed, nothing was searched'; fi; unset secret
+```
+
+When it prints `search ended` and no name before it, it was not found in these files. `live/health.json`, `live/rukas.json`, `state/rukas-target` and `state/branch-check` are written anew by the first polls after the update and hold no such value then; `state/check-product.json` when `tehas check-product` runs again. The state store, `state/tehas.db`, and the analytics keep what each cycle ran with, and nothing takes a value out of them: make that secret anew.
+
+**Others can have read such a line.** The widest place is a comment on an issue, for everybody who can read the repository can read it. A folder in `TEHAS_SCRATCH_DIR` that could not be made stood there with its whole path. If that setting ever held anything but a folder, search the comments of the product's repository on GitHub for `repo:<owner>/<name> in:comments "could not be emptied and made"`, delete the comment, and make the secret anew all the same: a comment that was deleted can have been read, and sent by mail. The value of `TEHAS_BRANCH` stood in a comment when a finish could not fetch that branch. If that setting ever held anything but a branch, search in the same way for `"could not be fetched"` and for `"is no branch name"`. The next place is the factory's own pages: the name of a model that its endpoint did not offer stood there, for everybody who can open them, and in `tehas status`, until the setting was mended. If a key ever stood in the setting of a model (`PI_ENSEMBLE_SUBAGENT_MODEL` or `PI_ENSEMBLE_MODEL_<ROLE>`), make it anew without looking any further. The dispatcher's log is where `factory_events` of the MCP server takes its answers from, so an agent or a program that asks there was given the line too. And an industry that finds such a value in a factory's settings, at a create or an upgrade, says why in the journal of its own host. There, run
+
+```
+old='tehas [^ ]+ refuses: |is not valid: |TEHAS_PLUGINS_OFF names |is granted action:|is a checkout of |does not list model '
+sudo journalctl --no-pager | grep -E "$old"
+```
+
+Most lines that these find hold no secret. If one shows a token, a password or a key, make that secret anew where it was issued, and make the old one invalid there. Then put the new one where it belongs. Do this also when the setting itself was mended long ago, for the line stays where it was written. What a command said on your own screen, such as `tehas config set` or `tehas setup`, is written nowhere by tehas, so no search finds it.
+
+### Known issues
+
+- The known issues on the page of v2.3.4 stand.
+- Two factories on one Docker daemon: a factory can end a cycle of the other, where both work on an issue of the same number. Give each factory a daemon of its own, as the manual says under [What a factory machine needs](https://github.com/tehas-app/tehas-factory/blob/v2.3.5/host/docs/host.md#what-a-factory-machine-needs). tehas 2.4 mends it.
+- **`TEHAS_SCRATCH_DIR` at the wrong place loses work that was not pushed** ([tehas-app/tehas-factory#6296](https://github.com/tehas-app/tehas-factory/issues/6296)). If you never set it, there is nothing to do. Where it is `~/tehas/work` or a link to it, the hourly clean-up, a start and the end of a cycle remove workspaces with the work in them. The whole home of the factory is removed where its path goes through a folder directly below the scratch that is called like the project with a number, such as `/srv/widget-7/tehas` with the scratch `/srv`.
+  **What to do,** as the factory's user: run `tehas pause`, so that no cycle starts, and `systemctl --user stop tehas-clean.timer`. A cycle that runs already still uses the old folder when it ends: if its work matters to you, copy its workspace to another place before that. Then set `TEHAS_SCRATCH_DIR` to a folder of its own that holds nothing else, outside the factory's home, such as `/data/scratch`, or take the line out; a cycle's `/tmp` is in memory then. The line is in the factory's `instance.env`, or behind an industry in the factory's folder of the settings repository. When the factory's `instance.env` has the new line, run `systemctl --user start tehas-clean.timer` and `tehas resume`. tehas 2.4 will refuse both.
+
+## v2.3.4 (2026-12-30)
+
+The fourth patch of tehas 2.3. What git says when a plugin is refused goes through the mask of secrets. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.5.
+
+### Changes
+
+- `tehas status` and the health file name a tehas unit of the factory's user that systemd has failed. The question to systemd lacked its command, so systemd refused it, `checks.units` was `null` and a failed unit was never told. The units of a single cycle, and of a single fetch for the MCP server, are left out: how a cycle ended is told on its issue. The units that root installs, such as the adapter host's, are not looked at.
+- When the limit of a factory cannot be read, the hold of the dispatcher names the command that sets it, `tehas limit`, in place of the path of a file.
+- The list of `tehas plugin`, `tehas update` and the hold of a cycle's start pass the reason of a plugin's refusal through the mask, and what git says in it. Where the mask hides something in the reason, `***` stands in its place, and beside it, where git said them, the words of a known fault, such as `Could not resolve host`. To read what git says, fetch the plugin's repository by hand on the host.
+- The state of a pull request, the channel of a handoff and the build that a cycle's result names go through the mask. Each is given whole or as `withheld`, as the result's status and step are.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.5`, then `sudo industry factory upgrade <project> --tag v2.3.4`. An industry takes no factory newer than the one that it carries. A factory without an industry: `tehas update`. No step of root is needed from any v2.3. From v2.3.2 or older, bring the host's tree of Pi to the pinned one as the page of v2.3.3 says. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.4`. The update starts the services anew by itself.
+
+The update clears the mark of a unit that failed before it. When a tehas unit of the factory's user fails after the update, `tehas status` now warns: `systemd gave up on <unit>`, with the command that helps.
+
+**What was written before stays as it is,** the lines of a log among them. If you find a secret there, make it anew where it is used.
+
+### Known issues
+
+The known issues on the page of v2.3.3 stand. Two can cost work, one that is said again here and one that the pages before did not name:
+
+- A retry can lose the work of the cycle before it (tehas-app/tehas-factory#6205, tehas-app/tehas-factory#6245). It moves the old workspace aside and removes it at its end, also when docker did not start the new container. What was pushed is safe. If you want work that was not pushed, copy the workspace, `~/tehas/work/<name>-<issue>`, with `cp -a` to a place outside `~/tehas/work` soon: before the next cycle of the issue starts, before the issue is closed, by you or by a merge, before `tehas stop` on it, and within seven days of its last cycle (`TEHAS_WORKSPACE_KEEP_DAYS`), for each of these removes it or puts other work at its path. A retry chosen in an answer to the bot's question starts a cycle, and so does a refresh of the issue's pull request (`tehas refresh`), which a program may ask for. Run no git command inside the copy. Fetch from it into a clone of your own, as the manual says under [Taking work out of a kept workspace](https://github.com/tehas-app/tehas-factory/blob/v2.3.4/host/docs/troubleshooting.md#taking-work-out-of-a-kept-workspace), with the path of your copy in place of the one in its commands.
+- **A folder of your project that is named like build output loses work that is not committed.** When a cycle ends, and in the hourly clean-up, tehas removes every folder in the issue's kept workspace whose name is in `TEHAS_CLEAN_DIRS`, at any depth: `target` and `node_modules` are two of them. A folder of your own by such a name, such as `src/target/`, goes too, and so does what the cycle changed in it and did not commit; what is committed or pushed stays in git (tehas-app/tehas-factory#6250).
+  **What to do today:** if your project has such a folder, set the list without that name in the factory's `instance.env`. It is in the folder that `~/.config/tehas/instance-dir` names, or in `~/.config/tehas` where there is no such file. Behind an industry, change it in the factory's folder of the settings repository instead, for industry writes that one over the one on the machine. For `target`: `TEHAS_CLEAN_DIRS="node_modules __pycache__ .venv .pytest_cache .mypy_cache .next .turbo .gradle"`. It worked when `~/tehas/libexec/console settings load "$(id -u)" | grep CLEAN_DIRS`, run as the factory's user, prints the list without that name. It holds for the cycles that start after that. Build output by that name then stays on the disk until its workspace is removed, but for the folders that cargo marks as its own cache, which still go.
+
+## v2.3.3 (2026-12-30)
+
+The third patch of tehas 2.3, a security fix: a secret in a word of a run or in a failure cause is hidden or withheld in the analytics. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.4.
+
+### Changes
+
+- The release job finds a green run of the release gate at once: it asks each run for its state and not a filtered list, which GitHub brings up to date late. It names a run that has not ended (#6107).
+- The analytics give a word of a run, such as a step, a cap, a role, a model or a command of the gate, whole or as `withheld`. In a word, a failure cause and the words of a cycle's record a secret's value is hidden, or the whole is withheld, also with spaces, line ends or signs between its characters, as long as eight of them are left.
+- The npm tree that builds the plugin engine takes tar 8.2.3 and minimatch 11.0.25, past nine published advisories (GHSA-9pfw-68pj-348w, GHSA-q6pp-gp3x-fc7h, GHSA-5vw7-xqq4-x9hg, GHSA-qxp6-2fh7-hvwj, GHSA-2h56-6pjq-xv8m, GHSA-4fq2-59rh-c7cw, GHSA-q375-c72j-q2hj, GHSA-h4px-73qx-fmc4, GHSA-p9q2-3w37-w9wr). The build calls neither of them, and no release and no host holds this tree.
+- The pinned npm tree of Pi takes minimatch 11.0.25, as the check of the lockfiles asks. Pi stays at 1.10.0, and the `pi` program itself is not changed by this. An update builds the sandbox image anew with the tree. The tree that the host itself has stays as it is until `bootstrap.sh user` runs, which `tehas update` does not do.
+
+### Adopter action
+
+**Behind an industry, upgrade industry first, then each factory:** `sudo industry upgrade --version v2.3.4`, then `sudo industry factory upgrade <project> --tag v2.3.3`. A factory without an industry: `tehas update`. No step of root is needed from v2.3.2, v2.3.1 or v2.3.0. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**It worked** when `tehas version`, run as the factory's user, begins with `tehas v2.3.3`. The update starts the services anew by itself.
+
+**Then, on a factory without an industry,** bring the host's tree of Pi to the pinned one; behind an industry its upgrade of the factory does this by itself. When the update has finished and no cycle runs, run as the factory's user the line that the update printed after `later:`. On a host installed from a release it is
+
+```
+~/tehas/current/bootstrap.sh user
+```
+
+and on one installed from a checkout `~/tehas/platform/bootstrap.sh user`. Until then `install.sh --check` from the same folder says `Dependencies: NOT OK` and names pi as `not the pinned tree`; afterwards it says `Dependencies: OK`.
+
+**What was written before stays as it is:** the rows of the analytics and the lines of a log. If you find a secret in them, make it anew where it is used.
+
+**Where a factory may merge**, the protection rule of the target branch is what holds a merge back, so protect that branch with required checks and a person's review, as the manual says under [Secrets and trust](https://github.com/tehas-app/tehas-factory/blob/v2.3.3/host/docs/host.md#secrets-and-trust).
+
+### Known issues
+
+The known issues on the page of v2.3.2 stand, and these:
+
+- The masks are a net for accidents and no wall. They do not know a secret in base64, with a URL's percent signs, or split over two entries of a log. The whole list is in the manual, under "What the mask reads" (`host/docs/host.md`). Where you choose a secret yourself, use letters and digits alone.
+- With `TEHAS_BRANCH` set to a branch that is not the repository's default one, a cycle starts from that branch and its pull request goes into the default branch (tehas-app/tehas-factory#6094): change the pull request's base to your branch by hand, on its page or with `gh pr edit <number> --base <branch>`, and read the whole difference anew before you merge it.
+- On a project with more than about 300 open issues the factory can start nothing: a poll reads every open issue and has half a minute for it (tehas-app/tehas-factory#6108). `~/tehas/logs/dispatch.log` then says at every poll `the open work of the queue could not be read: timed out`. Close the issues that are done with until the line stays away. A label does not help, since every open issue is read.
+
 ## v2.3.2 (2026-12-29)
 
 The second patch of tehas 2.3, a security fix: a planning turn and `tehas init-product` write only into their own checkout, and `tehas export` copies only the file it looked at. Every factory should update. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.2.

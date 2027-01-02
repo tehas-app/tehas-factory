@@ -105,12 +105,21 @@ pub fn words(given: &[String]) -> Result<Vec<(String, String)>, u8> {
         return Err(exit::USAGE);
     }
     let mut out: Vec<(String, String)> = Vec::new();
-    for pair in pairs {
+    for (at, pair) in pairs.iter().enumerate() {
         let Some((name, value)) = pair.split_once('=') else {
-            eprintln!("tehas config: {pair} is no NAME=VALUE\n{USAGE}");
+            let said = tehas_core::settings::failed_word(pair, &format!("argument {}", at + 1));
+            eprintln!("tehas config: {said} is no NAME=VALUE\n{USAGE}");
             return Err(exit::USAGE);
         };
         if !NAMES.contains(&name) {
+            // What stands before the `=` can be the start of a value that holds one.
+            let setting = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+            let ours = ["TEHAS_", "PI_"].iter().any(|p| name.starts_with(p));
+            let name = if ours && name.bytes().all(setting) {
+                name.to_string()
+            } else {
+                format!("the name in argument {}", at + 1)
+            };
             eprintln!(
                 "tehas config: {name} is not changed on a running factory; edit instance.env and run tehas setup. This command sets {}",
                 NAMES.join(" and ")
@@ -176,7 +185,10 @@ fn set(
     let containers = next.text("TEHAS_SLICE_CONTAINERS");
     let usable =
         slice::usable(probe, &next.text("TEHAS_CYCLE_RESERVE"), &containers).map_err(|why| {
-            let line = format!("TEHAS_SLICE_CONTAINERS={containers}: {why}");
+            let line = format!(
+                "{}: {why}",
+                tehas_core::settings::named("TEHAS_SLICE_CONTAINERS", &containers)
+            );
             Refused(exit::SETTINGS, line)
         })?;
     let ceiling = usable.ceiling_mb;
@@ -185,7 +197,14 @@ fn set(
         .map(|n| slice::ceiling_mb(usable.max, n));
     let home = Home::new(now.text("TEHAS_HOME"));
     if was.is_none_or(|was| ceiling < was) {
-        let running = holds::cycles_running(&home.cycles_dir());
+        let running = holds::cycles_running(&home.cycles_dir()).map_err(|e| {
+            Refused(
+                exit::config::LATER,
+                format!(
+                    "the container ceiling would fall, and which cycles run could not be read: {e}"
+                ),
+            )
+        })?;
         if !running.is_empty() {
             let was = was.map_or("an unknown size".to_string(), |w| format!("{w} MiB"));
             return Err(Refused(
@@ -449,6 +468,21 @@ mod tests {
         assert!(run(&f, &[("TEHAS_SLICE_CONTAINERS", "4")], &slice_of(24 * GIB)).is_ok());
     }
 
+    /// The harm: a cycle's memory is taken from it, for which cycles run could
+    /// not be read and that was taken for none.
+    #[test]
+    fn a_smaller_ceiling_waits_while_nobody_can_say_what_runs() {
+        let f = factory("unread", ENV);
+        let cycles = Home::new(&f.home).cycles_dir();
+        fs::remove_dir(&cycles).unwrap();
+        fs::write(&cycles, "").unwrap();
+        let got = run(&f, &[("TEHAS_SLICE_CONTAINERS", "4")], &slice_of(24 * GIB));
+        let Refused(rc, why) = got.unwrap_err();
+        assert_eq!(rc, 75);
+        assert!(why.contains("which cycles run could not be read"), "{why}");
+        untouched(&f, ENV);
+    }
+
     #[test]
     fn a_value_its_rule_refuses_is_78_and_writes_nothing() {
         for (name, value) in [
@@ -461,7 +495,11 @@ mod tests {
             let f = factory("rule", ENV);
             let got = run(&f, &[(name, value)], &slice_of(48 * GIB)).unwrap_err();
             assert_eq!(got.0, 78, "{name}={value}");
-            assert!(got.1.starts_with(&format!("{name}={value}: ")), "{}", got.1);
+            assert!(
+                got.1.starts_with(&format!("{name} is not valid: ")),
+                "{}",
+                got.1
+            );
             untouched(&f, ENV);
         }
     }

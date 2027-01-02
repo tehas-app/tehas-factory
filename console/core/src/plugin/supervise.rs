@@ -11,9 +11,12 @@
 //! alert of a crash loop is [`crate::plugin::gate::crash_loop`]; one
 //! caller raises it.
 
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
+use crate::plugin::cache::OPERATOR_PROGRAM;
 use crate::plugin::door::door_sock_path;
 
 /// Where the instance records stand, as the instance's bootstrap writes
@@ -28,9 +31,13 @@ pub const VAR: &str = "/var/lib/tehas";
 /// in: root's, as `host/plugins/tehas-op.socket` names it.
 const DOOR_DIR: &str = "door";
 
+/// The directory under an instance's own that is the operator's: it alone
+/// writes there, and nobody else reads it.
+const OP_DIR: &str = "op";
+
 /// How long the ask of systemd may take before it is taken for no answer,
 /// the bound the other host reads of this kind go by.
-const ASK_WAIT: &str = "10";
+const ASK_WAIT: Duration = Duration::from_secs(10);
 
 /// What systemd reports of the unit's ends and of the start limit its own
 /// file holds.
@@ -109,6 +116,31 @@ pub fn door_socket(records: &Path, var: &Path, instance: &Path) -> Option<PathBu
     Some(door_sock_path(&dir))
 }
 
+/// Whether an operator may ever have run for the instance directory, so that
+/// it may have kept files of a plugin. A plugins run makes the units, the
+/// record and the directories of each instance, also where no operator's
+/// program ever comes, so none of them says it, and neither does a unit that
+/// is stopped or a socket that does not answer.
+///
+/// No is said on two proofs: `libexec`, the folder the unit runs programs
+/// from, has no such program, and nothing was ever put into the operator's
+/// own directory, whose last change is then its making. The second holds when
+/// the program was taken away again. What cannot be looked at proves nothing.
+pub fn operator_was_here(records: &Path, var: &Path, libexec: &Path, instance: &Path) -> bool {
+    let Some(id) = crate::plugin::unit::instance_id(records, instance) else {
+        return false;
+    };
+    let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    let program = std::fs::symlink_metadata(libexec.join(OPERATOR_PROGRAM));
+    if !program.is_err_and(|e| gone(&e)) {
+        return true;
+    }
+    match std::fs::metadata(var.join(id).join(OP_DIR)) {
+        Ok(dir) => !matches!((dir.created(), dir.modified()), (Ok(made), Ok(last)) if made == last),
+        Err(e) => !gone(&e),
+    }
+}
+
 /// What systemd reports of `unit` now, asked of the given reader under the
 /// bound the other host reads of this kind go by. None when it answers
 /// nothing, fails, or answers no report.
@@ -123,17 +155,8 @@ pub fn unit_status(program: &Path, unit: &str) -> Option<Report> {
 /// The lines `<name>=<value>` systemd shows of `unit` for `names`, asked of
 /// the given reader under the bound. None when it fails or does not answer.
 pub(crate) fn shown(program: &Path, unit: &str, names: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .arg(ASK_WAIT)
-        .arg(program)
-        .args(["show", unit])
-        .args(names.iter().flat_map(|name| ["-p", *name]))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    let mut cmd = Command::new(program);
+    cmd.args(["show", unit])
+        .args(names.iter().flat_map(|name| ["-p", *name]));
+    crate::call::read(cmd, ASK_WAIT).answer()
 }

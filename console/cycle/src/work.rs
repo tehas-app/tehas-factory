@@ -2,24 +2,22 @@
 //! sandbox image, to its end.
 //!
 //! The container's command is pi-rukas's one-shot runner, `pi-rukas-headless
-//! work-classic <issue> --timeout <minutes> --json`, or `work-lean` in place of
-//! `work-classic` when the start's driver is lean: the approval's, or --driver by hand. It writes one JSON result to its
+//! work-lean <issue> --timeout <minutes> --json --base <branch>`, the verb of the one driver.
+//! It writes one JSON result to its
 //! standard output and NDJSON progress to its error stream, and exits with a
 //! status of its own. Nothing is read from the cycle's tree: the outcome is the
 //! result, which this command writes to state/cycles/<issue>.result.json.
 //!
 //! Before anything is moved or fetched, the image is asked what it supports
 //! (`pi-rukas-headless --capabilities`). The cycle starts only when the image
-//! speaks the contract versions read here (exit codes 1, result schema 5, stable
+//! speaks the contract versions read here (exit codes 2 or 3, result schema 5, stable
 //! NDJSON 1), takes the flags passed, lists every PI_ENSEMBLE_* variable the
 //! container is given as an input a host may set, and has the features this
-//! command relies on: the host handoff channel, the cycle deadline when one is
-//! given and, with --restart, a restart that clears needs-human-attention. On
-//! lean the flags are the work-lean verb's, the features leanHandoffHost and
-//! leanDeadline, workLeanResultSchema is 5 and pi-rukas is at
-//! rukas::LEAN_FLOOR or later; an image without them leaves
-//! state/cycles/<issue>.lean-refused and never runs classic in lean's place.
-//! A lean restart passes no --restart: work-lean takes none, and every cycle is
+//! command relies on: the flags are the work-lean verb's, the features
+//! leanHandoffHost and leanDeadline, workLeanResultSchema is 5 and pi-rukas is
+//! at rukas::LEAN_FLOOR or later; an image without them leaves
+//! state/cycles/<issue>.lean-refused, as there is no other driver.
+//! A restart passes no --restart: work-lean takes none, and every cycle is
 //! a fresh clone with no lean state to discard.
 //! A refresh, a start whose approval record has how "refresh", passes
 //! --continue-pr (pi-rukas#1468): the cycle checks out the issue's open pull
@@ -102,7 +100,8 @@
 //!                lean nor classic; no cycle was started.
 //!             78 the instance settings are invalid, the state store is not
 //!                installed, tehas.slice is not usable on this host, the
-//!                approval names a driver this tehas does not know, the driver
+//!                approval names the old driver or a driver this tehas does
+//!                not know, the driver
 //!                is lean (by hand or by the approval) and the lean feature is
 //!                not on, the image
 //!                does not support what the cycle is given (on driver lean
@@ -287,16 +286,17 @@
 //! comes down from the cycle already held. Every program this starts, the
 //! docker client among them, inherits it, so a cycle killed outright keeps its
 //! place until they are gone too. The docker client ends with its container,
-//! and the token renewer within a second of this process.
+//! and the token renewer and the console within a second or two of this process.
 //!
 //! A TERM, INT or HUP before the container starts ends the start after the
 //! command it is in, with 143 and no container. Once the container runs, the
 //! watch stops it and the cycle ends interrupted.
 //!
 //! The workspace is $TEHAS_HOME/work/<name>-<issue>, a fresh clone made here for
-//! every cycle. What a stopped cycle of the same issue left there is kept
-//! beside it as <name>-<issue>.before-retry, and put back in place of the clone
-//! when the start ends before its container runs. Every cycle has its workspace at the
+//! every cycle under <name>-<issue>.starting.<time> and brought to that name right
+//! before its container runs. What the last cycle of the issue left there is set aside
+//! then as <name>-<issue>.before-retry.<time>; the poll's sweep removes it by its age,
+//! and nothing else does. Every cycle has its workspace at the
 //! same path inside its container, $TEHAS_HOME/work/<name>: the code index is kept
 //! under that path, so one index serves all cycles. The container never sees the
 //! product checkout: an agent can write anything into the tree it works in, hooks
@@ -334,6 +334,7 @@
 use crate::container_gh;
 use crate::forge;
 use crate::gives::{self, Gap, NoAnswer};
+use crate::merge_hold;
 use crate::merges;
 use crate::prepare::{self, Stop, STOPPED};
 use crate::relay;
@@ -369,6 +370,8 @@ pub struct Given {
     pub writes: relay::WritesOf,
     /// The handles the start reads its issue through.
     pub handles: crate::apply::HandlesOf,
+    /// The operator's site, asked anew right before a merge of the cycle.
+    pub site: merge_hold::SiteOf,
     /// The operator's adapter serves the ports (src/main.rs).
     pub served: bool,
 }
@@ -896,20 +899,17 @@ fn gap(home: &Path, issue: u64, kept: &Path, record: &str, log: &Path) -> String
 }
 
 fn git_email() -> String {
-    let out = Command::new("git")
-        .args(["config", "--global", "user.email"])
-        .stdin(Stdio::null())
-        .output();
-    out.map(|o| {
-        String::from_utf8_lossy(&o.stdout)
-            .trim_end_matches('\n')
-            .to_string()
-    })
-    .unwrap_or_default()
+    tehas_core::git_call::global("user.email", Stdio::null())
 }
 
 /// One cycle of tehas work. Its exit status.
 pub fn run(home: &Path, g: &Given) -> i32 {
+    if let Err(e) =
+        tehas_core::issue_folders::begin(&Home::new(home).cycle_note(g.issue, Note::Lock))
+    {
+        eprintln!("tehas work: the record of the last workspace of #{} could not be cleared: {e}, not starting a cycle", g.issue);
+        return 78;
+    }
     // The start's caps probe waits by the setting, so one it cannot read
     // starts nothing, before the store, the settings and any call.
     let caps_wait = match caps_wait_or_refuse() {
@@ -1057,11 +1057,13 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         record: record.clone(),
         restart: g.restart,
         driver: recorded.driver,
+        base: branch.clone(),
         lean_note: Home::new(home).cycle_note(n, Note::LeanRefused),
         refused_note: Home::new(home).cycle_note(n, Note::Refused),
         caps_wait,
         console: console.clone(),
         words,
+        stop_wait,
         stop: stop.clone(),
     });
     if rc != 0 {
@@ -1151,23 +1153,23 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     }
 
     // A fresh workspace for this cycle, the gate it runs, the check that it can
-    // push, its copy of the code index and its mounts. A return before the
-    // container runs puts back the workspace it moved aside.
+    // push, its copy of the code index and its mounts, all in a clone beside the last
+    // workspace, which stays where it is until the container is about to run.
     let notes = g.notes();
-    let mut set = prepare::Aside::default();
+    let set = prepare::Starting::new(home, n);
     let rc = prepare::tree(
         home,
         &prepare::Tree {
             issue: n,
             file: prepared.clone(),
-            branch,
+            branch: branch.clone(),
             log: log.clone(),
             push_wait: number("TEHAS_PREFLIGHT_WAIT", 300),
             console: console.clone(),
             stop: stop.clone(),
             notes,
         },
-        &mut set,
+        &set,
     );
     if rc != 0 {
         return rc;
@@ -1177,6 +1179,8 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     } else {
         gap(home, n, &kept, &record, &log)
     };
+
+    let (merging, own) = prepare::merging(home, n, &prepared, &branch);
 
     // The cycle's image and settings on its record, the notes of an earlier cycle
     // cleared, and the words of its docker run.
@@ -1208,11 +1212,17 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // The relay masks what it posts with the names the console masks. A
     // mask that cannot be built would post what it was told to hide: the
     // cycle does not start, before the renewer is born and before its start
-    // is marked, so the workspace the start moved aside comes back and
+    // is marked, with the last workspace still in its place, and
     // nothing runs on without the mask.
     if let Err(line) = tehas_core::mask::set_private(&tehas_core::mask::host_names(&models, &email))
     {
         eprintln!("{line}");
+        return 78;
+    }
+    // The last thing of this start that may fail for the folders, right before the
+    // container: until here the last workspace is where it was.
+    if let Err(why) = set.take_place() {
+        eprintln!("tehas work: {why}, not starting a cycle");
         return 78;
     }
     // The container is given the cycle token; the app's token, which the host
@@ -1225,7 +1235,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             return 1;
         }
     };
-    set.started();
     // Nothing of this cycle can ask yet, so a pull request that is kept for the
     // status is an earlier start's.
     if tehas_core::read_only::on() {
@@ -1239,10 +1248,11 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     let state_dir = PathBuf::from(format!("{work_dir}-{n}.state"));
     // The cycle's one state of its write rules: the relay's road and
     // forge.sock's keep one count, one dedupe and one set of issues created.
-    let rules = Arc::new(tehas_forge_supervise::rules::Rules::new(
-        n,
-        tehas_core::read_only::on(),
-    ));
+    let may_merge = matches!(merging, tehas_forge_supervise::rules::Merging::Into(_));
+    let rules = Arc::new(
+        tehas_forge_supervise::rules::Rules::new(n, tehas_core::read_only::on())
+            .merging(merging, own),
+    );
     let relay = start_relay(
         &state_dir.join("relay"),
         &env("TEHAS_REPO"),
@@ -1261,20 +1271,35 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         // attempt that is no number names none, and no merge is sent.
         let merges = attempt.parse().ok().and_then(|attempt| {
             let by = merges::By::Cycle { issue: n, attempt };
-            merges::journal("tehas work", home, &env("TEHAS_REPO"), by)
+            let look = merge_hold::look(merge_hold::Work {
+                issue: n,
+                attempt,
+                home: home.to_path_buf(),
+                site: Arc::new(g.site),
+                who: merge_hold::Who::of_env(home),
+            });
+            merges::journal("tehas work", home, &env("TEHAS_REPO"), by, Some(look))
         });
         forge::start(&state_dir, home, rules.clone(), merges, lender, &lookup)
     });
     // Only beside a socket that stands: tehas-forge has no other road.
+    let mut by_forge = false;
     if let Some(Some(forge)) = &forge {
         let lookup = tehas_core::features::env_lookup;
         let image = env("PI_ENSEMBLE_IMAGE");
         let sock = forge.sock();
         let gh = container_gh::options("tehas work", Kind::Cycle, &image, home, sock, &lookup);
+        by_forge = !gh.is_empty();
         // After `docker run`.
         docker.splice(2..2, gh);
     } else {
         container_gh::unserved(home);
+    }
+    // A merge is the host's to look at and to make. Another `gh` would make it
+    // with the container's own token, so lean is told to leave it.
+    if may_merge && !by_forge {
+        eprintln!("tehas work: #{n}: this cycle merges nothing, as its gh is not tehas-forge: its pull request waits for a person");
+        docker.splice(2..2, ["-e", sandbox::NO_MERGE].map(str::to_string));
     }
     let given = watch::Given {
         issue: n,
@@ -1496,6 +1521,9 @@ pub(crate) mod tests {
         // in one wait, and the renewer.
         let work =
             (s(STOP_WAIT) + STOP_KILL) * 2 + SETTLE + s(CONSOLE_WAIT) + RELAY_END_WAIT + s(5);
+        // The end asks docker once more whether the container is gone.
+        let [bound, grace] = tehas_core::sandbox::LISTED_AT_A_STOP;
+        let work = work + bound + grace;
         let worst = (work + crate::host::BUILT_WORST + crate::apply::stopped_worst()).as_secs();
         let read = |p: &str| {
             fs::read_to_string(format!("{}/../../{p}", env!("CARGO_MANIFEST_DIR"))).unwrap()

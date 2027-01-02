@@ -5,11 +5,13 @@
 //! bash through `console slice` (console/ops/src/slice.rs). A fault is never read
 //! as "no limit" or "an empty slice": the answer is then "not ok" or "no room".
 
+use crate::settings::named;
 use serde_json::Value;
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const MIB: u64 = 1_048_576;
 
@@ -239,19 +241,30 @@ pub fn root() -> String {
     var_or("TEHAS_CGROUP_ROOT", "/sys/fs/cgroup")
 }
 
-/// What a program printed under `timeout`, None when it failed.
+/// What a program printed in its time, None when it failed.
 fn answer(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("timeout")
-        .arg(var_or("TEHAS_SLICE_WAIT", "10"))
-        .arg(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    crate::call::read(cmd, wait().ok()?).answer()
+}
+
+/// How long each outside call may take: TEHAS_SLICE_WAIT, 10 seconds without it.
+pub fn wait() -> Result<Duration, String> {
+    let said = var_or("TEHAS_SLICE_WAIT", "10");
+    match said.parse() {
+        Ok(secs) if secs > 0 => Ok(Duration::from_secs(secs)),
+        _ => {
+            let short = crate::settings::failed_word(&said, "") == said;
+            let said = if short {
+                format!("{said:?}")
+            } else {
+                "what it holds".to_string()
+            };
+            Err(format!(
+                "TEHAS_SLICE_WAIT must be whole seconds, at least 1, not {said}"
+            ))
+        }
+    }
 }
 
 impl Probe for Host {
@@ -500,6 +513,8 @@ fn checked(
     containers: &str,
 ) -> Result<Usable, String> {
     let Some(show) = show else {
+        // Without a time no call is made, and it is the setting that is at fault.
+        wait()?;
         return Err("systemctl gave no answer".into());
     };
     // A slice that is only a name has no file and no limit. It is never used.
@@ -532,13 +547,14 @@ fn checked(
         ));
     }
     let Some(reserve_b) = bytes(reserve) else {
-        return Err(format!("TEHAS_CYCLE_RESERVE={reserve} is not a size"));
+        return Err(no_size(reserve));
     };
     let n = match num(containers) {
         Some(n) if n > 0 => n,
         _ => {
             return Err(format!(
-                "TEHAS_SLICE_CONTAINERS={containers} is not a count"
+                "{} is not a count",
+                named("TEHAS_SLICE_CONTAINERS", containers)
             ))
         }
     };
@@ -830,13 +846,13 @@ pub fn room(r: &Reading, s: &Usable, reserve: &str, count: u64) -> Room {
     measured(&facts, s, reserve, count)
 }
 
+fn no_size(reserve: &str) -> String {
+    format!("{} is not a size", named("TEHAS_CYCLE_RESERVE", reserve))
+}
+
 fn measured(r: &Facts, s: &Usable, reserve: &str, count: u64) -> Room {
     let Some(reserve) = bytes(reserve) else {
-        return unreadable(
-            0,
-            s.max,
-            format!("TEHAS_CYCLE_RESERVE={reserve} is not a size"),
-        );
+        return unreadable(0, s.max, no_size(reserve));
     };
     let max = s.max;
     if max == 0 || s.ceiling_mb == 0 {
@@ -1582,9 +1598,20 @@ mod proofs {
         }
     }
 
+    /// `wait` with a time that is set well, for the proof below.
+    fn ten_seconds() -> Result<Duration, String> {
+        Ok(Duration::from_secs(10))
+    }
+
     /// The one path of usable Kani can afford: past it are systemctl's map
-    /// and the text of the messages.
+    /// and the text of the messages. `wait` is on the path, and it reads a
+    /// setting and makes the text of an error, which Kani does not get
+    /// through, so `ten_seconds` stands in for it. Not covered here: what
+    /// `wait` answers, and that `usable` gives back its error. Tests hold
+    /// both, `a_wrong_time_of_the_slice_check_names_itself` and the one
+    /// behind it in console/tests/dev.rs.
     #[kani::proof]
+    #[kani::stub(super::wait, ten_seconds)]
     fn usable_without_an_answer_of_systemctl_is_refused() {
         assert!(usable(&Stub, "2g", "4") == Err("systemctl gave no answer".into()));
     }

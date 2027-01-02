@@ -28,8 +28,8 @@ pub const WORK_TIMEOUT_MAX: u64 = 25200;
 /// checks a cycle's names against the members its image lists, so a role
 /// pi-rukas drops is refused there; one it adds is usable once it is added
 /// here. All six lens reviewers are one role, CODE_REVIEW_SPECIALIST. The
-/// project manager is the session: its model is the product's
-/// .pi/settings.json.
+/// project manager is the session: its model is the instance's,
+/// PI_ENSEMBLE_SUBAGENT_MODEL.
 pub const ROLES: [&str; 5] = [
     "DEVELOPER",
     "OPS",
@@ -90,10 +90,6 @@ pub enum Rule {
     /// login, or a slug without `[bot]`, is no app's.
     AppLogin,
     OneOf(&'static [&'static str], &'static str),
-    /// Both analytics settings end up in an HTML attribute of every page, so
-    /// no quote, space or angle bracket may get through.
-    ScriptAddress,
-    SiteName,
     /// The shape tehas_core::slice reads at every start: no leading zero, at most
     /// twelve digits of bytes or nine with a unit, and a size Docker takes:
     /// it refuses a memory value under 6m.
@@ -200,8 +196,6 @@ impl Rule {
             Rule::AppId => "app-id",
             Rule::AppLogin => "app-login",
             Rule::OneOf(_, _) => "one-of",
-            Rule::ScriptAddress => "script-address",
-            Rule::SiteName => "site-name",
             Rule::ContainerSize => "container-size",
             Rule::HostAddress => "host-address",
             Rule::Domain => "domain",
@@ -254,8 +248,6 @@ impl Rule {
             Rule::AppLogin => "acme-app",
             // No list of words holds a space.
             Rule::OneOf(_, _) => "no such word",
-            Rule::ScriptAddress => "http://a.example/x.js",
-            Rule::SiteName => "two words",
             Rule::ContainerSize => "5m",
             Rule::HostAddress => "not an address",
             Rule::Domain => "localhost",
@@ -343,23 +335,18 @@ const fn required(name: &'static str, rule: Rule) -> Setting {
 /// told about first. An optional setting left out is checked only when it is
 /// there, as TEHAS_BUILD_TIMEOUT is: its default belongs to install.sh.
 pub const TABLE: &[Setting] = &[
-    always("TEHAS_SITE_INDEXING", SWITCH, "0"),
     always("TEHAS_SITE_CONSOLE", SWITCH, "0"),
     always("TEHAS_WORK_IMAGES", SWITCH, "0"),
     always("TEHAS_ANALYTICS", SWITCH, "on"),
-    always("TEHAS_SITE_ANALYTICS_COOKIE", SWITCH, "0"),
-    always(
-        "TEHAS_DESIGN",
-        Rule::OneOf(&["beesknees26", "pixel"], "expected beesknees26 or pixel"),
-        "beesknees26",
-    ),
     always(
         "TEHAS_DRIVER",
         Rule::OneOf(&["classic", "lean"], "expected classic or lean"),
-        "classic",
+        "lean",
     ),
-    always("TEHAS_LEAN", SWITCH, "0"),
+    // On since 2.4, the only driver: the load refuses a line of `off`.
+    always("TEHAS_LEAN", SWITCH, "1"),
     always("TEHAS_READ_ONLY", SWITCH, "0"),
+    always("TEHAS_CYCLE_MERGE", SWITCH, "0"),
     // Decided 33 and 132 of the ports spec.
     always("TEHAS_CODE_HOST", ADAPTER, "github"),
     always("TEHAS_ISSUES", ADAPTER, "github"),
@@ -404,7 +391,6 @@ pub const TABLE: &[Setting] = &[
     row("TEHAS_PLAN_TIMEOUT", Rule::Count, When::Always, None),
     always("TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS", Rule::Count, "3"),
     always("TEHAS_MILLWRIGHT_EPICS", SWITCH, "0"),
-    always("TEHAS_COMMENT_APPROVAL", SWITCH, "off"),
     always("TEHAS_REFRESH_MAX_PER_PR", Rule::Count, "2"),
     always("TEHAS_REFRESH_SLOTS", Rule::RefreshSlots, "1"),
     always("TEHAS_PREVIEWS", SWITCH, "0"),
@@ -485,8 +471,6 @@ pub const TABLE: &[Setting] = &[
     given_or("TEHAS_SIZE_MAX_FILES", Rule::Count, ""),
     given("TEHAS_SCRATCH_DIR", Rule::ScratchDir),
     given("TEHAS_WORK_REPO", Rule::Path),
-    given_or("TEHAS_SITE_ANALYTICS_SRC", Rule::ScriptAddress, ""),
-    given_or("TEHAS_SITE_ANALYTICS_NAME", Rule::SiteName, ""),
     given_or("TEHAS_ADAPTER_APP_ID", Rule::AppId, ""),
     given("TEHAS_ADAPTER_RENEW_EVERY", Rule::Count),
     given("TEHAS_MILLWRIGHT_APP", Rule::AppLogin),
@@ -534,6 +518,8 @@ pub const HOST: &[Setting] = &[
     given("TEHAS_MCP_KEYS", Rule::McpKeys),
     given("TEHAS_MCP_DASHBOARD_KEYS", Rule::McpKeys),
     given("TEHAS_MCP_CHECKOUT", Rule::Checkout),
+    // The read interface.
+    given("TEHAS_READ_SERVER", SWITCH),
     given_or("TEHAS_UPDATE_LOCK_WAIT", Rule::Seconds(300), "10"),
 ];
 
@@ -589,6 +575,11 @@ fn rule_of(name: &str) -> Option<Rule> {
         .map(|s| s.rule)
 }
 
+/// Whether the value of the setting `name` is the path of a file.
+pub fn holds_path(name: &str) -> bool {
+    matches!(rule_of(name), Some(Rule::Path))
+}
+
 /// Why `value` is no value of `name`. A name with no rule takes anything.
 pub fn check(name: &str, value: &str) -> Result<(), String> {
     match rule_of(name) {
@@ -625,21 +616,6 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
             "expected the login of a GitHub App, <slug>[bot]",
         ),
         Rule::OneOf(words, why) => refuse(words.contains(&v), why),
-        Rule::ScriptAddress => {
-            let path = v
-                .strip_prefix("https://")
-                .and_then(|rest| rest.split_once('/'));
-            refuse(
-                path.is_some_and(|(host, path)| {
-                    is_host(host) && path.chars().all(class("._/-"))
-                }),
-                "expected the https address of a script",
-            )
-        }
-        Rule::SiteName => refuse(
-            all(v, class("._-")),
-            "expected one word of letters, digits, dots and dashes",
-        ),
         Rule::ContainerSize => refuse(
             is_container_size(v),
             "expected a size of at least 6m, such as 512m or 2g",
@@ -862,14 +838,6 @@ fn is_space(b: u8) -> bool {
 pub fn is_login(s: &str) -> bool {
     all(s, class("-")) && !s.starts_with('-')
 }
-/// A host name or address, then `:<port>` if there is one.
-fn is_host(s: &str) -> bool {
-    let (name, port) = match s.split_once(':') {
-        Some((name, port)) => (name, Some(port)),
-        None => (s, None),
-    };
-    all(name, class(".-")) && port.is_none_or(all_digits)
-}
 /// A domain name in lower case: labels of letters, digits and `-`, at least
 /// two of them.
 pub(crate) fn is_domain(s: &str) -> bool {
@@ -982,6 +950,11 @@ fn clean_dirs(v: &str) -> Result<(), String> {
     for dir in v.split(' ') {
         let low = dir.to_ascii_lowercase();
         if dir == "." || dir == ".." || low == ".git" || low == ".pi" || low.starts_with(".pi.") {
+            let dir = if low.starts_with(".pi.") {
+                ".pi.*"
+            } else {
+                dir
+            };
             return Err(format!("refuses {dir}: that is not build output"));
         }
     }
@@ -1054,6 +1027,73 @@ fn follow(v: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::settings::upstream_tests::{EXAMPLES, PIN_A, UPSTREAM, UPSTREAM_SPKI};
+
+    /// A secret can stand in the wrong setting. No rule says any of it again, also not of
+    /// one that has no look of a secret, wherever in the value it stands.
+    #[test]
+    fn no_reason_of_a_rule_quotes_what_a_value_holds() {
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+        let looks = ["ghp", "_kV7qm2Zr9tLw4xB8nC3dF6gH1jK5pQ0sT7uY"].concat();
+        let names = TABLE.iter().chain(HOST).map(|s| s.name.to_string());
+        let more = ["GRANTS_STATS", "ORIGINS_STATS"].map(|end| format!("TEHAS_PLUGIN_{end}"));
+        let names: Vec<String> = names.chain(more).collect();
+        let mut refused = 0;
+        for secret in [looks.as_str(), "kV7-qm2Zr9_tLw4x", "correcthorse"] {
+            let ways = [
+                "@",
+                "@ x",
+                "x @",
+                "@=x",
+                "x=@",
+                "improvement=@",
+                "bug=@",
+                ".pi.@",
+                "cpu=@",
+                "release:@",
+                "branch:@ x",
+                "commit:@",
+                "@=https://h.example/x@#",
+                "a=https://h.example//@/x@#",
+                "a=https://@@h.example/x@#",
+                "https://u:@@h.example/x?r=y@#",
+                "a=https://h.example/x@@",
+                "# @",
+                "# net:@",
+                "# view:@",
+                "# @:x",
+                "# skill:@!",
+                "# model:@",
+                "@:192.0.2.1,x",
+            ];
+            for name in &names {
+                for way in ways {
+                    // The last `@` of an entry parts its pin, so it stays where `#` follows it.
+                    let value = way.replace("@#", "\u{1}").replace("@@", "@\u{2}");
+                    let value = value.replacen('@', secret, 1).replace('\u{2}', "@");
+                    let value = value
+                        .replace('\u{1}', &format!("@{COMMIT}"))
+                        .replace('#', COMMIT);
+                    let Err(why) = check(name, &value) else {
+                        continue;
+                    };
+                    refused += 1;
+                    let line = crate::settings::invalid(name, &why);
+                    for at in 0..=secret.len() - 8 {
+                        let piece = &secret[at..at + 8];
+                        assert!(!line.contains(piece), "{name}={value}: {line}");
+                    }
+                }
+            }
+        }
+        assert!(refused > 2_000, "{refused}");
+        // And the mask takes nothing for a secret that a rule says of itself.
+        for setting in TABLE.iter().chain(HOST) {
+            if let Err(why) = check(setting.name, setting.rule.refused_example()) {
+                let line = crate::settings::invalid(setting.name, &why);
+                assert!(line.ends_with(&why), "{line}");
+            }
+        }
+    }
 
     #[test]
     fn a_repository_is_owner_and_name_of_safe_characters() {
@@ -1194,10 +1234,10 @@ mod tests {
 
     #[test]
     fn a_word_setting_takes_its_words() {
-        takes("TEHAS_DESIGN", "pixel");
-        takes("TEHAS_DESIGN", "beesknees26");
-        for v in ["Pixel", "paper", "beesknees", "floor"] {
-            refuses("TEHAS_DESIGN", v, "expected beesknees26 or pixel");
+        takes("TEHAS_DRIVER", "classic");
+        takes("TEHAS_DRIVER", "lean");
+        for v in ["Classic", "work-lean", "class"] {
+            refuses("TEHAS_DRIVER", v, "expected classic or lean");
         }
         for name in ["TEHAS_CODE_HOST", "TEHAS_ISSUES", "TEHAS_TICKETS"] {
             takes(name, "github");
@@ -1219,22 +1259,21 @@ mod tests {
             .map(|s| s.name)
             .collect();
         for name in [
-            "TEHAS_SITE_INDEXING",
             "TEHAS_SITE_CONSOLE",
             "TEHAS_PREVIEWS",
             "TEHAS_EDGE_ONE_LEVEL",
             "TEHAS_MILLWRIGHT_EPICS",
-            "TEHAS_COMMENT_APPROVAL",
             "TEHAS_ANALYTICS",
             "TEHAS_LEAN",
             "TEHAS_PLUGIN",
             "TEHAS_WORK_ORDERS",
             "TEHAS_REMOTE_RUNNER",
             "TEHAS_ADAPTER_EGRESS",
+            "TEHAS_CYCLE_MERGE",
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 16);
+        assert_eq!(switches.len(), 14);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);
@@ -1254,32 +1293,6 @@ mod tests {
         for v in ["", "yes", "On", "01", " 1"] {
             assert_eq!(switch(v), None, "{v}");
         }
-    }
-
-    #[test]
-    fn a_script_address_is_https_with_a_path() {
-        takes("TEHAS_SITE_ANALYTICS_SRC", "https://a.example:8443/x/ea.js");
-        takes("TEHAS_SITE_ANALYTICS_SRC", "https://a.example/");
-        let why = "expected the https address of a script";
-        for bad in [
-            "http://a.example/x.js",
-            "https://a.example",
-            "https://a.example/x.js\" onload=\"x",
-            "https://a.example:/x.js",
-            "https:///x.js",
-        ] {
-            refuses("TEHAS_SITE_ANALYTICS_SRC", bad, why);
-        }
-    }
-
-    #[test]
-    fn a_site_is_one_word() {
-        takes("TEHAS_SITE_ANALYTICS_NAME", "a.b_c-d");
-        refuses(
-            "TEHAS_SITE_ANALYTICS_NAME",
-            "two words",
-            "expected one word of letters, digits, dots and dashes",
-        );
     }
 
     #[test]
@@ -1688,7 +1701,8 @@ mod tests {
             refuses("TEHAS_CLEAN_DIRS", bad, shape);
         }
         for dir in [".", "..", ".git", ".GIT", ".pi", ".Pi", ".pi.bak"] {
-            let why = format!("refuses {dir}: that is not build output");
+            let told = if dir == ".pi.bak" { ".pi.*" } else { dir };
+            let why = format!("refuses {told}: that is not build output");
             refuses("TEHAS_CLEAN_DIRS", &format!("target {dir}"), &why);
         }
     }
@@ -1921,12 +1935,12 @@ mod tests {
         refuses(
             "TEHAS_PLUGINS",
             &format!("floorplan=http://h.example/x@{PIN}"),
-            "floorplan: expected an https:// address with no user, password, query or fragment",
+            "word 1: expected an https:// address with no user, password, query or fragment",
         );
         refuses(
             "TEHAS_PLUGINS",
             "floorplan=https://h.example/x@main",
-            "floorplan: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>",
+            "word 1: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>",
         );
         for tag in ["v1.2.0", "v1.2.0-rc.1"] {
             takes(
@@ -1943,12 +1957,12 @@ mod tests {
         refuses(
             "TEHAS_PLUGINS_OFF",
             "Floorplan",
-            "\"Floorplan\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first",
+            "word 1 is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first",
         );
         refuses(
             "TEHAS_PLUGINS_OFF",
             "floorplan floorplan",
-            "floorplan is named twice",
+            "word 2 is named twice",
         );
     }
 

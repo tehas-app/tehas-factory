@@ -394,6 +394,8 @@ impl App {
             .arg(&self.key)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            // Its words name files of this host; the caller says what failed.
+            .stderr(Stdio::null())
             .spawn()
             .ok()?;
         if let Some(mut stdin) = child.stdin.take() {
@@ -2733,7 +2735,10 @@ impl UpstreamMint {
             .ok_or_else(|| {
                 (
                     AskMiss::Refused,
-                    format!("TEHAS_REPO ({repo}) is not <owner>/<name>"),
+                    format!(
+                        "{} is not <owner>/<name>",
+                        settings::named("TEHAS_REPO", &repo)
+                    ),
                 )
             })?;
         let keys: std::sync::Arc<dyn Lender> = self.keys.clone();
@@ -3426,8 +3431,13 @@ fn chosen(
         // public and read without an account (#5622). The token and the
         // installation and login it is minted on stand in the release
         // folder, apart from the host's own.
-        let narrowing = Narrowing::of(release, tehas_ports::Scope::Files, false)
-            .ok_or_else(|| format!("TEHAS_RELEASE_REPO ({release}) is not <owner>/<name>"))?;
+        let narrowing =
+            Narrowing::of(release, tehas_ports::Scope::Files, false).ok_or_else(|| {
+                format!(
+                    "{} is not <owner>/<name>",
+                    tehas_core::settings::named("TEHAS_RELEASE_REPO", release)
+                )
+            })?;
         if release.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
             return Err(
                 "TEHAS_RELEASE_REPO names the repository built into tehas: its releases \
@@ -3464,8 +3474,12 @@ fn chosen(
             Narrowing::of(repo, tehas_ports::Scope::Full, read_only),
         )
     };
-    let narrowing =
-        narrowing.ok_or_else(|| format!("TEHAS_REPO ({repo}) is not <owner>/<name>"))?;
+    let narrowing = narrowing.ok_or_else(|| {
+        format!(
+            "{} is not <owner>/<name>",
+            settings::named("TEHAS_REPO", repo)
+        )
+    })?;
     Ok((narrowing, dir, TokenDir::App))
 }
 
@@ -3546,18 +3560,19 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
                 .trim_matches(' ')
                 .is_empty()
             {
-                let mut dir = lookup("TEHAS_INSTANCE_DIR").unwrap_or_default();
-                if dir.is_empty() {
-                    dir = "?".to_string();
-                }
-                eprintln!("tehas: {name} is not set (see {dir}/instance.env)");
+                let dir = lookup("TEHAS_INSTANCE_DIR").unwrap_or_default();
+                let file = settings::instance_file(&dir);
+                eprintln!("tehas: {name} is not set (see {file})");
                 return Err(78);
             }
         }
         let repo = lookup("TEHAS_REPO").unwrap_or_default();
         let on = lookup("TEHAS_READ_ONLY").is_some_and(|v| v == "1");
         if Narrowing::of(&repo, tehas_ports::Scope::Session, on).is_none() {
-            eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
+            eprintln!(
+                "tehas: {} is not <owner>/<name>",
+                settings::named("TEHAS_REPO", &repo)
+            );
             return Err(78);
         }
         let dir = Home::new(PathBuf::from(lookup("TEHAS_HOME").unwrap_or_default()))
@@ -3573,7 +3588,10 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
     let Some(narrowing) = Narrowing::of(&repo, tehas_ports::Scope::Full, read_only::on()) else {
-        eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
+        eprintln!(
+            "tehas: {} is not <owner>/<name>",
+            settings::named("TEHAS_REPO", &repo)
+        );
         return Err(78);
     };
     let home = PathBuf::from(env::var_os("TEHAS_HOME").unwrap_or_default());
@@ -6522,8 +6540,10 @@ mod tests {
     #[test]
     fn a_repository_that_is_not_owner_and_name_mints_nothing() {
         let bad = |given: &[&str], repo| chosen(&asked(given), repo, "", false).unwrap_err();
-        assert!(bad(&[], "widget").starts_with("TEHAS_REPO (widget)"));
-        assert!(bad(&["--read"], "").starts_with("TEHAS_REPO ()"));
+        assert!(bad(&[], "widget").starts_with("TEHAS_REPO=widget is not"));
+        assert!(bad(&["--read"], "").starts_with("TEHAS_REPO is not"));
+        // Harm: a secret in the wrong setting stood in the line.
+        assert!(bad(&[], "hunter2hunter").starts_with("TEHAS_REPO is not"));
     }
 
     #[test]
@@ -6763,9 +6783,9 @@ mod tests {
         assert!(line.contains("built into tehas"), "{line}");
         // A name that is not owner/name is refused before anything is minted.
         let line = chosen(&asked(&["--release"]), "acme/widget", "releases", false).unwrap_err();
-        assert!(line.starts_with("TEHAS_RELEASE_REPO (releases)"), "{line}");
+        assert!(line.starts_with("TEHAS_RELEASE_REPO is not"), "{line}");
         let line = chosen(&asked(&["--release"]), "acme/widget", "", false).unwrap_err();
-        assert!(line.starts_with("TEHAS_RELEASE_REPO ()"), "{line}");
+        assert!(line.starts_with("TEHAS_RELEASE_REPO is not"), "{line}");
     }
 
     /// The cycle and the cycle-merge scopes are refused: a mint of the
@@ -8416,7 +8436,10 @@ mod tests {
                 false => fs::hard_link(&first, at.join("net/dev")).unwrap(),
             }
         };
+        // The names are the whole process's: the lock of `against` keeps the
+        // other tests that set them out while they stand.
         let run = || {
+            let _held = API.lock().unwrap_or_else(|e| e.into_inner());
             with_vars(
                 &[
                     ("TEHAS_INSTANCE_DIR", Some(&instance)),

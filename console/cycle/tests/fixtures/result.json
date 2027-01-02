@@ -9,7 +9,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793525961,
@@ -137,7 +137,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": true,
+   "aside": ["/T/home/tehas/work/widget-7.before-retry"],
    "rc": 0,
    "signalled": false,
    "started": 1793525965,
@@ -255,7 +255,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x` (status `merged`, last step `done`, 0 min). Nothing was removed; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=done kind= provider=0 sig=0c39b8f47f0e645fa8481c9d6bd5c17880503b99e32f42a13c476ba251fefc36 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x` (status `merged`, last step `done`, 0 min). Nothing was removed. The workspace is kept at `~/tehas/work/widget-7`, and what earlier cycles left at `~/tehas/work/widget-7.before-retry`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=done kind= provider=0 sig=0c39b8f47f0e645fa8481c9d6bd5c17880503b99e32f42a13c476ba251fefc36 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -274,7 +274,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793525971,
@@ -405,7 +405,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x` (status `merged`, last step `done`, 0 min). Nothing was removed; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=done kind= provider=0 sig=0c39b8f47f0e645fa8481c9d6bd5c17880503b99e32f42a13c476ba251fefc36 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x` (status `merged`, last step `done`, 0 min). Nothing was removed. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=done kind= provider=0 sig=0c39b8f47f0e645fa8481c9d6bd5c17880503b99e32f42a13c476ba251fefc36 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -424,7 +424,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793525975,
@@ -551,7 +551,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/issue-9-other` (status `merged`, last step `done`, 0 min). Nothing was removed; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The branch `feature/issue-9-other` has a pull request of the bot that does not name this issue, so it is not taken as this cycle's.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=done kind= provider=0 sig=0c39b8f47f0e645fa8481c9d6bd5c17880503b99e32f42a13c476ba251fefc36 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/issue-9-other` (status `merged`, last step `done`, 0 min). Nothing was removed. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The branch `feature/issue-9-other` has a pull request of the bot that does not name this issue, so it is not taken as this cycle's.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=done kind= provider=0 sig=0c39b8f47f0e645fa8481c9d6bd5c17880503b99e32f42a13c476ba251fefc36 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -570,7 +570,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 10,
    "signalled": false,
    "started": 1793525981,
@@ -718,7 +718,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 10,
    "signalled": false,
    "started": 1793525986,
@@ -853,7 +853,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 10,
    "signalled": false,
    "started": 1793525996,
@@ -1001,7 +1001,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": false,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526002,
@@ -1139,7 +1139,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 10,
    "signalled": false,
    "started": 1793526007,
@@ -1278,7 +1278,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526014,
@@ -1419,7 +1419,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526019,
@@ -1552,7 +1552,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526024,
@@ -1685,7 +1685,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": false,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526029,
@@ -1819,7 +1819,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 2,
    "signalled": false,
    "started": 1793526034,
@@ -1947,7 +1947,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 2,
    "signalled": false,
    "started": 1793526039,
@@ -2074,7 +2074,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 10,
    "signalled": false,
    "started": 1793526044,
@@ -2217,7 +2217,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": false,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526050,
@@ -2351,7 +2351,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 10,
    "signalled": false,
    "started": 1793526055,
@@ -2486,7 +2486,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": true,
+   "aside": ["/T/home/tehas/work/widget-7.before-retry"],
    "rc": 10,
    "signalled": false,
    "started": 1793526060,
@@ -2602,7 +2602,7 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9 What earlier cycles left is at `~/tehas/work/widget-7.before-retry`."
     ],
     [
      "pr_comment",
@@ -2621,7 +2621,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526064,
@@ -2749,7 +2749,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 20,
    "signalled": false,
    "started": 1793526069,
@@ -2886,7 +2886,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": true,
+   "aside": ["/T/home/tehas/work/widget-7.before-retry"],
    "rc": 20,
    "signalled": false,
    "started": 1793526076,
@@ -3004,7 +3004,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `aborted`, last step `develop`, 0 min (runner exit 20). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `aborted`, last step `develop`, 0 min (runner exit 20). The workspace is kept at `~/tehas/work/widget-7`, and what earlier cycles left at `~/tehas/work/widget-7.before-retry`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -3023,7 +3023,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 2,
    "signalled": false,
    "started": 1793526080,
@@ -3151,7 +3151,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": true,
+   "aside": ["/T/home/tehas/work/widget-7.before-retry"],
    "rc": 2,
    "signalled": false,
    "started": 1793526087,
@@ -3264,7 +3264,7 @@
     ],
     [
      "comment",
-     "Tehas cycle ended: its pull request https://fake.test/acme/widget/c/9 was merged while the cycle ran (last step `review`, 0 min, runner exit 2). Nothing more is needed here. The workspace is kept at `~/tehas/work/widget-7`."
+     "Tehas cycle ended: its pull request https://fake.test/acme/widget/c/9 was merged while the cycle ran (last step `review`, 0 min, runner exit 2). Nothing more is needed here. The workspace is kept at `~/tehas/work/widget-7`, and what earlier cycles left at `~/tehas/work/widget-7.before-retry`."
     ]
    ]
   }
@@ -3279,7 +3279,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 2,
    "signalled": false,
    "started": 1793526091,
@@ -3397,7 +3397,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": false,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 21,
    "signalled": false,
    "started": 1793526097,
@@ -3534,7 +3534,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": false,
-   "before_retry_dir": true,
+   "aside": ["/T/home/tehas/work/widget-7.before-retry"],
    "rc": 21,
    "signalled": false,
    "started": 1793526103,
@@ -3652,7 +3652,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `interrupted`, last step `review`, 0 min (runner exit 21). The workspace is kept at `~/tehas/work/widget-7.before-retry`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `interrupted`, last step `review`, 0 min (runner exit 21). This cycle left no workspace on this host, and what earlier cycles left at `~/tehas/work/widget-7.before-retry`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -3671,7 +3671,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": false,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526110,
@@ -3799,7 +3799,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526114,
@@ -3927,7 +3927,7 @@
    "workdir": "/T/home/tehas/work/widget-7",
    "workspaces_marked": true,
    "workdir_dir": true,
-   "before_retry_dir": false,
+   "aside": [],
    "rc": 0,
    "signalled": false,
    "started": 1793526119,

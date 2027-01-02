@@ -58,8 +58,12 @@ A held issue stands in the kept gate book, which is what the status
 page's held book and the crash loop alert read, and a person's lift,
 `tehas phase lift <issue>`, always works, with the operator down or not:
 it touches only that book and the start goes by with the door never
-asked. The lift carries one start; after that a later no-answer can hold
-the issue again. Nothing turns the gate on by itself. A plugin pinned at a
+asked. The lift carries one start and is spent when that start has marked
+the issue as running: a start that something else stops before then leaves
+the lift for the next poll. After that a later no-answer can hold the issue
+again. A retry that the gate refuses or holds, after an answer or after a
+provider outage, is not spent and waits; the other issues go on in the
+same poll. Nothing turns the gate on by itself. A plugin pinned at a
 version can hold every start [without a start hook](#pin-a-version).
 No release carries the operator's program yet, so on a host every such
 start is held until a person lifts it.
@@ -208,13 +212,25 @@ setting.
    the rest of the update goes on, and it exits 1 at the end. `tehas
    plugin` shows each plugin's state: `unbuilt`, `ready`, `refused` with
    why, or `off` with the reason its enablement record keeps, for a plugin
-   named on `TEHAS_PLUGINS_OFF`. Beside `ready` it names the parts that do not
+   named on `TEHAS_PLUGINS_OFF`. Where a plugin that is off was also
+   refused, the line says both: `off: <reason> (refused: <why>)`; `--json`
+   gives the off reason alone. Beside `ready` it names the parts that do not
    work yet, and says `on, but not working` where nothing does; `--json` says
    `ready` for both. Once `tehas update` or `tehas
    plugin disable` has applied the setting the host serves nothing of the
    plugin. Until then the listing says the setting is not applied yet. The
    update says each plugin named there off with that reason, and builds
    nothing of it.
+
+   A reason can hold a secret, a private address or a private name, and tehas
+   masks such a reason. Where the mask hides something in it, `***` stands in
+   its place, with words such as `Could not resolve host` where the reason had
+   them. Of the words of another program, such as git, a reason shows only
+   the faults of a fixed list that stood in them, such as `Could not resolve
+   host (rest hidden)`. Where none did, it says `its own words are not
+   shown`. Behind it stands the command that gives those words, to run by
+   hand on the host, and as whom, but for one whose files are gone by then, as
+   those of a pack that is refused, or that does not print.
 
 A new commit grants nothing until both lines name it again. Run `tehas
 plugin review <name> <commit>` on it first: it says what changed since the
@@ -282,15 +298,34 @@ question and writes nothing.
 `tehas plugin disable <name>` turns a plugin off at once. It shows the line it
 writes to `TEHAS_PLUGINS_OFF`, asks for one yes, takes the plugin's views off
 the menu and restarts the gate, so everyone signed in to a plugin's view signs
-in again. The pin, the grants, the folder and the runs stay. For a name that
+in again. The pin, the grants, the folder, the data the plugin keeps for itself
+(the grant `keep`) and the runs stay. For a name that
 is on the list already it writes nothing and asks nothing, and turns the
 plugin off if the host still serves it. To turn a plugin on again, run `tehas
 plugin enable` with its address: it comes back at the version it is pinned at,
 from the host's own copy, so its repository need not answer.
 
 `tehas plugin remove <name>` takes the pin, the grants and the folder away,
-of a plugin that is on or off. The runs stay in the state store, and
-`TEHAS_PLUGIN=on` stays for the other plugins.
+of a plugin that is on or off. The data the plugin keeps for itself on this
+host goes too, and no copy is made: the command says so before you answer.
+The runs stay in the state store, and `TEHAS_PLUGIN=on` stays for the other
+plugins.
+
+Only the plugins' operator can open that data, so `remove` asks it to delete
+it. On a host where no operator ever ran there is none, and `remove` says
+nothing of it. Where the operator does not answer, is of another version or
+still runs the plugin, the plugin is removed all the same. The command then
+says that the data is not deleted yet, and each `tehas update` asks again until
+it is. If you add the plugin from the same address before that, it finds its
+data again and keeps it. A line in `~/tehas/state/plugin-forget` stands for
+each plugin that waits for this.
+
+The data belongs to the plugin's name and its repository's address together. A
+plugin of the same name from another repository never reads it, and neither
+does the same plugin when its address is written another way, but for the case
+of the host's name, `:443` and a slash at the end. Another version from the
+same repository reads it. A plugin that you take out of `TEHAS_PLUGINS` by hand
+leaves its data on the host.
 
 Neither asks a repository, so a slow network does not hold them up. A plugin
 that needs the one you turn off is weighed again at the next `tehas update`.
@@ -574,8 +609,9 @@ else:
   https://<code host>/<owner>/<repository>@<version>` read nothing of the old
   pin. The plugin is off from `remove` until `enable` has read the new version,
   which can run out of time too. The grants go, with a lower number of tokens
-  you gave, and so does the plugin's folder with what its last run made. Its
-  runs stay. You answer for the grants anew. `tehas update` says that the
+  you gave, and so do the plugin's folder with what its last run made and the
+  data it keeps for itself. Its runs stay. You answer for the grants anew.
+  `tehas update` says that the
   plugin is not known now, and ends with 1. At the commit it was read at
   before, the plugin stays as it was, on or off. One whose pin moved is off
   until it was read: cycle starts may be held for it, and
@@ -916,6 +952,38 @@ It reads the version fields of a version 2 manifest too, each optional:
   `{id, title, area, order}` and an optional parent `group`. A group named
   must be one of the manifest's, and a menu is two levels at most.
 
+### What the schema does not say
+
+`api/plugin-manifest.schema.json` refuses most of what a host refuses. Some
+rules only the reader holds, so run `tehas plugin check` too. Among them:
+
+- An ask is a word this release knows, and its value keeps to the word's
+  grammar: a `live:` name, an `every:` period, a `clock:` day and time.
+- The `clock:` words together name at most 24 times a day.
+- Each action, view, hook and skill has its ask.
+- Two views have not one id or one entry.
+- A `group` is one of the manifest's `groups`, two levels at most and in one
+  area.
+- An adapter's `git_root` is on the host of one of its `origins`.
+- A whole number is written with no point: `2`, not `2.0`, which is the same
+  number to a schema.
+
+The refused manifests in `api/fixtures/manifest/invalid/` show it one by one:
+`cases.json` has the reader's reasons for each, and whether the schema refuses
+it or cannot say.
+
+Two things about an adapter's manifest the reader and the schema both let
+through, though they are of no use:
+
+- An adapter has no `driver`, `views`, `groups`, `actions`, `skills`, `hooks`,
+  `solid` or `view_wasm`. An `actions`, `skills`, `hooks` or `view_wasm` that
+  is empty is let through all the same.
+- `adapter.world` is three numbers, `tehas:adapter@3.1.0`. A pre-release or
+  build part behind them is let through here, but no entry of the signed list
+  can have one.
+
+Leave both out of a new manifest.
+
 ### A plugin embedded in an annex
 
 An annex may carry its own plugins, each in a root `plugin/<name>/` of
@@ -989,8 +1057,8 @@ pinned or cloned. No view can be tried in this
 release, as no run makes one.
 [tehas-app/tehas-plugin-hoststats](https://github.com/tehas-app/tehas-plugin-hoststats)
 is public and has the view `view:host`, which shows the host the factory runs
-on. It also asks for `feed:host` and `every:1m`, which this
-release cannot grant, so `tehas update` refuses it.
+on. It also asks for `feed:host`, a feed no release makes, and `every:1m`.
+This release can grant neither, so `tehas update` refuses it.
 
 Floorplan draws a [Floorplan](https://github.com/haydenschmitty/floorplan) map of the
 product. A refresh makes or refreshes the map with the model and shows it in

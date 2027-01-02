@@ -31,7 +31,8 @@ use tehas_core::testing::PIRUKAS_JSON;
 const RUNNER: &str = plan_world::RUNNER;
 
 /// The variables a work cycle's container gets, by name: a turn is given
-/// exactly these, and its own two more where it has images or an issue.
+/// exactly these, [`PROBE`], and its own two more where it has images or an
+/// issue.
 const CYCLE_VARS: &[&str] = &[
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_KEY_0",
@@ -53,6 +54,9 @@ const CYCLE_VARS: &[&str] = &[
     "PI_ENSEMBLE_VERIFY_TIMEOUT_MS",
     "PI_ENSEMBLE_WORKSPACE_ROOT",
 ];
+
+/// What a turn is told and a cycle is not: pi-rukas's planner alone reads it.
+const PROBE: &str = "PI_ENSEMBLE_PLAN_BASE_PROBE";
 
 fn write(p: impl AsRef<Path>, text: &str) {
     let p = p.as_ref();
@@ -115,16 +119,22 @@ fn work_caps() -> String {
         "CYCLE_DEADLINE",
         "VERIFY_CONCURRENCY",
         "SPAWN_TIMEOUT_MS",
+        "LEAN_DIRECT_LAND",
+        "LEAN_MERGE",
     ]
     .iter()
     .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"}))
     .collect::<Vec<_>>();
     json!({
-        "contracts": {"exitCodes": {"version": 1}, "resultSchema": {"version": 5},
+        "contracts": {"exitCodes": {"version": 2}, "resultSchema": {"version": 5},
                       "ndjson": {"stable": {"version": 1}}},
-        "verbs": {"work-classic": {"flags": ["--restart", json_flag, "--timeout"]}},
+        "verbs": {"work-classic": {"flags": ["--restart", json_flag, "--timeout"]},
+                  "work-lean": {"flags": [json_flag, "--timeout", "--base"]}},
         "inputs": inputs,
-        "features": {"handoffChannel": true, "cycleDeadline": true},
+        "version": "2.2.0",
+        "features": {"handoffChannel": true, "cycleDeadline": true,
+                     "leanHandoffHost": true, "leanDeadline": true,
+                     "workLeanResultSchema": 5},
     })
     .to_string()
 }
@@ -243,7 +253,7 @@ fn env_names_sorted(lines: &[String]) -> Vec<String> {
     out
 }
 
-/// The words of a cycle's own container that a turn has not: its five
+/// The words of a cycle's own container that a turn has not: its six
 /// inputs and its issue relay, each with the `-e` or `-v` that names it.
 fn without_cycle_only(lines: &[String]) -> Vec<String> {
     let mut out = vec![];
@@ -257,6 +267,8 @@ fn without_cycle_only(lines: &[String]) -> Vec<String> {
                     "CYCLE_DEADLINE",
                     "VERIFY_CONCURRENCY",
                     "SPAWN_TIMEOUT_MS",
+                    "LEAN_DIRECT_LAND",
+                    "LEAN_MERGE",
                 ]
                 .iter()
                 .any(|w| l.starts_with(&format!("PI_ENSEMBLE_{w}="))))
@@ -369,6 +381,10 @@ exit $?"#,
             "fx/doc.rc",
             "fx/live",
             "fx/keeps",
+            "fx/left",
+            "fx/left.of",
+            "fx/left.mute",
+            "fx/left.stays",
         ] {
             let p = self.t().join(f);
             let _ = fs::remove_dir_all(&p);
@@ -518,6 +534,7 @@ exit $?"#,
     #[track_caller]
     fn env_names_are(&self, more: &[&str]) {
         let mut want: Vec<String> = CYCLE_VARS.iter().map(|s| s.to_string()).collect();
+        want.push(PROBE.into());
         want.extend(more.iter().map(|s| s.to_string()));
         let got: Vec<String> = self
             .after("-e")
@@ -585,7 +602,6 @@ exit $?"#,
     fn labelled_by(&self, word: &str, who: &str) {
         let (act, site_id) = match word {
             "Act::Plan" => (tehas_ports::Act::Plan, "LA_act:plan"),
-            "Act::Refine" => (tehas_ports::Act::Refine, "LA_act:refine"),
             _ => panic!("no judged label event for {word}"),
         };
         let mark = tehas_ports::Mark::Act(act);
@@ -604,7 +620,7 @@ exit $?"#,
     }
 
     /// The host of the image cases: reset, no images of an earlier case, the
-    /// image that reads them, the pins that pin the two labels the cases
+    /// image that reads them, the pin of the label the cases
     /// apply, and the instance that asks for images and names a directory of
     /// its own. The judged reads answer empty until `labelled_by` seeds the
     /// site's history of the case.
@@ -612,11 +628,7 @@ exit $?"#,
         self.plan_reset();
         write(
             self.w.at().state(State::LabelPins),
-            &format!(
-                "{}\tLA_act:plan\n{}\tLA_act:refine\n",
-                label_of("Act::Plan"),
-                label_of("Act::Refine")
-            ),
+            &format!("{}\tLA_act:plan\n", label_of("Act::Plan")),
         );
         self.ids(&[]);
         self.reads_image("1");
@@ -1008,7 +1020,7 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
 
 /// The instance places no session and sets no plan cache, the turn is given
 /// no option beyond the documented ones, nothing that controls the host is
-/// reachable, and a container left under the turn's name goes before it.
+/// reachable, and a container that the turn before left goes before it.
 #[test]
 fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_that_controls_the_host(
 ) {
@@ -1016,7 +1028,9 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
     p.w.minimal(&[
         "PI_ENSEMBLE_PLAN_SESSION_DIR=/elsewhere",
         "PI_ENSEMBLE_PLAN_CACHE_TTL_MS=60000",
+        "PI_ENSEMBLE_PLAN_BASE_PROBE=1",
     ]);
+    p.w.fx("fx/left", "tehas-plan-7\n");
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
@@ -1028,6 +1042,8 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
         0
     );
     lacks(&p.turn_args().join("\n"), "/elsewhere");
+    // Off whatever the instance says: on, a draft can name folders of the host.
+    assert_eq!(p.passed(PROBE), "0");
 
     p.only_documented_options();
     let args = p.turn_args();
@@ -1061,7 +1077,7 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
     assert_eq!(planned, 1);
 
     // One turn container ran, after the capabilities were asked and after a
-    // container left under the turn's name was removed.
+    // container of the turn before was removed.
     let docker_calls = p.w.calls(DOCKER_BIN);
     let calls: Vec<&str> = docker_calls.lines().collect();
     let caps_at = calls
@@ -1080,10 +1096,78 @@ fn the_turn_is_given_no_more_than_the_documented_options_and_reaches_nothing_tha
         .expect("no turn ran");
     let rm_at = calls
         .iter()
-        .position(|l| *l == "rm -f tehas-plan-7")
+        .position(|l| *l == "rm -f id-of-tehas-plan-7")
         .expect("no leftover removed");
     assert!(caps_at < run_at);
     assert!(rm_at < run_at);
+}
+
+/// What the turn before left may still work in its tree: it is ended by its id first, and
+/// the tree goes only when docker says that it is gone. One that is another factory's is
+/// not touched. Each doubt starts nothing and leaves the tree.
+#[test]
+fn a_turn_takes_no_tree_that_a_container_of_the_turn_before_may_work_in() {
+    let p = Plan::new("left");
+    let at_work = p.tree.join("at-work");
+    let other = "/other/work/widget-plan-7\n";
+    let not_ours = "tehas plan: the container tehas-plan-7 is not this factory's, since its folder is /other/work/widget-plan-7, and is left alone, not starting a turn";
+    let stays = "tehas plan: its container tehas-plan-7 is still there, not starting a turn";
+    let mute = "tehas plan: docker did not say whether its container is gone, not starting a turn";
+    let cases = [
+        ("", "", None, true),
+        ("fx/left.of", other, Some(not_ours), false),
+        ("fx/left.stays", "", Some(stays), true),
+        ("fx/left.mute", "", Some(mute), false),
+    ];
+    for (file, text, refused, ended) in cases {
+        p.plan_reset();
+        fs::create_dir_all(&p.tree).unwrap();
+        write(&at_work, "");
+        write(p.work.join(".tehas-workspaces"), "");
+        // Another issue's is nothing to this one.
+        p.w.fx("fx/left", "tehas-plan-70\ntehas-work-7\ntehas-plan-7\n");
+        if !file.is_empty() {
+            p.w.fx(file, text);
+        }
+        let r = p.plan(&p.turn());
+        let calls = p.w.calls(DOCKER_BIN);
+        let rms: Vec<&str> = calls.lines().filter(|l| l.starts_with("rm ")).collect();
+        let by_id = ["rm -f id-of-tehas-plan-7"];
+        assert_eq!(rms, by_id[..usize::from(ended)], "{file}: {}", r.out);
+        assert_eq!(p.t().join("calls/tree.at-rm").exists(), ended, "{file}");
+        assert_eq!(at_work.exists(), refused.is_some(), "{file}: {}", r.out);
+        // A docker that does not answer passes by itself, and the poll tries again.
+        let status = match refused {
+            None => 0,
+            Some(why) if why == mute => 75,
+            Some(_) => 78,
+        };
+        assert_eq!(r.rc, status, "{}", r.out);
+        has(&r.out, refused.unwrap_or(""));
+        assert_eq!(p.turn_args().is_empty(), refused.is_some(), "{file}");
+    }
+}
+
+/// A container can outlive its client: the end of the turn ends it by its id before the
+/// tree goes, and one that stays keeps the tree for the next turn.
+#[test]
+fn the_end_of_a_turn_takes_no_tree_that_its_container_may_work_in() {
+    for stays in [false, true] {
+        let p = Plan::new("left-end");
+        let left = "echo tehas-plan-7 >\"$T/fx/left\"\n: >\"$ws/at-work\"\n";
+        p.w.fx("fx/live", left);
+        if stays {
+            p.w.fx("fx/left.stays", "");
+        }
+        let r = p.plan(&p.turn());
+        assert_eq!(r.rc, 0, "{}", r.out);
+        has(&p.w.calls(DOCKER_BIN), "rm -f id-of-tehas-plan-7");
+        assert!(p.t().join("calls/tree.at-rm").exists());
+        let kept = [&p.tree, &p.state].map(|dir| dir.exists());
+        assert_eq!(kept, [stays; 2], "{}", r.out);
+        let said = "could not remove the workspace";
+        assert_eq!(r.out.contains(said), stays, "{}", r.out);
+    }
 }
 
 /// The turn gets the slice, a cycle's limits and no privileges, the host
@@ -1211,14 +1295,16 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
         .collect();
     assert_eq!(handoff.len(), 4);
     has(&work_args.join("\n"), "--cidfile");
-    assert_eq!(
-        env_names_sorted(&plan_options),
-        env_names_sorted(&work_options)
-    );
+    // The planner's own switch, with its `-e`, is all a turn has more.
+    let mut planned = env_names_sorted(&plan_options);
+    let own = format!("{PROBE}=0");
+    let at = planned.iter().position(|word| *word == own).unwrap();
+    planned.drain(at - 1..=at);
+    assert_eq!(planned, env_names_sorted(&work_options));
     assert_eq!(
         p.tail(),
         format!(
-            "{} {} work-classic 7 --timeout 360 --{} ",
+            "{} {} work-lean 7 --timeout 360 --{} --base main ",
             image(),
             RUNNER,
             "json"
@@ -1416,23 +1502,6 @@ fn an_outsiders_issue_gives_its_images_only_when_an_allowed_account_applied_the_
             p.manifest()
         );
     }
-}
-
-#[test]
-fn refine_from_an_allowed_account_approves_an_outsiders_images_as_plan_does() {
-    let p = Plan::new("refine");
-    p.images_on();
-    p.net(&format!("{ASSETS}/1111"), PNG);
-    p.issue_is(&format!("Look ![shot]({ASSETS}/1111)"), "NONE");
-    p.labelled_by("Act::Refine", "alice");
-    let r = p.plan(&p.turn());
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        jq(".images | length", &p.manifest()),
-        "1",
-        "{}",
-        p.manifest()
-    );
 }
 
 #[test]

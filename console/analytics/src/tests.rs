@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::{cut_shows_no_more, shows_no_more};
 
 const DAY: i64 = 86_400;
 
@@ -1126,6 +1127,38 @@ fn a_raw_cause_loses_its_hosts_addresses_and_keys() {
     }
 }
 
+/// A cause is masked as it reads without the characters that a comment leaves
+/// out, by its own masks too.
+#[test]
+fn a_cause_is_masked_as_it_will_be_shown() {
+    for (raw, want) in [
+        ("models.example:8000", "[host]"),
+        ("xoxb-1234-abcdefgh", "xoxb-***"),
+        ("2001:db8::1:2", "[address]"),
+        ("robot@host.tld", "[address]"),
+    ] {
+        let plain = run::cause(&format!("at {raw} it"));
+        assert_eq!(plain, format!("at {want} it"));
+        for (c, within) in tehas_core::testing::spread(raw) {
+            // A control character is a space in a cause, and stays.
+            if c.is_control() {
+                continue;
+            }
+            let shown = run::cause(&format!("at {within} it"));
+            let shown = tehas_core::text::disarm(&shown).into_owned();
+            for part in raw
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|p| p.len() > 3)
+            {
+                assert!(
+                    !shown.contains(part) || plain.contains(part),
+                    "{c:?}: {shown}"
+                );
+            }
+        }
+    }
+}
+
 /// The made-up secrets of the law below.
 const LAW_SECRETS: [(&str, &str); 5] = [
     ("MADEUP_SECRET", "first-half-4417\nsecond-half-9026"),
@@ -1227,8 +1260,32 @@ fn law_texts() -> Vec<String> {
     out
 }
 
-/// A cause shows nothing that masking its joined line alone hides: the masks
-/// that read the text as it came only add to that one.
+/// What the masks of a cause write for a hidden part, beside stars, and what a
+/// later mask leaves of it.
+const NAMES: [&str; 10] = [
+    "[***]",
+    "[private key]",
+    "[private address]",
+    "[private name]",
+    "[jwt]",
+    "[host]",
+    "[address]",
+    " key]",
+    " address]",
+    " name]",
+];
+
+/// A line as the masks of a cause alone leave it.
+fn masks_alone(line: &str) -> String {
+    let mut line = tehas_core::mask::MaskedLine::of(line);
+    run::in_one_line(&mut line);
+    line.text().to_string()
+}
+
+/// A cause shows nothing that the masks hide in its whole line, also where it is
+/// cut. What is hidden makes a line shorter, so words from behind the cut may
+/// move into it: the whole line shows those too. It is withheld whole only where that
+/// line holds a value still, by its letters and digits.
 #[test]
 fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
     // The mask reads the environment once for a process: this law has one of
@@ -1255,19 +1312,55 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
             .map(str::to_string)
             .collect()
     };
+    let bare = |s: &str| {
+        let read = |s: &str| s.replace(|c: char| !c.is_ascii_alphanumeric(), "");
+        [read(s), read(&s.replace(r"\r", " ").replace(r"\n", " "))]
+    };
+    let holds_a_value = |s: &str| {
+        let shown = bare(s);
+        let held = LAW_SECRETS.iter().flat_map(|(_, value)| bare(value));
+        held.into_iter()
+            .any(|value| shown.iter().any(|s| s.contains(&value)))
+    };
     let mut broken = Vec::new();
-    for text in law_texts() {
+    let (mut cut, mut withheld) = (0, 0);
+    let short = law_texts();
+    // Of each few one that is longer than a cause.
+    let long: Vec<String> = short.chunks(6).map(|few| few.join(" ")).collect();
+    for text in short.iter().chain(&long) {
         let line: String = text
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
-        let (new, old) = (run::cause(&text), run::in_one_line(&line));
+        let (new, old) = (run::cause(text), masks_alone(&line));
+        if new == tehas_core::mask::WITHHELD {
+            withheld += 1;
+            if !holds_a_value(&old) {
+                broken.push(format!("withheld: {text:?}\n  old {old:?}"));
+            }
+            continue;
+        }
         // Each word stands in the old line as often, alone or inside another.
         let more = |w: &&String| new.matches(w.as_str()).count() > old.matches(w.as_str()).count();
         if let Some(w) = words(&new).iter().find(more) {
             broken.push(format!("{w} of {text:?}\n  new {new:?}\n  old {old:?}"));
         }
+        // And it shows none of them at another place.
+        let read = |s: &str| s.replace(tehas_core::mask::is_format, "");
+        let (line, new, old) = (read(&line), read(&new), read(&old));
+        let is_cut = new.chars().count() == 200;
+        cut += usize::from(is_cut);
+        let holds = if is_cut {
+            cut_shows_no_more
+        } else {
+            shows_no_more
+        };
+        if !holds(&line, &new, &old, &NAMES) {
+            broken.push(format!("{text:?}\n  new {new:?}\n  old {old:?}"));
+        }
     }
+    assert!(cut > 1000, "only {cut} texts were cut");
+    assert!(withheld > 10, "only {withheld} were withheld");
     assert!(
         broken.is_empty(),
         "{} texts, the first:\n{}",
@@ -2652,6 +2745,89 @@ fn a_run_stores_the_driver_its_approval_bound_and_nothing_else() {
     }
 }
 
+/// The ledger keeps the rows of the releases before 2.4. A row whose driver
+/// word is `classic` is kept by the CHECK, read back and counted with the
+/// rest, refused by nothing, so no later cleanup may take that word from the
+/// CHECK. A row that names no driver word keeps none of its own, and the
+/// record of a start that names none reads as lean, as every reader of a
+/// record has read it since 2.4.
+#[test]
+fn a_classic_history_row_is_read_and_counted_and_a_row_naming_no_driver_reads_lean() {
+    let home = scratch("driver-history");
+    let started = secs("2026-10-18T10:16:39Z");
+    let line = json!({"at": "2026-10-18T10:20:00Z", "started": started, "rc": 0,
+                      "status": "handoff"});
+    let mut conn: Option<Connection> = None;
+    for (issue, approval) in [
+        (1, json!({"how": "approved", "driver": "classic"})),
+        (2, json!({"how": "approved", "driver": "lean"})),
+        (3, json!({"how": "approved"})),
+    ] {
+        history(&home, issue, std::slice::from_ref(&line));
+        fact(&home, issue, "approval", approval);
+        conn = Some(record(&home, issue, started + 300));
+    }
+    let conn = conn.expect("every issue recorded");
+    let driver_of = |issue: i64| -> Option<String> {
+        conn.query_row("SELECT driver FROM runs WHERE issue = ?1", [issue], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        driver_of(1).as_deref(),
+        Some("classic"),
+        "the CHECK keeps the classic row"
+    );
+    assert_eq!(driver_of(2).as_deref(), Some("lean"));
+    assert_eq!(
+        driver_of(3),
+        None,
+        "a row that names no driver word keeps none"
+    );
+    let counted: i64 = one(&conn, "SELECT COUNT(*) FROM runs");
+    assert_eq!(counted, 3, "the classic row is counted with the rest");
+    let classic: i64 = one(&conn, "SELECT COUNT(*) FROM runs WHERE driver = 'classic'");
+    assert_eq!(classic, 1);
+    assert_eq!(
+        tehas_core::driver::Driver::of_record(&json!({"how": "approved"})),
+        Some(tehas_core::driver::Driver::Lean),
+        "a record that names no driver word reads as lean"
+    );
+}
+
+/// A lean run the host's default chose that stopped before any model call:
+/// one run, with its driver, the how of the start and the failure kind lean
+/// gave. It parks with its reason and waits for a person.
+#[test]
+fn a_lean_run_that_stopped_before_any_model_call_keeps_its_kind() {
+    let home = scratch("lean-setup-stop");
+    let started = secs("2026-10-18T10:16:39Z");
+    let lean = json!({"at": "2026-10-18T10:20:00Z", "started": started, "rc": 10,
+                      "status": "parked", "failure_kind": "setup", "parked": true});
+    history(&home, 7, std::slice::from_ref(&lean));
+    fact(
+        &home,
+        7,
+        "approval",
+        json!({"how": "approved", "driver": "lean", "driver_by": "default"}),
+    );
+    let conn = record(&home, 7, started + 300);
+    let mut q = conn
+        .prepare(
+            "SELECT attempt, driver, how, failure_kind FROM runs WHERE issue = 7 ORDER BY attempt",
+        )
+        .unwrap();
+    type Run = (i64, Option<String>, Option<String>, Option<String>);
+    let runs: Vec<Run> = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let text = |s: &str| Some(s.to_string());
+    assert_eq!(runs, [(1, text("lean"), text("approved"), text("setup"))]);
+}
+
 #[test]
 fn prune_deletes_a_kept_schema_365_days_after_its_last_write() {
     let home = scratch("aside");
@@ -3100,6 +3276,54 @@ fn a_kept_lean_record_gives_a_lean_run_its_steps() {
     fs::remove_file(h(&home).cycle_note(7, "lean-state.json")).unwrap();
     let r = run::read(&home, 7, &given(&home, 7)).unwrap();
     assert_eq!(names(&r), stream);
+}
+
+// The driver writes a step's start and end in Unix milliseconds, and no end
+// for one that never ended.
+#[test]
+fn a_lean_runs_steps_keep_their_times() {
+    let home = scratch("lean-times");
+    let started = secs("2026-10-18T10:16:39Z");
+    cycle(
+        &home,
+        "headless-316134e",
+        started,
+        json!({"at": iso(started + 400), "started": started, "rc": 10, "status": "handoff"}),
+    );
+    let approval = json!({"at": iso(started - 90), "how": "approved", "driver": "lean"});
+    fact(&home, 7, "approval", approval);
+    let at = |s: i64| (started + s) * 1000 + 250;
+    put_at(
+        h(&home).cycle_note(7, "lean-state.json"),
+        &json!({"schema": 1, "issue": 7, "steps": [
+            {"state": "verify", "startedAt": at(5), "endedAt": at(65)},
+            {"state": "build", "startedAt": at(65), "endedAt": at(305)},
+            {"state": "verify", "startedAt": at(305), "endedAt": at(305) + 900},
+            {"state": "review"},
+            {"state": "ci", "startedAt": "soon", "endedAt": -1},
+            {"state": "publish", "startedAt": at(310)},
+        ]})
+        .to_string(),
+    );
+    let r = run::read(&home, 7, &given(&home, 7)).unwrap();
+    let step = |step: &str, round, from: Option<i64>, to: Option<i64>, seconds| run::Step {
+        step: step.into(),
+        round,
+        started: from.map(|s| started + s),
+        ended: to.map(|s| started + s),
+        seconds,
+    };
+    assert_eq!(
+        r.steps,
+        [
+            step("verify", 1, Some(5), Some(65), Some(60)),
+            step("build", 1, Some(65), Some(305), Some(240)),
+            step("verify", 2, Some(305), Some(306), Some(0)),
+            step("review", 1, None, None, None),
+            step("ci", 1, None, None, None),
+            step("publish", 1, Some(310), None, None),
+        ]
+    );
 }
 
 // The live files of one poll, as tehasbot status and tehas-dispatch write
@@ -3958,10 +4182,18 @@ fn sessions_carry_steps_roles_and_camel_case() {
         [],
     )
     .unwrap();
-    for (step, round) in [("plan", 1), ("build", 1)] {
+    // In the order they ran: two in one second, one with no start, a second
+    // round.
+    let ran = [
+        ("plan", 1, Some(now - 3500)),
+        ("build", 1, Some(now - 3500)),
+        ("report", 1, None),
+        ("build", 2, Some(now - 3400)),
+    ];
+    for (step, round, started) in ran {
         conn.execute(
             "INSERT INTO run_steps (run_id, step, round, started) VALUES ('work-7-x', ?1, ?2, ?3)",
-            rusqlite::params![step, round, now - 3500],
+            rusqlite::params![step, round, started],
         )
         .unwrap();
     }
@@ -3976,7 +4208,11 @@ fn sessions_carry_steps_roles_and_camel_case() {
     assert_eq!(line["reviewHeld"], false);
     assert_eq!(line["providerOutage"], true);
     assert_eq!(line["started"], iso(now - 3600));
-    assert_eq!(line["steps"].as_array().unwrap().len(), 2);
+    let steps = line["steps"].as_array().unwrap().iter();
+    let listed: Vec<_> = steps
+        .map(|s| (s["step"].as_str().unwrap(), s["round"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(listed, ran.map(|(step, round, _)| (step, round)));
     assert_eq!(line["roles"].as_array().unwrap().len(), 1);
     assert_eq!(line["roles"][0]["turns"], 4);
     assert_eq!(line["logs"], json!([]));
@@ -6291,4 +6527,108 @@ fn a_run_a_plan_and_a_copy_write_the_event_a_stopped_call_left() {
             "{what}"
         );
     }
+}
+
+/// The word and the flag of the one run of `issue`.
+fn fault_of(conn: &Connection, issue: i64) -> (Option<String>, Option<i64>) {
+    conn.query_row(
+        "SELECT fault_class, retry FROM runs WHERE issue = ?1",
+        [issue],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_run_says_whose_fault_its_end_was() {
+    let home = scratch("fault");
+    let t = 1_792_000_000;
+    let said = |class: &str, retry| (Some(class.to_string()), Some(retry));
+    let cases = [
+        (
+            json!({"status": "aborted", "failure_kind": "verify-failed"}),
+            said("model", 0),
+        ),
+        (
+            json!({"status": "handoff", "parked": true, "provider": true}),
+            said("provider", 1),
+        ),
+        (
+            json!({"status": "timeout", "cap": "wall-clock"}),
+            said("limit", 0),
+        ),
+        (
+            json!({"status": "killed", "cap": "container-killed"}),
+            said("unknown", 0),
+        ),
+        (
+            json!({"status": "killed", "cap": "signal"}),
+            said("unknown", 0),
+        ),
+        (json!({"status": "lost"}), said("unknown", 0)),
+        (json!({"status": "merged", "provider": true}), (None, None)),
+        (json!({"status": "stopped", "cap": "disk"}), (None, None)),
+        (
+            json!({"status": "refused", "failure_kind": "setup"}),
+            (None, None),
+        ),
+        (
+            json!({"status": "handoff", "pr": "https://github.com/o/r/pull/4"}),
+            (None, None),
+        ),
+        (
+            json!({"status": "handoff", "parked": true, "cap": "turns"}),
+            (None, None),
+        ),
+    ];
+    for (issue, (fields, want)) in (100..).zip(cases) {
+        let mut line = json!({"at": iso(t + 60), "started": t, "rc": 10});
+        line.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        history(&home, issue, &[line]);
+        let conn = record(&home, issue, t + 100);
+        assert_eq!(fault_of(&conn, issue), want, "{fields}");
+    }
+}
+
+/// A file of schema 8 from before `fault_class` and `retry`, as v2.3.1 made
+/// it, gets the two at its next open: every row stays and says neither, the
+/// file has the shape of a new one, and a second open writes nothing.
+#[test]
+fn a_schema_8_file_of_before_the_fault_class_gets_its_columns() {
+    let fresh = scratch("fault-fresh");
+    let (made, _) = db::open(&fresh, 0).unwrap();
+    let home = scratch("fault-old");
+    let file = db::path(&home);
+    let old = Connection::open(&file).unwrap();
+    old.execute_batch(include_str!("../tests/fixtures/schema-8-v2.3.1.sql"))
+        .unwrap();
+    old.execute_batch(
+        "INSERT INTO meta (key, value) VALUES ('schema', '8'), ('retention_days', '365'),
+           ('created', '100');
+         INSERT INTO runs (id, kind, issue, started, ended, outcome, status, failure_kind)
+           VALUES ('work-7-100', 'work', 7, 100, 700, 'failed', 'aborted', 'verify-failed');
+         PRAGMA user_version = 8;",
+    )
+    .unwrap();
+    drop(old);
+    let (conn, moved) = db::open(&home, 200).unwrap();
+    assert_eq!(moved, None, "a file of schema 8 is not moved aside");
+    assert_eq!(shape(&conn), shape(&made));
+    assert_eq!(fault_of(&conn, 7), (None, None));
+    assert_eq!(
+        one::<String>(&conn, "SELECT outcome || ' ' || failure_kind FROM runs"),
+        "failed verify-failed"
+    );
+    for bad in ["fault_class = 'tooling'", "retry = 2"] {
+        assert!(
+            conn.execute(&format!("UPDATE runs SET {bad}"), []).is_err(),
+            "{bad}"
+        );
+    }
+    drop(conn);
+    let before = fs::read(&file).unwrap();
+    drop(db::open(&home, 300).unwrap());
+    assert!(fs::read(&file).unwrap() == before, "a second open wrote");
 }

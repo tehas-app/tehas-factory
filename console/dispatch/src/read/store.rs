@@ -8,12 +8,12 @@
 //! `store batch`, and each answer is then read as the answer of the single call
 //! was read: `asked` holds what the batch answered, and the functions here give
 //! the same value for the same answer. `plan-show --open`, `cycle-show
-//! --running`, `park-show --automatic`, `park-show --refine` and `history-show`
+//! --running`, `park-show --automatic` and `history-show`
 //! are reads of the store as a whole and keep their own call.
 
 use super::run::Calls;
 use crate::decide::iso;
-use crate::snapshot::EndLine;
+use crate::snapshot::{Approval, EndLine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -384,31 +384,12 @@ pub fn consumed(calls: &mut Calls) -> Option<BTreeMap<u64, i64>> {
         .collect()
 }
 
-/// What approval-used answers: the comment ids of the approval comments
-/// that started something, and the time of each issue's newest start, by
-/// issue.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Used {
-    pub ids: BTreeMap<u64, BTreeSet<String>>,
-    pub starts: BTreeMap<u64, i64>,
-}
-
-/// approval-used, None when the store could not answer or answered
-/// something else. A used comment approves nothing again, and a start
-/// spends every comment written before it.
-pub fn approval_used(calls: &mut Calls) -> Option<Used> {
-    let v = calls.store(&Verb::ApprovalUsed).ok()?;
-    let mut used = Used::default();
-    for r in v.get("used")?.as_array()? {
-        let issue = r.get("issue")?.as_u64()?;
-        let id = r.get("id")?.as_str()?;
-        used.ids.entry(issue).or_default().insert(id.to_string());
-    }
-    for r in v.get("starts")?.as_array()? {
-        used.starts
-            .insert(r.get("issue")?.as_u64()?, r.get("at")?.as_i64()?);
-    }
-    Some(used)
+/// The issues that had a start on this host, None when the store could not
+/// answer or answered something else.
+pub fn started(calls: &mut Calls) -> Option<BTreeSet<u64>> {
+    let v = calls.store(&Verb::CyclesStarted).ok()?;
+    let issues = v.get("issues")?.as_array()?;
+    issues.iter().map(Value::as_u64).collect()
 }
 
 /// approval-hosts: the host's approvals that wait for a start, or
@@ -459,9 +440,9 @@ pub fn park(asked: &Asked, n: u64) -> Value {
     }
 }
 
-/// The parks owed a retry (--automatic) or a refine (--refine).
-pub fn owed(calls: &mut Calls, refine: bool) -> Value {
-    match calls.store(&Verb::ParksOwed { refine }) {
+/// The parks owed a retry (--automatic).
+pub fn owed(calls: &mut Calls) -> Value {
+    match calls.store(&Verb::ParksOwed) {
         Ok(v) => v.get("parks").cloned().unwrap_or_else(|| json!([])),
         Err(e) => e,
     }
@@ -481,10 +462,8 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
     // When the start took place that used `p`, where a person gave it with
     // their own `tehas:blocked`.
     let blocked_start = |p: &Value| {
-        let is = |k: &str, v: &str| p.get(k).and_then(Value::as_str) == Some(v);
-        let own = is("proof", tehas_core::approval::PROOF_EVENT)
-            && is("how", tehas_core::grammar::APPROVED)
-            && is("label", tehas_core::credit::GrantLabel::Blocked.name());
+        let word = |k: &str| p.get(k).and_then(Value::as_str);
+        let own = tehas_core::approval::by_blocked(word("proof"), word("how"), word("label"));
         p.get("used_at").and_then(Value::as_u64).filter(|_| own)
     };
     let person = |p: &Value| -> Option<Value> {
@@ -528,8 +507,10 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
     if let Some(t) = c.get("title_sha256").filter(|t| !t.is_null()) {
         out["title_sha256"] = t.clone();
     }
-    if let Some(d) = input.get("driver").filter(|d| !d.is_null()) {
-        out["driver"] = d.clone();
+    for k in ["driver", "driver_by"] {
+        if let Some(d) = input.get(k).filter(|d| !d.is_null()) {
+            out[k] = d.clone();
+        }
     }
     if input
         .get("retry_context")
@@ -563,6 +544,15 @@ pub fn approval(asked: &Asked, n: u64) -> (Value, Value) {
             get(&v, "current"),
         ),
     }
+}
+
+/// approval-current <n>: whether the newest approval that no cycle has used
+/// rests on a comment. A read that failed says no.
+pub fn unclaimed_comment(asked: &Asked, n: u64) -> bool {
+    let v = asked.answer(Read::Approval(n));
+    let of = json!({"current": get(&v, "approval"), "rests_on": get(&v, "rests_on"),
+        "refreshes": get(&v, "refreshes")});
+    approval_shape(&of).is_some_and(|a| a.is_object() && Approval::of(&a).by_comment())
 }
 
 /// history-show <n> --kind cycle, its lines in the shape they had before the store.

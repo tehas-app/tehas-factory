@@ -662,7 +662,7 @@ pub fn look_many(home: &Path, calls: &[ReadCall]) -> Result<Vec<(i64, String)>, 
             .iter()
             .map(|call| match call {
                 ReadCall::PlanShow(n) => plan::show(&conn, Some(*n)),
-                ReadCall::ParkShow(n) => park::show(&conn, Some(*n), false),
+                ReadCall::ParkShow(n) => park::show(&conn, Some(*n)),
                 ReadCall::QuestionKnown(n, id) => park::known(&conn, *n, *id),
                 ReadCall::ApprovalCurrent(n) => approval::current(&conn, *n),
             })

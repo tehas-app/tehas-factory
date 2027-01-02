@@ -739,7 +739,7 @@ fn health_and_summary_read_files_only_and_ask_systemd_only_for_the_failed_units(
     and_summary(&w);
     assert_eq!(
         w.calls(SYSTEMCTL_BIN).trim_end(),
-        "--user --failed --plain --no-legend tehas-*"
+        "--user list-units --failed --plain --no-legend tehas-*"
     );
     // Only status asks docker, for the labels of the image cycles run
     // (console/ops/src/rukas.rs).
@@ -878,8 +878,10 @@ fn an_image_built_from_a_release_newer_than_the_target_cached_is_current_and_one
     // and the image was built from it.
     w.home_file(w.at().state(State::RukasTarget),
         &format!(
-            "{{\"at\":{},\"follow\":\"release:0\",\"repo\":\"https://github.com/up/pi-rukas.git\",\"commit\":\"{b}\",\"what\":\"release v0.14.54\"}}\n",
-            tehas_core::time::now() - 60
+            "{{\"at\":{},\"follow\":\"{}\",\"repo\":\"{}\",\"commit\":\"{b}\",\"what\":\"release v0.14.54\"}}\n",
+            tehas_core::time::now() - 60,
+            tehas_core::sum::sha256_hex(b"release:0"),
+            tehas_core::sum::sha256_hex(b"https://code.example/up/pi-rukas.git")
         ),
     );
     w.stub(
@@ -894,7 +896,7 @@ esac"#
     docker(&w, &format!("sha256:2 {c}"), "0.14.55");
     w.set_env(&[
         "PI_RUKAS_FOLLOW=release:0",
-        "PI_RUKAS_REPO=https://github.com/up/pi-rukas.git",
+        "PI_RUKAS_REPO=https://code.example/up/pi-rukas.git",
     ]);
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = w.status();

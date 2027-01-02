@@ -73,13 +73,13 @@ function chromium() {
 }
 
 // The layout with its template actions taken out: every if, with and range
-// is false, so only else branches are drawn; $body is the fragment and
-// $design the default theme. Enough for this page, not a template engine.
+// is false, so only else branches are drawn; $body is the fragment.
+// Enough for this page, not a template engine.
 function page(probe) {
   const layout = readFileSync(join(HOST, "docs/_layout.html"), "utf8");
   let body = readFileSync(join(HOST, "docs/dashboard.frag"), "utf8");
   if (probe) body += `\n<script type="module" src="/check/${probe}"></script>\n`;
-  const values = { "$body": body, "$design": "beesknees26", "$title": "Dashboard", "$description": "" };
+  const values = { "$body": body, "$title": "Dashboard", "$description": "" };
   const out = [];
   const stack = [];
   const on = () => stack.every((s) => s);

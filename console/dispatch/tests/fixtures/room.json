@@ -554,6 +554,22 @@
    }
   },
   {
+   "case": "a low disk with trees set aside says how many and what a person can do",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 2
+   },
+   "snapshot": {
+    "disk_kb": 1048576,
+    "trees_aside": 12
+   },
+   "expect": {
+    "picked": [],
+    "log": [
+     "holding: 1.0 GiB free on the disk, under TEHAS_CYCLE_MIN_FREE=10g: no cycle starts. 12 folders are set aside with the work of earlier cycles: tehas status lists them, and a person can remove one by hand"
+    ]
+   }
+  },
+  {
    "case": "the instance's minimum is the one that is asked of",
    "settings": {
     "TEHAS_MAX_CYCLES": 2,
@@ -1148,8 +1164,7 @@
     "actions": [
      {
       "plan_turn": 7,
-      "kind": "first",
-      "label": "tehas:plan"
+      "kind": "first"
      }
     ]
    }
@@ -1253,8 +1268,7 @@
     "actions": [
      {
       "plan_turn": 7,
-      "kind": "first",
-      "label": "tehas:plan"
+      "kind": "first"
      }
     ],
     "log_lacks": [

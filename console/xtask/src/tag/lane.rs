@@ -809,6 +809,146 @@ mod tests {
         }
     }
 
+    /// The text of the step `name` of verify.yml, as its runner gets it.
+    fn step_of_verify(name: &str) -> &'static str {
+        VERIFY
+            .split_once(&format!("      - name: {name}\n"))
+            .and_then(|(_, rest)| rest.split_once("        run: |\n"))
+            .and_then(|(_, rest)| rest.split_once("      - name: "))
+            .expect("the step")
+            .0
+    }
+
+    /// Run a step for `runner` with the programs `tools` before all others: whether
+    /// it went well, and what it said.
+    fn run_step(
+        home: &std::path::Path,
+        step: &str,
+        runner: &str,
+        tools: &[(&str, &str)],
+    ) -> (bool, String) {
+        use std::os::unix::fs::PermissionsExt;
+        for (tool, body) in tools {
+            let at = home.join(tool);
+            std::fs::write(&at, format!("#!/bin/bash\n{body}\n")).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let said = std::process::Command::new("bash")
+            .args(["-e", "-c", step])
+            .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+            .env("HOME", home)
+            .env("RUNNER_NAME", runner)
+            .env("RUNNER_TEMP", home)
+            .env("CARGO_TARGET_DIR", home.join("target"))
+            .env("GITHUB_ENV", home.join("env"))
+            .output()
+            .unwrap();
+        let out = String::from_utf8(said.stdout).unwrap();
+        (said.status.success(), out)
+    }
+
+    /// The step of the kept build over a disk of `empty` GiB with `kept` of them
+    /// free beside the build of two toolchains: whether it went well, whether that
+    /// build is still there, and what it said. The build of another runner stays.
+    fn step_on_a_disk(kept: u32, empty: u32) -> (bool, bool, String) {
+        let d = tehas_core::testdir::TestDir::new("kept-build");
+        let builds = d.join(".cache/tehas-target");
+        let made = [
+            "runner-a/host-1.0-",
+            "runner-a/host-0.9-",
+            "runner-b/host-1.0-",
+        ];
+        for dir in made {
+            std::fs::create_dir_all(builds.join(dir).join("debug")).unwrap();
+        }
+        // The disk of the build alone, in KiB, once the old temp folders are gone.
+        let df = format!(
+            r#"[ "$*" = "--output=avail -k {builds}/runner-a/host-1.0-" ] && [ -e {home}/cleaned ] || exit 1
+[ -e {builds}/runner-a/host-0.9- ] && free={kept} || free={empty}
+echo Avail; echo $((free * 1048576))"#,
+            builds = builds.display(),
+            home = d.path().display(),
+        );
+        let find = format!(
+            "[[ \"$*\" != *-exec* ]] || : >{}/cleaned",
+            d.path().display()
+        );
+        let tools = [
+            ("df", df.as_str()),
+            ("rustc", "printf 'host: host\\nrelease: 1.0\\n'"),
+            ("find", find.as_str()),
+        ];
+        let step = step_of_verify("the cargo build kept between runs");
+        let (ok, said) = run_step(d.path(), step, "runner-a", &tools);
+        let named = std::fs::read_to_string(d.join("env")).unwrap_or_default();
+        let dir = builds.join(made[0]);
+        let want = format!("CARGO_TARGET_DIR={}\n", dir.display());
+        assert_eq!(named == want, ok, "{named}");
+        assert!(builds.join(made[2]).join("debug").exists());
+        let stay = [made[0], made[1]].map(|dir| builds.join(dir).join("debug").exists());
+        assert_eq!(stay[0], stay[1], "one toolchain's build alone went");
+        (ok, stay[0], said)
+    }
+
+    #[test]
+    fn a_run_starts_with_room_or_from_empty_or_not_at_all() {
+        assert!(matches!(step_on_a_disk(30, 120), (true, true, _)));
+        let (ok, stays, said) = step_on_a_disk(29, 40);
+        assert!(ok && !stays, "{said}");
+        assert!(said.contains("29 GiB free, under 30"), "{said}");
+        let (ok, _, said) = step_on_a_disk(29, 29);
+        assert!(!ok, "{said}");
+        assert!(
+            said.contains("has 29 GiB free for the build and a run needs 30"),
+            "{said}"
+        );
+        let (ok, _, said) = step_on_a_disk(3, 16);
+        assert!(!ok, "{said}");
+        let error = "::error title=the runner has no room::runner runner-a has 16 GiB free";
+        assert!(said.contains(error), "{said}");
+        // A runner without a name would take the builds of all.
+        let d = tehas_core::testdir::TestDir::new("kept-build-no-name");
+        let other = d.join(".cache/tehas-target/runner-b");
+        std::fs::create_dir_all(&other).unwrap();
+        let step = step_of_verify("the cargo build kept between runs");
+        let (ok, _) = run_step(d.path(), step, "", &[("df", "echo Avail; echo 1")]);
+        assert!(!ok && other.exists());
+    }
+
+    #[test]
+    fn a_red_on_a_full_disk_names_the_runner() {
+        let name = "whether the runner's disk was full";
+        let step = step_of_verify(name);
+        let head = VERIFY
+            .split_once(&format!("      - name: {name}\n"))
+            .unwrap();
+        assert!(head.0.contains("      - name: scripts/verify.sh\n"));
+        assert!(head
+            .1
+            .split_once("run: |")
+            .unwrap()
+            .0
+            .contains("if: failure()\n"));
+        let d = tehas_core::testdir::TestDir::new("full-disk");
+        let said = |mib: u32| {
+            let target = d.join("target");
+            let asked = format!("--output=avail -k {}", target.display());
+            let df = format!(
+                "[ \"$*\" = \"{asked}\" ] || exit 1\necho Avail; echo {}",
+                mib * 1024
+            );
+            let (ok, said) = run_step(d.path(), step, "runner-a", &[("df", df.as_str())]);
+            assert!(ok, "{said}");
+            said
+        };
+        let full = "::error title=the runner's disk is full::runner runner-a has 2047 MiB free";
+        assert!(said(2047).starts_with(full));
+        assert_eq!(said(2048), "2048 MiB free\n");
+        std::fs::create_dir(d.join("verify-logs")).unwrap();
+        std::fs::write(d.join("verify-logs/a.log"), "x\nNo space left on device\n").unwrap();
+        assert!(said(9000).starts_with("::error title=a step found no room::"));
+    }
+
     #[test]
     fn express_batches_go_to_the_lane_and_the_rest_stay() {
         assert!(VERIFY.contains(
@@ -896,15 +1036,15 @@ mod tests {
 
     /// The release repoints the adapter's default entry and its pin to
     /// the one published candidate: the pin names the plugin release
-    /// v2.1.0 at its commit, the pin's asset hash is that release's
+    /// v2.2.0-rc.1 at its commit, the pin's asset hash is that release's
     /// published asset digest, and the default entry names the same
     /// release, by the tag without its v and by that commit. The two
     /// files name one release or the release does not ship (tehas-app/tehas-factory#4792).
     #[test]
     fn the_release_repoints_the_default_adapter_to_the_published_candidate() {
-        const TAG: &str = "v2.1.0";
-        const COMMIT: &str = "fcd948563c60b6a353a5c9b1e202eb0734bb9102";
-        const ASSET: &str = "55ecb2a4f8845acb97a800f520e908d6b2513736ae44f97fbac34d62df5611bb";
+        const TAG: &str = "v2.2.0-rc.1";
+        const COMMIT: &str = "8bc11345ba79c31b1ddbfb579bafba9ec8c38983";
+        const ASSET: &str = "71a89cf2f4bb3de13d502395d9e5351f93d4ad5fe41ec7fa31f9560b6f2f29aa";
         let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
             .expect("the release carries api/adapter/component.pin");
         let pin =

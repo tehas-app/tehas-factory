@@ -141,6 +141,103 @@ fn the_build_output_under_a_worktree_of_a_cycle_goes_and_its_dot_names_stay() {
     );
 }
 
+/// The cleaner asks git where a worktree's gitdir is: each call has the pins, those
+/// of the hooks that the settings name too, and nothing of the caller's
+/// environment.
+#[test]
+fn the_question_for_the_gitdir_of_a_worktree_is_pinned_and_has_an_environment_of_its_own() {
+    let h = Host::new("wt-asked");
+    h.workspace(7);
+    let wt = h.worktree("", "");
+    let from = h.ws("-7");
+    h.git(&from, &["config", "hook.a=b.event", "post-checkout"]);
+    age(&[h.ws("-7")]);
+    let asked = h.t("/asked");
+    // git of a version whose settings name hooks, but for that the host's own.
+    let git = format!(
+        "#!/bin/sh\n{{ echo \"asked $*\"; env | sed 's/^/env /'; }} >>'{asked}'\n\
+         case \"$*\" in *--version) echo 'git version 2.56.1' ;; *) exec '{}' \"$@\" ;; esac\n",
+        which(tehas_core::testing::GIT_BIN)
+    );
+    tehas_core::testing::write_exe(h.t("/bin/git"), git).unwrap();
+    h.set_env(&["GIT_DIR=/elsewhere", "GH_TOKEN=of-the-caller"]);
+    let r = h.clean(&[]);
+    rc(&r, 0);
+    gone(format!("{wt}/console/target"));
+    let said = std::fs::read_to_string(&asked).unwrap();
+    let of_wt = format!("asked -C {wt} ");
+    let calls: Vec<&str> = said.lines().filter(|l| l.starts_with(&of_wt)).collect();
+    let last = calls.last().unwrap();
+    let pins = tehas_core::git_pins::PINS.join(" ");
+    let off = "--config-env=hook.a=b.enabled=TEHAS_HOOK_OFF";
+    assert_eq!(
+        *last,
+        format!("asked -C {wt} {pins} {off} rev-parse --absolute-git-dir")
+    );
+    // What stands in the environment of the calls that begin so.
+    let names = |begin: &str| {
+        let calls = said.split("asked ").filter(|c| c.starts_with(begin));
+        let set: std::collections::BTreeSet<&str> = calls
+            .flat_map(str::lines)
+            .filter_map(|l| l.strip_prefix("env ")?.split_once('='))
+            .map(|(name, _)| name)
+            // The shell of the stub sets these for itself.
+            .filter(|name| !["PWD", "SHLVL", "OLDPWD", "_"].contains(name))
+            .collect();
+        set.into_iter().collect::<Vec<_>>()
+    };
+    let own = [
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        "HOME",
+        "PATH",
+        "TEHAS_HOOK_OFF",
+    ];
+    assert_eq!(names(&format!("-C {wt} ")), own);
+    // What the tree has of its own is asked in an empty repository: no hook that the
+    // tree's settings name is known there, and its index is the one thing told.
+    let asked = format!("{pins} --work-tree {wt} ls-files -z --exclude-standard");
+    for which in ["--cached --others", "--others --ignored --directory"] {
+        let asked = format!("{asked} {which}");
+        let own_files = said.lines().filter(|l| l.ends_with(&asked));
+        assert_eq!(own_files.count(), 1, "{said}");
+    }
+    assert!(!said.contains(&format!("-C {wt} ls-files")), "{said}");
+    let mut told = own.to_vec();
+    told.retain(|name| *name != "TEHAS_HOOK_OFF");
+    told.insert(3, "GIT_INDEX_FILE");
+    assert_eq!(names("--git-dir "), told);
+}
+
+/// A git that `PATH` finds by a path of the folder the cleaner stands in is not
+/// started: the tree is not dated then, and stays.
+#[test]
+fn a_git_that_is_not_found_by_a_whole_path_is_not_asked() {
+    let program = tehas_core::testing::GIT_BIN;
+    let h = Host::new("wt-relative");
+    h.workspace(7);
+    let wt = h.worktree("", "");
+    age(&[h.ws("-7")]);
+    let here = h.t("/here");
+    mkdir(&here);
+    let ran = h.t("/ran");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >>'{ran}'\nexec '{}' \"$@\"\n",
+        which(program)
+    );
+    tehas_core::testing::write_exe(format!("{here}/{program}"), text).unwrap();
+    // The same folder, by a path that does not begin at the root.
+    let up = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
+    let rest = std::env::var("PATH").unwrap();
+    let path = format!("{up}{}:{}:{rest}", &here[1..], h.t("/bin"));
+    h.set_env(&[&format!("PATH={path}")]);
+    h.clean(&[]);
+    there(format!("{wt}/console/target"));
+    let said = std::fs::read_to_string(&ran).unwrap_or_default();
+    assert!(!said.contains(&wt), "{said}");
+}
+
 #[test]
 fn the_build_output_under_a_second_worktree_of_the_same_issue_goes_too() {
     let h = Host::new("wt2");
@@ -458,16 +555,19 @@ fn a_worktree_whose_git_names_the_containers_path_is_dated_by_its_own_workspace(
     has(&r.out, &format!("removed {wt}/target: build output of #7"));
 }
 
+/// The record has the worktree's index. Without it nobody can say which of its files
+/// git tracks, so its folder stays, and the workspace's own goes.
 #[test]
-fn a_worktree_whose_git_names_the_containers_path_and_has_no_record_is_cleaned() {
+fn a_worktree_whose_git_names_the_containers_path_and_has_no_record_keeps_its_build_output() {
     let h = Host::new("ct-none");
     h.workspace(7);
     let wt = h.container_worktree(Gitdir::None);
     let r = h.clean(&[]);
     rc(&r, 0);
-    gone(format!("{wt}/target"));
+    there(format!("{wt}/target"));
+    gone(h.ws("-7/target"));
     lacks(&r.out, "git could not name the gitdir");
-    has(&r.out, &format!("removed {wt}/target: build output of #7"));
+    has(&r.out, &format!("kept {wt}/target: nobody can say"));
 }
 
 #[test]
@@ -553,4 +653,34 @@ fn the_dry_run_names_the_new_roots_it_would_take_and_removes_none_of_them() {
         &format!("would remove {w}-7/target: build output of #7"),
     );
     lacks(&r.out, "clean: removed");
+}
+
+#[test]
+fn a_free_lock_frees_nothing_while_docker_has_the_container_or_does_not_answer() {
+    let h = Host::new("container");
+    h.workspace(7);
+    let disk = h.t("/scratch");
+    write(format!("{disk}/widget-7/tmp/file"), "x\n");
+    h.minimal(&[&format!("TEHAS_SCRATCH_DIR={disk}")]);
+    let own = [
+        h.ws("-7/target"),
+        h.ws("-7.state/cache"),
+        format!("{disk}/widget-7"),
+    ];
+    let base = format!("BASE_NAME={BASE_REPO}");
+
+    h.fx("containers", "tehas-work-7 sha256:9\n");
+    rc(&h.clean(&[]), 1);
+    own.iter().for_each(there);
+
+    h.fx("containers", "");
+    h.set_env(&[&base, "PS_RC=1"]);
+    rc(&h.clean(&[]), 1);
+    own.iter().for_each(there);
+
+    // The container of another issue holds nothing of this one.
+    h.fx("containers", "tehas-work-8 sha256:9\n");
+    h.set_env(&[&base]);
+    rc(&h.clean(&[]), 0);
+    own.iter().for_each(gone);
 }

@@ -323,7 +323,7 @@ mod tests {
 
     /// Each label name quoted in the code of `file` before its tests.
     fn named_in(file: &str, out: &mut Vec<String>) {
-        let code = file.split("#[cfg(test)]").next().unwrap_or_default();
+        let code = tehas_core::testing::product_code(file);
         for (at, _) in code.match_indices("\"tehas:") {
             let rest = &code[at + 1..];
             let len = "tehas:".len()
@@ -355,9 +355,9 @@ mod tests {
         }
     }
 
-    /// The labels the table retired, as `api/renames-1.0.tsv` records them.
-    /// A program may still name one for the 2.0 port freeze: the renames
-    /// table is the one place that says a label left the table.
+    /// The labels the table retired: the rows of `api/renames-1.0.tsv` and
+    /// those of `api/frozen-2.x.txt`, the two places that say a label left the
+    /// table. A program may still name one.
     fn retired_labels() -> Vec<String> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api/renames-1.0.tsv");
         fs::read_to_string(&path)
@@ -368,6 +368,17 @@ mod tests {
                 (cols.first() == Some(&"label") && cols.get(2) == Some(&""))
                     .then(|| cols[1].to_string())
             })
+            .chain(frozen_labels())
+            .collect()
+    }
+
+    fn frozen_labels() -> Vec<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api/frozen-2.x.txt");
+        fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("label ")?.split_once('\t'))
+            .map(|(name, _)| name.to_string())
             .collect()
     }
 

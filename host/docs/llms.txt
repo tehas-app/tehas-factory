@@ -8,7 +8,7 @@
 > Tehas is The Lean Software Factory, and a Pi software factory: an issue
 > goes in and a reviewed pull request comes out, built by the Pi coding agent and pi-rukas in a sandbox, on
 > self-hosted models. Issues and labels are the only control plane. A
-> human merges; tehas never merges, deploys or touches production. This host is
+> human merges, unless a cycle may; tehas never deploys or touches production. This host is
 > one running factory and its operating manual.
 
 ## What tehas is
@@ -20,11 +20,11 @@
   containers on one host.
 - Pi (https://pi.dev, source https://github.com/earendil-works/pi) is the
   coding agent. Tehas runs it in a container through pi-rukas's headless
-  runner: `pi-rukas-headless work-classic` (or `work-lean`) for a cycle, `pi-rukas-headless plan` for
-  a planning turn.
+  runner: `pi-rukas-headless work-lean` for a cycle, `pi-rukas-headless plan` for
+  a planning turn. Lean has been the only driver since 2.4.
 - pi-rukas (https://github.com/trail-openers/pi-rukas) is the Pi extension
-  that runs the work cycle: explore, plan, develop, the repository's own gates,
-  an adversarial pass, a pull request and a six-pass review.
+  that runs the work cycle: a developer and a finisher, the repository's own
+  gate, two reviewers, a pull request and a review that proves its findings.
 - One instance is one host serving one product repository, with as many cycles side by side as `TEHAS_MAX_CYCLES` (the host's CPUs minus one by default) and the slice's room allow.
 - The same host takes work by hand: a person with an account there types
   `tehas dev` and gets an interactive Pi session with pi-rukas in the cycle's
@@ -55,7 +55,7 @@ factory.
    this factory serves. Issues go there.
 2. Write an issue with one outcome small enough for one pull request, a
    `## Acceptance criteria` section with checkable items, and the files or area
-   involved, the test file and the manual page included: the plan fences the
+   involved, the manual page included: the plan fences the
    work to what the issue names. The cycle reads the issue's title and body.
    A picture or a file attached to the issue does not reach its model today:
    put what it shows in words.
@@ -119,10 +119,14 @@ first, the install in order, and where to stop and ask your human.
 - [The forge]({{ $base }}/forge.md): how tehas asks the adapter about labels, through the tickets port and the adapter plugin; 2.0 promises no forge interface
 - [The factory API]({{ $base }}/api.md): the commands a program drives a factory with, and their JSON
 - [Analytics]({{ $base }}/analytics.md): the factory's 365 days of runs in SQLite, its schema, and how to fetch a copy
-- [The MCP server]({{ $base }}/mcp-server.md): a read-only view of the factory for agents outside the host, behind API keys
+- [The read interface]({{ $base }}/read-interface.md): plain JSON over HTTPS for programs that read this factory, behind keys with rights
+- [The MCP server]({{ $base }}/mcp-server.md): a read-only view of the factory for agents outside the host, behind API keys, deprecated
 - [Plugins]({{ $base }}/plugins.md): plugins, shipped and lifted: how one is set up and run, what each capability gives, and what no grant gives
 
 ## Ask this factory over MCP
+
+MCP is deprecated from 2.4 and leaves the factory in 3.0, which has no MCP server. Until then it
+works as before. What takes the place of each tool: [the contract]({{ $base }}/contract.md#deprecated-the-mcp-server).
 
 Every tool is read only. The server is at {{ $base }}/mcp, over Streamable HTTP,
 and every request needs the header `Authorization: Bearer <key>`. A key comes

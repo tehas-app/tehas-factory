@@ -76,14 +76,11 @@ printf '%s\n' '[.[] | objects | select(.v == 1 and (.unstable // false) == false
   | map(select(. != "" and (startswith("pi-rukas:driver-event") | not))) | last // ""' >"$T/now.text.jq"
 mv "$T/bin/console" "$tree/libexec/console"
 # The cycle clock of tehas work, in $tree/libexec/tehas-cycle, which the watch
-# asks through TEHAS_WATCH_CLOCK. By default it
-# keeps the seconds tehas work's own start was marked at and counts on with
-# the wall clock, so a case that says nothing about the clock sees a cycle
-# measured as it was before the cycle clock: `clock now` gives the seconds
-# since the mark and `clock check` decides from them. A case that means the
-# cycle clock itself writes $T/clock.now, one reading per call of `clock now`
-# in order, and $T/clock.check, the word `clock check` answers with. Any other
-# verb, watch among them, goes to the real program.
+# asks through TEHAS_WATCH_CLOCK. By default `clock now` gives the wall clock's
+# seconds since tehas work's start and `clock check` decides from them. A case
+# that means the clock itself writes $T/clock.now, one reading per call in
+# order, and $T/clock.check, the answer of `clock check`. Any other verb goes to
+# the real program.
 t_stub tehas-cycle 'case "$1 $2" in
   "clock mark") date +%s >"$3"; date +%s >"$T/clock.start" ;;
   "clock now")
@@ -130,29 +127,23 @@ runs=$T/home/.pi/agent/ensemble-runs/issue-7
 state=$ws.state
 hostindex=$T/home/tehas/state/index
 # A fault of the host outlives no case: it is one fact of the machine, not a
-# file of the cycle, so a case that means a host that cannot push says so. The
-# two suites that reset the host their own way take it away with the rest.
+# file of the cycle, so a case that means a host that cannot push says so.
 rm -f "$T/home/tehas/state/push-fault.json"
 # The product repository, and the host's checkout of it.
 upstream=$T/git/acme/widget
 mkdir -p "$upstream"
 git init -q -b main "$upstream"
-# The product names its gate in .pi/verify-cmd, and tehas work parks a cycle of
-# a product whose commit has neither that file nor a stack whose gate pi-rukas
-# can guess, so a fixture of no gate would start no container at
-# all. tehas work reads the gate at the commit the cycle's clone is made at, not
-# in the host's checkout, which is the tree a person works in: so the gate is a
-# tracked file of the product's one commit, and the checkout has it as a file of
-# the branch. The work files that make a product of their own files build it from
-# these two, so the gate survives what they replace.
+# The product names its gate in .pi/verify-cmd: without it, or a stack whose
+# gate pi-rukas can guess, tehas work parks the cycle and starts no container.
+# The gate is read at the commit the cycle's clone is made at, not in the host's
+# checkout, so it is a tracked file. The work files that make a product of their
+# own files build it from these two, so the gate survives what they replace.
 mkdir -p "$upstream/.pi"
 printf 'scripts/verify.sh\n' >"$upstream/.pi/verify-cmd"
 git -C "$upstream" add -f -- .pi/verify-cmd
 git -C "$upstream" -c user.name=t -c user.email=t@example.com commit -q -m first
 git clone -q "$upstream" "$checkout"
-# The checkout's own worktree holds something of its own, untracked, so a case
-# can say that the host's tree decides nothing: tehas work reads the commit the
-# cycle's clone is made at, not this worktree.
+# An untracked file, so a case can say that the host's tree decides nothing.
 printf 'placeholder\n' >"$checkout/one.txt"
 
 # docker answers the slice's question from a file and, like docker, refuses to
@@ -180,7 +171,7 @@ for a in "$@"; do
   prev=$a
 done
 case " $* " in
-  *"pi-rukas-headless work-classic "*)
+  *"pi-rukas-headless work-lean "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
     . "$T/container.sh" ;;
   *" push --dry-run "*)
@@ -215,44 +206,43 @@ docker_hangs() {
   # shellcheck disable=SC2016  # the body is a program the stub runs, not this shell's
   t_stub docker "nap=\$(cat \"\$T/client-hangs\" 2>/dev/null)
 case \"\$*\" in
-  *\"pi-rukas-headless work-classic \"*)
+  *\"pi-rukas-headless work-lean \"*)
     [ -z \"\$nap\" ] || { echo \"\$\$\" >\"\$T/client-hangs.pid\"; trap '' TERM; exec \"\$nap\" 30; } ;;
 esac
 $DOCKER_STUB_BASE"
 }
 # The container of a cycle that named none: it says one line of progress and
 # ends at once, purely to keep the cycle's stream from being the empty one tehas
-# work takes for a container that never came up and writes nothing for
-# (the note of a runner that never started). It is put where a case
-# that names no container finds it, and taken away again by fresh. A case that
-# means that end names its own container and says nothing; a case that reads
-# nothing of the cycle names none and should not find one.
-container_default='nap=$(command -pv sleep)
-progress() { printf "%s\n" "$1" >&2; }
-progress cycle
-exit 0'
-printf '%s\n' "$container_default" >"$T/container-default"
+# work takes for a container that never came up. A case that means that end
+# names its own container and says nothing.
+printf '%s\n' 'nap=$(command -pv sleep)' \
+  'progress() { printf "%s\n" "$1" >&2; }' \
+  'progress {"v":1,"kind":"log","message":"cycle"}' \
+  'exit 0' >"$T/container-default"
 printf '[user]\n\tname = Test Bot\n\temail = bot@example.com\n' >"$T/home/.gitconfig"
-# What a runner on result schema 4 answers to --capabilities, cut to what the
-# tests use.
-caps_good() {
-  jq -n '{schemaVersion: 2, version: "0.12.80", commit: null,
-    contracts: {exitCodes: {version: 1}, resultSchema: {version: 5}, ndjson: {version: 1, stable: {version: 1}}},
-    verbs: {"work-classic": {flags: ["--restart", "--json", "--timeout"]}},
+# caps_table <version> <verbs> <features>: a runner's answer to --capabilities.
+caps_table() {
+  jq -n --arg v "$1" --argjson verbs "$2" --argjson features "$3" \
+    '{schemaVersion: 3, version: $v, commit: null,
+    contracts: {exitCodes: {version: 2}, resultSchema: {version: 5}, ndjson: {version: 1, stable: {version: 1}}},
+    verbs: $verbs,
     inputs: ([("SANDBOX_MODE", "WORKSPACE_ROOT") | {name: "PI_ENSEMBLE_\(.)", scope: "sandbox"}]
       + [("MAX_WORKSTREAMS", "VERIFY_TIMEOUT_MS", "INTEGRATION_VERIFY_TIMEOUT_MS", "VERIFY_SUITE_TIMEOUT_MS", "SUBAGENT_MODEL",
           "SUBAGENT_PROVIDER", "MODEL_<ROLE>", "PROVIDER_<ROLE>", "EXTRA_IMAGE_DIRS", "COMMENT_RETENTION",
           "HANDOFF_CHANNEL", "HANDOFF_TIMEOUT_MS", "CYCLE_DEADLINE", "VERIFY_CONCURRENCY",
-          "SPAWN_TIMEOUT_MS")
+          "SPAWN_TIMEOUT_MS", "LEAN_DIRECT_LAND", "LEAN_MERGE")
          | {name: "PI_ENSEMBLE_\(.)", scope: "cycle"}]
       + [{name: "PI_ENSEMBLE_SUBAGENT_MODE", scope: "internal"}]),
-    features: {resultFromMemory: true, cycleDeadline: true, handoffChannel: true, restartClearsAttention: true}}' >"$T/caps.json"
+    features: $features}' >"$T/caps.json"
+}
+# What pi-rukas 2.2.0 answers to --capabilities, cut, the old verb with it.
+caps_good() {
+  caps_table 2.2.0 \
+    '{"work-lean": {"flags": ["--json", "--base", "--merge", "--spec-intake", "--verify-full", "--verify-test", "--verify-roster", "--test-dir", "--test-glob", "--timeout", "--unprepared"]},
+      "work-classic": {"flags": ["--restart", "--continue-pr", "--json", "--timeout"]}}' \
+    '{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true, "restartClearsAttention": true, "workLeanResultSchema": 5, "leanDeadline": true, "leanHandoffHost": true}'
 }
 caps_good
-# The flag a runner that can continue a pull request adds to work.
-caps_continue() {
-  jq '.verbs["work-classic"].flags += ["--continue-pr"]' "$T/caps.json" >"$T/caps.new" && mv "$T/caps.new" "$T/caps.json"
-}
 # Pi's settings as install.sh leaves them on a host.
 mkdir -p "$T/home/.pi/agent"
 echo '{"retry":{"maxRetries":10,"baseDelayMs":5000,"maxAgentDelayMs":120000,"provider":{"timeoutMs":600000,"maxRetries":8,"maxRetryDelayMs":60000}}}' >"$T/home/.pi/agent/settings.json"
@@ -275,7 +265,10 @@ t_stub systemctl 'cat "$T/slice.show"'
 # The kernel log, as journalctl -k -o cat prints it, from a file a case writes.
 t_stub journalctl 'cat "$T/kernel.log"'
 slice_good
-env_ok=("TEHAS_CGROUP_ROOT=$T_CGROUP")
+env_ok=("TEHAS_CGROUP_ROOT=$T_CGROUP" "TEHAS_DRIVER=lean")
+# The load gives TEHAS_DRIVER its default from the instance file: the file,
+# not the environment, says the driver of a run. Lean is the only driver.
+T_MINIMAL+=("TEHAS_DRIVER=lean")
 
 runner=/opt/pi-rukas/bin/pi-rukas-headless
 # The arguments of the docker call that starts the cycle.
@@ -321,14 +314,9 @@ push_fault_store() {
   chmod 755 "$bin"
 }
 # Whether the word of the end is on the record of the issue, read straight from
-# the database of <home> and read-only. The store is not changed by this
-# behaviour, so `cycles.end_reason` keeps a word it does not name as `unknown`
-# while `endings.status` holds the word itself, which is what an_end admits and
-# what the readers of part 3 will name. No read verb gives the word: `cycle-show`
-# shows only the row's own column, and the row that holds it is what publish
-# renders; a write verb cannot be asked of a cycle that has ended. The case reads
-# the host's own file, as console/tests/state.rs does of its database (the store keeps no
-# verb for it, so there is nothing else to ask).
+# the database of <home> and read-only, as console/tests/state.rs does: no read
+# verb gives the word. `cycles.end_reason` keeps a word it does not name as
+# `unknown`, while `endings.status` holds the word itself.
 push_fault_ended() { # <home> <issue>
   command -v sqlite3 >/dev/null 2>&1 || { echo skipped; return; }
   sqlite3 -cmd '.mode list' "$1/state/tehas.db" \
@@ -361,6 +349,8 @@ PI_ENSEMBLE_CYCLE_DEADLINE
 PI_ENSEMBLE_HANDOFF_CHANNEL
 PI_ENSEMBLE_HANDOFF_TIMEOUT_MS
 PI_ENSEMBLE_INTEGRATION_VERIFY_TIMEOUT_MS
+PI_ENSEMBLE_LEAN_DIRECT_LAND
+PI_ENSEMBLE_LEAN_MERGE
 PI_ENSEMBLE_MAX_WORKSTREAMS
 PI_ENSEMBLE_SANDBOX_MODE
 PI_ENSEMBLE_SPAWN_TIMEOUT_MS
@@ -387,10 +377,7 @@ result_file=$T/home/tehas/state/cycles/7.result.json
 progress_file=$T/home/tehas/state/cycles/7.progress.json
 # container <what it does>: the runner. "says <status> [cap]" writes its result
 # to standard output, "progress <line>" one line of its NDJSON. With no
-# argument the case means a container that does nothing of note: one that says
-# one line of progress and ends at once, purely to keep the cycle's stream from
-# being the empty one tehas work takes for a container that never came up and
-# writes nothing for. A case of that end names its own container and says nothing.
+# argument it says one line of progress and ends at once, as the default does.
 # The file of what the container does is this case's own: fresh puts the default
 # back, so a body never outlives the case that wrote it.
 container() {

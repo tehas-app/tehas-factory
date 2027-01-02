@@ -38,15 +38,8 @@
 //!                   is given nothing new.
 //!   exit            the runner's exit status of the last turn.
 //!   draft.json      the title and spec of the last drafted plan (exit 12),
-//!                   "block": the `pi-spec v1` block pi-rukas placed at
-//!                   the top of the spec, when it placed one, and "shown":
-//!                   the spec as the runner gave it, which a tick to file
-//!                   files.
-//!   filing          a try to file the plan that may have filed it, with the
-//!                   answer's wish to close the original (a "close" line):
-//!                   the next try looks for the plan first, and a later turn
-//!                   that finds the record settles it before any container
-//!                   runs (file.rs).
+//!                   and "block": the `pi-spec v1` block pi-rukas placed at
+//!                   the top of the spec, when it placed one.
 //!   images/         the issue's images, with TEHAS_WORK_IMAGES=1: fetched on
 //!                   the first turn as tehas work fetches a cycle's. Each turn is given
 //!                   a copy, $TEHAS_HOME/work/<name>-plan-<issue>.images,
@@ -63,10 +56,6 @@
 //! What a turn runs, by the runner's own flags (docs/headless.md in pi-rukas):
 //!   first turn                    plan "<what to plan>" --start --context <brief> [--issue <N>]
 //!   after a plan was shown (12),
-//!     "File as a new issue"       nothing: the host files the plan the turn
-//!                                 showed (file.rs), and runs no container
-//!     "File as a new issue and     nothing: the host files it the same way,
-//!      close this one"             and the document says "close": true
 //!     "Update this issue"         nothing: the turn runs no container
 //!   any other answer              plan --resume <id> --answer <file>
 //! The runner writes one JSON document to stdout and NDJSON progress to stderr.
@@ -77,19 +66,14 @@
 //!    "filed": ["<issue address>", ...], "update": {"title", "body"}}
 //! for each runner exit as follows:
 //!   11 questions      the planner's questions; one is asked as it is, two or
-//!                     more as one numbered text. Answered by a reply.
+//!                     more as one numbered text. Answered by a reply. With
+//!                     the status stub-title: what to do about the title.
 //!   12 shown          the drafted plan, title and spec, after the turn's text;
 //!                     its open points with the planner's proposals; the option
-//!                     "Update this issue", "File as a new issue" with --kind
-//!                     refine; without it, "clear": true when no point is open.
+//!                     "Update this issue", and "clear": true when no point is
+//!                     open.
 //!   10 duplicate-risk the turn's text; answered by a reply.
-//!    0 filed          the issue the host filed on a tick of "File as a new
-//!                     issue", under "filed" (file.rs); no runner runs. On a
-//!                     tick of "File as a new issue and close this one" the
-//!                     document says "close": true beside the filed list,
-//!                     and the dispatcher closes the original once by it; a
-//!                     filing whose answer the site lost keeps the wish in
-//!                     the record, so the next turn says it still.
+//!    0 filed          the issue the runner names, under "filed".
 //! "filed" holds the issues this session filed; with none there is no such key.
 //! The dispatcher posts them on the issue and names them to the next turn.
 //! "update" is the drafted plan an answer chose to make the issue's text; the
@@ -116,6 +100,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tehas_core::file::{held, open_below, write_below};
+use tehas_core::git_call::{self, At};
+use tehas_core::issue_folders::Right;
+use tehas_core::left_containers::NoRight;
 use tehas_core::plan::{criteria_directive, WHY_MAX};
 
 /// `find ! -size +1024k`: a carried file is at most this long.
@@ -230,8 +217,8 @@ fn keep_brief(keep: &str, brief: &str, rules: &str) -> io::Result<()> {
     fs::write(format!("{keep}/brief.md"), text)
 }
 
-pub(super) fn give(works: &str, images: &str, to: &str, give: bool) -> u8 {
-    if mark(works).is_err() || remove(to).is_err() {
+pub(super) fn give(right: &Right, works: &str, images: &str, to: &str, give: bool) -> u8 {
+    if mark(works).is_err() || right.remove(Path::new(to)).is_err() {
         return refuse(&format!("could not make {works}, not starting a turn"));
     }
     // A session that began without them goes on without them.
@@ -376,8 +363,8 @@ pub(super) fn place(tree: &str, keep: &str, branch: &str, first: bool) -> u8 {
 
 fn note_commit(tree: &str, keep: &str) -> io::Result<()> {
     let noted = File::create(format!("{keep}/commit"))?;
-    let status = Command::new("git")
-        .args(["-C", tree, "rev-parse", "HEAD"])
+    let status = git_call::git(At::Checkout(tree.as_ref()))
+        .args(["rev-parse", "HEAD"])
         .stdout(noted)
         .status()?;
     if status.success() {
@@ -401,7 +388,7 @@ pub(super) fn reach_pin(src: &str, tree: &str, keep: &str, branch: &str, depth: 
 }
 
 /// Moving on without the commit is safe: the planner then plans against the
-/// tip, and a confirm files the plan that was shown, whatever the code.
+/// tip.
 fn pin(tree: &str, keep: &str, branch: &str) {
     let pin = fs::read_to_string(format!("{keep}/commit")).unwrap_or_default();
     let pin = pin.trim_end_matches('\n');
@@ -411,8 +398,8 @@ fn pin(tree: &str, keep: &str, branch: &str) {
         ));
         return;
     }
-    let moved = Command::new("git")
-        .args(["-C", tree, "checkout", "-q", "-B", branch, pin])
+    let moved = git_call::git(At::Checkout(tree.as_ref()))
+        .args(["checkout", "-q", "-B", branch, pin])
         .stderr(Stdio::null())
         .status();
     if !moved.is_ok_and(|s| s.success()) {
@@ -462,28 +449,6 @@ pub(super) fn first(keep: &str, what: &str, kind: Option<&str>, issue: &str) -> 
         words.extend(["--issue", issue]);
     }
     owned(&words)
-}
-
-/// Whether an answer line is a tick of the option `label`, as the
-/// dispatcher writes it.
-fn chose(answer: &[u8], label: &str) -> bool {
-    let said = format!(" chose: {label}");
-    answer
-        .split(|b| *b == b'\n')
-        .any(|line| line.ends_with(said.as_bytes()))
-}
-
-/// Whether an answer ticked filing the plan, on any of its lines. The tick
-/// that also closes the original files the plan the same way.
-pub(super) fn chose_to_file(answer: &[u8]) -> bool {
-    chose(answer, "File as a new issue")
-        || chose(answer, "File this plan")
-        || chose(answer, tehas_core::plan::FILE_AND_CLOSE)
-}
-
-/// Whether the tick to file also said that the original has nothing left.
-pub(super) fn chose_close_and_file(answer: &[u8]) -> bool {
-    chose(answer, tehas_core::plan::FILE_AND_CLOSE)
 }
 
 pub(super) fn later(
@@ -589,13 +554,15 @@ fn watch(child: &mut Child, limit: u64, signalled: &AtomicBool, stop: &dyn Fn(u3
 pub(super) struct Turn<'a> {
     pub issue: &'a str,
     pub session: &'a str,
-    pub refine: bool,
     pub out: &'a str,
     pub keep: &'a str,
     pub tree: &'a str,
     pub state: &'a str,
     pub images: &'a str,
     pub log: &'a str,
+    /// Asks for the right to its folders. The one it began with is of the time before its
+    /// container.
+    pub right: &'a dyn Fn() -> Result<Right, NoRight>,
 }
 
 /// The turn's container run, and `forge`, its supervisor, ended as the
@@ -615,15 +582,6 @@ pub(super) fn run(
         }
     }
     let docker = argv[0];
-    // A container under this name outlived the client that started it. The
-    // dispatcher runs one turn at a time, so it is no turn's: left, it idles
-    // for ever and Docker would refuse the name.
-    let _ = Command::new(docker)
-        .args(["rm", "-f", name])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .env_remove("GH_TOKEN")
-        .status();
     let doc = format!(
         "{}.json",
         turn.log.strip_suffix(".jsonl").unwrap_or(turn.log)
@@ -753,10 +711,15 @@ fn finish(turn: &Turn, rc: i32, doc: &str, started: u64) -> u8 {
             "tehas plan: could not keep the exit status in {keep}"
         ));
     }
-    let removed = [tree, turn.state, turn.images].map(remove);
-    if removed.iter().any(Result::is_err) {
+    // Its client can end before the container does.
+    let removed = (turn.right)().map_err(|no| no.why).and_then(|right| {
+        let all = [tree, turn.state, turn.images].map(|dir| right.remove(Path::new(dir)));
+        let failed = all.into_iter().find_map(Result::err);
+        failed.map_or(Ok(()), |e| Err(e.to_string()))
+    });
+    if let Err(why) = removed {
         warn(&format!(
-            "tehas plan: could not remove the workspace {tree}"
+            "tehas plan: could not remove the workspace {tree}: {why}"
         ));
     }
 
@@ -789,14 +752,7 @@ fn finish(turn: &Turn, rc: i32, doc: &str, started: u64) -> u8 {
     if sid.is_empty() {
         return give_up(turn, sid, "the session id is unknown", false);
     }
-    let said = match outcome(
-        rc.into(),
-        sid,
-        Path::new(keep),
-        &answer.to_string(),
-        turn.refine,
-        false,
-    ) {
+    let said = match outcome(rc.into(), sid, Path::new(keep), &answer.to_string()) {
         Ok(said) => said,
         Err(why) => {
             let _ = fs::remove_file(format!("{}.new", turn.out));
@@ -853,7 +809,7 @@ mod tests {
         // The product's git runs in this process: it takes git's mail
         // address from here and never asks the machine for the host's name.
         std::env::set_var("EMAIL", tehas_core::testing::EMAIL);
-        let ok = Command::new("git")
+        let ok = tehas_core::testing::git()
             .args([
                 "-C",
                 dir,
@@ -1051,16 +1007,34 @@ mod tests {
     #[test]
     fn images_are_given_fresh_only_when_on_and_there_is_a_manifest() {
         let s = Scratch::new("give");
-        s.write("given/stale", "old");
+        s.write("widget-plan-7.images/stale", "old");
+        let right = right(&s).unwrap();
         s.write("images/image-1.png", "png");
-        let (works, images, to) = (s.at("works"), s.at("images"), s.at("given"));
-        assert_eq!(give(&works, &images, &to, true), 0);
-        assert!(!s.has("given"));
+        let (works, images, to) = (s.at("works"), s.at("images"), s.at("widget-plan-7.images"));
+        assert_eq!(give(&right, &works, &images, &to, true), 0);
+        assert!(!s.has("widget-plan-7.images"));
         s.write("images/manifest.json", "{}");
-        assert_eq!(give(&works, &images, &to, false), 0);
-        assert!(!s.has("given"));
-        assert_eq!(give(&works, &images, &to, true), 0);
-        assert_eq!(s.read("given/image-1.png"), "png");
+        assert_eq!(give(&right, &works, &images, &to, false), 0);
+        assert!(!s.has("widget-plan-7.images"));
+        assert_eq!(give(&right, &works, &images, &to, true), 0);
+        assert_eq!(s.read("widget-plan-7.images/image-1.png"), "png");
+    }
+
+    /// The harm: a turn begins with the images of another one, or in a folder that no
+    /// later turn takes for its own. Each half refuses by itself.
+    #[test]
+    fn a_turn_whose_images_cannot_go_or_whose_folder_cannot_be_marked_is_refused() {
+        let s = Scratch::new("give-refused");
+        let right = right(&s).unwrap();
+        s.write("images/manifest.json", "{}");
+        s.write("file", "x");
+        let (works, images) = (s.at("works"), s.at("images"));
+        let another = s.at("widget-plan-8.images");
+        assert_eq!(give(&right, &works, &images, &another, true), 78);
+        assert!(!s.has("widget-plan-8.images"));
+        let own = s.at("widget-plan-7.images");
+        assert_eq!(give(&right, &s.at("file/works"), &images, &own, true), 78);
+        assert!(!s.has("widget-plan-7.images"));
     }
 
     #[test]
@@ -1082,7 +1056,7 @@ mod tests {
         s.write("keep/plan-sessions/abc/session.json", "{}");
         assert_eq!(place(&tree, &keep, "main", false), 0);
         assert_eq!(s.read(&format!("tree/{SESSIONS}/abc/session.json")), "{}");
-        let head = Command::new("git")
+        let head = tehas_core::testing::git()
             .args(["-C", &tree, "rev-parse", "HEAD"])
             .output()
             .unwrap();
@@ -1131,37 +1105,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_tick_to_file_is_only_a_tick_after_a_drafted_plan() {
-        assert!(chose_to_file(b"alice chose: File as a new issue\n"));
-        assert!(chose_to_file(
-            b"Already filed: x\n\nalice chose: File this plan\n"
-        ));
-        assert!(!chose_to_file(b"alice chose: File this plan, but later\n"));
-        assert!(!chose_to_file(b"alice chose: File this plan\r\n"));
-        assert!(!chose_to_file(b"alice chose: Update this issue\n"));
-    }
-
-    /// The tick that files and closes is a tick to file too, and the close
-    /// is known only from its own line.
-    #[test]
-    fn a_tick_to_file_and_close_files_and_says_the_close() {
-        let close = b"alice chose: File as a new issue and close this one\n";
-        assert!(chose_to_file(close));
-        assert!(chose_close_and_file(close));
-        assert!(!chose_close_and_file(b"alice chose: File as a new issue\n"));
-        assert!(!chose_close_and_file(
-            b"alice chose: File as a new issue and close this one, but later\n"
-        ));
-        assert!(!chose_to_file(b"alice chose: Update this issue\n"));
-    }
-
-    /// A later turn is always an answer: a tick to file runs no turn, so
-    /// none is asked to confirm (start.rs files it).
+    /// A later turn is always an answer: none is asked to confirm a plan.
     #[test]
     fn a_later_turn_answers_and_never_confirms() {
         let s = Scratch::new("later");
-        s.write("answer", "alice chose: File this plan\n");
+        s.write("answer", "alice chose: Adopt all\n");
         for dir in ["keep", "tree"] {
             fs::create_dir_all(s.0.join(dir)).unwrap();
         }
@@ -1179,10 +1127,7 @@ mod tests {
                 ]))
             );
         }
-        assert_eq!(
-            s.read("tree/.tehas/answer.md"),
-            "alice chose: File this plan\n"
-        );
+        assert_eq!(s.read("tree/.tehas/answer.md"), "alice chose: Adopt all\n");
     }
 
     #[test]
@@ -1242,17 +1187,40 @@ mod tests {
         );
     }
 
-    fn at_end(paths: &[String; 6]) -> Turn<'_> {
+    /// The right to the folders of a turn of #7 in `s`, on a docker that has the containers
+    /// that the file `there` names.
+    fn right(s: &Scratch) -> Result<Right, NoRight> {
+        use tehas_core::issue_folders::Folders;
+        let docker = s.0.join(tehas_core::sandbox::DOCKER);
+        let body = format!("#!/bin/sh\ncat '{}' 2>/dev/null; :\n", s.at("there"));
+        tehas_core::testing::write_exe(&docker, body).unwrap();
+        let lock = s.0.join("lock");
+        let _held = tehas_core::lock::try_lock(&lock).unwrap();
+        // Held as long as the test's process is there.
+        std::mem::forget(_held);
+        let folders = Folders::of_a_turn(&s.at("widget"), 7);
+        tehas_core::left_containers::right_of_a_turn(
+            &docker.to_string_lossy(),
+            &folders,
+            &lock,
+            None,
+        )
+    }
+
+    fn at_end<'a>(
+        paths: &'a [String; 6],
+        right: &'a dyn Fn() -> Result<Right, NoRight>,
+    ) -> Turn<'a> {
         Turn {
             issue: "7",
             session: "abc-123",
-            refine: false,
             out: &paths[0],
             keep: &paths[1],
             tree: &paths[2],
             state: &paths[3],
             images: &paths[4],
             log: &paths[5],
+            right,
         }
     }
 
@@ -1260,9 +1228,9 @@ mod tests {
         [
             "out.json",
             "keep",
-            "tree",
-            "tree.state",
-            "tree.images",
+            "widget-plan-7",
+            "widget-plan-7.state",
+            "widget-plan-7.images",
             "log.jsonl",
         ]
         .map(|p| s.at(p))
@@ -1271,12 +1239,16 @@ mod tests {
     fn ended(name: &str, rc: i32, doc: &str, session: &str) -> (Scratch, u8) {
         let s = Scratch::new(name);
         s.write("keep/draft", "");
-        s.write(&format!("tree/{SESSIONS}/abc-123/session.json"), "{}");
-        s.write("tree.state/cache", "");
-        s.write("tree.images/manifest.json", "{}");
+        s.write(
+            &format!("widget-plan-7/{SESSIONS}/abc-123/session.json"),
+            "{}",
+        );
+        s.write("widget-plan-7.state/cache", "");
+        s.write("widget-plan-7.images/manifest.json", "{}");
         s.write("doc.json", doc);
         let p = paths(&s);
-        let mut turn = at_end(&p);
+        let ask = || right(&s);
+        let mut turn = at_end(&p, &ask);
         turn.session = session;
         let code = finish(&turn, rc, &s.at("doc.json"), unix_now());
         (s, code)
@@ -1293,9 +1265,9 @@ mod tests {
         );
         assert_eq!(s.read("keep/exit"), "11\n");
         assert_eq!(s.read("keep/plan-sessions/abc-123/session.json"), "{}");
-        assert!(!s.has("tree"));
-        assert!(!s.has("tree.state"));
-        assert!(!s.has("tree.images"));
+        assert!(!s.has("widget-plan-7"));
+        assert!(!s.has("widget-plan-7.state"));
+        assert!(!s.has("widget-plan-7.images"));
         assert!(!s.has("out.json.new"));
     }
 
@@ -1337,9 +1309,9 @@ mod tests {
     /// wherever the cut falls.
     #[test]
     fn the_why_of_a_failed_turn_is_masked_before_it_is_cut() {
-        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        const SECRET: &str = "first-half-4q17\nsecond-half-9z26";
         let clean = |text: &str| {
-            for piece in ["first-h", "4417", "second-h", "9026"] {
+            for piece in ["first-h", "4q17", "second-h", "9z26"] {
                 assert!(!text.contains(piece), "{piece} is in {text}");
             }
         };

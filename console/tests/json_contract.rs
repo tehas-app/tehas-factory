@@ -569,7 +569,7 @@ const SURFACES: &[Surface] = &[
         bounds: &[b("to", r#".to = "/a""#, r#".to = "a""#, "does not match")],
     },
     // The tail of one issue's console file, read from the live tree by the
-    // one rule `tehas top` takes its screen's section from (src/snapshot.rs).
+    // rule of src/snapshot.rs.
     // The two samples are the two readings of running.json: `sample` is a
     // cycle of issue 7 running now, `ended` the last one, of issue 9, which
     // has ended. `after` reads issue 7 on from after its first line, as a
@@ -677,9 +677,12 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
 /// plugin's view, and the last the work order id every surface names;
 /// console/tests/remote_contract.rs the runner commands' objects;
+/// console/tests/read_contract.rs those of the read interface and its
+/// commands;
 /// console/core/src/plugin/vetted.rs the vetted list and its signers, and
 /// the law `the_named_hosts_file_fits_its_schema` of this file the hosts
-/// the release names for plugin distribution and their file.
+/// the release names for plugin distribution and their file, and
+/// `the_industry_that_a_release_needs_fits_its_schema` api/requires.json.
 const ELSEWHERE: &[&str] = &[
     "api",
     "work-order",
@@ -702,6 +705,22 @@ const ELSEWHERE: &[&str] = &[
     "plugin-view-subscribe",
     "event",
     "gate-answer",
+    "read-cert-make",
+    "read-cert-show",
+    "read-cert-switch",
+    "read-decisions",
+    "read-endings",
+    "read-events",
+    "read-issues",
+    "read-key-list",
+    "read-key-make",
+    "read-key-remove",
+    "read-log",
+    "read-problem",
+    "read-run",
+    "read-runs",
+    "read-status",
+    "read-stop",
     "remote-attempt",
     "remote-check-in",
     "remote-hold",
@@ -712,6 +731,7 @@ const ELSEWHERE: &[&str] = &[
     "vetted-list",
     "plugins-signers",
     "plugins-hosts",
+    "requires",
 ];
 
 /// The keywords test/schema.jq knows.
@@ -1161,6 +1181,31 @@ fn the_named_hosts_file_fits_its_schema() {
     );
 }
 
+/// The shipped file fits, and what its reader refuses (the tests of
+/// console/xtask/src/requires.rs) the schema refuses too.
+#[test]
+fn the_industry_that_a_release_needs_fits_its_schema() {
+    assert_eq!(schema_errors("requires", &read(&api("requires.json"))), "");
+    let named = |tag: &str| format!(r#"{{"api": 1, "industry": "{tag}"}}"#);
+    for good in ["v2.4.0", "v2.4.10", "v2.4.0-alpha.10", "v2.4.0-rc.1"] {
+        assert_eq!(schema_errors("requires", &named(good)), "", "{good}");
+    }
+    for bad in [
+        r#"{"industry": "v2.4.0"}"#.to_string(),
+        r#"{"api": 1}"#.to_string(),
+        r#"{"api": 2, "industry": "v2.4.0"}"#.to_string(),
+        r#"{"api": 1, "industry": "v2.4.0", "x": 1}"#.to_string(),
+        named(""),
+        named("2.4.0"),
+        named("v2.4"),
+        named("v2.04.0"),
+        named("v2.4.0-alpha.01"),
+        named("v2.4.0-dev.1"),
+    ] {
+        assert_ne!(schema_errors("requires", &bad), "", "{bad}");
+    }
+}
+
 /// The reader of the hosts file and the schema of that file hold one
 /// shape: a path part of any character the schema's path keeps (letters,
 /// digits, dot, dash, slash, underline, tilde and braces) parses and
@@ -1377,39 +1422,25 @@ fn a_work_order_fits_a_run_and_one_of_another_shape_does_not() {
     }
 }
 
+/// But for whose fault an end was, which an export does not say yet.
 #[test]
-fn the_runs_of_an_export_are_the_runs_of_history() {
+fn the_runs_of_an_export_are_the_runs_of_history_without_the_fault() {
     let export: serde_json::Value = serde_json::from_str(&schema_text("export")).unwrap();
-    let history: serde_json::Value = serde_json::from_str(&schema_text("history")).unwrap();
+    let mut history: serde_json::Value = serde_json::from_str(&schema_text("history")).unwrap();
+    let fields = history["properties"]["runs"]["items"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    for field in ["faultClass", "retry"] {
+        assert!(fields.remove(field).is_some(), "{field}");
+    }
     assert_eq!(export["properties"]["runs"], history["properties"]["runs"]);
+    let left = jq(
+        "del(.runs[].faultClass, .runs[].retry)",
+        &sample_text("history", "sample"),
+    );
     assert_eq!(
         json_at(&sample_text("export", "sample"), "/runs"),
-        json_at(&sample_text("history", "sample"), "/runs")
-    );
-}
-
-#[test]
-fn tehas_top_json_is_not_public_no_schema_and_the_manual_says_so() {
-    let tops = fs::read_dir(root().join("api"))
-        .unwrap()
-        .filter(|e| {
-            e.as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("top")
-        })
-        .count();
-    assert_eq!(tops, 0);
-    let docs = root().join("host/docs");
-    has(&read(&docs.join("api.md")), "`tehas top --json` is not:");
-    has(
-        &read(&docs.join("tools-status.md")),
-        "The snapshot is not public",
-    );
-    has(
-        &read(&docs.join("contract.md")),
-        "`tehas top --json`, a snapshot for the screen",
+        json_at(&left, "/runs")
     );
 }
 
@@ -1609,10 +1640,12 @@ fn limit_run(w: &World, name: &str) -> String {
 /// <name>: the world that `drain` sample is a reading of. Both of them are
 /// drained by the command itself, so the state it finds is one the case puts
 /// there: nothing for `sample`, and issue 12's cycle lock held by the case
-/// for `running`. The drain takes no lock of its own, so 0 is a wait long
+/// for `running`. The store is there and has no cycle, as install.sh leaves
+/// it: without one no drain says `drained`. The drain takes no lock of its own, so 0 is a wait long
 /// enough for the lock to be tried and not one the case waits through.
 fn drain_run(w: &World, name: &str) -> String {
     fs::create_dir_all(w.at().cycles_dir()).unwrap();
+    w.store_home();
     let _held = (name == "running").then(|| locked(&w.at().cycle_note(12, "lock")));
     reading(
         w,
@@ -1753,7 +1786,7 @@ fn history_world(w: &World, name: &str) {
     // line of that kind. Its turn began with the minute the park of #12
     // ended, so the two lines of the listing name a turn that ran while the
     // cycle of the issue before it ran.
-    let refine = label_of("Act::Refine");
+    let refine = "tehas:refine";
     w.plan_end(
         7,
         HISTORY_END + 300,
@@ -1780,7 +1813,7 @@ fn history_run(w: &World, name: &str) -> String {
 /// The live tree the console samples are readings of: one running row of
 /// issue 7 naming its file, the last row of the ended 9 naming its file, and
 /// the two files. One world answers both samples: the command reads the row
-/// of the issue it is given, as src/snapshot.rs reads it for the screen.
+/// of the issue it is given, as src/snapshot.rs reads it.
 fn console_world(w: &World) {
     fs::create_dir_all(&w.live).unwrap();
     fs::write(
@@ -1803,7 +1836,7 @@ fn console_world(w: &World) {
 /// <name>: the reading a console sample holds: `sample` is issue 7 of the
 /// running row, `ended` issue 9 of the last one, `after` issue 7 read on
 /// from after its first line. Run as a host runs it,
-/// through bin/tehas: the verb loads no settings, as the screen's does.
+/// through bin/tehas: the verb loads no settings.
 fn console_run(w: &World, name: &str) -> String {
     console_world(w);
     let args: &[&str] = match name {

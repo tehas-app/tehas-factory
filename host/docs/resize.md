@@ -317,18 +317,23 @@ tehas limit clear           # afterwards
 
 Restart only after an exit 0, and read what the drain prints, not only its status:
 
-- **Exit 0**: no cycle holds its lock, and the last line says `drained: no cycle
+- **Exit 0**: no cycle holds its lock, the state store has none without an end, and the last line says `drained: no cycle
   is running`. A planning turn that had already started is not counted, and it
   is not waited for: `tehas status` lists each planning turn in flight, so look
   there too before the restart.
-- **Exit 1 with a `still running:` line**: those cycles still ran at the end of
+- **Exit 3 with a `still running:` line**: those cycles still ran at the end of
   the wait. Run the drain again with a longer wait (a cycle may run for
   `TEHAS_WORK_TIMEOUT` seconds, six hours by default), or end one with `tehas
   stop <issue> --keep-workspace`, which ends it unfinished and keeps its
   workspace to read.
-- **Exit 1 with a `not drained:` line**: a poll held its lock for the whole
-  wait, so a cycle it starts may not be counted. With `--json` that is
-  `drained: false`. Run the drain again.
+- **Exit 3 with a `not drained:` line**, which says why; with `--json` that is
+  `drained: false`. A poll held its lock for the whole wait, so a cycle it starts
+  may not be counted: run the drain again. The state store has a cycle without an
+  end whose lock nobody holds, in most cases one that was killed: `tehas stop
+  <issue>` ends the cycle or its record. Or the state store could not be read: `tehas state check` looks at it, and
+  no cycle runs when `systemctl --user list-units 'tehas-cycle@*'` and `docker ps
+  --filter name=tehas-work-` both show none. Or the locks could not be read: see to
+  what the line names first.
 
 Drained means no poll can still start a cycle, and drain waits for the poll
 that is running before it says none is, so a cycle a poll had decided to start

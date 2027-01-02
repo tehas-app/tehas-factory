@@ -16,7 +16,6 @@ use std::sync::Once;
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::GIT_BIN;
 use tehas_core::testing::{link_exe, write_exe, EMAIL, RESOLVER};
 
 /// The stub docker. Each knob is a variable of the run: DOCKER_RC fails the
@@ -240,7 +239,7 @@ fn store_binary() -> PathBuf {
     above().expect("the store of this build is above the test binary")
 }
 
-fn which(name: &str) -> String {
+pub fn which(name: &str) -> String {
     std::env::var("PATH")
         .unwrap_or_default()
         .split(':')
@@ -462,6 +461,7 @@ impl Host {
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
+            .envs([tehas_core::testing::NO_SYSTEM])
             .env("PATH", path)
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", &self.th)
@@ -733,8 +733,11 @@ impl Host {
         }
         write(format!("{d}/src/main.sh"), "keep\n");
         write(format!("{d}/uncommitted"), "keep\n");
-        write(format!("{d}/.git/HEAD"), "obj\n");
         write(format!("{d}/keep/notes"), "keep\n");
+        write(format!("{d}/.gitignore"), "target/\nnode_modules/\n");
+        self.git(&d, &["init", "-q"]);
+        self.git(&d, &["add", "src"]);
+        self.started_from_a_seed(n, &d);
         if output {
             for f in [
                 "/target/sub/app",
@@ -747,6 +750,7 @@ impl Host {
         }
         let lock = self.cycle_lock(n);
         write(&lock, "");
+        age_tree(&format!("{d}/.git"));
         let mut aged = vec![d.clone(), lock.display().to_string()];
         if Path::new(&s).exists() {
             aged.push(s.clone());
@@ -775,6 +779,31 @@ impl Host {
         }
     }
 
+    /// The host's own checkout of the project.
+    pub fn checkout(&self) -> String {
+        self.th("/repos/widget")
+    }
+
+    /// The record that a start leaves of the commit from which `tree`, one of issue `n`,
+    /// starts.
+    pub fn started_from(&self, n: u32, tree: &str, commit: &str) {
+        let ws = self.ws("");
+        let folders = tehas_core::issue_folders::Folders::of(&ws, "", n.into());
+        tehas_core::started_from::keep(&self.th, &folders, Path::new(tree), &[commit]).unwrap();
+    }
+
+    /// Issue `n` started from a commit of the checkout with one file in it.
+    fn started_from_a_seed(&self, n: u32, tree: &str) {
+        let from = self.checkout();
+        if !Path::new(&from).exists() {
+            write(format!("{from}/seed"), "seed\n");
+            self.git(&from, &["init", "-q"]);
+            self.git(&from, &["add", "seed"]);
+            self.git(&from, &["-c", "user.name=t", "commit", "-qm", "seed"]);
+        }
+        self.started_from(n, tree, &self.worktree_head(&from).unwrap());
+    }
+
     /// A git worktree of a cycle under issue 7's workspace (`suffix` ""), or
     /// the tree a retry moved aside (`.before-retry`), three days old, made
     /// by a real `git worktree add` from a clone of its own beside it.
@@ -786,21 +815,19 @@ impl Host {
         };
         let root = self.ws(&format!("-7{suffix}"));
         let t = format!("{root}/{WORKTREES}/{name}");
-        let from = self.th(&format!("/work/.clean-fixture-7{suffix}"));
-        if !Path::new(&from).exists() {
-            mkdir(&from);
-            self.git(&from, &["init", "-q"]);
-            self.git(&from, &["config", "user.email", "clean@tehas"]);
-            self.git(&from, &["config", "user.name", "clean"]);
-            write(format!("{from}/seed"), "seed\n");
-            self.git(&from, &["add", "seed"]);
-            self.git(
-                &from,
-                &["-c", "core.hooksPath=/dev/null", "commit", "-qm", "seed"],
-            );
+        // Of the repository of the tree itself, as a cycle makes it.
+        write(format!("{root}/.gitignore"), "target/\nnode_modules/\n");
+        if !Path::new(&format!("{root}/.git/HEAD")).exists() {
+            self.git(&root, &["init", "-q"]);
         }
+        if !Path::new(&format!("{root}/.git/worktrees")).exists() {
+            self.git(&root, &["add", ".gitignore"]);
+            let commit = ["-c", "user.name=t", "commit", "-qm", "seed"];
+            self.git(&root, &commit);
+        }
+        self.started_from_a_seed(7, &root);
         mkdir(format!("{root}/{WORKTREES}"));
-        self.git(&from, &["worktree", "add", "-q", "--detach", &t]);
+        self.git(&root, &["worktree", "add", "-q", "--detach", &t]);
         write(format!("{t}/console/target/debug/console"), "big\n");
         write(format!("{t}/.pi/agent/state.json"), "st\n");
         write(format!("{t}/src/main.sh"), "keep\n");
@@ -818,6 +845,7 @@ impl Host {
         ]
         .into();
         aged.push(self.gitdir(&t));
+        age_tree(&format!("{root}/.git"));
         age(&aged);
         t
     }
@@ -851,13 +879,11 @@ impl Host {
     }
 
     fn git_cmd(&self, dir: &str, args: &[&str]) -> Command {
-        let mut c = Command::new(GIT_BIN);
+        let mut c = tehas_core::testing::git();
         c.arg("-C")
             .arg(dir)
             .args(args)
             .env("HOME", self.t.join("home"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("EMAIL", EMAIL)
             .stdin(Stdio::null());
         c
@@ -873,12 +899,18 @@ impl Host {
         mkdir(format!("{t}/target"));
         mkdir(format!("{w7}/.git/worktrees"));
         write(format!("{t}/target/app"), "big\n");
+        write(format!("{t}/.gitignore"), "target/\n");
         write(
             format!("{t}/.git"),
             &format!("gitdir: {}/.git/worktrees/issue-7-default\n", self.wd()),
         );
         match &gitdir {
-            Gitdir::Dir => mkdir(&gd),
+            Gitdir::Dir => {
+                mkdir(&gd);
+                fs::copy(format!("{w7}/.git/index"), format!("{gd}/index")).unwrap();
+                let back = format!("{}/{WORKTREES}/issue-7-default/.git\n", self.wd());
+                write(format!("{gd}/gitdir"), &back);
+            }
             Gitdir::None => {}
             Gitdir::Link(to) => std::os::unix::fs::symlink(to, &gd).unwrap(),
         }
@@ -1070,4 +1102,24 @@ pub fn count(text: &str, want: &str) -> usize {
 #[allow(dead_code)] // each test file uses a part of this module
 pub fn rc(r: &Run, want: i32) {
     assert_eq!(r.rc, want, "exit {} and not {want}:\n{}", r.rc, r.out);
+}
+
+/// Everything under `dir` and itself, three days old, no link followed.
+pub fn age_tree(dir: &str) {
+    let out = Command::new("find")
+        .args([
+            dir,
+            "!",
+            "-type",
+            "l",
+            "-exec",
+            "touch",
+            "-d",
+            "3 days ago",
+            "{}",
+            "+",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
 }

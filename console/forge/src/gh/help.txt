@@ -11,6 +11,10 @@ these lines, with these flags and fields and no others:
       number, state, title, url; the issue that changed last comes first
   issue list --search WORDS [--state open|closed|all] --limit N --json FIELDS
       number, state, title, url; words alone, no qualifier such as in:title
+  issue list --label NAME... [--state open|closed|all] --limit N --json FIELDS
+      the fields of issue view; the issues that carry every label named,
+      the one that changed last first: the labels narrow the list before
+      the limit
   label list --limit N --json name
   pr view N [-R OWNER/NAME] --json FIELDS [--jq .state|.title]
       author, baseRefName, body, createdAt, headRefName, headRefOid,
@@ -54,11 +58,16 @@ these lines, with these flags and fields and no others:
 
 These end 10, and nothing is asked: issue create with --label, label create
 without --force, a label's name with another character than letters, digits,
-spaces and - _ : . / or with more than 50, pr ready N [--undo], and pr edit N
-with --add-label or --remove-label. In a cycle the plugin's gh takes
-pr ready N [--undo] instead, so it is served there. So does a line whose call this host's
-adapter does not serve, once it was asked, as label list with an adapter made
-for an older interface. Every other line is refused with 64, and nothing is
+spaces and - _ : . / or with more than 50, pr edit N with --add-label or
+--remove-label, and these three, which in a cycle the plugin's gh takes
+instead, so they are served there:
+  pr ready N [--undo]
+  api repos/{owner}/{repo}/branches/BRANCH
+  api repos/{owner}/{repo}/rules/branches/BRANCH?per_page=100
+      typed with the braces, and the branch as one part of the path: a / in
+      its name is %2F
+A line whose call this host's adapter does not serve ends 10 too, once it was
+asked, as label list with an adapter made for an older interface. Every other line is refused with 64, and nothing is
 asked. The answers are of this container's project:
 GH_REPO is not looked at, -R (--repo) with another project ends 1, and the
 current folder only says which branch is checked out. That branch's name is

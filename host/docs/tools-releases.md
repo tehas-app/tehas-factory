@@ -16,13 +16,13 @@ thin wrapper around the same arguments:
 
 ```
 TEHAS_PACK_ROOT='<checkout>' scripts/pack-release.sh <tag> <out dir> --console <path> \
-  --analytics <path> --mcp <path> --store <path> --attach <path> --commit <40 hex> \
+  --analytics <path> --mcp <path> --read <path> --store <path> --attach <path> --commit <40 hex> \
   --rukas-commit <40 hex>
 ```
 
-`--analytics`, `--mcp`, `--store` and `--attach` are the other four programs
+`--analytics`, `--mcp`, `--read`, `--store` and `--attach` are the other five programs
 `install.sh` puts in `libexec`, packed as `libexec/analytics`,
-`libexec/tehas-mcp`, `libexec/store` and `libexec/attach`. Each is optional,
+`libexec/tehas-mcp`, `libexec/tehas-read`, `libexec/store` and `libexec/attach`. Each is optional,
 and a tarball packed without one has none.
 `install.sh` makes and migrates the host's database with the store, so a
 tarball without it installs only on a host that has one.
@@ -107,9 +107,9 @@ PI_RUKAS_IMAGE_DIGEST=sha256:<hex>   upstream's image of that commit, no longer 
 ```
 
 The rest of the file is the checkout's own. A checkout follows the pi-rukas
-line its `versions.env` names (`PI_RUKAS_FOLLOW=release:1.0`), so an install from
-a checkout gets the newest pi-rukas release of that line, every 1.0.Z. A
-1.1 waits for a tehas change. A release pins one
+line its `versions.env` names (`PI_RUKAS_FOLLOW=release:3.4`), so an install from
+a checkout gets the newest pi-rukas release of that line, every 3.4.Z. A
+3.5 or a 4.0 waits for a tehas change. A release pins one
 commit, so every install of it gets the same pi-rukas: the one the release
 gate built against. `scripts/tag-release.sh` asks `console rukas target` for
 the commit the tag's own `PI_RUKAS_FOLLOW` and `PI_RUKAS_REPO` name before the
@@ -134,6 +134,10 @@ pi is exact in both: `PI_VERSION` in `versions.env` and the lockfile in
 tag.
 
 ### Branches
+
+**A minor of 2.x has one .0 and at most one .1**, never a .2: v2.4.0, v2.4.1, then
+v2.5.0. A fix, a security fix too, goes to the branch of the next release, which is
+that .1 or the next minor. The tagging command does not hold you to this.
 
 `main` is the line that is released. A vX.Y.0 and its candidates stand on
 `main` always. A patch, vX.Y.Z with Z above 0, may stand on its minor's branch
@@ -194,14 +198,15 @@ its first alpha a minor may have pre-alphas, `v2.3.0-alpha.0.1`: a git tag alone
 which starts no release.
 Between minor releases two branches are open:
 
-- `main` takes the fixes of the current minor line, released as patches
-  (`scripts/tag-release.sh --patch`: v1.0.1, v1.0.2, ...).
+- `main` takes the fixes for the one patch of the current minor
+  (`scripts/tag-release.sh --patch`: v2.4.1). Once that is out, a fix goes to the
+  branch of the next minor.
 - `release/vX.Y.Z` (`release/v1.1.0`) takes the work of the next minor
   release. Pull requests for it go into that branch, and the `verify` gate
   runs on them and on every push to it, as on `main`.
 
-A fix that the next minor needs too lands on `main` first. After each patch
-release, and whenever the next minor needs what `main` has, `main` is merged
+A fix for the patch that the next minor needs too lands on `main` first. After the
+patch release, and whenever the next minor needs what `main` has, `main` is merged
 into the release branch: merged, not rebased, and never the other way before
 the release. Fixes then move one way and nothing is cherry-picked. Changelog
 fragments follow: a patch release collects its own on `main`, and the merge
@@ -484,6 +489,7 @@ since 2.2. Under its top folder a tarball carries, beside the programs:
 | `host/release/install` | the installer ("The installer", below) |
 | `libexec/front/tehas-front` | the front of a machine with no factory, static, which a part of the family installs as tehas where no tehas is; `install.sh` does not install it |
 | `api/plugins-default`, `api/plugins-blessed` | the release's default vetted entries and its blessed list, which a chain run reads from a release alone |
+| `api/requires.json` | the lowest industry that may install the release, which an industry reads before it drains a factory ([The industry a release needs](#the-industry-a-release-needs)); from 2.4 on, in a prerelease too |
 | `libexec/engine/engine.wasm`, `libexec/engine/engine.wasm.wit` | the plugin engine and its WIT listing, as `api/engine/pin` names them |
 | `libexec/tools/vipune`, `libexec/tools/oo` | vipune and oo, built once by the sandbox base's stage `cargo-tools-out`: the base image and `bootstrap.sh` take them instead of compiling them on each host, and compile them when they are missing or do not start |
 | `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
@@ -718,11 +724,96 @@ without them.
 named, `tehas update --to v1.0.0-alpha.1`. A host on a prerelease stays on it
 through a plain `tehas update` until a newer release is out.
 
+### The industry a release needs
+
+`api/requires.json` names the lowest release of industry that may install the
+package: `{"api": 1, "industry": "v2.4.0"}`, under
+`api/requires.schema.json`. An older industry installs nothing and names that
+version. `scripts/tag-release.sh`, in a dry run too, and the release workflow
+before it builds refuse a release of 2.4 or later when
+
+- the file is missing or does not read;
+- it names an industry of another X.Y than the release's own;
+- the release is a final and it names a prerelease;
+- the release is a patch and it names a lower one than vX.Y.0 did.
+
+Versions are ordered as releases are: `alpha.2` before `alpha.10`, and every
+prerelease before its final.
+
+**Who prepares a vX.Y.0 sets the file to vX.Y.0**, in the pull request that
+prepares it. Its prereleases keep the first prerelease of industry that they
+work with: the file says `v2.4.0-alpha.1` until v2.4.0 is prepared, and v2.4.0
+is refused while it does. The first pull request of a new minor sets it to the
+first prerelease of that minor. A patch leaves it as it is, unless an industry
+has to be upgraded before a factory takes the patch: then it names that
+industry. No check asks whether the industry it names exists: look at the number
+twice.
+
+### What a patch may not change
+
+From 2.4 on an industry takes a factory to a later patch of the minor that it
+carries, without a patch of its own. So a patch changes nothing that such an
+industry relies on. `console/xtask/relied-on.json` lists it, besides the public
+names and the schemas: the systemd units, the exit statuses, the parts and
+options of `bootstrap.sh` and `install.sh`, the headers between the adapter
+host and a gateway, the required settings, the columns of `host/labels.tsv`,
+what the package holds, where things stand on a machine, the markers of
+`host/markers.tsv`, the names that a factory and a cycle's work go by, the major
+of pi-rukas that it follows, the versions of the two stores' schemas and the
+public signing key. So are the arguments of `host/release/install`, the files and
+the signature beside a package, the requests of the adapter host to a gateway with
+their scopes, and three logs by their paths. Of the words in a log only one form is
+listed, `<time> wait #<n>:` and `<time> skip #<n>:` in `dispatch.log`: an industry
+takes these issues out of those that are ready to start. A patch may say all else in
+a log in better words.
+
+Three things may change in a patch, and the release's run and the tag command name
+them. The plugins' entries in `api/plugins-default` may change, for a plugin can
+need a patch ([Withdrawing a plugin version](#withdrawing-a-plugin-version)). The
+package may grow, for a fix can need a new program; nothing goes from it. And
+pi-rukas may move within its major, from 3.0 to 3.1: whoever prepares the patch then looks whether a cycle still works in `.worktrees/lean-<n>` and still
+writes the word `pi-rukas:handoff`, which an industry reads. What belongs to a
+feature that is still being built is not in the list; the pull request that
+ships the feature brings it in.
+
+A test holds the list to the code in every commit: what the code has no more is
+red. For most kinds what the list lacks is red too. Five things are written by
+hand, and no test sees one that is missing there: the places on a machine, the
+names, the single files that an industry reads out of the package, the programs
+that the pack lays below `libexec/`, and the columns of `host/labels.tsv`. Whoever
+adds something that an industry is to read there adds it to the list. Until vX.Y.0 a pull request that changes one
+of these changes the list with it. From vX.Y.0 on the list is
+frozen: `scripts/tag-release.sh`, in a dry run too, and the release workflow
+before it builds refuse a patch whose list is not that of vX.Y.0, and name
+each entry. **A fix that needs a step of the store's schema, a new required
+setting or another of these waits for the next minor.** Whether one cannot wait is
+decided by the maintainer who tags finals. Then a reviewed pull request changes the
+check itself, in `console/xtask/src/relied.rs`, and sets `api/requires.json` to the
+patch of industry that knows the change: an older industry would take a factory to a
+release that it does not fit.
+
 ### Withdrawing a plugin version
 
 A bad version of the adapter's plugin, the adapter plugin the release pins in
-`api/adapter/component.pin`, is withdrawn by a patch release of tehas. The
-steps:
+`api/adapter/component.pin`, is withdrawn by the next release of tehas: an alpha
+or a beta where one is under way, else the one patch of the minor where it is still
+to come, else the next minor.
+
+**Until then** a person does this on each factory:
+
+- The adapter's plugin cannot be taken out, for a factory reaches its code host
+  through it. `tehas plugin disable` knows the plugins of `TEHAS_PLUGINS` alone,
+  and no setting turns this one off. `tehas pause` keeps new cycles from starting;
+  a cycle that runs goes on, and the poll still reads through the plugin.
+- Where an earlier release has a good version of the plugin, go back to it:
+  `tehas update --to <version>`, or behind an industry
+  `sudo industry factory upgrade <project> --tag <version>`. An older release can
+  need an older copy of the store
+  ([Backups and restore](/operating#backups-and-restore)).
+- A plugin that you added yourself is another matter: `tehas plugin disable <name>`
+  turns it off at once ([Turn one off](/plugins#turn-one-off)).
+
+The steps of the release:
 
 1. **The plugin.** A fixed release is tagged, or an earlier good release
    that fits the same core is chosen. The bad release stays published:
@@ -733,14 +824,16 @@ steps:
    the factory's release job downloads it.
 2. **The factory.** `api/adapter/component.pin` and `api/plugins-default`
    move together in one pull request, with the release law's constants in
-   `console/xtask/src/tag/lane.rs` and a changelog fragment. The first two
+   `console/xtask/src/tag/lane.rs` and a changelog fragment, which says under
+   `### Adopter action` where industry goes first (step 5). The first two
    are gate files, approved by a maintainer. Write the new `tag`, `commit`,
    `asset-sha256` and `component-sha256` into `component.pin` by hand. Then
    `cargo xtask adapter-vet --package <tgz> --write` checks the package
    against the two sums, refuses one that is not the package's, and writes
    the entry. It cannot tell a wrong `tag` or `commit`: hold those two to
    the release's provenance. The constants in `lane.rs` are changed by hand.
-   A patch never waits for the tool.
+   Where `--write` cannot be run, make the entry by hand, as below; the
+   check of the pull request runs `adapter-vet` on it all the same.
    - **By hand:** download the release. Check its provenance (the plugin's
      release workflow, the tag, the commit), that the commit is on the
      plugin's main, and every file against the package's index. Stop if the
@@ -751,16 +844,37 @@ steps:
      again. A change that the tool does not call `same`, a return to an
      earlier plugin and every change made by hand also get a security read.
 3. **The checks.** The full release gate, then a green chain run on the
-   patch's signed beta ([Prereleases](#prereleases)): a new plugin is a large
-   patch.
-4. **The tag.** A maintainer cuts that beta. The owner tags the final patch.
-5. **Industry.** It always needs a patch of its own, since its hosts run the
-   same plugin. Its adapter pin and its vendored tehas move together, then
-   it is tagged.
-6. **The hosts.** Industry first, then its factories: industry reads a
-   factory's release through its own plugin, so it cannot fetch the fixed
-   one while the bad plugin is still in it. Industry's own upgrade needs no
-   plugin. A factory alone runs `tehas update`.
+   release's signed prerelease ([Prereleases](#prereleases)): a new plugin is a
+   large change.
+4. **The tag.** A maintainer cuts that prerelease. The owner tags the final.
+5. **Industry.** Its hosts run the plugin that it pins, so it takes the fixed
+   one in its own next release: its adapter pin and its vendored tehas move
+   together, then it is tagged. It goes first where the release of tehas is a
+   prerelease or a later minor than it carries, for it takes no factory there.
+   To a patch of the minor that it carries its factories go without waiting, from
+   2.4 on, unless one of these holds:
+   - The plugin's lists changed: its questions, routes, origins, token shapes or
+     the address of git, which are `operations`, `reach`, `origins`,
+     `token_shapes` and `git_root` of its entry.
+     An industry passes on those that it carries, and takes no factory to a
+     patch that has others. `scripts/tag-release.sh`, in a dry run too, and the
+     release workflow compare the entry with that of each final of the minor
+     before the patch, for an industry can carry any of them: a return to an
+     earlier plugin changes the lists too. They name each final that has other
+     lists, say so where the entry changed and no list did, and refuse nothing
+     for it. `api/plugins-lists.sample.json` shows it case by case, and an
+     industry can hold its own comparison to the same file.
+   - `api/requires.json` names that patch
+     ([The industry a release needs](#the-industry-a-release-needs)).
+   - The bad plugin keeps industry from reading releases: it reads those of its
+     factories through its own plugin, so it cannot fetch the fixed one.
+
+   An industry of 2.3 always goes first.
+6. **The hosts.** Where industry goes first, it is upgraded before its
+   factories, and its own upgrade needs no plugin. Otherwise its factories are
+   upgraded at once. A factory alone runs `tehas update`, and
+   `tehas update --to <version>` for an alpha or a beta, which a plain update
+   passes over. On each factory `tehas version` then names the release.
 7. **A factory alone whose plugin cannot read releases.** As root, run the
    first install's script for that version, without its bootstrap:
    `curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- --version <fixed> --no-bootstrap <user>`.

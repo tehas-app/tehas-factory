@@ -63,7 +63,7 @@ fn parked_site() -> tehas_ports::fake::World {
         .named("acme/widget")
         .ticket(7, |t| {
             t.title("Seven")
-                .text("Words.")
+                .text(common::WORDS)
                 .mark(Mark::State(State::NeedsPerson))
                 .seeded(approved_event())
                 .seeded(taken_event())
@@ -128,6 +128,24 @@ fn said(world: &tehas_ports::fake::World, text: &str) -> bool {
 
 fn finishes(w: &World) -> usize {
     count_lines(&w.calls("fake-finish"), "finish 7 ")
+}
+
+#[test]
+fn a_dry_run_says_the_finish_of_a_failed_push_and_leaves_its_record() {
+    let (w, served, world) = stopped("push", true, "the site was busy", true);
+    w.t_ended(7, "alice", "approved", &[]);
+    let before = read_record(&w);
+    let r = w.dispatch(&["--dry-run"]);
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "would finish #7 on its own, try 1 of 3, which may open its pull request, and say there what came of it: its push failed on the code host's side (the site was busy)",
+    );
+    assert_eq!(w.calls("fake-finish"), "");
+    assert!(replies(&w).is_empty() && said_of(&world, 7).is_empty());
+    assert_eq!(read_record(&w), before);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -301,7 +319,7 @@ fn a_finish_already_asked_for_is_not_run_twice() {
     );
     let world = site.ticket(7, |t| {
         t.title("Seven")
-            .text("Words.")
+            .text(common::WORDS)
             .mark(Mark::State(State::NeedsPerson))
             .mark(finish)
             .note(
@@ -335,7 +353,7 @@ fn an_issue_a_person_took_on_again_has_its_record_removed_and_nothing_run() {
         .named("acme/widget")
         .ticket(7, |t| {
             t.title("Seven")
-                .text("Words.")
+                .text(common::WORDS)
                 .mark(Mark::State(State::NeedsPerson))
                 .closed(CloseReason::Done)
         });

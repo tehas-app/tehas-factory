@@ -28,10 +28,14 @@ fn the_start_list_holds_every_place_that_can_start_a_process() {
     );
 }
 
-/// A program run to its end, refused unless it ends 0.
+/// A program run to its end, refused unless it ends 0. git has none of the machine's
+/// settings from here: the shared maker is behind a feature that this crate, tested
+/// alone, does not have.
 fn ran(program: &str, args: &[&str]) -> std::process::Output {
     let out = std::process::Command::new(program)
         .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .expect("the program runs");
     assert!(
@@ -186,4 +190,71 @@ fn a_place_of_gh_fails_until_the_gh_list_names_it_with_its_count() {
         "[gh]\n\"asks.rs\" = { count = 1, why = \"asks gh\" }\n",
     );
     assert_eq!(code, Some(0), "{err}");
+}
+
+/// A read of what a program prints is a place, whatever way it is read after: its
+/// whole output taken, a pipe given for it, or a pipe made. The pipe of a standard
+/// input, a test and a comment are none, and neither are the two files that hold the
+/// shared reads.
+#[test]
+fn a_read_of_what_a_program_prints_is_a_place() {
+    let said = listed(
+        "start-list-reads",
+        &[
+            ("all.rs", "fn a() {\n    cmd\n        .output()\n        .ok();\n}\n"),
+            (
+                "piped.rs",
+                "fn a() {\n    cmd.stdin(Stdio::piped())\n        .stdout(Stdio::piped())\n        .stderr(process::Stdio::piped());\n}\n",
+            ),
+            ("named.rs", "fn a() {\n    let to = Stdio::piped();\n}\n"),
+            (
+                "shipped.rs",
+                "#[cfg(not(test))]\nfn a() {\n    Command::output(&mut cmd);\n}\n",
+            ),
+            ("made.rs", "fn a() {\n    let (from, to) = std::io::pipe()?;\n}\n"),
+            (
+                "none.rs",
+                "// cmd.output()\nfn a() {\n    cmd.stdin(Stdio::piped()).status();\n}\n#[cfg(test)]\nmod tests {\n    fn b() { cmd.output(); }\n}\n",
+            ),
+            ("console/core/src/call.rs", "fn a() {\n    cmd.output();\n}\n"),
+            ("console/core/src/git_call.rs", "fn a() {\n    cmd.output();\n}\n"),
+        ],
+    );
+    assert_eq!(
+        said,
+        "reads\t1\tall.rs\nreads\t1\tmade.rs\nreads\t1\tnamed.rs\nreads\t2\tpiped.rs\n\
+         reads\t1\tshipped.rs\n"
+    );
+}
+
+/// A new read fails until it goes through the shared ones or `[reads]` names it with
+/// its count, and a line that names none any more fails too.
+#[test]
+fn a_new_read_of_a_program_fails_until_the_reads_list_names_it() {
+    let reads = "fn a() {\n    cmd.output();\n}\n";
+    let said = |name: &str, file: &str, table: &str| {
+        let d = tree(
+            name,
+            &[("reads.rs", file), (".tehas/start-list.toml", table)],
+        );
+        let out = check(d.path(), &[]);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), err)
+    };
+    let row = |count: u32| format!("[reads]\n\"reads.rs\" = {{ count = {count}, why = \"id\" }}\n");
+    let (code, err) = said("start-list-reads-new", reads, "");
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("reads.rs reads what a program prints"),
+        "{err}"
+    );
+    let (code, err) = said("start-list-reads-named", reads, &row(1));
+    assert_eq!(code, Some(0), "{err}");
+    let twice = format!("{reads}{}", reads.replace("a()", "b()"));
+    let (code, err) = said("start-list-reads-more", &twice, &row(1));
+    assert_eq!(code, Some(1));
+    assert!(err.contains("a new read in a file"), "{err}");
+    let (code, err) = said("start-list-reads-gone", "fn a() {}\n", &row(1));
+    assert_eq!(code, Some(1));
+    assert!(err.contains("take its line"), "{err}");
 }

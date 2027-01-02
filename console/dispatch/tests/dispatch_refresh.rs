@@ -106,6 +106,46 @@ fn a_refresh_starts_the_pull_request_is_marked_first_then_the_issue_and_the_requ
     assert_eq!(requests(&c.w), 0);
 }
 
+/// An approval given before 2.4 names no driver, and its refresh needs the
+/// block a new start does.
+#[test]
+fn a_refresh_on_an_approval_that_names_no_driver_needs_the_block() {
+    for (text, starts) in [("Make it fast, with no block.", false), (WORDS, true)] {
+        let world = pr(base(), 7, false, |c| c).ticket(7, |t| t.text(text));
+        let c = host("refresh-block", &world, &[]);
+        let sum = tehas_core::sum::sha256_hex(text.as_bytes());
+        let at = epoch("2026-10-01T00:00:00Z");
+        c.w.t_approve(7, "alice", "approved", at, &["--body-sha", &sum]);
+        c.w.t_started(7, None, &[]);
+        locked_store(
+            &c.w,
+            7,
+            &["cycle-end", "7", "--attempt", "1", "--status", "handoff"],
+        );
+        ask(&c.w, 7, &c.head);
+        let r = c.w.poll();
+        if starts {
+            assert_eq!((r.rc, c.w.started().as_str()), (0, "7 "), "{}", r.out);
+            assert_eq!(c.w.approval(".driver", 7), "lean");
+            continue;
+        }
+        let why = "its text holds no `pi-spec v1` block for the lean driver to read";
+        assert_eq!((r.rc, c.w.started().as_str()), (0, ""), "{}", r.out);
+        has(&r.out, &format!("drop the refresh of #7: {why}"));
+        assert_eq!(requests(&c.w), 0);
+        let said = said_of(&c.world, 7);
+        assert_eq!(said.len(), 1, "{said:?}");
+        has(
+            &said[0],
+            &format!("Tehas does not refresh this issue's pull request on its own: {why}"),
+        );
+        ask(&c.w, 7, &c.head);
+        let again = c.w.poll();
+        assert_eq!((again.rc, c.w.started().as_str()), (0, ""), "{}", again.out);
+        assert_eq!(said_of(&c.world, 7).len(), 1, "said once");
+    }
+}
+
 /// A refresh pushes as a start does, so while the sandbox cannot push its
 /// request waits, and it alone is reason enough to ask. It goes on by itself
 /// once the fault is off.
@@ -360,12 +400,12 @@ fn a_request_whose_pull_request_closes_the_old_control_number_starts_too() {
     let site = tehas_ports::fake::World::new()
         .ticket(1, |t| {
             t.title("Old")
-                .text("Words.")
+                .text(common::WORDS)
                 .seeded(approved_event())
                 .seeded(taken_event())
                 .marked(Mark::State(State::AwaitingMerge), "alice")
         })
-        .ticket(7, |t| t.title("Seven").text("Words."));
+        .ticket(7, |t| t.title("Seven").text(common::WORDS));
     let world = pr(site, 1, false, |c| c);
     let c = host("asked-control", &world, &[]);
     c.w.past(1, "alice", "approved", "2026-10-01T00:00:00Z", &[]);
@@ -655,7 +695,7 @@ fn an_image_that_cannot_be_asked_holds_refreshes_too() {
 fn handed_off_site(marks: &[Mark]) -> tehas_ports::fake::World {
     let mut t = tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Count")
-            .text("Words.")
+            .text(common::WORDS)
             .seeded(approved_event())
             .seeded(taken_event())
             .marked(Mark::State(State::NeedsPerson), "alice")
@@ -674,7 +714,7 @@ fn handed_off_site(marks: &[Mark]) -> tehas_ports::fake::World {
 }
 
 #[test]
-fn a_handed_off_issue_s_pull_request_is_refreshed_the_issue_is_marked_running_with_no_label_to_take_off(
+fn a_handed_off_issue_s_pull_request_is_refreshed_the_issue_is_marked_running_and_the_attention_mark_goes(
 ) {
     let world = handed_off_site(&[]);
     let c = host("handed-off", &world, &[]);
@@ -689,14 +729,16 @@ fn a_handed_off_issue_s_pull_request_is_refreshed_the_issue_is_marked_running_wi
         "{:?}",
         c.w.writes_of(7)
     );
-    // Nothing of the issue's labels is taken off.
-    assert!(
+    // A lean start takes the attention mark off, and no other.
+    let off: Vec<Mark> =
         c.w.writes_of(7)
-            .iter()
-            .all(|x| !matches!(x, Write::Unmark { .. })),
-        "{:?}",
-        c.w.writes_of(7)
-    );
+            .into_iter()
+            .filter_map(|x| match x {
+                Write::Unmark { mark, .. } => Some(mark),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(off, [Mark::State(State::NeedsPerson)]);
     assert_eq!(c.w.approval(".how", 7), "refresh");
     no_pinned_tool_ran(&c.w);
 }
@@ -901,7 +943,7 @@ fn the_command_declines_a_pull_request_the_rule_refuses() {
 #[test]
 fn the_retry_rule_drops_a_refresh_whose_pull_request_holds_neither_mark() {
     let world = pr(
-        tehas_ports::fake::World::new().ticket(7, |t| t.title("Count").text("Words.")),
+        tehas_ports::fake::World::new().ticket(7, |t| t.title("Count").text(common::WORDS)),
         7,
         false,
         |c| c,

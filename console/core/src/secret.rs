@@ -15,6 +15,10 @@ use crate::plugin::vetted::{TokenRest, TokenShape};
 /// The words a setting's name holds, in any case, when its value is a secret.
 pub const NAME_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL"];
 
+/// The fewest characters of a value that the mask hides by itself: a shorter one would
+/// mask ordinary words. It stands here for the programs that are built without the mask.
+pub(crate) const SHORTEST_SECRET: usize = 8;
+
 /// The time-and-speaker columns of a console entry line: the width the
 /// formatter pads the first line to and indents the further lines by, and
 /// the floor of the prefix the mask strips before it judges a body line.
@@ -28,16 +32,33 @@ pub fn secret_name(name: &str) -> bool {
     NAME_WORDS.iter().any(|w| name.contains(w))
 }
 
+/// How a key of the read interface begins: `tehasr_<id>_<secret>`. The key is
+/// kept nowhere, so its shape is all that the mask can find it by.
+pub const READ_KEY_PREFIX: &str = "tehasr_";
+
+/// Whether a key of the read interface starts at the start of `t`: the prefix,
+/// the eight hexadecimal digits of its id, a `_` and one more byte of a key at
+/// least. A key that was cut is hidden as a whole one is.
+fn read_key(t: &[u8]) -> bool {
+    t.strip_prefix(READ_KEY_PREFIX.as_bytes())
+        .is_some_and(|rest| {
+            rest.len() > 9
+                && rest[..8].iter().all(u8::is_ascii_hexdigit)
+                && rest[8] == b'_'
+                && base64url(rest[9])
+        })
+}
+
 fn run_of(b: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
     b.get(from..)
         .map_or(0, |t| t.iter().take_while(|&&c| keep(c)).count())
 }
 
-fn alnum(c: u8) -> bool {
+const fn alnum(c: u8) -> bool {
     c.is_ascii_alphanumeric()
 }
 
-fn base64url(c: u8) -> bool {
+const fn base64url(c: u8) -> bool {
     alnum(c) || c == b'_' || c == b'-'
 }
 
@@ -184,7 +205,6 @@ pub(crate) fn block_footer(b: &[u8], from: usize, words: &[u8]) -> Option<usize>
 
 /// A line as the mask reads it, without its format characters: the line
 /// rule decides a block on it, for every reader that reads line by line.
-#[cfg(feature = "mask")]
 fn as_read(s: &str) -> std::borrow::Cow<'_, str> {
     if s.chars().any(crate::mask::is_format) {
         s.chars().filter(|c| !crate::mask::is_format(*c)).collect()
@@ -196,7 +216,6 @@ fn as_read(s: &str) -> std::borrow::Cow<'_, str> {
 /// Whether `s` holds a private key header whose footer is not in it: a line
 /// that opens a block continuing past itself. The question of
 /// [`open_block_label`], asked without its words.
-#[cfg(feature = "mask")]
 pub fn open_block(s: &str) -> bool {
     open_block_label(s).is_some()
 }
@@ -214,7 +233,6 @@ pub fn open_block(s: &str) -> bool {
 /// direction. The shape stays here, beside the whole-string rule of `at`.
 /// #4019. The events answer of the MCP server carries a block from line to
 /// line with it. #4110.
-#[cfg(feature = "mask")]
 pub fn open_block_label(s: &str) -> Option<String> {
     let s = as_read(s);
     let b = s.as_bytes();
@@ -243,7 +261,6 @@ pub fn open_block_label(s: &str) -> Option<String> {
 /// the whole-string rule's scan answers the same. The footer of a block the
 /// reader did not find open answers through [`block_end`], which has no
 /// header's words to compare with. #4056.
-#[cfg(feature = "mask")]
 pub fn line_footer(s: &str) -> Option<String> {
     let s = as_read(s);
     let b = s.as_bytes();
@@ -260,7 +277,6 @@ pub fn line_footer(s: &str) -> Option<String> {
 /// events answer of the MCP server carries a block from line to line with
 /// it. #4110. The end of a footer after the mask's stars is a footer too:
 /// the stars stand where its start was.
-#[cfg(feature = "mask")]
 pub fn block_end(s: &str) -> bool {
     let s = as_read(s);
     let b = s.as_bytes();
@@ -277,7 +293,6 @@ pub fn block_end(s: &str) -> bool {
 /// Whether `s` is the end of a footer marker, from one of its closing
 /// dashes back to the whole marker: the dashes alone, or type words that
 /// end as a key's do and the five dashes, after what is left of `-----END `.
-#[cfg(feature = "mask")]
 fn footer_end(s: &str) -> bool {
     let words = s.trim_end_matches('-');
     let dashes = s.len() - words.len();
@@ -313,7 +328,6 @@ fn footer_end(s: &str) -> bool {
 /// own header lines, Proc-Type and DEK-Info, are lines of its body. After a
 /// body line, `after_body`, a shorter line that ends in the padding is the
 /// body's last line.
-#[cfg(feature = "mask")]
 pub(crate) fn key_body_line(s: &str, after_body: bool) -> bool {
     let s = without_line_number(strip_console_prefix(s.trim_start())).trim_end();
     let b = s.as_bytes();
@@ -327,7 +341,6 @@ pub(crate) fn key_body_line(s: &str, after_body: bool) -> bool {
 
 /// `s` without a line number a tool printed before it: digits, then a tab,
 /// or a colon and at most one space.
-#[cfg(feature = "mask")]
 fn without_line_number(s: &str) -> &str {
     let t = s.trim_start();
     let rest = t.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -354,7 +367,6 @@ fn without_line_number(s: &str) -> &str {
 /// whole, and a time-shaped line is no body line of its own, ':' being no
 /// base64. A line that does not open so is returned as it came: a plain
 /// log line stays plain. #4030.
-#[cfg(feature = "mask")]
 fn strip_console_prefix(s: &str) -> &str {
     let b = s.as_bytes();
     let time = b.len() >= 9
@@ -574,8 +586,8 @@ fn entry_token_end(
 }
 
 /// The token of a shape that is no adapter's that starts at each place of `b`
-/// from `from`: a provider key (`sk-`), a Slack token, an AWS key id, a JWT
-/// and a private key block. The runs they rest on are read once for the whole
+/// from `from`: a provider key (`sk-`), a Slack token, an AWS key id, a key of
+/// the read interface, a JWT and a private key block. The runs they rest on are read once for the whole
 /// text, from its end back.
 fn host_tokens(b: &[u8], from: usize) -> Vec<Option<(usize, usize)>> {
     let word = runs(b, from, base64url);
@@ -586,7 +598,7 @@ fn host_tokens(b: &[u8], from: usize) -> Vec<Option<(usize, usize)>> {
     let token = |keep: usize, n: usize, least: usize| (n >= least).then_some((keep, keep + n));
     let at = |i: usize| {
         // Asked at every byte of a log: the first byte alone turns most away.
-        if !b"sxAe-".contains(&b[i]) {
+        if !b"sxAet-".contains(&b[i]) {
             return None;
         }
         let t = &b[i..];
@@ -598,6 +610,10 @@ fn host_tokens(b: &[u8], from: usize) -> Vec<Option<(usize, usize)>> {
         }
         if t.starts_with(b"AKIA") {
             return token(i + 4, run(&aws, i + 4), 16);
+        }
+        if read_key(t) {
+            let keep = i + READ_KEY_PREFIX.len();
+            return token(keep, run(&word, keep), 1);
         }
         if t.starts_with(b"eyJ") {
             // A header and a payload, each a JSON object in base64url, and
@@ -636,6 +652,23 @@ fn key_block(b: &[u8], i: usize) -> Option<(usize, usize)> {
     Some((keep, end))
 }
 
+/// Each private key block in `b`, in order and apart, as [`tokens`] tells a
+/// token.
+pub(crate) fn key_blocks(b: &[u8]) -> Vec<(usize, usize, usize)> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match key_block(b, i) {
+            Some((keep, end)) => {
+                found.push((i, keep, end));
+                i = end.max(i + 1);
+            }
+            None => i += 1,
+        }
+    }
+    found
+}
+
 /// Each token in `b`, in order and apart: where it starts, where its kept
 /// prefix ends and where it ends. The key blocks are found first, by a scan
 /// of their own, and the other shapes in the text between them. Where the
@@ -647,17 +680,10 @@ pub fn tokens(b: &[u8]) -> Vec<(usize, usize, usize)> {
 fn tokens_with(b: &[u8], entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
     let mut found = Vec::new();
     let mut from = 0;
-    let mut i = 0;
-    while i < b.len() {
-        match key_block(b, i) {
-            Some((keep, end)) => {
-                found.extend(shapes(&b[..i], from, entry));
-                found.push((i, keep, end));
-                from = end.max(i + 1);
-                i = from;
-            }
-            None => i += 1,
-        }
+    for (i, keep, end) in key_blocks(b) {
+        found.extend(shapes(&b[..i], from, entry));
+        found.push((i, keep, end));
+        from = end.max(i + 1);
     }
     found.extend(shapes(b, from, entry));
     found
@@ -667,6 +693,31 @@ fn tokens_with(b: &[u8], entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
 /// one word, a run of the bytes a token holds, so the text is read word by
 /// word and no table is longer than this.
 const WORD_MOST: usize = 1 << 16;
+
+/// The bytes a token of the host's own shapes holds, and a dot. Made when the
+/// program is built: each line of a log is a scan, and a short one costs less
+/// than its tables.
+const HOST_HELD: [bool; 256] = {
+    let mut held = [false; 256];
+    let mut c = 0;
+    while c < held.len() {
+        held[c] = base64url(c as u8) || c as u8 == b'.';
+        c += 1;
+    }
+    held
+};
+
+/// The first bytes of the prefixes of the host's own shapes.
+const HOST_FIRST: [bool; 256] = {
+    let mut first = [false; 256];
+    let bytes = b"sxAet";
+    let mut i = 0;
+    while i < bytes.len() {
+        first[bytes[i] as usize] = true;
+        i += 1;
+    }
+    first
+};
 
 /// The bytes of a word: what a token of any shape holds, its prefix too; the
 /// first bytes of the prefixes; and the provider keys, asked word by word.
@@ -679,14 +730,8 @@ struct Words<'a> {
 
 impl Words<'_> {
     fn of(entry: &[TokenShape]) -> Words<'_> {
-        let mut held = [false; 256];
-        let mut first = [false; 256];
-        for c in 0..=255u8 {
-            held[usize::from(c)] = base64url(c) || c == b'.';
-        }
-        for c in *b"sxAe" {
-            first[usize::from(c)] = true;
-        }
+        let mut held = HOST_HELD;
+        let mut first = HOST_FIRST;
         for shape in entry {
             for c in shape.prefix.bytes() {
                 held[usize::from(c)] = true;
@@ -716,6 +761,8 @@ impl Words<'_> {
             Some(3)
         } else if t.starts_with(b"AKIA") {
             Some(4)
+        } else if read_key(t) {
+            Some(READ_KEY_PREFIX.len())
         } else {
             slack.then_some(5)
         };
@@ -847,6 +894,67 @@ mod tests {
     use crate::plugin::vetted::TokenRest;
 
     const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+
+    /// A key of the read interface is hidden from its prefix on, wherever it
+    /// stands and also when it was cut. A word that only begins alike stays.
+    #[test]
+    fn a_key_of_the_read_interface_is_hidden_whole_and_cut() {
+        let secret = "aB3_-".repeat(9)[..43].to_string();
+        let key = format!("tehasr_0a1b2c3d_{secret}");
+        for (text, hidden) in [
+            (format!("key {key} end"), "key tehasr_*** end"),
+            (format!("{{\"key\":\"{key}\"}}"), "{\"key\":\"tehasr_***\"}"),
+            (format!("Bearer {key}, sent"), "Bearer tehasr_***, sent"),
+            (format!("x{key}"), "xtehasr_***"),
+            (format!("cut {}", &key[..30]), "cut tehasr_***"),
+            (format!("cut {}", &key[..17]), "cut tehasr_***"),
+            (format!("{key} {key}"), "tehasr_*** tehasr_***"),
+        ] {
+            assert!(secret_in(&text), "{text}");
+            assert_eq!(hide(&text), hidden);
+            assert!(!secret_in(&hide(&text)), "{hidden}");
+        }
+        for word in [
+            "tehasr_",
+            "tehasr_0a1b2c3d",
+            "tehasr_0a1b2c3d_",
+            "tehasr_<id>_<secret>",
+        ] {
+            assert_eq!(hide(word), word);
+        }
+    }
+
+    fn secret_in(text: &str) -> bool {
+        super::secret(text.as_bytes())
+    }
+
+    /// A token inside a key block is hidden with it, once: what is found of a
+    /// text is in order and apart, and the tokens around the block are found.
+    #[test]
+    fn a_token_inside_a_key_block_is_hidden_with_the_block() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let (head, foot) = (
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "-----END RSA PRIVATE KEY-----",
+        );
+        for end in ["\n", " "] {
+            let block = [head, &token, "x", &token, foot].join(end);
+            for (text, hidden) in [
+                (block.clone(), format!("{head}***")),
+                (
+                    format!("{token} {block} {token}"),
+                    format!("ghp_*** {head}*** ghp_***"),
+                ),
+            ] {
+                let found = tokens(text.as_bytes());
+                assert!(
+                    found.windows(2).all(|two| two[0].2 <= two[1].0),
+                    "{found:?}"
+                );
+                assert_eq!(hide(&text), hidden);
+            }
+        }
+    }
 
     #[test]
     fn the_shapes_are_seen() {
@@ -1569,7 +1677,6 @@ mod tests {
         assert!(!secret(hidden.as_bytes()));
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn a_pgp_private_key_block_mutes_its_whole_window() {
         // The line rule of the tail readers over the armor: the header
@@ -1657,7 +1764,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn the_line_rule_pairs_the_header_and_the_footer_of_an_open_block() {
         // The line rule's questions for a block the reader found open: the
@@ -1702,7 +1808,6 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn the_end_of_a_footer_after_the_mask_stars_is_a_footer() {
         for line in [
@@ -1729,7 +1834,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn a_masked_header_opens_a_block_a_closed_key_does_not() {
         // Stars at the line's end: the mask at write time saw only this
@@ -1753,7 +1857,6 @@ mod tests {
         assert!(open_block("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE"));
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn a_key_body_line_is_base64_alone() {
         let body_line = key_body_line;

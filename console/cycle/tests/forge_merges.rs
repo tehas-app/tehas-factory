@@ -17,16 +17,21 @@ use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
+use tehas_core::credit::GrantLabel;
 use tehas_core::journal::{settle, Found, Handles};
 use tehas_core::testdir::TestDir;
 use tehas_cycle::forge::{self, Supervisor};
-use tehas_cycle::merges::{journal, By};
+use tehas_cycle::merge_hold::{self, Work};
+use tehas_cycle::merges::{journal, By, Look};
 use tehas_forge_supervise::lend::{Lender, Source, Who};
 use tehas_forge_supervise::merges::Kept;
-use tehas_forge_supervise::rules::Rules;
+use tehas_forge_supervise::rules::{Merging, Rules};
 use tehas_forge_supervise::start::SOCKET;
 use tehas_forge_supervise::wire::{self, Ask, Cause, Reply};
-use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World as Site};
+use tehas_ports::fake::{
+    BlueprintsOp, ChangeSpec, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketSpec, TicketsOp,
+    World as Site,
+};
 use tehas_ports::{self as p, At, Outcome, Passing, Secret, Sent, Site as _, Token, Write};
 
 const REPO: &str = "acme/widget";
@@ -60,13 +65,16 @@ impl Lender for Lends {
     }
 }
 
+/// The branch of the cycle of issue 7.
+const OWN: &str = "lean/issue-7";
+
 /// The site with change 9 open, and pat, who may merge it.
 fn site() -> Site {
     Site::new()
         .named(REPO)
         .with_account("pat", p::AccountKind::Person, p::Standing::Write)
         .person("pat", "pat")
-        .change(9, "work", |c| c.title("work"))
+        .change(9, OWN, |c| c.title("work"))
 }
 
 fn cycle() -> By {
@@ -170,6 +178,11 @@ fn settled(w: &World, id: i64, how: &[&str]) {
     assert!(out.success(), "{args:?}");
 }
 
+/// A look that found no hold.
+fn nothing_holds() -> Look {
+    Arc::new(|_, _| Ok(()))
+}
+
 /// forge.sock of one session over `site`.
 struct Stand {
     sock: PathBuf,
@@ -180,6 +193,11 @@ struct Stand {
 
 impl Stand {
     fn on(w: &World, site: Arc<dyn p::Site>, by: By) -> Stand {
+        Stand::looking(w, site, by, Some(nothing_holds()))
+    }
+
+    /// The same, with this look before a cycle's merge.
+    fn looking(w: &World, site: Arc<dyn p::Site>, by: By, look: Option<Look>) -> Stand {
         let served = Served::temp(site).expect("served");
         let dir = TestDir::short();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("0700");
@@ -189,10 +207,14 @@ impl Stand {
             .create(&at)
             .expect("made");
         let (who, rules) = match &by {
-            By::Cycle { issue, .. } => (Who::Cycle, Some(Arc::new(Rules::new(*issue, false)))),
+            By::Cycle { issue, .. } => {
+                let main = p::Branch::new("main").expect("a branch");
+                let rules = Rules::new(*issue, false).merging(Merging::Into(main), [9]);
+                (Who::Cycle, Some(Arc::new(rules)))
+            }
             By::Person(login) => (Who::Person(p::PersonKey::new(login.clone())), None),
         };
-        let merges = journal("test", &w.home, REPO, by);
+        let merges = journal("test", &w.home, REPO, by, look);
         let sock_dir = served.dir().to_path_buf();
         let supervisor = forge::serve(&dir, sock_dir, &w.home, who, rules, merges, Arc::new(Lends))
             .expect("served");
@@ -232,7 +254,7 @@ fn ask(sock: &Path, method: &str, args: Item) -> Reply {
 }
 
 fn merge_as(site: &Site) -> (&'static str, Item) {
-    let head = site.head("work").expect("a head");
+    let head = site.head(OWN).expect("a head");
     let how = p::MergeHow::Squash;
     let args = encode(&(nine(), head, "main", how, None::<String>, false));
     ("merge-as", args.expect("encodes"))
@@ -363,14 +385,15 @@ fn a_store_that_hangs_before_the_send_sends_nothing_and_ends_in_time() {
         let w = home("merge-hangs");
         store_does(&w, verb, how);
         let world = site();
-        let head = world.head("work").expect("a head");
+        let head = world.head(OWN).expect("a head");
         let how = p::MergeHow::Squash;
         let write = Write::Merge {
             no: nine(),
             head,
             how,
         };
-        let rows = journal("test", &w.home, REPO, cycle()).expect("a journal");
+        let rows =
+            journal("test", &w.home, REPO, cycle(), Some(nothing_holds())).expect("a journal");
         let asked = std::cell::Cell::new(false);
         let began = Instant::now();
         let by = began + Duration::from_secs(5);
@@ -464,10 +487,10 @@ fn a_lost_merge_holds_a_merge_as() {
     let world = site();
     let write = Write::Merge {
         no: nine(),
-        head: world.head("work").expect("a head"),
+        head: world.head(OWN).expect("a head"),
         how: p::MergeHow::Squash,
     };
-    let rows = journal("test", &w.home, REPO, person()).expect("a journal");
+    let rows = journal("test", &w.home, REPO, person(), None).expect("a journal");
     let lost = || {
         Err(Outcome::Unavailable {
             why: Passing::Timeout,
@@ -545,4 +568,569 @@ fn a_supervisor_that_ends_in_a_merge_leaves_its_row_to_the_poll() {
     assert_eq!(open.len(), 1, "the poll's");
     assert_eq!(found(&world, &open[0]), Some(Found::Landed));
     assert_eq!(merges(&world), 1);
+}
+
+/// How long ago the approval was given that the cycle rests on.
+const GIVEN: i64 = 600;
+
+/// A comment that holds what it is on.
+const HOLD: &str = "<!-- industry:hold by=alice -->\nNot yet.";
+
+fn ago(seconds: i64) -> At {
+    At::new(tehas_core::time::now() - seconds)
+}
+
+/// The ready label put on or taken off, by an account as the home's ids
+/// record it.
+fn ready_event(what: p::Happened, by: (&str, p::AccountKind), at: At, id: &str) -> p::TicketEvent {
+    let mut e = p::TicketEvent::new(what);
+    let (login, kind) = by;
+    let mut account = p::Account::new(p::Realm::CodeHost, p::Login::new(login), kind);
+    account.id = Some(p::AccountId::new(common::uid(login).to_string()));
+    e.by = Some(account);
+    e.at = Some(at);
+    e.mark_id = Some(p::MarkId::new("LA_act:approve"));
+    e.event_id = Some(p::EventId::new(id));
+    e
+}
+
+/// What a case adds to the site: to issue 7, to its epic 5 and to change 9.
+struct Added {
+    issue: fn(TicketSpec) -> TicketSpec,
+    epic: fn(TicketSpec) -> TicketSpec,
+    change: fn(ChangeSpec) -> ChangeSpec,
+}
+
+const NOTHING: Added = Added {
+    issue: |t| t,
+    epic: |t| t,
+    change: |c| c,
+};
+
+/// Issue 7, which alice approved and the factory began, a part of epic 5, with
+/// change 9 of its cycle, and what the case adds.
+fn begun(added: &Added) -> Site {
+    let ready = p::Mark::Act(p::Act::Approve);
+    let on = p::Happened::Marked(ready.clone());
+    let off = p::Happened::Unmarked(ready.clone());
+    let alice = ("alice", p::AccountKind::Person);
+    let bot = ("tehas-bot", p::AccountKind::Ours);
+    Site::new()
+        .named(REPO)
+        .user_ids(common::uid)
+        .with_account("alice", p::AccountKind::Person, p::Standing::Write)
+        .with_account("mallory", p::AccountKind::Person, p::Standing::Read)
+        .ticket(7, |t| {
+            let t = t
+                .title("Work")
+                .seeded(ready_event(on, alice, ago(GIVEN), "LE_two"))
+                .seeded(ready_event(off, bot, ago(GIVEN - 5), "LE_off"));
+            (added.issue)(t)
+        })
+        .ticket(5, |t| {
+            let part = p::TicketKey::Number(std::num::NonZeroU64::new(7).expect("no zero"));
+            (added.epic)(t.title("Epic").part(part))
+        })
+        // The site knows a label by an item that carries it.
+        .ticket(900, |t| {
+            t.title("Old")
+                .mark(ready)
+                .closed(p::CloseReason::NotPlanned)
+        })
+        .change(9, OWN, |c| (added.change)(c.title("work")))
+}
+
+/// The home of the second attempt on issue 7, on an approval of its own.
+fn begun_home(name: &str) -> World {
+    let w = home(name);
+    let pins = tehas_core::home::Home::new(&w.home).state(tehas_core::home::State::LabelPins);
+    std::fs::write(
+        pins,
+        format!("{}\tLA_act:approve\n", GrantLabel::Ready.name()),
+    )
+    .expect("written");
+    let given = u64::try_from(ago(GIVEN).secs()).expect("after 1970");
+    let ids = |id| ["--event-id", id, "--label-id", "LA_ready"];
+    w.approve("alice", "approved", given - 600, &ids("LE_one"));
+    w.store_locked(&["cycle-start", "7"]);
+    w.store_locked(&["cycle-end", "7", "--attempt", "1", "--status", "failed"]);
+    w.approve("alice", "approved", given, &ids("LE_two"));
+    w.store_locked(&["cycle-start", "7"]);
+    assert_eq!(w.attempt(), 2);
+    w
+}
+
+/// The record of `State::CommentsEnded` of `w` holds `text`, or is not there.
+fn comments_ended(w: &World, text: Option<&str>) {
+    use tehas_core::home::{Home, State};
+    let record = Home::new(&w.home).state(State::CommentsEnded);
+    match text {
+        Some(text) => std::fs::write(record, text).expect("written"),
+        None => std::fs::remove_file(record).expect("removed"),
+    }
+}
+
+/// The look a cycle has, on `site`.
+fn real_look(w: &World, site: Arc<dyn p::Site>, managed: bool) -> Look {
+    merge_hold::look(Work {
+        issue: 7,
+        attempt: 2,
+        home: w.home.clone(),
+        site: Arc::new(move || Ok(site.clone())),
+        who: merge_hold::Who {
+            allowed: "alice".to_string(),
+            bot: "tehas-bot[bot]".to_string(),
+            millwright: String::new(),
+            managed,
+        },
+    })
+}
+
+/// One merge the cycle asks, on `world` through `site`, with the real look.
+fn cycle_asks(w: &World, world: &Site, site: Arc<dyn p::Site>, managed: bool) -> Reply {
+    let look = real_look(w, site.clone(), managed);
+    let stand = Stand::looking(w, site, cycle(), Some(look));
+    stand.asks(merge_as(world))
+}
+
+fn held() -> Reply {
+    Reply::Outcome(Outcome::Forbidden, Some(Cause::MergeHeld))
+}
+
+/// Refused, with nothing sent, no row left, and the pull request open.
+#[track_caller]
+fn stays_open(case: &str, w: &World, world: &Site, end: &Reply) {
+    assert_eq!(*end, held(), "{case}");
+    assert_eq!(merges(world), 0, "{case}");
+    assert!(
+        !asked(w).iter().any(|v| v == "journal-attempt"),
+        "{case}: a row was attempted"
+    );
+}
+
+#[test]
+fn a_cycle_merges_its_pull_request_where_no_hold_stands() {
+    let told: Added = Added {
+        issue: |t| t.note(70, "alice", ago(60), "Looks good."),
+        epic: |t| t.note(50, "alice", ago(GIVEN + 60), HOLD),
+        change: |c| c.talk(90, "mallory", ago(60), HOLD),
+    };
+    // A comment that holds nothing, a hold older than the approval, and one
+    // by an account whose word does not count.
+    for (case, added) in [("nothing", &NOTHING), ("others", &told)] {
+        for managed in [true, false] {
+            let w = begun_home("merge-unheld");
+            let world = begun(added);
+            let end = cycle_asks(&w, &world, Arc::new(FakeSite::new(&world)), managed);
+            assert!(made(&end), "{case} {managed}: {end:?}");
+            assert_eq!(merges(&world), 1, "{case} {managed}");
+        }
+    }
+}
+
+#[test]
+fn a_label_that_holds_the_work_leaves_the_pull_request_open() {
+    let cases = [
+        (
+            "attention on the issue",
+            Added {
+                issue: |t| t.mark(p::Mark::State(p::State::NeedsPerson)),
+                ..NOTHING
+            },
+        ),
+        (
+            "blocked on the issue",
+            Added {
+                issue: |t| t.mark(p::Mark::Act(p::Act::Block)),
+                ..NOTHING
+            },
+        ),
+        (
+            "attention on the epic",
+            Added {
+                epic: |t| t.mark(p::Mark::State(p::State::NeedsPerson)),
+                ..NOTHING
+            },
+        ),
+        (
+            "blocked on the epic",
+            Added {
+                epic: |t| t.mark(p::Mark::Act(p::Act::Block)),
+                ..NOTHING
+            },
+        ),
+        (
+            "attention on the pull request",
+            Added {
+                change: |c| c.mark(p::Mark::State(p::State::NeedsPerson)),
+                ..NOTHING
+            },
+        ),
+        (
+            "blocked on the pull request",
+            Added {
+                change: |c| c.mark(p::Mark::Act(p::Act::Block)),
+                ..NOTHING
+            },
+        ),
+    ];
+    for (case, added) in &cases {
+        // A label holds on every host.
+        for managed in [true, false] {
+            let w = begun_home("merge-label");
+            let world = begun(added);
+            let end = cycle_asks(&w, &world, Arc::new(FakeSite::new(&world)), managed);
+            stays_open(case, &w, &world, &end);
+        }
+    }
+}
+
+#[test]
+fn a_hold_comment_leaves_the_pull_request_open() {
+    let cases = [
+        (
+            "the issue",
+            Added {
+                issue: |t| t.note(70, "alice", ago(60), HOLD),
+                ..NOTHING
+            },
+        ),
+        (
+            "the epic",
+            Added {
+                epic: |t| t.note(50, "alice", ago(60), HOLD),
+                ..NOTHING
+            },
+        ),
+        (
+            "the pull request",
+            Added {
+                change: |c| c.talk(90, "alice", ago(60), HOLD),
+                ..NOTHING
+            },
+        ),
+    ];
+    for (case, added) in &cases {
+        let w = begun_home("merge-comment");
+        let world = begun(added);
+        let end = cycle_asks(&w, &world, Arc::new(FakeSite::new(&world)), true);
+        stays_open(case, &w, &world, &end);
+    }
+}
+
+/// On a host that no program manages, a comment holds the issue it is on, as at
+/// a start, unless the host's record says that no comment ever approved one: a
+/// record that is missing or does not read holds. A cycle that began on a comment merges as any other.
+#[test]
+fn a_hold_comment_leaves_the_pull_request_open_on_a_host_whose_record_says_so() {
+    let on_issue = Added {
+        issue: |t| t.note(70, "alice", ago(60), HOLD),
+        ..NOTHING
+    };
+    let elsewhere = Added {
+        epic: |t| t.note(50, "alice", ago(60), HOLD),
+        change: |c| c.talk(90, "alice", ago(60), HOLD),
+        ..NOTHING
+    };
+    let held_by = "a comment by alice holds #7";
+    let time = Some("1793000000\n");
+    // [the case, what is on the site, the record, why it is not merged]
+    let cases = [
+        ("held", &on_issue, time, Some(held_by)),
+        ("record unread", &on_issue, Some("17930x\n"), Some(held_by)),
+        ("record empty", &on_issue, Some(""), Some(held_by)),
+        ("no hold", &NOTHING, time, None),
+        ("on the epic and the pull request", &elsewhere, time, None),
+        ("never on", &on_issue, Some("none\n"), None),
+        ("no record", &on_issue, None, Some(held_by)),
+    ];
+    for (case, added, record, why) in cases {
+        for by_comment in [true, false] {
+            let case = format!("{case}, started by a comment: {by_comment}");
+            let w = begun_home("merge-by-comment");
+            if by_comment {
+                w.by_comment();
+            }
+            comments_ended(&w, record);
+            let world = begun(added);
+            let site = Arc::new(FakeSite::new(&world));
+            let look = real_look(&w, site.clone(), false);
+            let said = look(nine(), Instant::now() + Duration::from_secs(30));
+            assert_eq!(said.err().as_deref(), why, "{case}");
+            let stand = Stand::looking(&w, site, cycle(), Some(look));
+            let end = stand.asks(merge_as(&world));
+            if why.is_some() {
+                stays_open(&case, &w, &world, &end);
+            } else {
+                assert!(made(&end), "{case}: {end:?}");
+                assert_eq!(merges(&world), 1, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn unread_comments_leave_the_pull_request_open_on_a_host_whose_record_says_so() {
+    let w = begun_home("merge-comments-unread");
+    w.by_comment();
+    comments_ended(&w, Some("1793000000\n"));
+    let world = begun(&NOTHING);
+    let comments = Op::Blueprints(BlueprintsOp::Comments);
+    let look = Faulty::new(FakeSite::new(&world)).on(comments, Fault::Timeout);
+    let look = real_look(&w, Arc::new(look), false);
+    let site = Arc::new(FakeSite::new(&world));
+    let stand = Stand::looking(&w, site, cycle(), Some(look));
+    let end = stand.asks(merge_as(&world));
+    stays_open("unread", &w, &world, &end);
+}
+
+#[test]
+fn an_approval_a_person_took_back_leaves_the_pull_request_open() {
+    let added = Added {
+        issue: |t| {
+            let off = p::Happened::Unmarked(p::Mark::Act(p::Act::Approve));
+            let alice = ("alice", p::AccountKind::Person);
+            t.seeded(ready_event(off, alice, ago(60), "LE_back"))
+        },
+        ..NOTHING
+    };
+    let w = begun_home("merge-taken-back");
+    let world = begun(&added);
+    let end = cycle_asks(&w, &world, Arc::new(FakeSite::new(&world)), true);
+    stays_open("taken back", &w, &world, &end);
+}
+
+/// Each read of the look failing alone, of the site and of the store.
+#[test]
+fn an_answer_that_cannot_be_read_leaves_the_pull_request_open() {
+    for op in [
+        Op::Tickets(TicketsOp::Several),
+        Op::Tickets(TicketsOp::History),
+        Op::CodeHost(CodeHostOp::Changes),
+        Op::CodeHost(CodeHostOp::Conversation),
+        Op::Blueprints(BlueprintsOp::Comments),
+    ] {
+        let w = begun_home("merge-unread");
+        let world = begun(&NOTHING);
+        let look = Faulty::new(FakeSite::new(&world)).on(op, Fault::Timeout);
+        let look = real_look(&w, Arc::new(look), true);
+        let site = Arc::new(FakeSite::new(&world));
+        let stand = Stand::looking(&w, site, cycle(), Some(look));
+        let end = stand.asks(merge_as(&world));
+        stays_open(&format!("{op:?}"), &w, &world, &end);
+    }
+    for verb in ["cycle-show", "approval-current"] {
+        let w = begun_home("merge-unread-store");
+        store_does(&w, verb, "fails");
+        let world = begun(&NOTHING);
+        let end = cycle_asks(&w, &world, Arc::new(FakeSite::new(&world)), true);
+        stays_open(verb, &w, &world, &end);
+    }
+    // A cycle that was given no look at all.
+    let w = begun_home("merge-no-look");
+    let world = begun(&NOTHING);
+    let site = Arc::new(FakeSite::new(&world));
+    let stand = Stand::looking(&w, site, cycle(), None);
+    stays_open("no look", &w, &world, &stand.asks(merge_as(&world)));
+}
+
+/// A site that answers for change 8 when it is asked for another one.
+struct Misread(Arc<dyn p::Site>);
+
+struct MisreadCode(Box<dyn p::CodeHost + Send>);
+
+/// What the look does not ask of the site.
+fn unasked<T>() -> p::Got<T> {
+    Err(Outcome::Refused(p::Refusal::Unsupported))
+}
+
+impl p::Site for Misread {
+    fn realms(&self) -> &[p::Realm] {
+        self.0.realms()
+    }
+    fn tickets(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Tickets + Send>> {
+        self.0.tickets(by, c)
+    }
+    fn ticket_writes(&self, _: &p::Actor, _: p::Caller) -> p::Got<Box<dyn p::TicketWrites + Send>> {
+        unasked()
+    }
+    fn blueprints(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Blueprints + Send>> {
+        self.0.blueprints(by, c)
+    }
+    fn blueprint_writes(
+        &self,
+        _: &p::Actor,
+        _: p::Caller,
+    ) -> p::Got<Box<dyn p::BlueprintWrites + Send>> {
+        unasked()
+    }
+    fn code_host(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::CodeHost + Send>> {
+        Ok(Box::new(MisreadCode(self.0.code_host(by, c)?)))
+    }
+    fn code_host_writes(
+        &self,
+        _: &p::Actor,
+        _: p::Caller,
+    ) -> p::Got<Box<dyn p::CodeHostWrites + Send>> {
+        unasked()
+    }
+    fn identity(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Identity + Send>> {
+        self.0.identity(by, c)
+    }
+    fn board(&self, _: &p::Actor, _: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
+        unasked()
+    }
+    fn meter(&self) -> Vec<p::MeterRow> {
+        self.0.meter()
+    }
+    fn mark_name(&self, mark: &p::Mark) -> String {
+        self.0.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> p::Got<Vec<p::Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        self.0.read_page(page)
+    }
+    fn until(&self, until: At) -> Arc<dyn p::Site> {
+        Arc::new(Misread(self.0.until(until)))
+    }
+}
+
+impl p::Reports for MisreadCode {
+    fn take_reports(&mut self) -> p::Got<Vec<p::Report>> {
+        self.0.take_reports()
+    }
+}
+
+impl p::Cites for MisreadCode {
+    fn cite(&self, what: &p::Cite) -> String {
+        self.0.cite(what)
+    }
+    fn link(&self, what: &p::Cite) -> Option<p::WebLink> {
+        self.0.link(what)
+    }
+}
+
+impl p::CodeHost for MisreadCode {
+    fn changes(
+        &mut self,
+        filter: &p::ChangeFilter,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<p::ChangeDigest>> {
+        let other = p::ChangeFilter {
+            numbers: vec![p::ChangeNo::new(8).expect("no zero")],
+            ..filter.clone()
+        };
+        self.0.changes(&other, bound)
+    }
+    fn conversation(&mut self, no: p::ChangeNo, bound: p::Bound) -> p::Got<p::Whole<p::Comment>> {
+        self.0.conversation(no, bound)
+    }
+    fn facts(&mut self) -> p::Got<p::Facts> {
+        unasked()
+    }
+    fn branch(&mut self, _: &p::Branch) -> p::Got<Option<p::CommitId>> {
+        unasked()
+    }
+    fn file(&mut self, _: &p::RepoPath, _: &p::Rev, _: u64) -> p::Got<Vec<u8>> {
+        unasked()
+    }
+    fn change(&mut self, _: p::ChangeNo, _: p::Bound) -> p::Got<p::Change> {
+        unasked()
+    }
+    fn changed_files(&mut self, _: p::ChangeNo, _: p::Bound) -> p::Got<p::Whole<p::ChangedFile>> {
+        unasked()
+    }
+    fn activity(&mut self, _: p::ChangeNo, _: p::Window) -> p::Got<p::Took<p::ChangeEvent>> {
+        unasked()
+    }
+    fn checks(&mut self, _: &p::CommitId, _: Option<&str>) -> p::Got<p::Checks> {
+        unasked()
+    }
+    fn tags(&mut self, _: p::Bound) -> p::Got<p::Whole<p::Tag>> {
+        unasked()
+    }
+    fn recent_tags(&mut self, _: std::num::NonZeroU32) -> p::Got<p::Took<p::Tag>> {
+        unasked()
+    }
+    fn resolve_tag(&mut self, _: &p::TagName) -> p::Got<p::CommitId> {
+        unasked()
+    }
+    fn releases(&mut self, _: p::Bound) -> p::Got<p::Whole<p::Release>> {
+        unasked()
+    }
+    fn recent_releases(&mut self, _: std::num::NonZeroU32) -> p::Got<p::Took<p::Release>> {
+        unasked()
+    }
+    fn latest_release(&mut self) -> p::Got<Option<p::Release>> {
+        unasked()
+    }
+    fn release(&mut self, _: &p::TagName) -> p::Got<p::Release> {
+        unasked()
+    }
+    fn download(
+        &mut self,
+        _: &p::TagName,
+        _: &p::FileName,
+        _: u64,
+        _: &mut dyn std::io::Write,
+    ) -> p::Did {
+        unasked()
+    }
+    fn archive(&mut self, _: &p::CommitId, _: u64, _: &mut dyn std::io::Write) -> p::Did {
+        unasked()
+    }
+    fn delta(&mut self, _: Option<&p::Cursor>, _: p::Bound) -> p::Got<p::ChangeDelta> {
+        unasked()
+    }
+    fn remote(&mut self, _: p::Access) -> p::Got<p::Remote> {
+        unasked()
+    }
+}
+
+#[test]
+fn an_answer_about_another_pull_request_leaves_this_one_open() {
+    let w = begun_home("merge-other-number");
+    let world = begun(&NOTHING).change(8, "feature/other", |c| c.title("other"));
+    let fake: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let look = real_look(&w, Arc::new(Misread(fake.clone())), false);
+    let said = look(nine(), Instant::now() + Duration::from_secs(30));
+    assert_eq!(said, Err("what #9 carries could not be read".to_string()));
+    let stand = Stand::looking(&w, fake, cycle(), Some(look));
+    let end = stand.asks(merge_as(&world));
+    stays_open("another number", &w, &world, &end);
+}
+
+/// The look is made anew for each merge asked: once the hold is lifted, the
+/// next merge asked goes through.
+#[test]
+fn each_merge_asked_reads_the_hold_anew() {
+    let w = begun_home("merge-anew");
+    let world = begun(&NOTHING);
+    let stands = Arc::new(Mutex::new(true));
+    let now = stands.clone();
+    let look: Look = Arc::new(move |_, _| match *now.lock().expect("one lock") {
+        true => Err("a label holds it".to_string()),
+        false => Ok(()),
+    });
+    let site = Arc::new(FakeSite::new(&world));
+    let stand = Stand::looking(&w, site, cycle(), Some(look));
+    let end = stand.asks(merge_as(&world));
+    stays_open("held", &w, &world, &end);
+    *stands.lock().expect("one lock") = false;
+    let end = stand.asks(merge_as(&world));
+    assert!(made(&end), "{end:?}");
+    assert_eq!(merges(&world), 1);
+}
+
+/// A person's own session merges as that person: no look is asked.
+#[test]
+fn a_persons_own_merge_asks_no_look() {
+    let w = home("merge-person");
+    let world = site();
+    let look: Look = Arc::new(|_, _| Err("held".to_string()));
+    let stand = Stand::looking(&w, Arc::new(FakeSite::new(&world)), person(), Some(look));
+    let end = stand.asks(merge_as(&world));
+    assert!(made(&end), "{end:?}");
 }
