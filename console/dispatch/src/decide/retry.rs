@@ -376,6 +376,17 @@ impl Poll<'_> {
             qid.clear();
             qkind.clear();
         }
+        // With no id the newest question among the comments would be read, and
+        // it may be the very one the session names and the store does not know.
+        if let (PlanRow::Open(p), true) = (&q.plan, qid.is_empty()) {
+            if !p.comment_id.is_empty() {
+                self.log(log_line::skip(
+                    n,
+                    format!("the question its planning session waits on is not on record, so no answer is read; the session ends when {} is taken off", ASKS[0]),
+                ));
+                return Ok(None);
+            }
+        }
         let Some(comments) = self.s.issues.get(&n).and_then(|i| i.comments.clone()) else {
             return Err(self.comments_unread(n));
         };
