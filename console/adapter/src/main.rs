@@ -19,12 +19,17 @@
 // a child ended with its caller; 64 for an argument that is none of
 // these, for a child started by root, and for a child whose environment
 // holds any setting of the service's names; 1 when an accept fails with
-// an error that cannot pass: the unit starts the service again, and a
-// child takes its own folder away first, which its caller reads out of
-// the status (`child::ENDED_ITSELF`); 78 when a setting, a record or a
-// file the host reads is missing or malformed, before it binds a socket
-// or reads a spool (hard rule 2). A refused component is no
-// failure for the service: the host keeps serving and every call answers
+// an error that cannot pass, or when the service's sockets cannot be
+// bound for an error a restart can clear. The unit starts the service
+// again. A child takes its own folder away first after an accept error,
+// which its caller reads out of the status (`child::ENDED_ITSELF`); 78
+// when a setting, a record or a file the host reads is missing or
+// malformed, before it binds a socket or reads a spool (hard rule 2), or
+// when the service's sockets cannot be bound because of a lasting fault:
+// a folder that is a link, has the wrong owner or mode, or may not be
+// written, a live host answers, or a socket path is too long. A child
+// keeps 78 for its own bind errors. A refused component is no failure for
+// the service: the host keeps serving and every call answers
 // as a host that cannot be reached (10.7), which no caller reads as an
 // answer. A child holds on the same words, and then it prints nothing
 // and stops with 78 (DS4 3.2). It stops with 78 as well when it cannot
@@ -47,6 +52,8 @@ use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::{serve, sockets::Socket};
 use tehas_ports::{self as p, RepoName};
+
+mod bind_laws;
 
 const USAGE: &str = concat!(
     "tehas-adapter: the adapter host of one instance (plugin spec 10.5)\n",
@@ -138,7 +145,7 @@ fn serve() -> ! {
                 "tehas-adapter: the sockets of {} will not bind: {why}",
                 cfg.sock_dir.display()
             );
-            exit(78);
+            exit(bind_laws::exit_status(&why));
         }
     }
 }
