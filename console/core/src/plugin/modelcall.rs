@@ -197,7 +197,9 @@ fn config(auth: &str, body: &str) -> String {
 /// keep the call's whole hold, `hold` above: the prompt's tokens beside
 /// the ask, the figure the operator reserved before it sent the call.
 /// Nothing of an upstream body is echoed: its words are untrusted data,
-/// and the errors here are this program's own.
+/// and the errors here are this program's own. A zero total, or a zero
+/// sum of the two parts, counts as absent; when both parts are numbers,
+/// their positive sum is used.
 fn answer(out: &str, held: u64) -> Reply {
     let Some(at) = out.rfind('\n') else {
         return unavailable("model.chat: the model gave no status");
@@ -231,12 +233,15 @@ fn answer(out: &str, held: u64) -> Reply {
             .and_then(|u| u.get(name))
             .and_then(serde_json::Value::as_u64)
     };
-    let tokens = u32::try_from(
-        figure("total_tokens")
-            .or_else(|| Some(figure("prompt_tokens")?.saturating_add(figure("completion_tokens")?)))
-            .unwrap_or(held),
-    )
-    .unwrap_or(u32::MAX);
+    let total = figure("total_tokens").filter(|tokens| *tokens > 0);
+    let parts = match (figure("prompt_tokens"), figure("completion_tokens")) {
+        (Some(prompt), Some(completion)) => {
+            let sum = prompt.saturating_add(completion);
+            (sum > 0).then_some(sum)
+        }
+        _ => None,
+    };
+    let tokens = u32::try_from(total.or(parts).unwrap_or(held)).unwrap_or(u32::MAX);
     Reply::Answer(Answer::Chat(ChatAnswer {
         text: text.to_string(),
         tokens,
@@ -431,6 +436,64 @@ mod tests {
             31,
             "figures that are not numbers gave the prompt back"
         );
+    }
+
+    /// A zero total is not a usage figure. Both parts are needed for the
+    /// fallback, and a zero sum is as absent as no figures.
+    #[test]
+    fn zero_usage_figures_fall_back_to_the_parts_or_the_whole_hold() {
+        for (case, usage, want) in [
+            ("total only", serde_json::json!({"total_tokens": 0}), 501),
+            (
+                "all zero",
+                serde_json::json!({"total_tokens": 0, "prompt_tokens": 0, "completion_tokens": 0}),
+                501,
+            ),
+            (
+                "both parts",
+                serde_json::json!({"total_tokens": 0, "prompt_tokens": 7, "completion_tokens": 3}),
+                10,
+            ),
+            (
+                "one part",
+                serde_json::json!({"total_tokens": 0, "prompt_tokens": 7}),
+                501,
+            ),
+            (
+                "only completion",
+                serde_json::json!({"total_tokens": 0, "completion_tokens": 7}),
+                501,
+            ),
+            (
+                "no total and zero parts",
+                serde_json::json!({"prompt_tokens": 0, "completion_tokens": 0}),
+                501,
+            ),
+            (
+                "one zero part",
+                serde_json::json!({"prompt_tokens": 0, "completion_tokens": 3}),
+                3,
+            ),
+            (
+                "zero total and one zero part",
+                serde_json::json!({"total_tokens": 0, "prompt_tokens": 0, "completion_tokens": 3}),
+                3,
+            ),
+        ] {
+            let sent = Sent::answering(vec![completion(said("text", Some(usage)), 200)]);
+            let reply = ask(&sent, &upstream(), &request(500, &["hi"]));
+            assert_eq!(tokens(&reply), want, "{case}");
+        }
+
+        // Five bytes over three are two tokens, while the last message
+        // alone is one. A zero total keeps the whole hold, not that last
+        // message's smaller figure.
+        let sent = Sent::answering(vec![completion(
+            said("text", Some(serde_json::json!({"total_tokens": 0}))),
+            200,
+        )]);
+        let reply = ask(&sent, &upstream(), &request(7, &["abcd", "a"]));
+        assert_eq!(tokens(&reply), 9, "the whole prompt was not kept");
     }
 
     /// The figure core answers when the upstream gives none: the whole
