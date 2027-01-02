@@ -107,7 +107,7 @@ pub fn containers_within(docker: &str, bound: Duration, grace: Duration) -> Opti
 }
 
 /// Docker asked for a container, or told to end one. No such client is given the host's
-/// GH_TOKEN.
+/// token.
 pub(crate) fn asked(
     docker: &str,
     words: &[String],
@@ -148,14 +148,9 @@ pub fn containers_of(docker: &str, issue: u64) -> Option<Vec<String>> {
     of(issue, containers(docker))
 }
 
-/// The most that [`containers_of_at_a_stop`] takes: `bound` and `grace`.
+/// The most that a list of the containers takes at the end of a cycle that was stopped,
+/// which has seconds: `bound` and `grace`.
 pub const LISTED_AT_A_STOP: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(1)];
-
-/// [`containers_of`] for the end of a cycle that was stopped, which has seconds.
-pub fn containers_of_at_a_stop(docker: &str, issue: u64) -> Option<Vec<String>> {
-    let [bound, grace] = LISTED_AT_A_STOP;
-    of(issue, containers_within(docker, bound, grace))
-}
 
 fn of(issue: u64, all: Option<Vec<String>>) -> Option<Vec<String>> {
     let mut all = all?;
@@ -2045,7 +2040,7 @@ mod tests {
         let bound = std::time::Duration::from_secs(9);
         let told = |text: &str, rc| push_refused(text.as_bytes(), rc, bound);
         for cut in [
-            "fatal: unable to access 'https://ghs_kV7qm2Z",
+            "fatal: unable to access 'https://made0up3cut",
             "fatal: unable to access 'https://made0up2token@h/': Could not resolve host: h\n",
             "\nfatal: sent hunter2hunter\nmore\n",
         ] {

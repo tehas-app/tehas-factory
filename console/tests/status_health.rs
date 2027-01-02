@@ -881,7 +881,7 @@ fn an_image_built_from_a_release_newer_than_the_target_cached_is_current_and_one
             "{{\"at\":{},\"follow\":\"{}\",\"repo\":\"{}\",\"commit\":\"{b}\",\"what\":\"release v0.14.54\"}}\n",
             tehas_core::time::now() - 60,
             tehas_core::sum::sha256_hex(b"release:0"),
-            tehas_core::sum::sha256_hex(b"https://github.com/up/pi-rukas.git")
+            tehas_core::sum::sha256_hex(b"https://code.example/up/pi-rukas.git")
         ),
     );
     w.stub(
@@ -896,7 +896,7 @@ esac"#
     docker(&w, &format!("sha256:2 {c}"), "0.14.55");
     w.set_env(&[
         "PI_RUKAS_FOLLOW=release:0",
-        "PI_RUKAS_REPO=https://github.com/up/pi-rukas.git",
+        "PI_RUKAS_REPO=https://code.example/up/pi-rukas.git",
     ]);
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = w.status();

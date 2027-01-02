@@ -714,7 +714,7 @@ A host installed before releases has a platform checkout at `~/tehas/platform`
 and no `~/tehas/current`, so `tehas update` keeps pulling the checkout. To move
 it to releases, once a signed release is published:
 
-1. Install minisign, which checks the signature: `sudo apt-get install minisign`.
+1. Install minisign, which checks the signature: `sudo apt-get update && sudo apt-get install minisign`.
    The key it checks with is built into tehas.
 2. Set `TEHAS_UPDATE_FROM=release` in `instance.env`.
 3. Run `tehas update --check`, read the Adopter action of each release it

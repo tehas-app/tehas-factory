@@ -386,7 +386,7 @@ updating to 2.4](#before-updating-to-24-classic-goes) first.
    trusted comment has to name this version and this file, whole: a file that
    the release key signed under another name or for another version is refused.
    A download that fails one of these checks is not unpacked. With
-   no `minisign` on the host it stops (`sudo apt-get install minisign`);
+   no `minisign` on the host it stops (`sudo apt-get update && sudo apt-get install minisign`);
 4. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
    anything but files and directories under the one folder of its name,
    `tehas-factory-<version>/` or `tehas-<version>/`;

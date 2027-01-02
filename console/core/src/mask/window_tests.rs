@@ -24,12 +24,12 @@ fn with_secret(name: &str, value: &str) -> bool {
 #[test]
 fn a_value_of_short_lines_is_hidden_on_each_of_them() {
     let name = "a_value_of_short_lines_is_hidden_on_each_of_them";
-    if !with_secret(name, "ab3\ncd4\nef5\ngh6") {
+    if !with_secret(name, "ab3\ncd4\nef5\nxy6") {
         return;
     }
     for end in ["", "\r"] {
         let window = [
-            "before", "said ab3", "cd4", "ef5", "gh6 end", "cd4", "after",
+            "before", "said ab3", "cd4", "ef5", "xy6 end", "cd4", "after",
         ];
         let window = window.map(|line| format!("{line}{end}"));
         let shown = mask_lines(&window).0;
@@ -43,17 +43,17 @@ fn a_value_of_short_lines_is_hidden_on_each_of_them() {
 /// A server is given the sums of the values and not the values.
 #[test]
 fn the_sums_alone_know_the_lines_of_a_value() {
-    let value = "ab3\ncd4\nef5\ngh6".to_string();
+    let value = "ab3\ncd4\nef5\nxy6".to_string();
     let line = sums::line(&as_masked(vec![value]), &[], b"0123456789abcdef");
     let sums = sums::parse(&line).unwrap();
-    let window = ["x", "ab3", "cd4", "ef5", "gh6", "ab3", "cd4"].map(String::from);
+    let window = ["x", "ab3", "cd4", "ef5", "xy6", "ab3", "cd4"].map(String::from);
     let of = |window: &[String]| -> Vec<usize> {
         let found = lines_of_values(&Values::Steps(Vec::new()), Some(&sums), window);
         found.into_iter().collect()
     };
     assert_eq!(of(&window), [1, 2, 3, 4]);
     // A line that was given with line ends in it counts as the one that it is.
-    let window = ["a\nb\nc", "ab3", "cd4\nef5", "gh6", "d"].map(String::from);
+    let window = ["a\nb\nc", "ab3", "cd4\nef5", "xy6", "d"].map(String::from);
     assert_eq!(of(&window), [1, 2, 3]);
-    assert_eq!(of(&["x\nab3\ncd4\nef5\ngh6".to_string()]), [0]);
+    assert_eq!(of(&["x\nab3\ncd4\nef5\nxy6".to_string()]), [0]);
 }
