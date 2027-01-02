@@ -72,6 +72,21 @@ fn kept(w: &World, key: &str) -> String {
     json_at(&fs::read_to_string(file(w)).unwrap(), &format!("/{key}"))
 }
 
+fn written_set(w: &World) -> String {
+    serde_json::from_str(&json_at(&show(w), "/set")).unwrap()
+}
+
+#[test]
+fn help_names_the_condition_its_status_and_release() {
+    let (w, s) = host("help");
+    let r = w.tehas("limit", &["--help"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "--if-set TIME");
+    has(&r.out, "exits 3");
+    has(&r.out, "v2.5.0");
+    wrote_nothing(&s);
+}
+
 #[test]
 fn no_limit_is_none_in_words_and_as_json() {
     let (w, s) = host("none");
@@ -234,6 +249,13 @@ fn bad_arguments_are_64_and_write_nothing() {
         vec!["clear", "--json"],
         vec!["set", "--json", "--json", "--cycles", "2"],
         vec!["set", "--cycles", "2", "--json", "x"],
+        vec!["set", "--cycles", "1", "--if-set"],
+        vec![
+            "set", "--cycles", "1", "--if-set", "none", "--if-set", "none",
+        ],
+        vec!["set", "--cycles", "1", "--if-set", "yesterday"],
+        vec!["set", "--cycles", "1", "--if-set", "2026-10-17 14:05:00Z"],
+        vec!["set", "--if-set", "none"],
         vec!["--json", "extra"],
         vec!["bogus"],
         vec!["--jsn"],
@@ -336,6 +358,154 @@ fn flags_limit_read_is_what_a_reader_is_given() {
         &read_limit(&w, Some(epoch("2036-01-01T14:05:00Z"))),
         r#""state":"expired""#,
     );
+    wrote_nothing(&s);
+}
+
+#[test]
+fn conditional_set_writes_the_same_set_and_a_renewal() {
+    let (w, s) = host("if-set-match");
+    let first = limit(
+        &w,
+        &[
+            "set",
+            "--cycles",
+            "2",
+            "--plan",
+            "off",
+            "--until",
+            &in_secs(3600),
+            "--reason",
+            "r",
+            "--json",
+        ],
+    );
+    assert_eq!(first.rc, 0, "{}", first.out);
+    let set = written_set(&w);
+    let later = in_secs(7200);
+    let renewed = limit(
+        &w,
+        &[
+            "set", "--cycles", "2", "--plan", "off", "--until", &later, "--reason", "r",
+            "--if-set", &set, "--json",
+        ],
+    );
+    assert_eq!(renewed.rc, 0, "{}", renewed.out);
+    assert_eq!(json_at(&renewed.out, "/set"), format!("\"{set}\""));
+    assert_eq!(json_at(&renewed.out, "/until"), format!("\"{later}\""));
+
+    let expired = "2020-01-01T00:00:00Z";
+    fs::write(
+        file(&w),
+        format!(
+            r#"{{"v":1,"cycles":2,"plan":true,"until":"{expired}","reason":"old","set":"{expired}"}}"#
+        ),
+    )
+    .unwrap();
+    let r = limit(&w, &["set", "--cycles", "4", "--if-set", expired, "--json"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(json_at(&r.out, "/cycles"), "4");
+    wrote_nothing(&s);
+}
+
+#[test]
+fn conditional_set_leaves_another_limit_or_a_clear() {
+    let (w, s) = host("if-set-mismatch");
+    fs::create_dir_all(w.at().state_dir()).unwrap();
+    let current = r#"{"v":1,"cycles":0,"plan":false,"until":null,"reason":"draining","set":"2026-10-17T14:05:00Z"}"#;
+    fs::write(file(&w), current).unwrap();
+    let before = fs::read(file(&w)).unwrap();
+    let log = w.home.join("logs/dispatch.log");
+    let before_log = fs::read_to_string(&log).unwrap_or_default();
+    let again = w.at().state(State::DispatchAgain);
+    let r = limit(
+        &w,
+        &[
+            "set",
+            "--cycles",
+            "2",
+            "--if-set",
+            "2026-10-17T14:05:01Z",
+            "--json",
+        ],
+    );
+    assert_eq!(r.rc, 3, "{}", r.out);
+    assert_eq!(r.out, show(&w));
+    assert_eq!(fs::read(file(&w)).unwrap(), before);
+    assert!(!again.exists());
+    assert_eq!(fs::read_to_string(&log).unwrap_or_default(), before_log);
+
+    let current_words = limit(&w, &[]).out;
+    let r = limit(
+        &w,
+        &["set", "--cycles", "2", "--if-set", "2026-10-17T14:05:01Z"],
+    );
+    assert_eq!(r.rc, 3, "{}", r.out);
+    assert_eq!(r.out, current_words);
+    assert_eq!(fs::read(file(&w)).unwrap(), before);
+    assert!(!again.exists());
+    assert_eq!(fs::read_to_string(&log).unwrap_or_default(), before_log);
+
+    reset(&w);
+    let r = limit(
+        &w,
+        &[
+            "set",
+            "--cycles",
+            "2",
+            "--if-set",
+            "2026-10-17T14:05:00Z",
+            "--json",
+        ],
+    );
+    assert_eq!((r.rc, r.out.as_str()), (3, r#"{"api":1,"state":"none"}"#));
+    assert!(!file(&w).exists());
+    assert!(!again.exists());
+    assert_eq!(fs::read_to_string(&log).unwrap_or_default(), before_log);
+    wrote_nothing(&s);
+}
+
+#[test]
+fn conditional_none_and_old_or_unreadable_limits_match_no_condition() {
+    let (w, s) = host("if-set-none");
+    let r = limit(&w, &["set", "--cycles", "1", "--if-set", "none"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let before = fs::read(file(&w)).unwrap();
+    let r = limit(&w, &["set", "--cycles", "2", "--if-set", "none"]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    assert_eq!(fs::read(file(&w)).unwrap(), before);
+
+    for (name, doc) in [
+        (
+            "expired",
+            r#"{"v":1,"cycles":1,"plan":true,"until":"2020-01-01T00:00:00Z","set":"2020-01-01T00:00:00Z"}"#,
+        ),
+        ("unreadable", "not json"),
+    ] {
+        reset(&w);
+        fs::create_dir_all(w.at().state_dir()).unwrap();
+        fs::write(file(&w), doc).unwrap();
+        let before = fs::read(file(&w)).unwrap();
+        let r = limit(&w, &["set", "--cycles", "2", "--if-set", "none"]);
+        assert_eq!(r.rc, 3, "{name}: {}", r.out);
+        assert_eq!(fs::read(file(&w)).unwrap(), before, "{name}");
+        let r = limit(
+            &w,
+            &["set", "--cycles", "2", "--if-set", "2026-10-17T14:05:01Z"],
+        );
+        assert_eq!(r.rc, 3, "{name} with a time: {}", r.out);
+        assert_eq!(fs::read(file(&w)).unwrap(), before, "{name} with a time");
+    }
+
+    reset(&w);
+    fs::create_dir_all(w.at().state_dir()).unwrap();
+    let old = r#"{"v":1,"cycles":1,"plan":true,"until":null}"#;
+    fs::write(file(&w), old).unwrap();
+    let r = limit(
+        &w,
+        &["set", "--cycles", "2", "--if-set", "2026-10-17T14:05:00Z"],
+    );
+    assert_eq!(r.rc, 3, "{}", r.out);
+    assert_eq!(fs::read_to_string(file(&w)).unwrap(), old);
     wrote_nothing(&s);
 }
 
