@@ -6,7 +6,7 @@
 //!
 //!   console flags limit show [--json]
 //!   console flags limit set --cycles N [--plan on|off]
-//!       [--for SECONDS | --until TIME] [--reason TEXT]
+//!       [--for SECONDS | --until TIME] [--reason TEXT] [--if-set TIME|none]
 //!   console flags limit clear
 //!   console flags limit read [--now <epoch seconds>] [--line]
 //!
@@ -88,8 +88,10 @@
 //! follows a link someone left under one of them.
 //!
 //! Exit: 0 for a verb of either flag which did its work; 1 a file could not be
-//! written or removed, or a name of the flag is not this account's to remove;
-//! 64 a bad argument, which writes nothing.
+//! written or removed, a name of the flag is not this account's to remove, or
+//! the limit lock was held for more than 10 seconds; 3 a conditional limit set
+//! did not match, with no write, event or poll; 64 a bad argument, which writes
+//! nothing.
 
 use crate::account;
 use crate::store;
@@ -267,6 +269,20 @@ impl Reading {
         &self.state
     }
 
+    fn as_limit(&self) -> limit_file::Limit {
+        let state = match self.state.as_str() {
+            "none" => "none",
+            "ok" => "ok",
+            "expired" => "expired",
+            _ => "unreadable",
+        };
+        limit_file::Limit {
+            state,
+            fields: self.fields.clone(),
+            set: self.set.clone(),
+        }
+    }
+
     /// The value of one field as JSON text, when the reading has it.
     pub fn json_of(&self, want: &str) -> Option<&str> {
         self.fields
@@ -309,7 +325,7 @@ const PAUSE_USAGE: &str = "       console flags pause set [--reason TEXT] | clea
 
 fn usage(why: &str) -> u8 {
     eprintln!("console flags: {why}");
-    eprintln!("usage: console flags limit show [--json] | set --cycles N [--plan on|off] [--for SECONDS | --until TIME] [--reason TEXT] [--json] | clear | read [--now <epoch seconds>]");
+    eprintln!("usage: console flags limit show [--json] | set --cycles N [--plan on|off] [--for SECONDS | --until TIME] [--reason TEXT] [--if-set TIME|none] [--json] | clear | read [--now <epoch seconds>]");
     eprintln!("{PAUSE_USAGE}");
     64
 }
@@ -621,6 +637,8 @@ const WAIT_DIGITS: usize = 7;
 const POLL_WAIT: u64 = 600;
 /// How often a lock another process holds is tried again.
 const LOCK_TRY: Duration = Duration::from_millis(50);
+/// How long a limit writer waits for the lock beside the limit.
+const LIMIT_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 fn wait_seconds(word: &str) -> Option<u64> {
     let digits = !word.is_empty() && word.bytes().all(|c| c.is_ascii_digit());
@@ -815,9 +833,12 @@ fn drain_write(file: &Path) -> Result<bool, u8> {
     let Ok(want) = set_args(&words) else {
         return Err(64);
     };
+    let guard = limit_lock(file)?;
     let changed = write_limit(file, &want)?;
-    if changed {
-        raise_written(file);
+    let out = changed.then(|| read(file, now()));
+    drop(guard);
+    if let Some(out) = out {
+        raise_written(file, &out);
     }
     Ok(changed)
 }
@@ -981,6 +1002,8 @@ struct Wanted {
     for_: Option<String>,
     until: Option<String>,
     reason: Option<String>,
+    /// Write only when the limit there has this `set`, or `none` for no limit.
+    if_set: Option<String>,
     /// Print the object `tehas limit --json` prints, not the words.
     json: bool,
 }
@@ -1035,6 +1058,12 @@ fn set_args(rest: &[String]) -> Result<Wanted, &'static str> {
                     );
                 }
             }
+            "--if-set" => {
+                take(&mut want.if_set, value)?;
+                if value != "none" && time::from_iso(value).is_none() {
+                    return Err("--if-set wants none or a time of the form 2026-10-17T14:05:00Z");
+                }
+            }
             "--reason" => take(&mut want.reason, value)?,
             _ => return Err("an option set does not know"),
         }
@@ -1066,22 +1095,43 @@ fn api(out: Reading) -> String {
 }
 
 fn set(file: &Path, want: &Wanted) -> u8 {
+    let guard = match limit_lock(file) {
+        Ok(guard) => guard,
+        Err(rc) => return rc,
+    };
     let before = read(file, now());
-    match write_limit(file, want) {
-        Ok(changed) => {
-            let out = read(file, now());
-            poll_if_raised(file, &before, &out);
-            // `factory.limit-changed` of a write that wrote another limit:
-            // a renewal that only moved `until` and the same limit set
-            // again keep their `set` and raise nothing (T11.9).
-            if changed {
-                raise_written(file);
+    let matches = match want.if_set.as_deref() {
+        None => true,
+        Some("none") => before.state() == "none",
+        Some(set) => before.set.as_deref() == Some(set),
+    };
+    if !matches {
+        drop(guard);
+        tehas_core::outln!(
+            "{}",
+            if want.json {
+                api(before)
+            } else {
+                before.said()
             }
-            tehas_core::outln!("{}", if want.json { api(out) } else { out.said() });
-            0
-        }
-        Err(rc) => rc,
+        );
+        return tehas_core::exit::NO;
     }
+    let changed = match write_limit(file, want) {
+        Ok(changed) => changed,
+        Err(rc) => return rc,
+    };
+    let out = read(file, now());
+    drop(guard);
+    poll_if_raised(file, &before, &out);
+    // `factory.limit-changed` of a write that wrote another limit:
+    // a renewal that only moved `until` and the same limit set
+    // again keep their `set` and raise nothing (T11.9).
+    if changed {
+        raise_written(file, &out);
+    }
+    tehas_core::outln!("{}", if want.json { api(out) } else { out.said() });
+    0
 }
 
 /// The dispatcher of the commands that write the limit: the factory's log
@@ -1096,6 +1146,52 @@ fn home_of(file: &Path) -> Option<&Path> {
     file.parent().and_then(Path::parent)
 }
 
+/// The lock shared by every command that reads and writes the limit. It is
+/// held only for that read and write, never for the event or poll afterwards.
+fn limit_lock(file: &Path) -> Result<lock::Held, u8> {
+    let Some(home) = home_of(file) else {
+        eprintln!("tehas limit: {} holds no home", file.display());
+        return Err(1);
+    };
+    let path = Home::new(home).state(State::LimitLock);
+    let Some(dir) = path.parent() else {
+        eprintln!("tehas limit: {} holds no directory", path.display());
+        return Err(1);
+    };
+    if let Err(e) = fs::create_dir_all(dir) {
+        eprintln!("tehas limit: could not create {}: {e}", dir.display());
+        return Err(1);
+    }
+    let mut file = match OpenOptions::new().append(true).create(true).open(&path) {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("tehas limit: could not open {}: {e}", path.display());
+            return Err(1);
+        }
+    };
+    let began = Instant::now();
+    loop {
+        match lock::Held::try_take(file) {
+            Ok(held) => return Ok(held),
+            Err((TryLockError::WouldBlock, back)) if began.elapsed() < LIMIT_LOCK_WAIT => {
+                file = back;
+                sleep(LOCK_TRY);
+            }
+            Err((TryLockError::WouldBlock, _)) => {
+                eprintln!(
+                    "tehas limit: {} is still held after 10 seconds",
+                    path.display()
+                );
+                return Err(1);
+            }
+            Err((TryLockError::Error(e), _)) => {
+                eprintln!("tehas limit: could not lock {}: {e}", path.display());
+                return Err(1);
+            }
+        }
+    }
+}
+
 fn warn(line: &str) {
     eprintln!("tehas limit: {line}");
 }
@@ -1103,23 +1199,24 @@ fn warn(line: &str) {
 /// `factory.limit-changed` of the limit just written: `set` and the key are
 /// the time the write put beside the limit, so this raiser and a consumer
 /// that polls `tehas limit --json` make one key. A reading with no `set`
-/// raises nothing.
-fn raise_written(file: &Path) {
+/// raises nothing. The reading is the one taken beside the write, not a
+/// later writer's limit.
+fn raise_written(file: &Path, out: &Reading) {
     let Some(home) = home_of(file) else {
         return;
     };
-    if let Some(p) = tehas_core::raise::written_limit(&limit_file::read(file, now())) {
+    if let Some(p) = tehas_core::raise::written_limit(&out.as_limit()) {
         tehas_core::raise::raise(&events(home), p, &warn);
     }
 }
 
 /// `factory.limit-changed` of a clear: the file is gone, there is no `set`
 /// to read, so tehas keys the change on the moment it made it.
-fn raise_cleared(file: &Path) {
+fn raise_cleared(file: &Path, at: i64) {
     let Some(home) = home_of(file) else {
         return;
     };
-    let p = tehas_core::raise::cleared_limit(now());
+    let p = tehas_core::raise::cleared_limit(at);
     tehas_core::raise::raise(&events(home), p, &warn);
 }
 
@@ -1233,6 +1330,10 @@ fn write_limit(file: &Path, want: &Wanted) -> Result<bool, u8> {
 }
 
 fn clear(file: &Path) -> u8 {
+    let guard = match limit_lock(file) {
+        Ok(guard) => guard,
+        Err(rc) => return rc,
+    };
     // There was a limit to clear only when a file was there: `tehas limit
     // clear` of no limit raises nothing, and clearing twice raises once.
     let had = file.symlink_metadata().is_ok();
@@ -1242,12 +1343,14 @@ fn clear(file: &Path) -> u8 {
             return 1;
         }
     }
-    let out = read(file, now());
+    let at = now();
+    let out = read(file, at);
+    drop(guard);
     // A clear that took a limit off asks for a poll whatever waits, so
     // the status the poll writes follows it at once.
     if had {
         ask_a_poll(file);
-        raise_cleared(file);
+        raise_cleared(file, at);
     }
     tehas_core::outln!("{}", out.said());
     0
@@ -2363,6 +2466,176 @@ mod tests {
             1,
         );
         assert_eq!(broken.unwrap_err().to_string(), "no locks");
+    }
+
+    /// Hold the limit lock in another process until the caller lets go.
+    fn limit_lock_holder(d: &TestDir) -> (std::process::Child, String) {
+        let lock = Home::new(d.path()).state(State::LimitLock);
+        let mut holder = std::process::Command::new("flock")
+            .arg("-x")
+            .arg(&lock)
+            .arg("-c")
+            .arg("echo held; read _")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(holder.stdout.take().unwrap()),
+            &mut said,
+        )
+        .unwrap();
+        assert_eq!(said.trim(), "held");
+        (holder, said)
+    }
+
+    /// Run one limit writer behind another process's lock. The writer must
+    /// leave the file alone until the holder lets go, then finish its work.
+    fn behind_limit_lock(
+        d: &TestDir,
+        operation: impl FnOnce(PathBuf) -> u8 + Send + 'static,
+    ) -> u8 {
+        let file = written(d);
+        let (mut holder, _) = limit_lock_holder(d);
+        let before = fs::read(&file).unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            operation(file)
+        });
+        started_rx.recv().unwrap();
+        sleep(Duration::from_millis(100));
+        assert_eq!(fs::read(written(d)).unwrap(), before);
+        drop(holder.stdin.take().unwrap());
+        holder.wait().unwrap();
+        handle.join().unwrap()
+    }
+
+    #[test]
+    fn every_limit_writer_waits_for_the_limit_lock() {
+        let d = dir("lock-conditional");
+        held_since_set(&d, "null");
+        let want = set_args(&args(&[
+            "--cycles", "4", "--plan", "off", "--reason", "r", "--if-set", SET,
+        ]))
+        .unwrap();
+        assert_eq!(behind_limit_lock(&d, move |file| set(&file, &want)), 0);
+        assert_eq!(read(&written(&d), NOW).json_of("cycles"), Some("4"));
+
+        let d = dir("lock-set");
+        held_since_set(&d, "null");
+        let want = set_args(&args(&["--cycles", "5"])).unwrap();
+        assert_eq!(behind_limit_lock(&d, move |file| set(&file, &want)), 0);
+        assert_eq!(read(&written(&d), NOW).json_of("cycles"), Some("5"));
+
+        let d = dir("lock-clear");
+        held_since_set(&d, "null");
+        assert_eq!(behind_limit_lock(&d, |file| clear(&file)), 0);
+        assert!(!written(&d).exists());
+
+        let d = dir("lock-drain");
+        held_since_set(&d, "null");
+        assert_eq!(
+            behind_limit_lock(&d, |file| match drain_write(&file) {
+                Ok(_) => 0,
+                Err(rc) => rc,
+            }),
+            0
+        );
+        assert_eq!(
+            read(&written(&d), NOW).json_of("reason"),
+            Some("\"draining\"")
+        );
+    }
+
+    #[test]
+    fn a_limit_writer_gives_up_after_ten_seconds() {
+        let d = dir("lock-timeout");
+        let file = held_since_set(&d, "null");
+        let (mut holder, _) = limit_lock_holder(&d);
+        let before = fs::read(&file).unwrap();
+        let want = set_args(&args(&["--cycles", "5"])).unwrap();
+        let began = Instant::now();
+        assert_eq!(set(&file, &want), 1);
+        // The number itself, for the manual promises it.
+        assert!(began.elapsed() >= Duration::from_secs(10));
+        assert_eq!(fs::read(&file).unwrap(), before);
+        drop(holder.stdin.take().unwrap());
+        holder.wait().unwrap();
+    }
+
+    #[test]
+    fn a_conditional_set_beside_a_drain_leaves_the_drain() {
+        use std::sync::{Arc, Barrier};
+        for n in 0..4 {
+            let d = dir(&format!("lock-race-{n}"));
+            let file = held_since_set(&d, "null");
+            let want = set_args(&args(&[
+                "--cycles", "3", "--plan", "off", "--reason", "r", "--if-set", SET,
+            ]))
+            .unwrap();
+            let barrier = Arc::new(Barrier::new(2));
+            let set_barrier = Arc::clone(&barrier);
+            let set_file = file.clone();
+            let set = std::thread::spawn(move || {
+                set_barrier.wait();
+                set(&set_file, &want)
+            });
+            let drain_barrier = Arc::clone(&barrier);
+            let drain = std::thread::spawn(move || {
+                drain_barrier.wait();
+                drain_write(&file).unwrap();
+            });
+            assert!(matches!(set.join().unwrap(), 0 | 3));
+            drain.join().unwrap();
+            assert_eq!(
+                read(&written(&d), NOW).json_of("reason"),
+                Some("\"draining\""),
+                "the drain did not stand"
+            );
+        }
+    }
+
+    /// The limit changes while a conditional `set` waits for the lock: what it
+    /// compares is the limit that it finds under the lock.
+    #[test]
+    fn a_conditional_set_reads_the_limit_under_the_lock() {
+        let d = dir("lock-read");
+        let file = held_since_set(&d, "null");
+        let (mut holder, _) = limit_lock_holder(&d);
+        let want = set_args(&args(&["--cycles", "3", "--if-set", SET])).unwrap();
+        let waiting = file.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            set(&waiting, &want)
+        });
+        started_rx.recv().unwrap();
+        // Time to come as far as the lock.
+        sleep(Duration::from_millis(500));
+        let other = r#"{"v":1,"cycles":7,"plan":false,"until":null,"reason":"other","set":"2026-10-17T14:05:00Z"}"#;
+        fs::write(&file, other).unwrap();
+        drop(holder.stdin.take().unwrap());
+        holder.wait().unwrap();
+        assert_eq!(handle.join().unwrap(), tehas_core::exit::NO);
+        assert_eq!(fs::read_to_string(&file).unwrap(), other);
+    }
+
+    #[test]
+    fn a_drain_over_a_drain_keeps_its_set_and_an_old_condition_matches() {
+        let d = dir("lock-drained");
+        let file = written(&d);
+        fs::write(
+            &file,
+            format!("{{\"v\":1,\"cycles\":0,\"plan\":false,\"until\":null,\"reason\":\"draining\",\"set\":\"{SET}\"}}\n"),
+        )
+        .unwrap();
+        assert!(!drain_write(&file).unwrap());
+        assert_eq!(set_of(&file).as_deref(), Some(SET));
+        let want = set_args(&args(&["--cycles", "2", "--if-set", SET])).unwrap();
+        assert_eq!(set(&file, &want), 0);
+        assert_eq!(read(&file, NOW).json_of("cycles"), Some("2"));
     }
 
     /// One verb run by a child of this test binary with `TEHAS_HOME` on a

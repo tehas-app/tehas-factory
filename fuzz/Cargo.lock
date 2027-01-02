@@ -1956,7 +1956,6 @@ dependencies = [
  "oxc_parser",
  "oxc_semantic",
  "oxc_span",
- "pulldown-cmark",
  "regex",
  "rustix",
  "serde",
@@ -2017,6 +2016,7 @@ dependencies = [
  "serde_json",
  "tehas-core",
  "tehas-plugin-api",
+ "tehas-plugin-host",
  "wasmparser",
  "wasmtime",
 ]
@@ -2035,6 +2035,7 @@ dependencies = [
  "tehas-adapter-api",
  "tehas-core",
  "tehas-cycle",
+ "tehas-plugin-host",
  "tehas-ports",
  "x509-cert",
  "zlib-rs",
@@ -2060,6 +2061,15 @@ dependencies = [
  "tehas-core",
  "tehas-ports",
  "wasmtime",
+]
+
+[[package]]
+name = "tehas-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "tehas-core",
+ "tehas-plugin-manifest",
 ]
 
 [[package]]

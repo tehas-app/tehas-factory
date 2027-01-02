@@ -4221,6 +4221,7 @@ dependencies = [
  "tehas-adapter-api",
  "tehas-core",
  "tehas-forge-supervise",
+ "tehas-plugin-host",
  "tehas-ports",
  "tokio",
  "tokio-rustls",
@@ -4255,7 +4256,6 @@ dependencies = [
 name = "tehas-core"
 version = "0.1.0"
 dependencies = [
- "comrak",
  "cssparser",
  "html5ever",
  "oxc_allocator",
@@ -4264,7 +4264,6 @@ dependencies = [
  "oxc_parser",
  "oxc_semantic",
  "oxc_span",
- "pulldown-cmark",
  "regex",
  "rustix",
  "serde",
@@ -4385,6 +4384,7 @@ dependencies = [
  "tehas-dispatch",
  "tehas-operator",
  "tehas-plugin-api",
+ "tehas-plugin-host",
  "tempfile",
  "wasm-encoder 0.263.0",
  "wasmparser 0.263.0",
@@ -4409,6 +4409,7 @@ dependencies = [
  "tehas-core",
  "tehas-cycle",
  "tehas-dispatch",
+ "tehas-plugin-host",
  "tehas-ports",
  "x509-cert",
  "zlib-rs",
@@ -4454,7 +4455,11 @@ dependencies = [
 name = "tehas-plugin-host"
 version = "0.1.0"
 dependencies = [
+ "comrak",
+ "pulldown-cmark",
+ "regex",
  "tehas-core",
+ "tehas-plugin-manifest",
 ]
 
 [[package]]

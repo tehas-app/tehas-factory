@@ -389,7 +389,7 @@ mod tests {
     /// One skill at its file cap still fits the total on its own.
     #[test]
     fn a_skill_at_its_cap_fits_the_total() {
-        assert_eq!(fits_total(0, tehas_core::plugin::skill::BYTES_MAX), Ok(()));
+        assert_eq!(fits_total(0, tehas_plugin_host::skill::BYTES_MAX), Ok(()));
     }
 
     /// The total bound: one byte under is in, one over is out whole.

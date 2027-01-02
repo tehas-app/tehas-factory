@@ -28,6 +28,9 @@ sha2 = "0.10"
 # The state store, called in this process (src/store.rs).
 store = { path = "../store" }
 tehas-core = { path = "../core", features = ["parsers"] }
+# The fences of the plugin units and the reader of a skill, moved out of
+# tehas-core (the core split, tehas-app/tehas-factory#3776).
+tehas-plugin-host = { path = "../plugin-host" }
 tehas-cycle = { path = "../cycle" }
 # The dispatcher of the events `tehas stop` raises (src/stop.rs).
 tehas-ports = { path = "../ports" }

@@ -35,7 +35,8 @@ use tehas_ports::{
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
-    Config, Engine, ResourceLimiter, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder,
+    Config, Engine, OptLevel, ResourceLimiter, Store, StoreContextMut, StoreLimits,
+    StoreLimitsBuilder,
 };
 use wit_parser::abi::{AbiVariant, WasmType};
 use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId, WorldItem};
@@ -629,6 +630,9 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         .unwrap_or_else(|e| panic!("the probe does not encode: {e:?}\n{wat}"));
     let mut config = Config::new();
     config.wasm_component_model(true);
+    // Each test builds the probe again: a quick compile matters more than
+    // quick code.
+    config.cranelift_opt_level(OptLevel::None);
     let engine = Engine::new(&config).expect("an engine");
     let component = Component::new(&engine, bytes).expect("the probe compiles");
     (engine, component, site)

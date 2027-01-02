@@ -200,22 +200,22 @@ of a manifest changes the table in the same commit.
 | tehas-adapter-api | tehas-ports | attach, tehas-core |
 | tehas-plugin-manifest | tehas-ports | |
 | tehas-core | tehas-plugin-manifest, tehas-ports | tehas-plugin-manifest |
-| tehas-plugin-host | tehas-core | |
+| tehas-plugin-host | tehas-core, tehas-plugin-manifest | tehas-core |
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |
 | tehas-forge-supervise | tehas-adapter-api, tehas-core, tehas-ports | |
 | tehas-plugin-api | tehas-core, tehas-ports | tehas-core |
 | analytics | tehas-core | tehas-core, tehas-cycle, tehas-mcp |
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
-| tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-operator, tehas-plugin-api |
+| tehas-operator | tehas-core, tehas-plugin-api, tehas-plugin-host | tehas-core, tehas-dispatch, tehas-operator, tehas-plugin-api |
 | tehas-forge | tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | |
 | tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-forge, tehas-mcp |
 | tehas-dispatch | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-mcp | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
-| tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-core, tehas-dispatch |
+| tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-plugin-host, tehas-ports | tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core |
 | console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-forge-supervise, tehas-ops, tehas-ports | tehas-core, tehas-dispatch, tehas-forge, tehas-mcp, tehas-ops |
-| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise |
+| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-plugin-host |
 | tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-lean | nothing of the workspace | tehas-core |
 | tehas-xtask | tehas-adapter, tehas-adapter-api, tehas-core, tehas-lean, tehas-ops, tehas-ports | tehas-core |

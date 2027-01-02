@@ -404,7 +404,7 @@ mod tests {
             ),
             "{text:?}"
         );
-        let f = tehas_core::plugin::skill::read(
+        let f = tehas_plugin_host::skill::read(
             &fs::read(d.join("skills/grill/SKILL.md")).unwrap(),
             "skills/grill/SKILL.md",
         )

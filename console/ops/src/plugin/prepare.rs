@@ -17,8 +17,9 @@ use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::needs::Need;
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{apart, compare, dist, requires, skill, version_pin, Grants, Pin};
+use tehas_core::plugin::{apart, compare, dist, requires, version_pin, Grants, Pin};
 use tehas_core::text::unseen_in;
+use tehas_plugin_host::skill;
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 

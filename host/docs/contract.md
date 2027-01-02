@@ -3326,9 +3326,16 @@ The command loads no settings, so it has no 78.
 | Status | When |
 | --- | --- |
 | 0 | Shown, set or cleared |
-| 1 | The limit file could not be written or removed; the limit is as it was |
+| 1 | The limit file could not be written or removed, or its lock was held for more than 10 seconds; the limit is as it was |
+| 3 | An `--if-set` condition did not match; the current limit is printed, and nothing is written, no event is raised and no poll is asked |
 | 64 | A bad argument; nothing is written |
 | 78 | The settings are missing or malformed; nothing is written |
+
+From v2.5.0, `tehas limit set --if-set TIME` writes only when the limit there
+has that `set`, and `--if-set none` writes only when there is no limit. A
+renewal that moves only `until` keeps its `set`. A limit without a readable
+`set`, and an unreadable limit, match no condition. The read, comparison and
+write are one locked step with `set`, `clear` and `drain`.
 
 ### tehas config
 
@@ -3442,7 +3449,7 @@ it, in the constants of `exit::remote`:
 | Status | When |
 | --- | --- |
 | 0 | No cycle is running: none holds its lock, and the state store has none without an end |
-| 1 | The limit could not be written; nothing is printed on standard output and nothing is waited for |
+| 1 | The limit could not be written, or its lock was held for more than 10 seconds; nothing is printed on standard output and nothing is waited for |
 | 3 | Some still are at the end of the wait, a poll held its lock for the whole of it, the state store has a cycle without an end whose lock nobody holds, or which cycles run could not be read. The answer is printed |
 | 64 | A bad argument; nothing is written |
 | 78 | The settings are missing or malformed |

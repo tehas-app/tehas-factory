@@ -257,10 +257,10 @@ program_triple() { case $1 in tehas-mcp | tehas-read | tehas-forge) echo x86_64-
 program_package() { case $1 in tehas-read) echo tehas-mcp ;; *) echo "$1" ;; esac; }
 # The build asks cargo for --offline first, so a host that has fetched once needs
 # no network, and asks again without it when cargo says a crate is missing from
-# its cache. cargo_miss_words is the one list of what cargo prints for that: a
-# line counts only when it opens with cargo's own `error:`, because a build
-# script can echo anything, so a line that merely quotes --offline sends no
-# second run on its own. t_stub_cargo's CARGO_OFFLINE answers in these words.
+# its cache. cargo_miss_words is the one list of what cargo prints for that. An
+# error line counts, and so does a line under Caused by: after error: failed to
+# download or failed to get naming a crate. Build-script output is indented and
+# opens no state, so quoting --offline sends no second run. t_stub_cargo answers in these words.
 cargo_miss_words=('no matching package named' 'attempting to make an HTTP request')
 # cargo_build <prog> <offline|online>: one build, cut off after build_timeout
 # seconds (124, as timeout(1) reports). It reads $root, $target, $triple and
@@ -282,18 +282,26 @@ cargo_build() {
   out=$(timeout "$build_timeout" env "${hidden[@]}" CARGO_ENCODED_RUSTFLAGS= CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false TEHAS_LAB_BUILD="$lab" \
     ${triple:+"CC_x86_64_unknown_linux_musl=$CC_x86_64_unknown_linux_musl"} cargo "${args[@]}" 2>&1) && rc=0 || rc=$?
 }
-# cache_miss <cargo's words>: true when one line is cargo's own report that a
-# crate it needs is not in its cache.
+# cache_miss <cargo's words>: true when cargo reports a crate missing from its
+# cache, on an error line or under Caused by: of a failed download or get.
 cache_miss() {
-  local line word
+  local line word caused=0 fetch=0
   while IFS= read -r line; do
     case "$line" in
       error:*)
-        for word in "${cargo_miss_words[@]}"; do
-          case "$line" in *"$word"*) return 0 ;; esac
-        done
+        caused=0
+        fetch=0
+        case "$line" in
+          error:\ failed\ to\ download\ [![:space:]]* | error:\ failed\ to\ get\ [![:space:]]*) fetch=1 ;;
+        esac
         ;;
+      Caused\ by:*) caused=$fetch ;;
     esac
+    if [ "$caused" = 1 ] || [[ $line == error:* ]]; then
+      for word in "${cargo_miss_words[@]}"; do
+        case "$line" in *"$word"*) return 0 ;; esac
+      done
+    fi
   done <<<"$1"
   return 1
 }

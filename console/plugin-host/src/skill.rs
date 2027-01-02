@@ -10,8 +10,9 @@
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use super::manifest::{is_chat, skill_id, CHATS, GONE_CHAT};
-use super::SKILL_MAX as ID_MAX;
+use tehas_plugin_manifest::caps::SKILL_MAX as ID_MAX;
+use tehas_plugin_manifest::manifest::{is_chat, skill_id, CHATS, GONE_CHAT};
+use tehas_plugin_manifest::shown::{is_key, shown};
 
 /// The most bytes of one skill's file, its frontmatter included, and of
 /// the text a chat gets of it. The same as the chats' total of 8192 bytes,
@@ -146,7 +147,7 @@ fn fields(front: &str, id: &str) -> Result<Front, String> {
                     // The id passed the manifest's grammar: said whole.
                     return Err(format!(
                         "frontmatter.name: {} is not the name of its folder, {id}",
-                        super::shown(v, false)
+                        shown(v, false)
                     ));
                 }
                 got.named = true;
@@ -212,7 +213,7 @@ fn fields(front: &str, id: &str) -> Result<Front, String> {
             _ => {
                 return Err(format!(
                     "frontmatter.{}: not read: a skill's frontmatter holds name, description, license, compatibility, metadata, allowed-tools and chats",
-                    super::shown(key, super::is_key(key))
+                    shown(key, is_key(key))
                 ))
             }
         }
@@ -227,7 +228,7 @@ fn texts(lines: &[&str]) -> Result<(), String> {
     let depth = |l: &str| l.len() - l.trim_start_matches(' ').len();
     let mut keys: Vec<&str> = Vec::new();
     for line in lines {
-        let line_why = |_| format!("{} is not a key: value line", super::shown(line, false));
+        let line_why = |_| format!("{} is not a key: value line", shown(line, false));
         let (key, value) = pair(line.trim_start_matches(' ')).map_err(line_why)?;
         if depth(line) != depth(lines[0]) {
             return Err("its lines are not indented alike".to_string());
@@ -239,14 +240,14 @@ fn texts(lines: &[&str]) -> Result<(), String> {
         if !plain || not_text(key) {
             return Err(format!(
                 "{} is not a key: write one of letters, digits and ._- that YAML reads as text",
-                super::shown(key, false)
+                shown(key, false)
             ));
         }
         if keys.contains(&key) {
-            return Err(format!("{} is there twice", super::shown(key, false)));
+            return Err(format!("{} is there twice", shown(key, false)));
         }
         if value.is_empty() {
-            return Err(format!("{} has no text", super::shown(key, false)));
+            return Err(format!("{} has no text", shown(key, false)));
         }
         scalar(value)?;
         keys.push(key);
@@ -263,7 +264,7 @@ fn pair(line: &str) -> Result<(&str, &str), String> {
         .ok_or_else(|| {
             format!(
                 "frontmatter: {} is not a key: value line",
-                super::shown(line, false)
+                shown(line, false)
             )
         })
 }
@@ -297,14 +298,14 @@ fn chat_list(items: &[&str]) -> Result<(Vec<String>, Vec<String>), String> {
         if !is_chat(c) {
             return Err(format!(
                 "frontmatter.chats: {} is not a chat: one of {} or an annex name",
-                super::shown(c, false),
+                shown(c, false),
                 CHATS.join(", ")
             ));
         }
         if got.iter().any(|g| g == c) {
             return Err(format!(
                 "frontmatter.chats: {} is there twice",
-                super::shown(c, true)
+                shown(c, true)
             ));
         }
         got.push(c.to_string());
