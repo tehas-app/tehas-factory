@@ -60,7 +60,11 @@
 //!     It writes nothing; a failure cause is as the run stored it, masked.
 //!     With --out the lines go to <directory>/sessions.jsonl instead, mode
 //!     600 and moved in from a name of this run, which is how tehasbot status
-//!     asks for the file the MCP server reads.
+//!     asks for the file the MCP server reads. A missing $TEHAS_HOME/logs
+//!     folder is empty. If it exists but cannot be read, including an entry
+//!     failure after some names, the command exits 70, names the folder and
+//!     reason on standard error, and with --out leaves an earlier
+//!     sessions.jsonl unchanged.
 //!   analytics outcomes [--tehas <version>] [--rukas <version>]
 //!                 [--since <day or time>] [--until <day or time>]
 //!                 [--by version|week] [--out <directory>]
@@ -95,7 +99,7 @@
 //! link, at most 16 MiB of one JSON value. One that is not is no facts.
 //!
 //! Exit: 0 done; 64 usage; 65 nothing to record: no facts, facts with no
-//! history line, or no planning turn in flight; 70 the database could not be opened, written or read; 73 the copy's file
+//! history line, or no planning turn in flight; 70 the database could not be opened, written or read, or the logs folder could not be read; 73 the copy's file
 //! exists or cannot be made, --keep could not keep the event, or prune could
 //! not delete an expired kept-aside file; 78 TEHAS_HOME is unset or not a directory.
 

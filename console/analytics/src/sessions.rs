@@ -13,7 +13,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 pub use tehas_core::snapshot::{log_files, log_names};
 use tehas_core::snapshot::{
     Field, Shape, API, ROLE_FIELDS, RUN_FIELDS, SESSIONS_SHAPE, STEP_FIELDS,
@@ -150,9 +150,40 @@ pub fn write(dir: &Path, lines: &[String]) -> Result<(), String> {
     crate::publish::put(dir, FILE, lines)
 }
 
+/// Why the lines cannot be made.
+#[derive(Debug)]
+pub enum Error {
+    Database(rusqlite::Error),
+    Logs {
+        folder: PathBuf,
+        error: std::io::Error,
+    },
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Database(error) => error.fmt(f),
+            Error::Logs { folder, error } => {
+                write!(
+                    f,
+                    "the folder {} could not be read: {error}",
+                    folder.display()
+                )
+            }
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Error::Database(error)
+    }
+}
+
 /// The lines to print: the header, then the sessions of the last
 /// SESSIONS_DAYS days.
-pub fn lines(conn: &Connection, home: &Path, now: i64) -> rusqlite::Result<Vec<String>> {
+pub fn lines(conn: &Connection, home: &Path, now: i64) -> Result<Vec<String>, Error> {
     let mut out = vec![
         json!({"api": API, "sessions": SESSIONS_SHAPE, "days": SESSIONS_DAYS, "generatedAt": iso(now)})
             .to_string(),
@@ -196,7 +227,10 @@ pub fn lines(conn: &Connection, home: &Path, now: i64) -> rusqlite::Result<Vec<S
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let ledger = ledger(home);
     let logs_dir = home.join("logs");
-    let names = log_names(&logs_dir);
+    let names = log_names(&logs_dir).map_err(|error| Error::Logs {
+        folder: logs_dir.clone(),
+        error,
+    })?;
     for (mut run, id, kind, issue, started, ended) in found {
         let child = |stmt: &mut rusqlite::Statement, fields: &[Field]| {
             stmt.query_map(params![id], |r| object(r, fields))?
