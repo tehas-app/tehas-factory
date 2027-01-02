@@ -21,6 +21,18 @@ const OUTCOMES: &str = "{\"api\":1,\"outcomes\":1,\"file\":\"outcomes.jsonl\",\"
 const ANALYTICS: &str = r#"[ "$1" != sessions ] || { mkdir -p "$3" && chmod 700 "$3" && cat "$T/sessions.jsonl" >"$3/sessions.jsonl"; }
     [ "$1" != outcomes ] || { mkdir -p "$3" && chmod 700 "$3" && cat "$T/outcomes.jsonl" >"$3/outcomes.jsonl"; }"#;
 
+/// Compare the event lines, and keep the run's output when they differ.
+fn expect_events(run: &Run, actual: &str, expected: &str) -> Result<(), String> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected events:\n{expected}\nrecorded events:\n{actual}\nstatus output:\n{}",
+            run.out
+        ))
+    }
+}
+
 /// A host as the harness made it, the queue empty as the quiet site has it,
 /// the stub program and no store.
 fn world(name: &str) -> World {
@@ -112,11 +124,16 @@ fn the_files_are_asked_for_after_the_runs_events_so_they_hold_them() {
     });
     let _st = w.serve_keeping_gh(world);
     let _ = fs::remove_file(w.t().join("calls/analytics"));
-    w.status();
-    assert_eq!(
-        w.calls("analytics"),
-        format!("event 5 awaiting\n{}", mcp_calls(&w))
-    );
+    let r = w.status();
+    let calls = w.calls("analytics");
+    let events = calls
+        .lines()
+        .filter(|line| line.starts_with("event "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    expect_events(&r, &events, "event 5 awaiting").unwrap_or_else(|failure| panic!("{failure}"));
+    let expected = format!("event 5 awaiting\n{}", mcp_calls(&w));
+    assert_eq!(calls, expected, "status output:\n{}", r.out);
 }
 
 #[test]

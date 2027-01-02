@@ -388,7 +388,9 @@ all test programs in one pool, where its version is the `NEXTEST_VERSION` of
 Anywhere else `cargo test` runs them, one program after the other, and a
 `note` line says so; in CI a missing nextest is a failure. The tests that
 failed in the last run on the same build directory run first in a run that
-stops, and each nextest run names its five slowest tests. The shell tests keep
+stops, and each nextest run names every test over 30 seconds, slowest first.
+Past 20 such tests it names the 20 slowest and counts the rest in a
+`note  slow tests: N more over 30 s` line. The shell tests keep
 their scratch in memory, under `/dev/shm`, where the mount, the host and the
 container's ceiling all have 24 GiB for it (`TEHAS_VERIFY_MEMORY_GB`), and
 beside the build elsewhere. `TEHAS_VERIFY_MEMORY` names another mount, or none
@@ -641,6 +643,12 @@ for a run that must say what another host would have done. A host with no
 `prlimit` cannot run the checks: the run says so and stops with 2, as it does
 for a missing cargo, because every task of it would end `126`.
 
+A test file that failed leaves its scratch folder, and the run prints
+`test.sh: kept until the next run:` with the path of each: what the test wrote
+can be read there. The next run under the same `TMPDIR` removes them. With
+`TEHAS_TEST_KEEP=0` they go at once; `scripts/verify.sh` sets that, for its
+scratch goes when it ends.
+
 Each task is stopped after `TEHAS_TEST_FILE_TIMEOUT` seconds and counts as a
 failure, named with `timed out`. A file that hangs therefore costs the timeout
 and nothing more, and the run still prints its block. Without the setting the
@@ -758,7 +766,9 @@ failed and whether the shell scripts were among them. Exit 0 when every check
 passed, 1 when one failed, 2 when nothing could
 be checked. `scripts/verify.sh` prints what a step wrote only for a step that
 failed, so a run that ends with checks not run shows them in the gate only when
-something else failed too.
+something else failed too. Of a green run it prints one line more, `note  the
+shell tests that passed, with their cases:`, and behind it each test file with
+the number of its cases, so the log of a check says by name what ran.
 
 `scripts/check-bash-lines.sh` is the ceiling on the factory's bash: the lines
 of `bin/`, `lib/*.sh` and `libexec/` whose first line names bash may not grow

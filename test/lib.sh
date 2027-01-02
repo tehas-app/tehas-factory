@@ -104,16 +104,16 @@
 # fails with 97, and the case it ran in fails. A case that wants the real
 # program jails its run (t_unstub, T_PLANT).
 #
-# Everything lives under $T, a scratch directory removed on exit. HOME and
-# TEHAS_HOME point into it, so a test cannot touch the real ones. So does the
-# TMPDIR of a run, $T/tmp: a snippet's temporary files are its own, not in the
-# /tmp that every test file and every gate on the host share. On a factory
-# host env.sh exports the settings of tehas_load and GH_TOKEN, and
+# Everything lives under $T, a scratch directory. A green file removes it; a red
+# one leaves it and names it, in /tmp until somebody takes it away when the file
+# was run by itself. HOME and TEHAS_HOME point into it, so a test cannot touch the
+# real ones. So does the TMPDIR of a run, $T/tmp: a snippet's temporary files are
+# its own, not in the /tmp that every test file and every gate on the host share.
+# On a factory host env.sh exports the settings of tehas_load and GH_TOKEN, and
 # scripts/test.sh runs a test file with the caller's environment, so they are
-# dropped here: what reaches a test file is what the file itself sets. The
-# runner's own knobs (TEHAS_TEST_*, T_STORE_*, T_ATTACH_BIN, T_XTASK_BIN and the
-# rest of its T_*_BIN) stay, because scripts/test.sh names them and gives them
-# to the file.
+# dropped here: what reaches a test file is what the file itself sets. The runner's
+# own knobs (TEHAS_TEST_*, T_STORE_*, T_ATTACH_BIN, T_XTASK_BIN and the rest of its
+# T_*_BIN) stay, because scripts/test.sh names them and gives them to the file.
 set -uo pipefail
 # The two families tehas_load clears, the PI_RUKAS_* family it
 # leaves alone, and the names outside them all.
@@ -136,7 +136,7 @@ T_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # The workspace's target directory, the one scripts/test.sh builds into.
 T_TARGET=${CARGO_TARGET_DIR:-$T_ROOT/console/target}
 T=$(mktemp -d "${TMPDIR:-/tmp}/tehas-test.XXXXXX")
-trap 'rm -rf "$T"' EXIT
+trap 'if [ $? != 0 ] && [ "${TEHAS_TEST_KEEP:-1}" != 0 ]; then echo "$(basename "$0"): its folder stays: $T" >&2; else rm -rf "$T"; fi' EXIT
 mkdir -p "$T/bin" "$T/calls" "$T/home" "$T/deny" "$T/tmp"
 # tehas_load asks the console, and a test's tree has none beside lib/config.sh:
 # every load of a test goes to the one of this run, which a test can stub apart

@@ -575,13 +575,13 @@ jobs:
           # reach the proofs from the manifest; list takes its own -Z.
           cargo kani "${args[@]}" list -Z stubbing --format json
           # One line for each run of cargo kani: how many proofs it checks at
-          # once, and their names.
+          # once, the minutes one of them may take, and their names.
           names=$(cargo run --quiet --locked -p tehas-xtask -- kani-shard kani-list.json "$SHARD" "$SHARDS")
           printf 'shard %s of %s, a line for each run:\n%s\n' "$SHARD" "$SHARDS" "$names"
           mapfile -t runs <<<"$names"
           pids=() outs=() ended=0
           for n in "${!runs[@]}"; do
-            read -r jobs names <<<"${runs[n]}"
+            read -r jobs minutes names <<<"${runs[n]}"
             filters=()
             for name in $names; do filters+=(--harness "$name"); done
             outs+=("$RUNNER_TEMP/kani-run-$n")
@@ -592,7 +592,7 @@ jobs:
             # -j needs terse output.
             (
               set -o pipefail
-              cargo kani "${args[@]}" --exact "${filters[@]}" -j "$jobs" --output-format=terse --target-dir "$dir" |
+              cargo kani "${args[@]}" --exact "${filters[@]}" -j "$jobs" -Z unstable-options --harness-timeout "${minutes}m" --output-format=terse --target-dir "$dir" |
                 tee "${outs[n]}" | sed -u "s/^/run $n: /"
             ) &
             pids+=("$!")

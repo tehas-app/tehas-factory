@@ -48,6 +48,18 @@ const ANALYTICS: &str = r####"[ "$1" != sessions ] || { mkdir -p "$3" && chmod 7
 /// The label of an issue in line.
 const READY: &str = "tehas:ready";
 
+/// Compare the event lines, and keep the run's output when they differ.
+fn expect_events(run: &Run, actual: &str, expected: &str) -> Result<(), String> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected events:\n{expected}\nrecorded events:\n{actual}\nstatus output:\n{}",
+            run.out
+        ))
+    }
+}
+
 /// A law's fault arming: the wrapper from the plain fake to the faulty one.
 type EvFault = dyn Fn(Faulty<FakeSite>) -> Faulty<FakeSite>;
 
@@ -253,7 +265,8 @@ fn an_issue_that_is_newly_awaiting_or_newly_stopped_is_recorded_once_at_the_time
     e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
     let r = newly(&e);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(e.events_sorted(), "event 3 awaiting\nevent 6 stopped");
+    expect_events(&r, &e.events_sorted(), "event 3 awaiting\nevent 6 stopped")
+        .unwrap_or_else(|failure| panic!("{failure}"));
     assert_eq!(r.out, "");
 }
 
@@ -272,11 +285,21 @@ fn a_merge_is_recorded_at_the_time_the_issue_was_closed_the_first_time_it_is_com
     e.w.status();
     // Closed after the run before, within the hour each read goes back.
     e.done(&[e.merged(20, 600)]);
-    e.again();
-    assert_eq!(e.events(), format!("event 20 merged --at {}", e.at(600)));
+    let r = e.again();
+    expect_events(
+        &r,
+        &e.events(),
+        &format!("event 20 merged --at {}", e.at(600)),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
     e.done(&[e.merged(21, 60), e.merged(20, 600)]);
-    e.again();
-    assert_eq!(e.events(), format!("event 21 merged --at {}", e.at(60)));
+    let r = e.again();
+    expect_events(
+        &r,
+        &e.events(),
+        &format!("event 21 merged --at {}", e.at(60)),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 #[test]
@@ -284,8 +307,13 @@ fn a_first_run_records_the_merges_of_the_last_ten_days_with_their_times_and_none
     let e = Ev::new("ten-days");
     e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
     e.done(&[e.merged(20, 3600), e.merged(19, 11 * 86400)]);
-    e.w.status();
-    assert_eq!(e.events(), format!("event 20 merged --at {}", e.at(3600)));
+    let r = e.w.status();
+    expect_events(
+        &r,
+        &e.events(),
+        &format!("event 20 merged --at {}", e.at(3600)),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 #[test]
@@ -307,15 +335,17 @@ fn an_issue_of_the_snapshot_before_that_is_closed_and_not_merged_is_recorded_as_
         e.closed(9, "tehas:ready", 30),
         common::closed(6, &e.ago(60), r#"{"merged":true}"#, "needs-human-attention"),
     ]);
-    e.again();
-    assert_eq!(
-        e.events_sorted(),
-        format!(
+    let r = e.again();
+    expect_events(
+        &r,
+        &e.events_sorted(),
+        &format!(
             "event 3 closed --at {}\nevent 6 merged --at {}",
             e.at(120),
             e.at(60)
-        )
-    );
+        ),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
     e.again();
     assert_eq!(e.events(), "");
 }
@@ -344,15 +374,17 @@ fn an_issue_that_was_awaiting_a_merge_and_is_closed_not_yet_completed_is_not_rec
     e.again();
     assert_eq!(e.events(), "");
     e.done(&[e.merged(5, 60), e.merged(6, 60)]);
-    e.again();
-    assert_eq!(
-        e.events_sorted(),
-        format!(
+    let r = e.again();
+    expect_events(
+        &r,
+        &e.events_sorted(),
+        &format!(
             "event 5 merged --at {}\nevent 6 merged --at {}",
             e.at(60),
             e.at(60)
-        )
-    );
+        ),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 #[test]
@@ -365,15 +397,17 @@ fn a_first_run_records_the_closed_issues_it_is_shown_with_their_times() {
         e.closed(1, "tehas:ready", 60),
         e.closed(4, "tehas:ready", 11 * 86400),
     ]);
-    e.w.status();
-    assert_eq!(
-        e.events(),
-        format!(
+    let r = e.w.status();
+    expect_events(
+        &r,
+        &e.events(),
+        &format!(
             "event 1 closed --at {}\nevent 3 closed --at {}",
             e.at(60),
             e.at(120)
-        )
-    );
+        ),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 #[test]
@@ -470,8 +504,40 @@ fn a_closed_read_that_failed_keeps_the_lists_and_its_closed_event_is_recorded_on
     assert_eq!(e.events(), "");
     // The next run's closed read must succeed, so the case lifts the fault.
     e.set_fault(None::<fn(Faulty<FakeSite>) -> Faulty<FakeSite>>);
-    e.again();
-    assert_eq!(e.events(), format!("event 3 closed --at {}", e.at(120)));
+    let r = e.again();
+    expect_events(
+        &r,
+        &e.events(),
+        &format!("event 3 closed --at {}", e.at(120)),
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+#[test]
+fn a_failed_closed_read_is_named_when_an_expected_event_is_missing() {
+    let e = Ev::new("event-failure");
+    e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
+    e.w.status();
+    e.open(&[]);
+    e.done(&[e.closed(3, READY, 120)]);
+    e.set_fault(Some(
+        |f: tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>| {
+            f.on(
+                Op::Tickets(TicketsOp::ClosedSince),
+                Fault::Server { applied: false },
+            )
+        },
+    ));
+    let r = e.again();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let expected = format!("event 3 closed --at {}", e.at(120));
+    let failure = expect_events(&r, &e.events(), &expected).unwrap_err();
+    has(&failure, "the issues closed since");
+    has(&failure, "its part of the snapshot is stale");
+
+    e.set_fault(None::<fn(Faulty<FakeSite>) -> Faulty<FakeSite>>);
+    let r = e.again();
+    expect_events(&r, &e.events(), &expected).unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 #[test]
@@ -500,9 +566,19 @@ fn when_the_database_takes_no_event_the_others_are_kept_for_a_later_run() {
     assert_eq!(r.rc, 0, "{}", r.out);
     let calls = e.events();
     let kept = calls.lines().filter(|l| l.ends_with(" --keep")).count();
-    assert_eq!((calls.lines().count(), kept), (11, 10), "{calls}");
+    assert_eq!(
+        (calls.lines().count(), kept),
+        (11, 10),
+        "{calls}\nstatus output:\n{}",
+        r.out
+    );
     for n in 20..30 {
-        has(&calls, &format!("event {n} merged --at "));
+        let expected = format!("event {n} merged --at ");
+        assert!(
+            calls.contains(&expected),
+            "expected line containing {expected:?}\nrecorded events:\n{calls}\nstatus output:\n{}",
+            r.out
+        );
     }
     assert!(!r.out.contains("may be lost"), "{}", r.out);
 }

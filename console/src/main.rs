@@ -1124,8 +1124,14 @@ mod wiring {
     ) -> Result<std::sync::Arc<dyn tehas_ports::Site + Send + Sync>, String> {
         let socket = tehas_adapter_api::sockets::Socket::parse(socket)
             .ok_or_else(|| format!("no child socket named {socket}"))?;
-        let child = tehas_adapter_api::child::Child::start(program, socket, project, as_user)
-            .map_err(|down| down.why)?;
+        let child = tehas_adapter_api::child::Child::start(
+            program,
+            socket,
+            project,
+            as_user,
+            tehas_core::read_folder::sum_of,
+        )
+        .map_err(|down| down.why)?;
         // The road was chosen by the read that stands this child: its
         // lender, when the App's token rides this project's reads
         // (#5622), and none where they go out as nobody. The read asked

@@ -519,6 +519,16 @@ pub fn cases_in(log: &[u8]) -> Option<u128> {
     found
 }
 
+/// The line that names each test file that passed, with its cases.
+/// scripts/verify.sh prints it, for its log keeps no step's own output.
+pub fn passed(files: &[(String, u128)]) -> String {
+    let named: Vec<String> = files
+        .iter()
+        .map(|(name, cases)| format!("{} ({cases})", clean(name)))
+        .collect();
+    format!("test.sh: passed: {}", named.join(", "))
+}
+
 /// The text after the first `FAIL: ` that starts a line, trimmed as `read -r`
 /// trims it; none when there is no such line or it is empty.
 pub fn first_fail(log: &[u8]) -> Option<String> {
@@ -723,6 +733,32 @@ fn env(name: &str) -> Option<String> {
 struct Root {
     dir: PathBuf,
     _lock: File,
+}
+
+impl Root {
+    /// Ends the root but for the folders that red test files left in it
+    /// (`test/lib.sh` names them `tehas-test.*`), and gives those. The lock
+    /// stays beside them and is free once this process ends, so the next run
+    /// under the same TMPDIR removes the root with them.
+    fn keep_red(self) -> Vec<PathBuf> {
+        let mut kept = Vec::new();
+        for e in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            let folder = e.file_type().is_ok_and(|t| t.is_dir());
+            if folder && name.as_bytes().starts_with(b"tehas-test.") {
+                kept.push(e.path());
+            } else if folder {
+                let _ = fs::remove_dir_all(e.path());
+            } else if name != "lock" {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+        if !kept.is_empty() {
+            kept.sort();
+            std::mem::forget(self);
+        }
+        kept
+    }
 }
 
 impl Drop for Root {
@@ -1186,6 +1222,7 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
 
     let mut cases: u128 = 0;
     let mut slow: Vec<(u128, String)> = Vec::new();
+    let mut good: Vec<(String, u128)> = Vec::new();
     let mut bad: Vec<Bad> = Vec::new();
     let mut bad_keys: Vec<PathBuf> = Vec::new();
     for t in &tests {
@@ -1194,13 +1231,13 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         // A file whose output is gone is a failure even when its status says
         // it passed: the run cannot show what the check said.
         let log = fs::read(with_suffix(&key, ".log"));
-        let mut counted = false;
+        let mut counted = None;
         match &log {
             Ok(log) => {
                 put(log);
                 if let Some(n) = cases_in(log) {
                     cases = cases.saturating_add(n);
-                    counted = true;
+                    counted = Some(n);
                 }
             }
             Err(_) => putln(&format!("{}: its output could not be read", clean(&name))),
@@ -1210,13 +1247,15 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         }
         let rc_path = with_suffix(&key, ".rc");
         let rc = rc_path.is_file().then(|| value(&rc_path));
-        if let Some(why) = judge(log.is_ok(), counted, rc, &limit.of(&name)) {
+        if let Some(why) = judge(log.is_ok(), counted.is_some(), rc, &limit.of(&name)) {
             bad.push(Bad {
                 name,
                 why,
                 first: None,
             });
             bad_keys.push(key);
+        } else if let Some(n) = counted {
+            good.push((name, n));
         }
     }
 
@@ -1231,6 +1270,9 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         putln("test.sh: the slowest files:");
         for line in slowest(&slow, slowest_of) {
             putln(&line);
+        }
+        if !good.is_empty() {
+            putln(&passed(&good));
         }
     }
 
@@ -1301,11 +1343,21 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
             first: None,
         });
     }
+    // Before the block, which is the last thing a run prints.
+    if bad.is_empty() || env("TEHAS_TEST_KEEP").as_deref() == Some("0") {
+        drop(run_root);
+    } else {
+        for folder in run_root.keep_red() {
+            putln(&format!(
+                "test.sh: kept until the next run: {}",
+                clean(&folder.to_string_lossy())
+            ));
+        }
+    }
     let lines = block(lint_failed, &bad, &skipped);
     if !lines.is_empty() {
         putln(&lines.join("\n"));
     }
-    drop(run_root);
     u8::from(lint_failed || !bad.is_empty())
 }
 

@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+/// How Kani says that it ended a proof at `--harness-timeout`.
+const TIMED_OUT: &str = "CBMC timed out.";
+
 /// Holds the output of a run to `want`, the proofs it was to run, each as often
 /// as it is there: every one ran and ended SUCCESSFUL, and no other ran.
 /// `Err` has a line for each that did not.
@@ -12,6 +15,7 @@ pub fn held(want: &[String], out: &str) -> Result<(), String> {
         *ran.entry(name).or_default() += 1;
         match end {
             Some("SUCCESSFUL") => {}
+            Some(TIMED_OUT) => wrong.push(format!("{name} did not end within its limit")),
             Some(end) => wrong.push(format!("{name} ended {end}")),
             None => wrong.push(format!("{name} has no end")),
         }
@@ -52,6 +56,7 @@ fn ends<'a>(out: &'a str, wrong: &mut Vec<String>) -> Vec<(&'a str, Option<&'a s
     let mut proofs: Vec<(&str, Option<&str>)> = Vec::new();
     let mut open: BTreeMap<&str, usize> = BTreeMap::new();
     let mut thread = "";
+    let mut last = None;
     for line in out.lines() {
         let (on, rest) = match line.strip_prefix("Thread ").and_then(|l| l.split_once(':')) {
             Some((n, rest)) if n.parse::<usize>().is_ok() => (n, rest.trim_start()),
@@ -67,8 +72,16 @@ fn ends<'a>(out: &'a str, wrong: &mut Vec<String>) -> Vec<(&'a str, Option<&'a s
             proofs.push((name, None));
         } else if let Some(end) = line.strip_prefix("VERIFICATION:- ") {
             match open.remove(thread) {
-                Some(at) => proofs[at].1 = Some(end),
+                Some(at) => {
+                    proofs[at].1 = Some(end);
+                    last = Some(at);
+                }
                 None => wrong.push(format!("a result has no proof: {end}")),
+            }
+        } else if line.starts_with(TIMED_OUT) {
+            // The line behind the result of a proof that Kani ended.
+            if let Some(at) = last.take() {
+                proofs[at].1 = Some(TIMED_OUT);
             }
         }
     }
@@ -168,6 +181,34 @@ Complete - 3 successfully verified harnesses, 0 failures, 3 total.
             .unwrap()];
         let why = held(&three(), cut).unwrap_err();
         assert!(why.starts_with("b::three has no end\nKani does not say once: "));
+    }
+
+    #[test]
+    fn a_proof_that_kani_ended_at_its_limit_is_named_so() {
+        // As Kani 0.68.0 wrote it, with --harness-timeout 8s.
+        let out = "\
+Thread 0: Checking harness proofs::hangs...
+Thread 1: Checking harness proofs::quick...
+Thread 1:\x20
+VERIFICATION RESULT:
+ ** 0 of 1 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.0298113s
+
+Thread 0:\x20
+CBMC failed
+VERIFICATION:- FAILED
+CBMC timed out. You may want to rerun your proof with a larger timeout or use stubbing to reduce the size of the code the verifier reasons about.
+
+Manual Harness Summary:
+Verification failed for - proofs::hangs
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+";
+        let why = held(&want(&["proofs::hangs", "proofs::quick"]), out).unwrap_err();
+        let first = "proofs::hangs did not end within its limit\n";
+        assert!(why.starts_with(first), "{why}");
+        assert!(!why.contains("proofs::quick"), "{why}");
     }
 
     #[test]

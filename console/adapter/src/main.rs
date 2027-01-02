@@ -281,13 +281,18 @@ struct Bound {
 fn bind_folders(dir: &Path, projects: &[RepoName], socket: Socket) -> std::io::Result<Vec<Bound>> {
     let mut bound = Vec::new();
     for project in projects {
-        let rel =
-            tehas_adapter_api::child::socket_folder_for(dir, project, socket).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("{} is too deep a base for a socket", dir.display()),
-                )
-            })?;
+        let rel = tehas_adapter_api::child::socket_folder_for(
+            dir,
+            project,
+            socket,
+            tehas_core::read_folder::sum_of,
+        )
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} is too deep a base for a socket", dir.display()),
+            )
+        })?;
         let folder = dir.join(rel);
         std::fs::DirBuilder::new()
             .mode(0o700)

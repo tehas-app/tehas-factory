@@ -24,6 +24,12 @@
 //!     metadata` on the tree as it stands, plus the list in `RUNS` below.
 //!   - This crate's tests as well, for a crate that has a proof in the list of
 //!     the Kani proofs (`kani::FILE`): they hold its sources to that list.
+//!   - tehas-lean's tests as well, for .pi/work.json and for a path in a
+//!     `tests` folder of a crate that `verify.testDirs` there does not name, or
+//!     names and is gone: a law in them holds the two together.
+//!   - This crate's tests as well, for a file of Rust: three of them read each
+//!     such file of the workspace, whatever crate it is in (tests/git_starts.rs,
+//!     git_tests.rs, product_code.rs).
 //!   - cargo instead of crates when the path is in console/core/, is a manifest
 //!     or the lock, is in no crate, or cargo cannot say what the crates are.
 //!   - Every shell test file as well, for a path whose crate reaches `SETTINGS`
@@ -69,10 +75,16 @@
 //!     The gate's own files still ask for the full gate.
 //!
 //! When unsure it asks for more, never less. A test that reaches a file by a
-//! name built at run time is missed here; the plain gate still has it, which
-//! a batch's pull request, a push to a gated branch and the release gate run
-//! (.github/workflows/verify.yml, release-gate.yml). An ordinary pull request
-//! runs --changed and the lean driver --light, and neither has it.
+//! name built at run time is missed here. So are these, which read many files
+//! of the tree: of a change in another crate, the law in tehas-core that each
+//! setting the sources read is ruled (settings/unruled.rs); of one in
+//! analytics or plugin-host, the one clock (console/tests/time.rs); of a shell
+//! file, git_starts.rs, unruled.rs and console/tests/store_paths.rs; and of any
+//! file that does not bring the console's tests, console/tests/repo_name.rs.
+//! The light selection misses this crate's three too. The plain gate has them
+//! all. A batch's pull request, a push to a gated branch and the release gate
+//! run it (.github/workflows/verify.yml, release-gate.yml). An ordinary pull
+//! request runs --changed and the lean driver --light.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -95,6 +107,9 @@ pub const RUNS: &[(&str, &str)] = &[
     ("tehas-dispatch", "console"),
     ("tehas-dispatch", "tehas-cycle"),
 ];
+
+/// The settings of the lean driver, which name the `tests` folders.
+const LEAN_SETTINGS: &str = ".pi/work.json";
 
 /// The crate of the settings every shell test loads, through the console
 /// beside it (test/lib.sh). A path in it, or in a crate it reaches, is a change
@@ -196,6 +211,30 @@ fn has_a_proof(root: &Path, p: &str) -> bool {
         list.lines()
             .any(|l| l.split_once('/').is_some_and(|(first, _)| first == krate))
     })
+}
+
+/// Whether the path `p` is for the law that holds `verify.testDirs` of the lean
+/// settings to the `tests` folders of the crates: the settings themselves, or a
+/// path in such a folder that they do not name, or that is gone and named.
+/// Settings that do not read ask for it too.
+fn has_a_tests_folder_to_name(root: &Path, p: &str) -> bool {
+    if p == LEAN_SETTINGS {
+        return true;
+    }
+    let Some(rest) = p.strip_prefix("console/") else {
+        return false;
+    };
+    let folder = match rest.split('/').collect::<Vec<_>>()[..] {
+        ["tests", _, ..] => "console/tests".to_string(),
+        [krate, "tests", _, ..] => format!("console/{krate}/tests"),
+        _ => return false,
+    };
+    let text = fs::read_to_string(root.join(LEAN_SETTINGS)).unwrap_or_default();
+    let named = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| {
+        let dirs = v["verify"]["testDirs"].as_array();
+        dirs.is_some_and(|dirs| dirs.iter().any(|d| *d == *folder))
+    });
+    named != root.join(&folder).is_dir()
 }
 
 fn want(crates: &Crates, wanted: &mut BTreeSet<String>, name: &str) {
@@ -446,6 +485,9 @@ pub fn select(
         if is_gate(p) {
             return full(format!("{p} is part of the gate itself"));
         }
+        if has_a_tests_folder_to_name(root, p) {
+            wanted.insert("tehas-lean".to_string());
+        }
         if p.starts_with("test/") && (p.ends_with("_test.sh") || p.ends_with("_test.mjs")) {
             if root.join(p).is_file() {
                 picked.insert(p.to_string());
@@ -475,7 +517,9 @@ pub fn select(
                             every_shell_test = true;
                         }
                         want(c, &mut wanted, name);
-                        if has_a_proof(root, p) {
+                        // Its laws read every file of Rust.
+                        let law = p.ends_with(".rs") && c.at.contains_key("console/xtask");
+                        if law || has_a_proof(root, p) {
                             want(c, &mut wanted, "tehas-xtask");
                         }
                     }

@@ -56,7 +56,9 @@ case "$1" in
     [ ! -e "$T/on.empty" ] || exit 0
     [ ! -e "$T/on.zero" ] || { echo "     Summary [   0.000s] 0 tests run: 0 passed, 0 skipped"; exit 0; }
     echo "    Starting 3 tests across 2 binaries (4 tests skipped)"
-    echo "        PASS [   7.250s] crate-a tests::slowest"
+    echo "        PASS [  45.000s] crate-a tests::slowest"
+    echo "        PASS [  29.990s] crate-a tests::under"
+    [ ! -e "$T/on.many" ] || for i in $(seq 31 55); do echo "        PASS [  $i.000s] crate-c tests::t$i"; done
     echo "        PASS [   0.010s] crate-a tests::quick"
     if [ -e "$T/on.bad" ]; then
       echo "        FAIL [   0.004s] crate-b tests::bad"
@@ -158,26 +160,61 @@ exec 2>&3 3>&-
 for _ in $(seq 50); do [ "$(running)" = 0 ] && break; sleep 0.1; done
 t_eq "$(running)" 0
 
+# A gate whose whole group gets TERM while a test hangs. <what cat does for the log of the tests> [<name=value of its environment>...]
+hung='== cargo: so far, ended by a signal'$'\n''        SLOW [> 60.000s] crate-a tests::hung'
+ended_by_term() {
+  rm -rf "${T:?}/logs" "${T:?}/tmp" "${T:?}/cat1" "${T:?}/gap" "${T:?}/gap.hit" && mkdir -p "$T/tmp"
+  t_stub cat "case \$1 in */cargo) $1 ;; esac; exec /usr/bin/cat \"\$@\""
+  shift
+  env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" "$@" setsid bash -c "$gate" >/dev/null 2>"$T/gate.err" &
+  for _ in $(seq 600); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done
+  grep -rqs "tests::hung" "$T/tmp" || t_bad "the gate wrote no line of its tests within 60 s"
+  [ $# = 0 ] || { touch "$T/gap" && for _ in $(seq 500); do [ -e "$T/gap.hit" ] && break; sleep 0.02; done; }
+  kill -TERM -- "-$!"
+  for _ in $(seq 300); do grep -qs "tests::hung" "$T"/logs/*.log && break; sleep 0.1; done
+  wait "$!"
+  rm -f "$T/bin/cat"
+}
+
 t_case "a gate ended by TERM keeps its log, with what the tests still running wrote, though its second writing fails"
-fresh && touch "$T/on.slow" && rm -rf "$T/logs" "$T/tmp" && mkdir -p "$T/tmp"
-t_stub cat "case \$1 in */cargo) mkdir '$T/cat1' || exit 1 ;; esac; exec /usr/bin/cat \"\$@\"" # the second time as on a full disk
-env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" setsid bash -c "$gate" >/dev/null 2>&1 &
-for _ in $(seq 600); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done; grep -rqs "tests::hung" "$T/tmp" || t_bad "the gate wrote no line of its tests within 60 s"
-kill -TERM -- "-$!"
-for _ in $(seq 300); do grep -qs "tests::hung" "$T"/logs/*.log && break; sleep 0.1; done
-wait "$!"
-rm -f "$T/bin/cat"
-t_contains "$(cat "$T"/logs/*.log 2>&1)" "== cargo: so far, ended by a signal"$'\n'"        SLOW [> 60.000s] crate-a tests::hung"
+fresh && touch "$T/on.slow"
+ended_by_term "mkdir '$T/cat1' || exit 1" # the second time as on a full disk
+t_contains "$(cat "$T"/logs/*.log "$T/gate.err" 2>&1)" "$hung"
+
+t_case "a second writing of the log with nothing in it takes no earlier log's place"
+fresh && touch "$T/on.slow"
+# Behind the first writing the folder of the gate's own is out of the way, as if somebody had taken it.
+ended_by_term "/usr/bin/cat \"\$1\"; mv \"\${1%/*}\" '$T/taken'; exit 0"
+t_eq "$([ -e "$T/taken" ] && echo taken)" taken
+t_contains "$(cat "$T"/logs/*.log "$T/gate.err" 2>&1)" "$hung"
+rm -rf "${T:?}/taken"
+
+t_case "a child that the signal finds before bash took the gate's traps from it cleans nothing up"
+cc -shared -fPIC -o "$T/gap.so" "$T_ROOT/test/gap.c" -ldl || t_bad "cc made no gap.so"
+fresh && touch "$T/on.slow" "$T/on.late"
+ended_by_term ":" GAP="$T/gap" GAP_HIT="$T/gap.hit" LD_PRELOAD="$T/gap.so"
+t_eq "$([ -e "$T/gap.hit" ] && echo hit)" hit
+t_contains "$(cat "$T"/logs/*.log "$T/gate.err" 2>&1)" "$hung"
+t_eq "$(find "$T/tmp" -mindepth 1 -maxdepth 1 ! -name tehas-verify | wc -l)" 0 # the gate itself left nothing behind
 
 t_case "nextest runs the tests, with the count, the slowest, a law not run and the documentation tests"
 fresh && touch "$T/on.notrun"
 ends 0 "$gate"
 t_contains "$t_out" "ok    the workspace's tests (3 passed, 4 ignored, 2 test binaries)"
 t_lacks "$t_out" "unbound variable"
-t_contains "$t_out" "note  slow test: 7.250 s crate-a tests::slowest"
+t_contains "$t_out" "note  slow test: 45.000 s crate-a tests::slowest"
+t_lacks "$t_out" "tests::under"
+t_lacks "$t_out" "more over 30 s"
 t_contains "$t_out" "skip  a_law (no manager; no place)"
 t_contains "$t_out" "ok    the documentation tests"
 t_contains "$(cat "$T/ran")" "--no-fail-fast"
+
+t_case "the gate names the 20 slowest tests over 30 s, slowest first, and counts the rest"
+fresh && touch "$T/on.many"
+ends 0 "$gate"
+t_eq "$(grep -c '^note  slow test: ' <<<"$t_out")" 20
+t_eq "$(grep -m 1 '^note  slow test: ' <<<"$t_out")" "note  slow test: 55.000 s crate-c tests::t55"
+t_contains "$t_out" "note  slow tests: 6 more over 30 s"
 
 t_case "a failing nextest run prints the words of the failure before its step line"
 fresh && touch "$T/on.bad"

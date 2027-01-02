@@ -19,11 +19,36 @@ const STEPS: [usize; 3] = [8, 6, 4];
 /// The memory, in GiB, that is left over beside the largest proofs.
 const SPARE: u64 = 20;
 
+/// The minutes one proof of a run may take before Kani ends it, so that one
+/// that hangs is red by its name long before the limit of the whole job. Six
+/// release gates of 30 December to 1 January took at most 40 for one of the
+/// largest, 11 for another heavy one and 3 for any else.
+const LONGEST: u64 = 90;
+const LONG: u64 = 30;
+const SHORT: u64 = 10;
+
 /// One run of `cargo kani`: its proofs, and how many it checks at once.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Run {
     pub jobs: usize,
     pub names: Vec<String>,
+}
+
+impl Run {
+    /// The minutes that each of its proofs may take. Kani has one limit for a
+    /// run, so the longest of its proofs says it.
+    pub fn minutes(&self) -> u64 {
+        let of = |name: &String| {
+            if LARGEST.contains(&name.as_str()) {
+                LONGEST
+            } else if super::HEAVY.iter().any(|h| name.starts_with(h)) {
+                LONG
+            } else {
+                SHORT
+            }
+        };
+        self.names.iter().map(of).max().unwrap_or(SHORT)
+    }
 }
 
 /// The runs of the shard `names` on a machine with `free` GiB of memory left:
@@ -128,6 +153,18 @@ mod tests {
     }
 
     #[test]
+    fn a_proof_gets_the_minutes_of_its_run() {
+        let minutes = |names: Vec<String>| Run { jobs: 4, names }.minutes();
+        assert_eq!(minutes(names(&["a::one", "slice::proofs::two"])), 10);
+        let heavy = "proofs::harnesses::k4_person_site";
+        assert_eq!(minutes(names(&["a::one", heavy])), 30);
+        let both: Vec<u64> = plan(five(), 400).iter().map(Run::minutes).collect();
+        assert_eq!(both, [90, 30]);
+        // All in one run, where the memory is short.
+        assert_eq!(plan(five(), 0)[0].minutes(), 90);
+    }
+
+    #[test]
     fn as_many_outputs_as_runs_are_read() {
         assert_eq!(given(five(), 1), Ok(vec![five()]));
         let two: Vec<_> = plan(five(), 400).into_iter().map(|r| r.names).collect();
@@ -166,7 +203,7 @@ mod tests {
     const CARGO: &str = r#"#!/usr/bin/env bash
 case " $* " in
 *' list '*) exit 0 ;;
-*' kani-shard '*) [ "$FAILS" != shard ] || exit 65; printf '4 a::one a::two\n6 b::three\n' ;;
+*' kani-shard '*) [ "$FAILS" != shard ] || exit 65; printf '4 90 a::one a::two\n6 10 b::three\n' ;;
 *' kani-ran '*) shift "$(($# - 2))"; cat "$1" >"$SEEN/out1"; cat "$2" >"$SEEN/out2"
   [ "$FAILS" != ran ] || exit 65 ;;
 *' --exact '*)
@@ -223,6 +260,11 @@ esac
             "{one}"
         );
         assert!(two.contains("--harness b::three -j 6 "), "{two}");
+        // Each proof has the limit of its run, in minutes.
+        for (said, limit) in [(&one, "90m"), (&two, "10m")] {
+            let limit = format!(" -Z unstable-options --harness-timeout {limit} ");
+            assert!(said.contains(&limit), "{said}");
+        }
         assert_eq!(read(&seen, "out1"), "Complete - run 1\n");
         assert_eq!(read(&seen, "out2"), "Complete - run 2\n");
         // They do not build in one folder.

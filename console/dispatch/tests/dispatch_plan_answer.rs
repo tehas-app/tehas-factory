@@ -709,6 +709,44 @@ fn a_ticked_option_goes_to_the_session_as_the_next_message() {
     no_pinned_tool_ran(&w);
 }
 
+/// `question-answered --by` leaves an open session on its question, and no
+/// program of the factory asks that of a planning question. The other two are
+/// written by hand: no verb of the store makes them.
+#[test]
+fn a_session_whose_question_is_not_on_record_waits_and_no_answer_is_read() {
+    let by_hand = |w: &World, sql: &str| {
+        let db = tehas_core::home::Home::new(&w.home)
+            .state_dir()
+            .join("tehas.db");
+        let rows = rusqlite::Connection::open(db).unwrap().execute(sql, []);
+        assert_eq!(rows.unwrap(), 1, "one question is on record: {sql}");
+    };
+    for what in ["gone", "withdrawn", "answered"] {
+        for says in ["2", "In my own words.", "3"] {
+            let (w, served, site) = planning("plan-unknown", &asked(1, "", &[says]));
+            match what {
+                "gone" => by_hand(&w, "DELETE FROM questions"),
+                "withdrawn" => by_hand(&w, "UPDATE questions SET withdrawn_at = posted_at"),
+                _ => {
+                    let args = ["question-answered", "7", "--id", "4001", "--by", "bob"];
+                    w.store_must(&args, None, None);
+                }
+            }
+            let r = w.poll();
+            drop(served);
+            let case = format!("{what}, {says}: {}", r.out);
+            assert_eq!(r.rc, 0, "{case}");
+            assert_eq!(w.plan_calls(), "", "a turn ran: {case}");
+            assert_eq!(w.rec_open(), "open", "{case}");
+            assert_eq!(said_of(&site, 7).len(), 0, "{case}");
+            has(
+                &r.out,
+                "the question its planning session waits on is not on record",
+            );
+        }
+    }
+}
+
 #[test]
 fn the_way_out_ends_the_session_labels_off_record_gone_one_comment() {
     let (w, served, site) = planning("plan-answer", &asked(1, "", &["end"]));

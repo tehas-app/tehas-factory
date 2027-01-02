@@ -7,6 +7,8 @@
 //!
 //! kani-shard prints a line for each run of `cargo kani` that checks the shard
 //! (`runs`): two beside each other where the machine has the memory, else one.
+//! The line has how many proofs the run checks at once, the minutes that one
+//! of them may take, and their names.
 //!
 //! kani-ran: whether the runs of that shard checked what they were given. It
 //! reads what each `cargo kani` wrote (`ran`): each proof of the shard ran, once,

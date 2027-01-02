@@ -439,16 +439,67 @@ fn a_crate_with_a_kani_proof_selects_the_tests_that_hold_the_list_of_them() {
   {"name": "attach","#,
     );
     let pick = |p: &str| t.pick_with(&[p], Some(&more));
-    assert_eq!(pick("console/attach/src/zip.rs"), "crate attach");
+    // Not a file of Rust, which selects them anyway.
+    assert_eq!(pick("console/attach/src/zip.bin"), "crate attach");
     t.file(
         crate::kani::FILE,
         "# console/mcp/ in words is none.\nattach/src/zip.rs zip::proofs::one\n",
     );
     assert_eq!(
-        pick("console/attach/src/zip.rs"),
+        pick("console/attach/src/zip.bin"),
         "crate attach\ncrate tehas-xtask"
     );
-    assert_eq!(pick("console/mcp/src/a.rs"), "crate tehas-mcp");
+    assert_eq!(pick("console/mcp/src/a.bin"), "crate tehas-mcp");
+}
+
+/// The law on the folders is in tehas-lean, which no manifest ties to the crate
+/// that gets one.
+#[test]
+fn a_tests_folder_the_lean_settings_do_not_hold_selects_their_law() {
+    let t = Tree::new();
+    let first = "console/mcp/tests/first.rs";
+    // Else a change to the settings asks for the whole gate.
+    t.fake("a_test.sh", "reads .pi/work.json");
+    let lean = |p: &str| {
+        let both = [false, true].map(|light| {
+            let said = t.run(&[p], light, Some(WORKSPACE));
+            said.lines().any(|l| l == "crate tehas-lean")
+        });
+        assert_eq!(both[0], both[1], "{p}: {both:?}");
+        both[0]
+    };
+    let settings = |dirs: &str| {
+        let text = format!(r#"{{"verify": {{"testDirs": [{dirs}]}}}}"#);
+        t.file(".pi/work.json", &text);
+    };
+    settings(r#""console/tests""#);
+    t.file("console/tests/a.rs", "").file(first, "");
+    assert!(lean(first), "a folder that is not named");
+    assert!(!lean("console/tests/a.rs"), "named and there");
+    assert!(!lean("console/mcp/src/tests/a.rs"), "no folder of a crate");
+    settings(r#""console/tests", "console/mcp/tests""#);
+    assert!(!lean(first), "named now");
+    fs::remove_dir_all(t.0.join("console/mcp/tests")).unwrap();
+    assert!(lean(first), "named and gone");
+    assert!(lean(".pi/work.json"), "the settings themselves");
+    t.file(first, "").file(".pi/work.json", "no json");
+    assert!(lean(first), "settings that do not read");
+}
+
+#[test]
+fn a_file_of_rust_selects_the_crate_whose_laws_read_them_all() {
+    let t = Tree::new();
+    let more = WORKSPACE.replace(
+        r#"  {"name": "attach","#,
+        r#"  {"name": "tehas-xtask", "manifest_path": "/w/xtask/Cargo.toml", "dependencies": []},
+  {"name": "alone", "manifest_path": "/w/alone/Cargo.toml", "dependencies": []},
+  {"name": "attach","#,
+    );
+    let pick = |p: &str, light| t.run(&[p], light, Some(&more));
+    let all = pick("console/alone/src/lib.rs", false);
+    assert_eq!(all, "crate alone\ncrate tehas-xtask");
+    assert_eq!(pick("console/alone/src/a.txt", false), "crate alone");
+    assert_eq!(pick("console/alone/src/lib.rs", true), "crate alone");
 }
 
 #[test]

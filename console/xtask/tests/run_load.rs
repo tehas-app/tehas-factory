@@ -70,6 +70,13 @@ fn run(
     )
 }
 
+#[test]
+fn a_run_names_each_file_that_passed_on_one_line_with_its_cases() {
+    let (said, _) = run("load-passed", Some("0-15"), "0.00", Some("3"), false);
+    let line = "test.sh: passed: test/a_test.sh (1), test/b_test.sh (1), test/c_test.sh (1)";
+    assert_eq!(said.lines().filter(|l| *l == line).count(), 1, "{said}");
+}
+
 const ONE_BY_ONE: [&str; 6] = ["start", "end", "start", "end", "start", "end"];
 
 #[test]
@@ -94,4 +101,76 @@ fn without_the_machines_list_the_runs_own_share_is_the_threshold() {
 fn a_larger_machine_leaves_the_pool_at_the_runs_own_share() {
     let (out, _) = run("load-pool", Some("0-127"), "0.00", None, false);
     assert!(out.contains(" 8 at a time"), "{out}");
+}
+
+/// Runs a file that is red under the harness, test/lib.sh, and one that is
+/// green, with `keep` as TEHAS_TEST_KEEP: what is said and the folders that
+/// stand in the run's root behind it.
+fn red(d: &TestDir, keep: Option<&str>) -> (String, Vec<std::path::PathBuf>) {
+    for dir in ["bin", "tmp", "repo/test"] {
+        fs::create_dir_all(d.join(dir)).unwrap();
+    }
+    write_exe(d.join("bin/shellcheck"), "#!/bin/sh\n").unwrap();
+    fs::write(d.join("loadavg"), "0.00 0.00 0.00 1/1 1\n").unwrap();
+    let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/lib.sh");
+    fs::copy(lib, d.join("repo/test/lib.sh")).unwrap();
+    for (n, want) in [("a", "2"), ("b", "1")] {
+        let file = format!(
+            ". \"$(dirname \"$0\")/lib.sh\" || exit 1\nt_case one\necho seen >\"$T/what-it-wrote\"\nt_eq 1 {want}\nt_done\n"
+        );
+        fs::write(d.join(format!("repo/test/{n}_test.sh")), file).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    command
+        .args(["test", "--root"])
+        .arg(d.join("repo"))
+        .args(["test/a_test.sh", "test/b_test.sh"])
+        .env("PATH", format!("{}:{path}", d.join("bin").display()))
+        .env("TMPDIR", d.join("tmp"))
+        .env("TEHAS_TEST_LOADAVG", d.join("loadavg"))
+        .env("TEHAS_TEST_JOBS", "2")
+        .env("TEHAS_TEST_SPEED", "1")
+        .env_remove("TEHAS_TEST_KEEP")
+        .env_remove("TEHAS_TEST_FILE_TIMEOUT")
+        .env_remove("TEHAS_TEST_CORES");
+    if let Some(keep) = keep {
+        command.env("TEHAS_TEST_KEEP", keep);
+    }
+    let out = command.output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let mut left = Vec::new();
+    for root in fs::read_dir(d.join("tmp/tehas-tests")).unwrap().flatten() {
+        for e in fs::read_dir(root.path()).unwrap().flatten() {
+            if e.file_name() != "lock" {
+                left.push(e.path());
+            }
+        }
+    }
+    (String::from_utf8(out.stdout).unwrap(), left)
+}
+
+#[test]
+fn the_folder_of_a_red_file_alone_stays_until_the_next_run_and_is_named() {
+    let d = TestDir::new("run-kept");
+    let (said, left) = red(&d, None);
+    let [folder] = &left[..] else {
+        panic!("{left:?}\n{said}");
+    };
+    assert_eq!(
+        fs::read_to_string(folder.join("what-it-wrote")).unwrap(),
+        "seen\n"
+    );
+    let line = format!("test.sh: kept until the next run: {}", folder.display());
+    assert!(said.lines().any(|l| l == line), "{said}");
+    let by_itself = format!("a_test.sh: its folder stays: {}", folder.display());
+    assert!(said.lines().any(|l| l == by_itself), "{said}");
+    // The next run takes it away, and one that is told to keeps none.
+    let (said, left) = red(&d, Some("0"));
+    assert_eq!(left, Vec::<std::path::PathBuf>::new(), "{said}");
+    assert!(!folder.exists(), "{said}");
+    assert!(
+        !said.contains("stays: ") && !said.contains("kept until"),
+        "{said}"
+    );
 }
